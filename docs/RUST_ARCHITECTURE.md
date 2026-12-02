@@ -1,6 +1,6 @@
 # AICE Rust Architecture Specification (v0.9.53 Rewrite)
 
-This document defines the authoritative architecture for the 100% idiomatic Rust rewrite of **AICE (AI Co-Engine)**: the 12-command CLI, multi-target batch/heredoc grammar, unified selector syntax, honest BPE telemetry schema, `aice.config.json` compatibility contract, strict 2-tool MCP interface, 10-crate 5-layer acyclic DAG (post-R7-Kill; see [`IDIOM_GATE_REPORT.md`](IDIOM_GATE_REPORT.md)), compile-time type-state pipeline, and parser routing table.
+This document defines the authoritative architecture for the 100% idiomatic Rust rewrite of **AICE (AI Co-Engine)**: the 12-command CLI, multi-target batch/heredoc grammar, unified selector syntax, honest BPE telemetry schema, `aice.config.json` compatibility contract, strict 2-tool MCP interface, 10-crate 5-layer acyclic DAG (post-R7 idiom removal), compile-time type-state pipeline, and parser routing table.
 
 ---
 
@@ -49,7 +49,7 @@ This document defines the authoritative architecture for the 100% idiomatic Rust
 | `mcp` | — | — | `--generate-schemas [DIR]` | Stdio JSON-RPC 2.0 server exposing strictly `aice_read` and `aice_splice`. |
 | `benchmark` | `bench` | — | `--json`, `--markdown` | Runs multi-language corpus & tokenomics benchmark suite. |
 
-> **R7 Empirical Idiom Gate (`VERDICT: KILL`)**: Per [`IDIOM_GATE_REPORT.md`](IDIOM_GATE_REPORT.md), the provisional Wave 4 idiom subsystem and all associated CLI/MCP idiom flags and config toggles were removed 100% with zero dead code after clearing the `> 1.0%` net BPE reduction threshold in only `5/12` (`41.7% < 80%`) workloads.
+> **R7 Empirical Idiom Gate (`VERDICT: KILL`)**: The provisional Wave 4 idiom subsystem and all associated CLI/MCP idiom flags and config toggles were removed 100% with zero dead code after clearing the `> 1.0%` net BPE reduction threshold in only `5/12` (`41.7% < 80%`) workloads.
 
 ### 2.3 Flag Normalization Layer (Pure-`std` Ingress)
 Before subcommand argument binding (stopping immediately at `--`), `aice-cli` normalizes common agent-emitted flag variants:
@@ -145,7 +145,7 @@ Both read and write paths share `parse_target_spec(raw)`:
 ### 6.1 Configuration Discovery & Precedence (`aice-governance`)
 - `find_project_root` walks upward checking `aice.config.json`, `.aicerc`, `.aice-build`, `package.json`, `composer.json`, `Cargo.toml`, `go.mod`, `pyproject.toml`, `.git`, stopping at `HOME`, system temp dirs, or `cwd` boundary.
 - Precedence: `aice.config.json` -> `.aicerc` -> `package.json#aice` (stripping JSONC `//` and `/* */` comments on `aice.config.json`/`.aicerc`). Unknown fields are preserved verbatim on config save.
-- Defaults: `enabled: true`, `mode: "side-by-side"`, `sourceDir: "src"`, `outDir: ".aice-build"`, `targetLanguage: "typescript"`, `isolated: false`, `watermark: true`, `allowedReadRoots: None`. Legacy `"idiomsEnabled"` / `"idioms"` keys were removed from `AiceConfig` under R7 (`VERDICT: KILL`; see [`IDIOM_GATE_REPORT.md`](IDIOM_GATE_REPORT.md)) and are preserved verbatim only in `AiceConfig::extra_fields` for backwards compatibility.
+- Defaults: `enabled: true`, `mode: "side-by-side"`, `sourceDir: "src"`, `outDir: ".aice-build"`, `targetLanguage: "typescript"`, `isolated: false`, `watermark: true`, `allowedReadRoots: None`. Legacy `"idiomsEnabled"` / `"idioms"` keys were removed from `AiceConfig` under R7 (`VERDICT: KILL`) and are preserved verbatim only in `AiceConfig::extra_fields` for backwards compatibility.
 - When `enabled == false`, all non-admin commands exit `1` with `AICE is disabled for this project via aice.config.json ("enabled": false). Use native tools or run 'aice enable'.`
 - Binary guard: `BINARY_EXTENSIONS` + `8,192 B` NUL/UTF-8 probe + `2 MiB` max text size. Reads emit `// [binary file skipped: <path> (<N> bytes)]`; writes exit `1`.
 
@@ -178,7 +178,7 @@ Layer 0:  aice-governance      (std only)
           aice-lang-registry   (std + core tree-sitter ABI only)
 ```
 
-*(9 library crates + `aice-cli` = 10 workspace crates; the former Layer 2 idiom crate was deleted 100% under R7 `VERDICT: KILL` — see [`IDIOM_GATE_REPORT.md`](IDIOM_GATE_REPORT.md).)*
+*(9 library crates + `aice-cli` = 10 workspace crates; the former Layer 2 idiom crate was deleted 100% under R7 `VERDICT: KILL`.)*
 
 ### 7.2 Five Core Trait Boundaries
 1. `LanguageAdapter` (`aice-lang-registry`): `id()`, `parse_cst()`, `extract_symbols()`, `extract_dependencies()`.

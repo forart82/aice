@@ -557,3 +557,46 @@ fn has_derive_clone(src: &str, marker: &str) -> bool {
     }
     attr_block.contains("derive") && contains_exact_ident(&attr_block, "Clone")
 }
+
+#[test]
+fn r7_idiom_removal_hygiene() {
+    fn assert_no_idiom_refs(dir: &Path) {
+        for entry in fs::read_dir(dir).expect("read src dir").flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                assert_no_idiom_refs(&p);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                let low = fs::read_to_string(&p)
+                    .expect("read rs")
+                    .to_ascii_lowercase();
+                assert!(!low.contains("idiom"), "Leftover idiom ref in {}", p.display());
+            }
+        }
+    }
+
+    let root = workspace_root();
+    assert!(
+        !root.join("crates/aice-idioms").exists(),
+        "crates/aice-idioms must stay removed"
+    );
+    let root_toml = fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml");
+    assert!(
+        !root_toml.contains("aice-idioms"),
+        "Cargo.toml must not reference aice-idioms"
+    );
+    for entry in fs::read_dir(root.join("crates")).expect("read crates").flatten() {
+        let c_toml = entry.path().join("Cargo.toml");
+        if c_toml.is_file() {
+            let txt = fs::read_to_string(&c_toml).expect("read crate Cargo.toml");
+            assert!(
+                !txt.contains("aice-idioms"),
+                "{} must not reference aice-idioms",
+                c_toml.display()
+            );
+        }
+        let src = entry.path().join("src");
+        if src.is_dir() {
+            assert_no_idiom_refs(&src);
+        }
+    }
+}

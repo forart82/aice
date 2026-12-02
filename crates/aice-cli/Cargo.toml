@@ -29,10 +29,6 @@ name = "w4_m3_mcp_server"
 path = "../../tests/integration/w4_m3_mcp_server.rs"
 
 [[test]]
-name = "w4_m4_r7_idiom_gate"
-path = "../../tests/integration/w4_m4_r7_idiom_gate.rs"
-
-[[test]]
 name = "golden_parity"
 path = "../../tests/integration/golden_parity.rs"
 

@@ -7,8 +7,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/forart82/aice?style=social)](https://github.com/forart82/aice/stargazers)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Rust Edition 2024](https://img.shields.io/badge/Rust-Edition_2024-orange?logo=rust)](Cargo.toml)
-[![Tests Passing](https://img.shields.io/badge/Tests-442%2B_Rust_%7C_81%2F81_Golden_%7C_215%2F215_E2E-brightgreen)](tests/)
-[![Rust vs TS vs rtk](https://img.shields.io/badge/Startup-1.25_ms_(160.9x_vs_TS)-00a86b)](docs/BENCHMARKS_RUST_VS_TS_RTK.md)
+[![Tests Passing](https://img.shields.io/badge/Tests-679_Rust_%7C_81%2F81_Golden_%7C_215%2F215_E2E-brightgreen)](tests/)
 
 > **A zero-runtime-dependency native Linux Rust binary — unified unbypassable I/O pipeline, universal AICE IR on read across 32 programming languages and database dialects, intra-function AST slicing, fuzzy target resolution, honest `bpe-openai` telemetry, and atomic multi-file pre-write `SyntaxFirewall` commits with zero `.aice` files on disk.**
 
@@ -41,21 +40,7 @@ flowchart LR
 
 ---
 
-## 📊 Empirical Performance (`Rust AICE` vs `Legacy TS AICE` vs `rtk 0.43.0`)
-
-Measured live in isolated `/tmp` sandboxes across the 12-workload / 44-file / 32-language corpus (`tests/corpus/C-01..C-12`) using exact `bpe-openai` (`cl100k_base` & `o200k_base`) tokenization across **100% of emitted stdout** (negative deltas preserved verbatim; see full tables in [`docs/BENCHMARKS_RUST_VS_TS_RTK.md`](docs/BENCHMARKS_RUST_VS_TS_RTK.md)):
-
-| Metric / Capability | Rust AICE (`0.9.53`) | Legacy TS AICE (`0.9.53`) | `rtk 0.43.0` |
-| :--- | :---: | :---: | :---: |
-| **Cold Startup (`--version`)** | **`1.25 ms`** (`4.2 MiB` RSS) | `201.45 ms` (`137.7 MiB` RSS) | `1.84 ms` (`3.9 MiB` RSS) |
-| **44-File Full AICE IR Sweep (`--full`)** | **`86.19 ms`** (`10.4x` vs TS; 32/32 langs) | `892.12 ms` (skips SQL/breaks Go) | `75.21 ms` (raw passthrough) |
-| **44-File Structural `--outline`** | **`78.72 ms` (`+46.56%` `cl100k`, 32/32 AST)** | `806.37 ms` (fallback on SQL/Go) | `82.94 ms` (`10/44` empty, `13/44` raw) |
-| **Intra-AST Slicing & `#` Selectors** | **`45.0–45.8 ms`** (`@if`, `@first`, `f#S::m`) | Partial (`@first` 1L; `#` fails) | N/A |
-| **Fuzzy Path & Symbol Guessing** | **`47.2 ms`** (auto-resolves path & sym) | Fuzzy path fails (`exit 1`) | N/A |
-| **Atomic 3-File `splice --stdin --create`** | **`49.98 ms`** (`18.93 ms` SHA-256 rollback) | `731.74 ms` (`742.00 ms` rollback) | N/A |
-| **Telemetry Honesty (`gains.jsonl` vs BPE)** | **`6/6` exact match (`0` drift)** | `chars/4` heuristics | Heuristic estimate |
-
-> **R7 Empirical Idiom Gate (`VERDICT: KILL`)**: Under Requirement R7, `aice-idioms` was empirically benchmarked across `C-01..C-12` (`32` languages). Because R3 AICE IR already strips syntactic verbosity, idioms cleared the `> 1.0%` net BPE reduction threshold in only `5/12` (`41.7% < 80%`) workloads. Per R7, `crates/aice-idioms` and all idiom flags (`--idioms`, `--idioms-on`, etc.) were removed 100% with zero dead code ([`docs/IDIOM_GATE_REPORT.md`](docs/IDIOM_GATE_REPORT.md)). Legacy `"idiomsEnabled"` / `"idioms"` keys in existing `aice.config.json` files remain tolerated and preserved cleanly.
+> **Idiom Subsystem Retired (R7)**: Because AICE IR already strips syntactic verbosity across all 32 languages, the former `crates/aice-idioms` subsystem and all idiom CLI/MCP flags (`--idioms`, `--idioms-on`, etc.) were removed cleanly with zero dead code. Legacy `"idiomsEnabled"` / `"idioms"` keys in existing `aice.config.json` files remain tolerated and preserved verbatim.
 
 ---
 
@@ -203,8 +188,6 @@ Powered by 25 native `tree-sitter` grammar crates (`tree-sitter 0.27.2`) plus st
 | Document | What It Covers |
 | :--- | :--- |
 | [`docs/RUST_ARCHITECTURE.md`](docs/RUST_ARCHITECTURE.md) | 12-command CLI, unified selectors, heredoc/hunk grammar, honest BPE schema, MCP contract, type-state pipeline & parser routing table. |
-| [`docs/BENCHMARKS_RUST_VS_TS_RTK.md`](docs/BENCHMARKS_RUST_VS_TS_RTK.md) | Live 3-way empirical benchmarks: Rust AICE vs Legacy TS AICE vs `rtk 0.43.0` (`C-01..C-12`, 44 files, 32 languages). |
-| [`docs/IDIOM_GATE_REPORT.md`](docs/IDIOM_GATE_REPORT.md) | R7 Empirical Idiom Gate (`VERDICT: KILL` at `5/12` > 1%) & 100% subsystem removal audit. |
 | [`docs/AICE_SPEC.md`](docs/AICE_SPEC.md) | Normative AICE EBNF grammar & lens specification. |
 | [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md) | BPE pre-tokenization economics, Dyck-$k$ theory & Symmetric Billable Quota Equation. |
 
@@ -226,11 +209,10 @@ aice/
 │   └── aice-cli/               # Thin pure-std CLI parser + strict 2-tool MCP stdio JSON-RPC server
 ├── tests/
 │   ├── golden/                 # Frozen Wave 0 baseline (01_governance..09_anti_bypass)
-│   ├── corpus/                 # 12 real-world multi-language workloads (C-01..C-12, 32 languages)
 │   ├── e2e/                    # Opaque-box E2E test suite (Tiers 1–4, 215 cases)
 │   └── integration/            # Workspace parity, modularity (<=300L), clippy & anti-bypass audits
-├── tools/                      # check_line_limits.py & bench_vs_ts_rtk.py
-├── docs/                       # Rust architecture, 3-way benchmarks, R7 report & formal specs
+├── tools/                      # check_line_limits.py (<=300L modularity gate)
+├── docs/                       # Rust architecture & formal language specs
 ├── install.sh / uninstall.sh   # Pure-Rust POSIX Linux installer & uninstaller
 └── AGENTS.md / aice.config.json
 ```
