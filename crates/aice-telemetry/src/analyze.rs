@@ -241,6 +241,15 @@ pub fn analyze_report_to_json(r: &ProjectAnalyzeReport) -> String {
         r.transcript_errors.len()
     );
     let _ = writeln!(out, "  \"sessionCount\": {},", r.sessions.len());
+    let llm_turns: usize = r.sessions.iter().map(|s| s.llm_turns).sum();
+    let tool_calls: usize = r.sessions.iter().map(|s| s.tool_calls_total).sum();
+    let read_turns: usize = r.sessions.iter().map(|s| s.read_turns).sum();
+    let aice_calls: usize = r.sessions.iter().flat_map(|s| s.aice_subcommands.values()).sum();
+    let bypass_calls: usize = r.sessions.iter().flat_map(|s| s.native_file_bypasses.values()).sum();
+    let _ = writeln!(
+        out,
+        "  \"transcriptSummary\": {{\n    \"llmTurns\": {llm_turns},\n    \"toolCallsTotal\": {tool_calls},\n    \"readTurns\": {read_turns},\n    \"aiceToolCalls\": {aice_calls},\n    \"nativeFileBypasses\": {bypass_calls}\n  }},",
+    );
     out.push_str("  \"endToEndEconomics\": {\n");
     let _ = writeln!(out, "    \"realisticPayloadSavedTokens\": {},", e.realistic_payload_saved_tokens);
     let _ = writeln!(out, "    \"totalSystemicTaxTokens\": {},", e.total_systemic_tax_tokens);

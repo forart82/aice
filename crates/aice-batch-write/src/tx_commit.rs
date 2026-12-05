@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use aice_ast_engine::DefaultSyntaxFirewall;
 use aice_governance::{Governed, WriteOp};
@@ -12,8 +10,10 @@ use crate::aice_lower::decompile_to_aice;
 use crate::diagnostics::format_firewall_diagnostics;
 use crate::diff::{format_splice_json, render_dry_run_diff};
 use crate::span_patch::apply_item_to_vfs;
+use crate::tx_fs::{
+    commit_vfs_atomically, is_case_alias_same_file, is_nonexistent_case_alias,
+};
 use crate::tx_order::build_execution_order;
-use crate::tx_rollback::{RollbackEntry, rollback_disk};
 use crate::types::{
     BatchSpliceItem, BatchWriteReport, EditSummary, JsonBatchEdit, JsonSpliceInfo, VirtualFile,
     detect_eol,
@@ -21,7 +21,6 @@ use crate::types::{
 use crate::wire_meter::{join_vfs_wire, record_item_wire};
 
 pub const TOKENS_SAVED_PLACEHOLDER: &str = "__AICE_TOKENS_SAVED__";
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn rel_label(root: &Path, abs: &Path) -> String {
     abs.strip_prefix(root)
@@ -46,20 +45,30 @@ pub(crate) fn resolve_authorized<'a>(
         .ok_or_else(|| format!("governance rejected unauthorized write target: {}", item_path.display()))
 }
 
-fn load_vfs(
-    governed: &Governed,
-    items: &[BatchSpliceItem],
-) -> Result<BTreeMap<PathBuf, VirtualFile>, String> {
+type LoadedVfs = (BTreeMap<PathBuf, VirtualFile>, BTreeMap<PathBuf, PathBuf>);
+
+fn load_vfs(governed: &Governed, items: &[BatchSpliceItem]) -> Result<LoadedVfs, String> {
     let mut vfs: BTreeMap<PathBuf, VirtualFile> = BTreeMap::new();
+    let mut aliases: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     for item in items {
         let ap = resolve_authorized(governed, &item.file_path)?;
         if ap.is_binary {
             return Err(format!("Refusing to write or splice binary file \"{}\"", ap.canonical.display()));
         }
-        if vfs.contains_key(&ap.canonical) {
+        if vfs.contains_key(&ap.canonical) || aliases.contains_key(&ap.canonical) {
             continue;
         }
         let existed = ap.canonical.exists();
+        if let Some(existing_key) = vfs.keys().find(|k| {
+            if existed {
+                is_case_alias_same_file(&ap.canonical, k)
+            } else {
+                is_nonexistent_case_alias(&ap.canonical, k)
+            }
+        }).cloned() {
+            aliases.insert(ap.canonical.clone(), existing_key);
+            continue;
+        }
         let orig = if existed {
             let bytes = fs::read(&ap.canonical)
                 .map_err(|e| format!("Failed reading {}: {e}", ap.canonical.display()))?;
@@ -95,75 +104,7 @@ fn load_vfs(
             },
         );
     }
-    Ok(vfs)
-}
-
-fn ensure_parent_dirs(parent: &Path, created_dirs: &mut Vec<PathBuf>) -> Result<(), String> {
-    if parent.as_os_str().is_empty() || parent.exists() {
-        return Ok(());
-    }
-    let mut missing = Vec::new();
-    let mut cur = parent.to_path_buf();
-    while !cur.exists() {
-        missing.push(cur.clone());
-        let Some(p) = cur.parent() else { break; };
-        cur = p.to_path_buf();
-    }
-    for dir in missing.into_iter().rev() {
-        if !dir.exists() {
-            fs::create_dir(&dir)
-                .map_err(|e| format!("Failed creating directory {}: {e}", dir.display()))?;
-            created_dirs.push(dir);
-        }
-    }
-    Ok(())
-}
-
-fn commit_vfs_atomically(vfs: &BTreeMap<PathBuf, VirtualFile>) -> Result<(), String> {
-    let (mut created_dirs, mut backups, mut temps, mut staged) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for vf in vfs.values().filter(|v| v.has_changed()) {
-        let parent = vf
-            .canonical
-            .parent()
-            .ok_or_else(|| format!("Invalid parent for {}", vf.canonical.display()))?;
-        if let Err(e) = ensure_parent_dirs(parent, &mut created_dirs) {
-            rollback_disk(backups, created_dirs, temps);
-            return Err(e);
-        }
-        let orig_bytes = vf.original_disk.as_ref().map(|s| s.as_bytes().to_vec());
-        let orig_perms = if vf.existed_on_disk {
-            fs::metadata(&vf.canonical).ok().map(|m| m.permissions())
-        } else {
-            None
-        };
-        backups.push(RollbackEntry { target: vf.canonical.clone(), orig_bytes, orig_perms });
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".aice.tmp.{}.{seq}", std::process::id()));
-        let mut f = match OpenOptions::new().write(true).create_new(true).open(&tmp) {
-            Ok(f) => f,
-            Err(e) => {
-                rollback_disk(backups, created_dirs, temps);
-                return Err(format!("Failed creating temp file {}: {e}", tmp.display()));
-            }
-        };
-        temps.push(tmp.clone());
-        if let Err(e) = f.write_all(vf.current.as_bytes()).and_then(|_| f.sync_all()) {
-            rollback_disk(backups, created_dirs, temps);
-            return Err(format!("Failed writing temp file {}: {e}", tmp.display()));
-        }
-        if let Some(perms) = backups.last().and_then(|b| b.orig_perms.as_ref()) {
-            let _ = fs::set_permissions(&tmp, perms.clone());
-        }
-        staged.push((tmp, vf.canonical.clone()));
-    }
-    for (tmp, target) in staged {
-        if let Err(e) = fs::rename(&tmp, &target) {
-            rollback_disk(backups, created_dirs, temps);
-            return Err(format!("Failed committing {}: {e}", target.display()));
-        }
-    }
-    Ok(())
+    Ok((vfs, aliases))
 }
 
 pub fn run_transaction(
@@ -173,12 +114,12 @@ pub fn run_transaction(
     label: String,
 ) -> BatchWriteReport {
     let pre_batch = items.len() > 1 || op.batch.is_some() || op.edits.is_some();
-    let mut vfs = match load_vfs(governed, items) {
+    let (mut vfs, aliases) = match load_vfs(governed, items) {
         Ok(v) => v,
         Err(e) => return err_report(e, label, pre_batch),
     };
     let is_batch = vfs.len() > 1 || pre_batch;
-    let exec_order = match build_execution_order(governed, items) {
+    let exec_order = match build_execution_order(governed, items, &aliases) {
         Ok(ord) => ord,
         Err(e) => return err_report(e, label, is_batch),
     };
@@ -188,7 +129,8 @@ pub fn run_transaction(
         let Ok(ap) = resolve_authorized(governed, &item.file_path) else {
             return err_report(format!("Unauthorized target {}", item.file_path.display()), label, is_batch);
         };
-        let vf = vfs.get_mut(&ap.canonical).expect("loaded in vfs");
+        let vfs_key = aliases.get(&ap.canonical).unwrap_or(&ap.canonical);
+        let vf = vfs.get_mut(vfs_key).expect("loaded in vfs");
         match apply_item_to_vfs(vf, item) {
             Ok(s) => {
                 record_item_wire(vf, item, &s);

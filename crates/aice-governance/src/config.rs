@@ -62,37 +62,87 @@ pub(crate) fn read_link_target(path: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn write_file_atomic(file_path: &Path, content: &str) -> std::io::Result<()> {
-    let mut target = if file_path.is_absolute() {
-        file_path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(file_path)
-    };
-    if let Ok(meta) = std::fs::symlink_metadata(&target)
-        && meta.file_type().is_symlink()
-        && let Ok(real) = std::fs::canonicalize(&target)
-    {
-        target = real;
+    use std::io::{ErrorKind, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let mut target = if file_path.is_absolute() { file_path.to_path_buf() } else { std::env::current_dir()?.join(file_path) };
+    if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+        if let Ok(real) = std::fs::canonicalize(&target) {
+            target = real;
+        } else if let Ok(dst) = std::fs::read_link(&target) {
+            target = if dst.is_absolute() { dst } else { target.parent().unwrap_or_else(|| Path::new(".")).join(dst) };
+        }
     }
     let dir = target.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("tmp");
-    let tmp_path = dir.join(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
-    if let Err(err) = std::fs::write(&tmp_path, content) {
+    let orig_perms = std::fs::metadata(&target).ok().map(|m| m.permissions());
+    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let (mut tmp_path, mut file) = (PathBuf::new(), None);
+    for _ in 0..16 {
+        let cand = dir.join(format!(".{name}.{}.{}.tmp", std::process::id(), TMP_SEQ.fetch_add(1, Ordering::Relaxed)));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(ref perms) = orig_perms {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            opts.mode((perms.mode() & 0o777) | 0o200);
+        }
+        match opts.open(&cand) {
+            Ok(f) => { tmp_path = cand; file = Some(f); break; }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let mut f = file.ok_or_else(|| std::io::Error::new(ErrorKind::AlreadyExists, "temp file collision"))?;
+    let write_res = f.write_all(content.as_bytes()).and_then(|_| {
+        f.flush()?;
+        match f.sync_all() {
+            Ok(()) => Ok(()),
+            Err(e) if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput) => Ok(()),
+            Err(e) => Err(e),
+        }
+    });
+    drop(f);
+    if let Err(err) = write_res {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err);
     }
-    if let Err(err) = std::fs::rename(&tmp_path, &target) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
+    let (delays_ms, mut attempt, mut relaxed_ro) = ([10u64, 20, 40, 80, 160], 0usize, false);
+    loop {
+        match std::fs::rename(&tmp_path, &target) {
+            Ok(()) => break,
+            Err(err) if attempt < delays_ms.len() && is_retryable_rename_err(&err) => {
+                #[cfg(unix)]
+                if err.kind() == ErrorKind::PermissionDenied
+                    && let Ok(meta) = std::fs::metadata(&target)
+                    && meta.permissions().readonly()
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut w = meta.permissions();
+                    w.set_mode(w.mode() | 0o200);
+                    if std::fs::set_permissions(&target, w).is_ok() { relaxed_ro = true; }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(delays_ms[attempt]));
+                attempt += 1;
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                if relaxed_ro && let Some(ref perms) = orig_perms { let _ = std::fs::set_permissions(&target, perms.clone()); }
+                return Err(err);
+            }
+        }
     }
+    if let Some(perms) = orig_perms { let _ = std::fs::set_permissions(&target, perms); }
     Ok(())
+}
+
+fn is_retryable_rename_err(err: &std::io::Error) -> bool {
+    let base = matches!(err.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock);
+    #[cfg(unix)]
+    { base || matches!(err.raw_os_error(), Some(13 | 16 | 26)) }
+    #[cfg(not(unix))]
+    { base }
 }
 
 pub(crate) fn remove_file_if_exists(path: &Path) -> std::io::Result<bool> {

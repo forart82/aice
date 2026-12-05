@@ -1,6 +1,7 @@
 pub mod analyze;
 pub mod analyze_format;
 pub mod analyze_transcript;
+mod analyze_transcript_extract;
 pub mod bpe;
 pub mod economics;
 pub mod economics_reconcile;

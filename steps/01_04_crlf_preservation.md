@@ -1,0 +1,11 @@
+# Step 01_04: Strict CRLF & BOM Preservation in Surgical `aice splice` & Rules Sync
+- **Type:** Child (Parent: 01)
+- **SSOT Target:** `SPEC.md` §1 & §2 (Atomic multi-language splicer & governance rules sync without EOL/BOM corruption)
+- **TDD (No Mocking Data):** `crates/aice-batch-write/tests/wsl_crlf_and_drvfs.rs` + `crates/aice-governance/tests/wsl_claude_compat.rs` + `crates/aice-batch-write/tests/batch_write_specs.rs`:
+  - `:eof` / `:append` multi-line payloads onto existing CRLF files stay 100% CRLF (zero bare LF, strips trailing lone `\r`); onto existing LF+BOM files stay 100% LF+BOM.
+  - `:create` / `:overwrite` / `*` preserves the documented verbatim overwrite contract (`batch_write_specs.rs:1457-1461`) while updating `vf.eol = detect_eol(&vf.current)` so subsequent surgical edits in the same batch match the new EOL (verified with JSON `--batch` `:create` CRLF + `:eof`).
+  - `rules_sync.rs` & `rules_markdown.rs` preserve UTF-8 BOM at byte 0, H1 placement, and CRLF across `enable`/`disable` (detecting CRLF strictly outside directive spans) while keeping LF files pure LF and failing closed on read errors.
+- **BDD / HEBAR (No Mocking Data):** Verified across real CRLF/LF/BOM fixtures via `execute_batch_write`, `sync_project_workspace_rules`, and all 215 E2E cases.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Existing `:overwrite` contract (`batch_write_specs.rs:1457`) intentionally writes the caller's exact bytes (allowing deliberate BOM/EOL changes); callers editing CRLF files via `:overwrite` must provide CRLF or use surgical `:sym`/`:hunk`/`:L`/`:eof`.
+- **Verified Result:** `✅ Verified` — `batch_write_specs` 28/28, `wsl_crlf_and_drvfs` 3/3, `wsl_claude_compat` 7/7, full workspace 707/707 passed.

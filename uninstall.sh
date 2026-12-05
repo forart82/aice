@@ -268,16 +268,121 @@ if [[ "$KEEP_AGENTS" -eq 0 ]]; then
     AICE_RUNNER="${SCRIPT_DIR}/target/release/aice"
   fi
 
+strip_claude_mcp_json_fallback() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  local agent_home="${AICE_AGENT_HOME:-${HOME}}"
+  local targets=("${agent_home}/.claude.json" "${agent_home}/.claude/settings.json")
+  if [[ -z "${AICE_AGENT_HOME:-}" ]] && [[ -n "${CLAUDE_CONFIG_DIR:-}" ]]; then
+    targets+=("${CLAUDE_CONFIG_DIR}/.claude.json" "${CLAUDE_CONFIG_DIR}/settings.json")
+  fi
+  python3 - "${targets[@]}" <<'PY'
+import json, os, stat, sys
+
+def strip_jsonc(s):
+    if s.startswith("\ufeff"):
+        s = s[1:]
+    out, i, n, in_str = [], 0, len(s), False
+    while i < n:
+        ch = s[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                i += 1
+                out.append(s[i])
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and s[i + 1] == "/":
+            i += 2
+            while i < n and s[i] not in ("\n", "\r"):
+                i += 1
+        elif ch == "/" and i + 1 < n and s[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (s[i] == "*" and s[i + 1] == "/"):
+                i += 1
+            i = i + 2 if i + 1 < n else n
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+for raw_path in sys.argv[1:]:
+    if not os.path.isfile(raw_path):
+        continue
+    path = os.path.realpath(raw_path)
+    try:
+        raw = open(path, "r", encoding="utf-8").read()
+        data = json.loads(strip_jsonc(raw))
+    except Exception:
+        continue
+    if not isinstance(data, dict):
+        continue
+    changed = False
+    servers = data.get("mcpServers")
+    if isinstance(servers, dict) and "aice" in servers:
+        del servers["aice"]
+        changed = True
+        if os.path.basename(path) == "settings.json" and not servers:
+            del data["mcpServers"]
+    if not changed:
+        continue
+    tmp = f"{path}.aice.uninstall.{os.getpid()}.tmp"
+    relaxed = False
+    orig_mode = stat.S_IMODE(os.stat(path).st_mode)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, orig_mode | 0o200)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2, sort_keys=True)
+                fh.write("\n")
+                fh.flush()
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        if not (orig_mode & 0o200):
+            os.chmod(path, orig_mode | 0o200)
+            relaxed = True
+        os.replace(tmp, path)
+        os.chmod(path, orig_mode)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        if relaxed:
+            try:
+                os.chmod(path, orig_mode)
+            except OSError:
+                pass
+PY
+}
+
   if [[ -n "$AICE_RUNNER" ]]; then
     log_info "Removing AICE MCP & system prompt configurations from CLI coding agents..."
     if [[ "$DRY_RUN" -eq 1 ]]; then
       printf '  [dry-run] %s agents remove\n' "$AICE_RUNNER"
     else
-      "$AICE_RUNNER" agents remove || log_warn "aice agents remove returned non-zero status"
+      if ! "$AICE_RUNNER" agents remove; then
+        log_warn "aice agents remove returned non-zero status; applying fallback Claude JSON cleanup"
+        strip_claude_mcp_json_fallback
+      fi
       log_ok "Removed AICE CLI coding agent integrations"
     fi
   else
-    log_info "No aice runner found for 'aice agents remove'; skipping agent unwiring."
+    log_info "No aice runner found for 'aice agents remove'; applying fallback Claude JSON cleanup."
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      printf '  [dry-run] strip mcpServers.aice from Claude config JSON files via python3 fallback\n'
+    else
+      strip_claude_mcp_json_fallback
+    fi
   fi
 
   GLOBAL_MD_TARGETS=(
@@ -291,6 +396,9 @@ if [[ "$KEEP_AGENTS" -eq 0 ]]; then
     "${HOME}/.config/opencode/AGENTS.md"
     "${HOME}/.aider/CONVENTIONS.md"
   )
+  if [[ -n "${CLAUDE_CONFIG_DIR:-}" ]]; then
+    GLOBAL_MD_TARGETS+=("${CLAUDE_CONFIG_DIR}/CLAUDE.md")
+  fi
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf '  [dry-run] strip global agent AICE directives and orphan markdown files\n'
   else
@@ -354,6 +462,7 @@ if [[ "$KEEP_PROJECT_CONFIGS" -eq 0 ]]; then
           -name ".vscode" -o \
           -name ".cursor" -o \
           -path "${HOME}/.claude" -o \
+          -path "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}" -o \
           -path "${HOME}/.gemini" -o \
           -path "${HOME}/.codex" -o \
           -path "${HOME}/.config" -o \
@@ -418,6 +527,7 @@ if [[ "$KEEP_PROJECT_CONFIGS" -eq 0 ]]; then
         \( \
           -path "$SCRIPT_DIR" -o \
           -path "${HOME}/.claude" -o \
+          -path "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}" -o \
           -path "${HOME}/.gemini" -o \
           -path "${HOME}/.codex" -o \
           -path "${HOME}/.config" -o \
@@ -458,6 +568,7 @@ if [[ "$KEEP_PROJECT_CONFIGS" -eq 0 ]]; then
         \( \
           -path "$SCRIPT_DIR" -o \
           -path "${HOME}/.claude" -o \
+          -path "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}" -o \
           -path "${HOME}/.gemini" -o \
           -path "${HOME}/.codex" -o \
           -path "${HOME}/.config" -o \

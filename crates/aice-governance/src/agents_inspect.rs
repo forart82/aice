@@ -27,13 +27,92 @@ pub(crate) fn resolve_agent_home(override_home: Option<&Path>) -> PathBuf {
     PathBuf::from(".")
 }
 
+fn has_agent_home_override(override_home: Option<&Path>) -> bool {
+    override_home.is_some()
+        || std::env::var("AICE_AGENT_HOME").is_ok_and(|h| !h.trim().is_empty())
+}
+
+pub(crate) fn resolve_claude_paths(
+    home: &Path,
+    override_home: Option<&Path>,
+) -> (PathBuf, PathBuf, PathBuf) {
+    if !has_agent_home_override(override_home)
+        && let Ok(cfg) = std::env::var("CLAUDE_CONFIG_DIR")
+        && !cfg.trim().is_empty()
+    {
+        let raw = cfg.trim();
+        let dir = if let Some(rest) = raw.strip_prefix("~/") {
+            home.join(rest)
+        } else if raw == "~" {
+            home.to_path_buf()
+        } else {
+            PathBuf::from(raw)
+        };
+        return (dir.join(".claude.json"), dir.join("settings.json"), dir.join("CLAUDE.md"));
+    }
+    (home.join(".claude.json"), home.join(".claude/settings.json"), home.join(".claude/CLAUDE.md"))
+}
+
+pub(crate) fn resolve_aice_command(home: &Path, override_home: Option<&Path>) -> String {
+    if !has_agent_home_override(override_home)
+        && let Ok(exe) = std::env::current_exe()
+        && exe.file_name().and_then(|n| n.to_str()) == Some("aice")
+        && exe.is_file()
+    {
+        let canon = std::fs::canonicalize(&exe).unwrap_or(exe);
+        if canon.is_absolute() {
+            return canon.display().to_string();
+        }
+    }
+    let local_bin = home.join(".local/bin/aice");
+    if local_bin.is_absolute() && local_bin.is_file() && is_executable(&local_bin) {
+        return local_bin.display().to_string();
+    }
+    if !has_agent_home_override(override_home)
+        && let Some(found) = detect_binary_in_path(&["aice"])
+        && found.is_absolute()
+    {
+        return found.display().to_string();
+    }
+    "aice".to_string()
+}
+
 pub(crate) fn read_if_file(p: &Path) -> Option<String> {
     p.is_file().then(|| std::fs::read_to_string(p).ok()).flatten()
 }
 
-pub fn detect_binary_in_path(names: &[&str]) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
+pub(crate) fn read_file_strict(p: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(p) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read {}: {e}", p.display())),
+    }
+}
+
+pub(crate) fn is_wsl_env() -> bool {
+    std::env::var("WSL_DISTRO_NAME").is_ok_and(|v| !v.trim().is_empty())
+        || std::env::var("WSL_INTEROP").is_ok_and(|v| !v.trim().is_empty())
+}
+
+fn is_wsl_drvfs_dir(dir: &Path) -> bool {
+    let s = dir.to_string_lossy();
+    let trimmed = s.trim_end_matches('/');
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 6
+        && &bytes[..5] == b"/mnt/"
+        && bytes[5].is_ascii_alphabetic()
+        && (bytes.len() == 6 || bytes[6] == b'/')
+}
+
+pub fn detect_binary_in_path_with(
+    names: &[&str],
+    path_var: &std::ffi::OsStr,
+    is_wsl: bool,
+) -> Option<PathBuf> {
+    for dir in std::env::split_paths(path_var) {
+        if is_wsl && is_wsl_drvfs_dir(&dir) {
+            continue;
+        }
         for name in names {
             let cand = dir.join(name);
             if cand.is_file() && is_executable(&cand) {
@@ -42,6 +121,11 @@ pub fn detect_binary_in_path(names: &[&str]) -> Option<PathBuf> {
         }
     }
     None
+}
+
+pub fn detect_binary_in_path(names: &[&str]) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    detect_binary_in_path_with(names, &path_var, is_wsl_env())
 }
 
 #[cfg(unix)]
@@ -65,7 +149,7 @@ pub fn get_agents_status(opts: &AgentSetupOptions) -> AgentActionResult {
         if filter.is_some_and(|f| f != id) {
             continue;
         }
-        entries.push(inspect_single_agent(&home, id));
+        entries.push(inspect_single_agent(&home, opts.home_dir.as_deref(), id));
     }
     let any_outdated = entries
         .iter()
@@ -84,11 +168,10 @@ pub fn get_agents_status(opts: &AgentSetupOptions) -> AgentActionResult {
     }
 }
 
-fn inspect_single_agent(home: &Path, id: SupportedAgentId) -> AgentStatusEntry {
+fn inspect_single_agent(home: &Path, override_home: Option<&Path>, id: SupportedAgentId) -> AgentStatusEntry {
     let (bins, mcp_path, prompt_path, mcp_ok, prompt_ok) = match id {
         SupportedAgentId::Claude => {
-            let mcp = home.join(".claude.json");
-            let prompt = home.join(".claude/CLAUDE.md");
+            let (mcp, _settings, prompt) = resolve_claude_paths(home, override_home);
             let ok = read_if_file(&mcp).is_some_and(|s| has_json_mcp_str(&s));
             let pok = has_markdown_directive(&prompt);
             (&["claude"][..], mcp, Some(prompt), ok, pok)

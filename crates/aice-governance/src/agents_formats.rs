@@ -4,7 +4,7 @@ use crate::config_discovery::strip_jsonc_comments;
 use crate::json::{JsonValue, parse_json};
 pub use crate::agents_yaml::{
     has_aider_yaml_str, has_goose_yaml_str, remove_aider_yaml_str, remove_goose_yaml_str,
-    upsert_aider_yaml_str, upsert_goose_yaml_str,
+    upsert_aider_yaml_str, upsert_goose_yaml_str, upsert_goose_yaml_str_with_cmd,
 };
 
 pub fn upsert_json_mcp_str(
@@ -12,10 +12,19 @@ pub fn upsert_json_mcp_str(
     also_set_mcp_key: bool,
     path_label: &str,
 ) -> Result<String, String> {
+    upsert_json_mcp_str_with_cmd(existing, also_set_mcp_key, path_label, "aice")
+}
+
+pub fn upsert_json_mcp_str_with_cmd(
+    existing: Option<&str>,
+    also_set_mcp_key: bool,
+    path_label: &str,
+    aice_cmd: &str,
+) -> Result<String, String> {
     let mut root = parse_json_object_or_empty(existing, path_label)?;
 
     let mut aice_entry = BTreeMap::new();
-    aice_entry.insert("command".into(), JsonValue::String("aice".into()));
+    aice_entry.insert("command".into(), JsonValue::String(aice_cmd.into()));
     aice_entry.insert("args".into(), JsonValue::Array(vec![JsonValue::String("mcp".into())]));
     let servers = match root.get_mut("mcpServers") {
         Some(JsonValue::Object(map)) => map,
@@ -31,7 +40,7 @@ pub fn upsert_json_mcp_str(
         opencode_entry.insert("type".into(), JsonValue::String("local".into()));
         opencode_entry.insert(
             "command".into(),
-            JsonValue::Array(vec![JsonValue::String("aice".into()), JsonValue::String("mcp".into())]),
+            JsonValue::Array(vec![JsonValue::String(aice_cmd.into()), JsonValue::String("mcp".into())]),
         );
         opencode_entry.insert("enabled".into(), JsonValue::Bool(true));
         let mcp = match root.get_mut("mcp") {
@@ -48,21 +57,39 @@ pub fn upsert_json_mcp_str(
 }
 
 pub fn remove_json_mcp_str(existing: &str) -> Option<String> {
+    remove_json_mcp_str_impl(existing, false)
+}
+
+pub fn remove_json_mcp_str_pruning_empty(existing: &str) -> Option<String> {
+    remove_json_mcp_str_impl(existing, true)
+}
+
+fn remove_json_mcp_str_impl(existing: &str, prune_empty: bool) -> Option<String> {
     let stripped = strip_jsonc_comments(existing).trim().to_string();
     if stripped.is_empty() {
         return None;
     }
-    let mut root = parse_json(&stripped).ok()?.as_object().cloned()?;
+    let mut root = parse_json_lenient_surrogates(&stripped).ok()?.as_object().cloned()?;
     let mut modified = false;
+    let mut empty_servers = false;
     if let Some(JsonValue::Object(servers)) = root.get_mut("mcpServers")
         && servers.remove("aice").is_some()
     {
         modified = true;
+        empty_servers = servers.is_empty();
     }
+    if prune_empty && empty_servers {
+        root.remove("mcpServers");
+    }
+    let mut empty_mcp = false;
     if let Some(JsonValue::Object(mcp)) = root.get_mut("mcp")
         && mcp.remove("aice").is_some()
     {
         modified = true;
+        empty_mcp = mcp.is_empty();
+    }
+    if prune_empty && empty_mcp {
+        root.remove("mcp");
     }
     if modified {
         Some(format!("{}\n", JsonValue::Object(root).to_pretty_string()))
@@ -76,7 +103,7 @@ pub fn has_json_mcp_str(existing: &str) -> bool {
     if stripped.is_empty() {
         return false;
     }
-    let Ok(val) = parse_json(&stripped) else {
+    let Ok(val) = parse_json_lenient_surrogates(&stripped) else {
         return false;
     };
     let Some(root) = val.as_object() else {
@@ -93,6 +120,56 @@ pub fn has_json_mcp_str(existing: &str) -> bool {
     in_servers || in_mcp
 }
 
+fn parse_json_lenient_surrogates(input: &str) -> Result<JsonValue, crate::json::JsonError> {
+    match parse_json(input) {
+        Ok(v) => Ok(v),
+        Err(err) if err.message.contains("surrogate") => parse_json(&sanitize_lone_surrogates(input)),
+        Err(err) => Err(err),
+    }
+}
+
+fn hex4(b: &[u8]) -> Option<u16> {
+    (b.len() >= 4 && b[..4].iter().all(u8::is_ascii_hexdigit))
+        .then(|| u16::from_str_radix(std::str::from_utf8(&b[..4]).ok()?, 16).ok())
+        .flatten()
+}
+
+fn sanitize_lone_surrogates(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let (mut out, mut i, mut in_str) = (String::with_capacity(input.len()), 0usize, false);
+    while i < bytes.len() {
+        if in_str && bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'u' && i + 6 <= bytes.len()
+                && let Some(code) = hex4(&bytes[i + 2..i + 6])
+            {
+                if (0xD800..=0xDBFF).contains(&code) {
+                    let paired = i + 12 <= bytes.len()
+                        && &bytes[i + 6..i + 8] == b"\\u"
+                        && hex4(&bytes[i + 8..i + 12]).is_some_and(|lo| (0xDC00..=0xDFFF).contains(&lo));
+                    out.push_str(if paired { &input[i..i + 12] } else { "\\uFFFD" });
+                    i += if paired { 12 } else { 6 };
+                    continue;
+                }
+                if (0xDC00..=0xDFFF).contains(&code) {
+                    out.push_str("\\uFFFD");
+                    i += 6;
+                    continue;
+                }
+            }
+            out.push('\\');
+            let next = input[i + 1..].chars().next().unwrap();
+            out.push(next);
+            i += 1 + next.len_utf8();
+            continue;
+        }
+        let ch = input[i..].chars().next().unwrap();
+        if ch == '"' { in_str = !in_str; }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn parse_json_object_or_empty(
     existing: Option<&str>,
     path_label: &str,
@@ -104,7 +181,7 @@ fn parse_json_object_or_empty(
     if stripped.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let val = parse_json(&stripped)
+    let val = parse_json_lenient_surrogates(&stripped)
         .map_err(|e| format!("Cannot merge AICE MCP config into malformed JSON file {path_label}: {e}"))?;
     val.as_object()
         .cloned()
@@ -127,7 +204,14 @@ fn is_aice_toml_header(line: &str) -> bool {
 }
 
 pub fn upsert_codex_toml_str(existing: Option<&str>) -> String {
-    let section = ["[mcp_servers.aice]", "command = \"aice\"", "args = [\"mcp\"]"];
+    upsert_codex_toml_str_with_cmd(existing, "aice")
+}
+
+pub fn upsert_codex_toml_str_with_cmd(existing: Option<&str>, aice_cmd: &str) -> String {
+    let safe = aice_cmd.replace(['\r', '\n'], "");
+    let escaped = safe.replace('\\', "\\\\").replace('"', "\\\"");
+    let cmd_line = format!("command = \"{escaped}\"");
+    let section = ["[mcp_servers.aice]", cmd_line.as_str(), "args = [\"mcp\"]"];
     let raw = existing.unwrap_or("");
     let mut out = Vec::new();
     let mut in_aice = false;

@@ -1,0 +1,13 @@
+# Step 01_06: WSL Ubuntu Installer, Uninstaller, Rust MSRV, `.gitattributes` & Docs Sync
+- **Type:** Child (Parent: 01)
+- **SSOT Target:** `SPEC.md` §1 & §2 (Install/uninstall reliability on Ubuntu 22.04/24.04/Debian WSL, LF repo hygiene, accurate docs)
+- **TDD (No Mocking Data):**
+  - `.gitattributes` enforces `eol=lf` on `*.sh`, `*.rs`, `*.py`, `*.md`, `*.toml`, `*.json` and `binary` on binary assets.
+  - `Cargo.toml` sets `rust-version = "1.89"` and all 10 member crates (`crates/*/Cargo.toml`) inherit `rust-version.workspace = true` (verified via `cargo metadata --no-deps --format-version 1`).
+  - `install.sh` checks `rustc >= 1.89` (honoring `CARGO_HOME`), smoke-tests downloaded standalone binaries (`--version`) before skipping source-build fallback, wires `$HOME/.local/bin` into `~/.profile`, `~/.bash_profile` (if present), and active shell rc (ignoring commented `#` lines), and warns instead of aborting half-installed if an unrelated agent config fails.
+  - `uninstall.sh` honors `AICE_AGENT_HOME`, prunes `CLAUDE_CONFIG_DIR` under `--keep-agents`, and provides a symlink-safe, BOM+JSONC-aware, `O_CREAT|O_EXCL` mode-preserving, `0444`-tolerant Python3 fallback when `aice` is absent or returns non-zero.
+  - `README.md` updated to document `~/.claude.json` (not `~/.claude/settings.json`), WSL Ubuntu, Rust `>= 1.89`, opt-out behavior, and honest test counts.
+- **BDD / HEBAR (No Mocking Data):** `bash -n install.sh uninstall.sh`, `rustc_meets_msrv` matrix (`1.75`, `1.88.9`, `1.89.0`, `1.91.1`, `2.0.0`, `broken`), `install.sh --dry-run` under `WSL_DISTRO_NAME=Ubuntu-24.04`, and `uninstall.sh` fallback against real BOM+JSONC symlinked `0600` `.claude.json` + `0444` `settings.json`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Live network download of GitHub Release `aice-linux-x86_64` on a real Ubuntu 22.04 (`glibc 2.35`) WSL distro was NOT executed; smoke-test fallback and MSRV version comparator were verified offline via bash probes and dry-runs.
+- **Verified Result:** `✅ Verified` — `bash -n`, `cargo metadata` (10/10 crates `1.89`), `rustc_meets_msrv` matrix 6/6, and hardened shell HEBAR matrix passed.

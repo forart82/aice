@@ -1,0 +1,12 @@
+# Step 01_03: Real Claude Code JSONL Transcript Parsing in `aice analyze`
+- **Type:** Child (Parent: 01)
+- **SSOT Target:** `SPEC.md` §1 & §2 (Honest telemetry & transcript cross-verification)
+- **TDD (No Mocking Data):** `crates/aice-telemetry/tests/claude_transcript_analyze.rs` (2 tests) + `crates/aice-cli/tests/wsl_claude_mcp.rs` (`hebar_aice_analyze_json_reports_claude_transcript_summary_and_agent_home_isolation`):
+  - Parses streaming Claude Code JSONL (`message.id` deduplication prevents multi-block `llm_turns` inflation; parallel `aice_read` within one `message.id` yields `extra_read_turns == 0`; `isApiErrorMessage: true` excluded from turns and logged as error).
+  - Expands `mcp__aice__*`, Claude native tools (`Read`, `Grep`, `Glob`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`), and compound/quoted/env-prefixed `Bash` commands (`&&`, `||`, `;`, `|`, `FOO=1 "/.../aice" ctx ... && cat ...`).
+  - Case-insensitive prefilter and workspace matcher (supporting `/mnt/c/...` and `C:\...` drive paths); fair per-dir cap (`2048`) + mtime-descending truncation to `512` (verified with `520` real `.jsonl` files).
+  - Legacy flat transcript format parity preserved 100%; `analyze_report_to_json` exposes additive `transcriptSummary`.
+- **BDD / HEBAR (No Mocking Data):** Ran compiled `aice analyze --json` with `CLAUDE_CONFIG_DIR` pointing at real-schema Claude Code `.jsonl` files and verified `transcriptSummary.{llmTurns,toolCallsTotal,aiceToolCalls,nativeFileBypasses}`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Tested against current Claude Code JSONL schema; transcripts >16 MiB remain skipped by design (`MAX_TRANSCRIPT_FILE_BYTES`).
+- **Verified Result:** `✅ Verified` — `claude_transcript_analyze` 2/2, `aice-telemetry` 22/22, `wsl_claude_mcp` 4/4, full workspace 707/707 passed.

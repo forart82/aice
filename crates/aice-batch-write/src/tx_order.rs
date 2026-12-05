@@ -96,13 +96,15 @@ fn order_segment(items: &[BatchSpliceItem], seg: &[usize], display: &str) -> Res
 pub(crate) fn build_execution_order(
     governed: &Governed,
     items: &[BatchSpliceItem],
+    aliases: &BTreeMap<PathBuf, PathBuf>,
 ) -> Result<Vec<usize>, String> {
     let mut by_file: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
     let mut file_order: Vec<PathBuf> = Vec::new();
     for (idx, item) in items.iter().enumerate() {
         let ap = resolve_authorized(governed, &item.file_path)?;
-        let entry = by_file.entry(ap.canonical.clone()).or_insert_with(|| {
-            file_order.push(ap.canonical.clone());
+        let key = aliases.get(&ap.canonical).unwrap_or(&ap.canonical).clone();
+        let entry = by_file.entry(key.clone()).or_insert_with(|| {
+            file_order.push(key);
             Vec::new()
         });
         entry.push(idx);

@@ -21,6 +21,7 @@ pub mod stream_header;
 pub mod stream_parse;
 pub mod ts_fallback;
 pub mod tx_commit;
+mod tx_fs;
 pub mod tx_order;
 pub mod tx_rollback;
 pub mod types;

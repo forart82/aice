@@ -44,30 +44,43 @@ pub fn find_project_root(start: &Path) -> PathBuf {
         "aice.config.json", ".aicerc", ".aice-build",
         "package.json", "composer.json", "Cargo.toml", "go.mod", "pyproject.toml", ".git",
     ];
-    let initial = if start.is_file() || (!start.exists() && start.extension().is_some()) {
-        start.parent().unwrap_or(start).to_path_buf()
+    let abs_start = if start.is_absolute() {
+        start.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(start)
     } else {
         start.to_path_buf()
     };
-    let cwd = std::env::current_dir().ok();
+    let initial = if abs_start.is_file() || (!abs_start.exists() && abs_start.extension().is_some()) {
+        abs_start.parent().unwrap_or(&abs_start).to_path_buf()
+    } else {
+        abs_start
+    };
     let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+    let home_canon = home_dir.as_deref().and_then(|h| std::fs::canonicalize(h).ok());
     let tmp_root = std::env::temp_dir();
-    let started_in_cwd = cwd.as_ref().is_some_and(|c| initial.starts_with(c));
+    let tmp_canon = std::fs::canonicalize(&tmp_root).ok();
     let mut cur = initial.clone();
 
     loop {
         if cur != initial
             && (home_dir.as_ref().is_some_and(|h| *h == cur)
+                || home_canon.as_ref().is_some_and(|h| *h == cur)
+                || cur == Path::new("/")
+                || cur == Path::new("/home")
+                || cur == Path::new("/Users")
                 || cur == Path::new("/tmp")
                 || cur == Path::new("/var/tmp")
-                || cur == tmp_root)
+                || cur == tmp_root
+                || tmp_canon.as_ref().is_some_and(|t| *t == cur)
+                || is_wsl_mount_boundary(&cur))
         {
             break;
         }
-        if MARKERS.iter().any(|m| cur.join(m).exists()) {
+        if cur != Path::new("/") && MARKERS.iter().any(|m| cur.join(m).exists()) {
             return cur;
         }
-        if started_in_cwd && cwd.as_ref().is_some_and(|c| *c == cur) || !cur.pop() {
+        if !cur.pop() {
             break;
         }
     }
@@ -80,6 +93,14 @@ pub fn find_project_root(start: &Path) -> PathBuf {
         return parent.to_path_buf();
     }
     initial
+}
+
+fn is_wsl_mount_boundary(dir: &Path) -> bool {
+    let s = dir.to_string_lossy();
+    let b = s.as_bytes();
+    b == b"/mnt"
+        || b == b"/mnt/wsl"
+        || (b.len() == 6 && &b[..5] == b"/mnt/" && b[5].is_ascii_alphabetic())
 }
 
 pub fn discover_config_checked(project_root: &Path) -> Result<AiceConfig, String> {

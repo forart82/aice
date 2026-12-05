@@ -3,6 +3,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::tx_fs::{remove_temp_file_safe, rename_with_retry, sync_file_tolerant};
+
 static RB_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct RollbackEntry {
@@ -23,17 +25,25 @@ fn try_atomic_restore(
     let seq = RB_SEQ.fetch_add(1, Ordering::Relaxed);
     let rb_tmp = parent.join(format!(".aice.tmp.rb.{}.{seq}", std::process::id()));
     let res = (|| -> std::io::Result<()> {
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&rb_tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
         if let Some(perms) = orig_perms {
-            fs::set_permissions(&rb_tmp, perms.clone())?;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            opts.mode((perms.mode() & 0o777) | 0o200);
         }
-        fs::rename(&rb_tmp, target)
+        let mut f = opts.open(&rb_tmp)?;
+        f.write_all(bytes)?;
+        sync_file_tolerant(&mut f)?;
+        drop(f);
+        rename_with_retry(&rb_tmp, target, orig_perms.as_ref())?;
+        if let Some(perms) = orig_perms {
+            let _ = fs::set_permissions(target, perms.clone());
+        }
+        Ok(())
     })();
     if res.is_err() {
-        let _ = fs::remove_file(&rb_tmp);
+        remove_temp_file_safe(&rb_tmp);
     }
     res
 }
@@ -63,7 +73,7 @@ pub(crate) fn rollback_disk(
     temps: Vec<PathBuf>,
 ) {
     for t in temps {
-        let _ = fs::remove_file(t);
+        remove_temp_file_safe(&t);
     }
     for entry in backups.into_iter().rev() {
         match entry.orig_bytes {

@@ -186,12 +186,27 @@ pub fn has_goose_yaml_str(existing: &str) -> bool {
 }
 
 pub fn upsert_goose_yaml_str(existing: Option<&str>, path_label: &str) -> Result<String, String> {
+    upsert_goose_yaml_str_with_cmd(existing, path_label, "aice")
+}
+
+pub fn upsert_goose_yaml_str_with_cmd(
+    existing: Option<&str>,
+    path_label: &str,
+    aice_cmd: &str,
+) -> Result<String, String> {
     let raw = existing.unwrap_or("");
     validate_yaml_mapping_root(raw, path_label)?;
+    let safe_cmd = aice_cmd.replace(['\r', '\n'], "");
+    let quoted_cmd = if safe_cmd.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_')) && !safe_cmd.is_empty() {
+        safe_cmd
+    } else {
+        format!("\"{}\"", safe_cmd.replace('\\', "\\\\").replace('"', "\\\""))
+    };
+    let cmd_line = format!("    cmd: {quoted_cmd}");
     let block = [
         "  aice:",
         "    name: aice",
-        "    cmd: aice",
+        cmd_line.as_str(),
         "    args:",
         "      - mcp",
         "    enabled: true",

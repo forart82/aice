@@ -169,7 +169,8 @@ fn run_agents(
     } else {
         format!("{}\n", format_agents_status_table(&res))
     };
-    Ok(seal_simple(governed, out, String::new(), 0))
+    let exit_code = if res.agents.iter().any(|a| a.error.is_some()) { 1 } else { 0 };
+    Ok(seal_simple(governed, out, String::new(), exit_code))
 }
 
 pub(crate) fn seal_simple(

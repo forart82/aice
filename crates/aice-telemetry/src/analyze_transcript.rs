@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 
 use aice_governance::{JsonValue, parse_json};
 
+use crate::analyze_transcript_extract::{apply_record_events, extract_record_events};
 use crate::env::std_env;
-use crate::error_log::classify_friction_cause;
 
 const MAX_TRANSCRIPT_FILES: usize = 512;
+const MAX_PER_DIR_SCAN_FILES: usize = 2048;
 const MAX_TRANSCRIPT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TRANSCRIPT_LINE_BYTES: usize = 1024 * 1024;
 
@@ -41,30 +42,46 @@ pub fn discover_transcript_files(explicit_dir: Option<&Path>) -> Vec<PathBuf> {
         dirs.push(d.to_path_buf());
     } else if let Some(env_d) = std_env("AICE_TRANSCRIPTS_DIR") {
         dirs.push(PathBuf::from(env_d));
-    } else if let Some(home) = std_env("HOME") {
-        let h = PathBuf::from(home);
-        dirs.push(h.join(".gemini/antigravity/conversations"));
-        dirs.push(h.join(".claude/projects"));
-        dirs.push(h.join(".codex/sessions"));
+    } else {
+        if let Some(claude_cfg) = std_env("CLAUDE_CONFIG_DIR") {
+            dirs.push(PathBuf::from(claude_cfg).join("projects"));
+        }
+        if let Some(home) = std_env("HOME") {
+            let h = PathBuf::from(home);
+            dirs.push(h.join(".gemini/antigravity/conversations"));
+            let default_claude = h.join(".claude/projects");
+            if !dirs.contains(&default_claude) {
+                dirs.push(default_claude);
+            }
+            dirs.push(h.join(".codex/sessions"));
+        }
     }
     let mut files = Vec::new();
     for dir in dirs {
         if dir.is_dir() {
-            collect_jsonl(&dir, 0, &mut files);
+            let mut per_dir = Vec::new();
+            collect_jsonl(&dir, 0, &mut per_dir);
+            files.extend(per_dir);
         }
     }
+    files.sort_by(|a, b| {
+        let ma = std::fs::metadata(a).and_then(|m| m.modified()).ok();
+        let mb = std::fs::metadata(b).and_then(|m| m.modified()).ok();
+        mb.cmp(&ma).then_with(|| a.cmp(b))
+    });
+    files.truncate(MAX_TRANSCRIPT_FILES);
     files
 }
 
 fn collect_jsonl(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 3 || out.len() >= MAX_TRANSCRIPT_FILES {
+    if depth > 4 || out.len() >= MAX_PER_DIR_SCAN_FILES {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        if out.len() >= MAX_TRANSCRIPT_FILES {
+        if out.len() >= MAX_PER_DIR_SCAN_FILES {
             break;
         }
         let Ok(ft) = entry.file_type() else {
@@ -81,8 +98,11 @@ fn collect_jsonl(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+fn bytes_contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
 fn read_bounded_transcript(path: &Path) -> Option<Vec<u8>> {
@@ -101,7 +121,12 @@ fn read_bounded_transcript(path: &Path) -> Option<Vec<u8>> {
 }
 
 fn normalize_path_str(raw: &str) -> String {
-    let replaced = raw.trim().replace('\\', "/");
+    let mut replaced = raw.trim().replace('\\', "/");
+    let b = replaced.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'/') {
+        let drive = (b[0] as char).to_ascii_lowercase();
+        replaced = format!("/mnt/{drive}{}", &replaced[2..]);
+    }
     let trimmed = replaced.trim_end_matches('/');
     if trimmed.is_empty() && replaced.starts_with('/') {
         "/".to_string()
@@ -115,13 +140,14 @@ fn workspace_matches_root(ws: &str, norm_root: &str, project_root: &Path) -> boo
     if norm_ws.is_empty() || norm_root.is_empty() {
         return false;
     }
-    if norm_ws == norm_root {
+    if norm_ws.eq_ignore_ascii_case(norm_root) {
         return true;
     }
     if norm_root == "/" {
         return norm_ws.starts_with('/');
     }
-    if norm_ws.starts_with(norm_root)
+    if norm_ws.len() > norm_root.len()
+        && norm_ws.as_bytes()[..norm_root.len()].eq_ignore_ascii_case(norm_root.as_bytes())
         && norm_ws.as_bytes().get(norm_root.len()) == Some(&b'/')
     {
         return true;
@@ -145,7 +171,7 @@ pub fn parse_transcript_sessions(
             continue;
         };
         if let Some(needle) = prefilter
-            && !bytes_contains(&raw, needle.as_bytes())
+            && !bytes_contains_ascii_ci(&raw, needle.as_bytes())
         {
             continue;
         }
@@ -170,6 +196,8 @@ pub fn parse_transcript_sessions(
         };
         let mut matched_workspace = false;
         let mut cur_read_streak = 0usize;
+        let mut seen_msg_ids = std::collections::BTreeSet::new();
+        let mut last_read_msg_id: Option<String> = None;
 
         for line_bytes in raw.split(|&b| b == b'\n') {
             if line_bytes.len() > MAX_TRANSCRIPT_LINE_BYTES {
@@ -194,42 +222,15 @@ pub fn parse_transcript_sessions(
             {
                 matched_workspace = true;
             }
-            if obj.get("role").and_then(JsonValue::as_str) == Some("assistant") {
-                s.llm_turns += 1;
-            }
-            if let Some(tool) = obj.get("tool").or_else(|| obj.get("name")).and_then(JsonValue::as_str) {
-                s.tool_calls_total += 1;
-                if tool.starts_with("aice_") || tool.starts_with("aice ") {
-                    *s.aice_subcommands.entry(tool.to_string()).or_insert(0) += 1;
-                    if tool.contains("read") || tool.contains("search") || tool.contains("find") {
-                        s.read_turns += 1;
-                        cur_read_streak += 1;
-                        if cur_read_streak > 1 {
-                            s.extra_read_turns += 1;
-                        }
-                        s.max_consecutive_read_streak = s.max_consecutive_read_streak.max(cur_read_streak);
-                    } else {
-                        cur_read_streak = 0;
-                    }
-                } else if matches!(tool, "read_file" | "view_file" | "cat" | "grep" | "rg") {
-                    *s.native_file_bypasses.entry(tool.to_string()).or_insert(0) += 1;
-                    s.read_turns += 1;
-                    cur_read_streak += 1;
-                    s.max_consecutive_read_streak = s.max_consecutive_read_streak.max(cur_read_streak);
-                } else {
-                    cur_read_streak = 0;
-                }
-            }
-            if let Some(err) = obj.get("error").and_then(JsonValue::as_str)
-                && !err.trim().is_empty()
-            {
-                s.errors.push(TranscriptErrorSample {
-                    conversation_id: conv_id.clone(),
-                    step: s.total_steps,
-                    snippet: err.chars().take(240).collect(),
-                    cause: classify_friction_cause(err).to_string(),
-                });
-            }
+            let ev = extract_record_events(obj);
+            apply_record_events(
+                ev,
+                &conv_id,
+                &mut s,
+                &mut cur_read_streak,
+                &mut seen_msg_ids,
+                &mut last_read_msg_id,
+            );
         }
         if matched_workspace {
             sessions.push(s);

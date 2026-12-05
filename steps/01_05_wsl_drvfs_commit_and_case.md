@@ -1,0 +1,12 @@
+# Step 01_05: WSL `/mnt/c` (DrvFs / 9p) Atomic Commit Resilience & Case-Insensitivity Safety
+- **Type:** Child (Parent: 01)
+- **SSOT Target:** `SPEC.md` §2 (Invariants 3, 4, 5: modularity `<= 300` lines, disk-write guard, atomic commits + rollback)
+- **TDD (No Mocking Data):** `crates/aice-batch-write/tests/wsl_crlf_and_drvfs.rs` + `crates/aice-governance/tests/wsl_claude_compat.rs` + `tests/integration/anti_bypass_audit.rs`:
+  - Extracted `crates/aice-batch-write/src/tx_fs.rs` (within authorized disk-write prefix; `tx_commit.rs` and `tx_fs.rs` both `<= 300` lines).
+  - Staging uses unique PID+seq `open_unique_temp` with `AlreadyExists` retry and `orig_mode | 0o200`; `sync_file_tolerant` handles 9p `Unsupported`/`InvalidInput`; `rename_with_retry` retries transient `PermissionDenied`/`WouldBlock`/Unix `EACCES`/`EBUSY`/`ETXTBSY` (`[10..160]ms`) and restores `0444` after batch completion (or on rename failure); `rollback_disk` only restores already-committed files, clears read-only before removing temp files, and creates `rb_tmp` with `orig_mode | 0o200` (zero `0600` leak).
+  - Case-alias deduplication (`is_case_alias_same_file` requires `nlink == 1` + same `(dev, ino)` + same parent + ASCII case-fold; `is_nonexistent_case_alias` probes `dir_is_case_insensitive`) avoids breaking POSIX ext4 hardlinks (`nlink == 2` verified in test).
+  - `path_guard::starts_with_contained` verifies `(dev, ino)` + `is_dir()` on case-variant prefixes while strictly rejecting distinct case directories on ext4 and `project_root == "/"`.
+- **BDD / HEBAR (No Mocking Data):** Real `0o444` commit + mode preservation + zero `.aice.tmp.*` orphans + real ext4 hardlink preservation + anti-bypass audit 6/6.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Live Windows Defender / NTFS 9p handle-contention errno behavior and real NTFS case-insensitive mounts were NOT executed on a physical Windows WSL2 host; verified via POSIX `0o444`, hardlink, and ext4 negative-gate tests.
+- **Verified Result:** `✅ Verified` — `aice-batch-write` 41/41, `aice-governance` 36/36, `anti_bypass_audit` 6/6, `check_line_limits.py` 577/577 `<= 300L`, full workspace 707/707 passed.

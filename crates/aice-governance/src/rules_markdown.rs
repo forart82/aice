@@ -57,7 +57,7 @@ fn parse_fence_open(line: &str) -> Option<(char, usize, &str)> {
 }
 
 fn is_aice_start_line(line: &str) -> bool {
-    let t = line.trim();
+    let t = line.strip_prefix('\u{FEFF}').unwrap_or(line).trim();
     if t.starts_with("<!--") && t.ends_with("-->") {
         let inner = t[4..t.len() - 3].trim();
         return inner == "AICE:START" || inner.starts_with("AICE:START v");

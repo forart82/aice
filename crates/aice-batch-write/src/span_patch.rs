@@ -194,9 +194,14 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
         let (next_src, body) = lower_for_splice(
             &item.payload, lang, item.force_aice_ir, false, false, vf.original_disk.as_deref(), &fw, &vf.canonical,
             |txt| {
-                let body = txt.trim_end_matches(['\r', '\n']).to_string();
+                let body = normalize_eol(txt.trim_end_matches(['\r', '\n']), eol);
                 let mut cand = vf.current.clone();
-                if !cand.is_empty() && !cand.ends_with('\n') { cand.push_str(eol); }
+                if !cand.is_empty() && !cand.ends_with('\n') {
+                    while cand.ends_with('\r') {
+                        cand.pop();
+                    }
+                    cand.push_str(eol);
+                }
                 cand.push_str(&body);
                 cand.push_str(eol);
                 (cand, body)
@@ -252,6 +257,7 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
         let orig = vf.original_disk.clone().unwrap_or_default();
         let was_new = !vf.existed_on_disk;
         vf.current = lowered.clone();
+        vf.eol = crate::types::detect_eol(&vf.current);
         vf.existed_on_disk = true;
         let sym_lbl = if is_create_sel(sym_str) || was_new { ":create" } else { "*" };
         let lc = vf.current.lines().count().max(1);
@@ -268,4 +274,9 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
     }
     if !out.preserved_trivia.is_empty() { vf.preserved_trivia.push(out.preserved_trivia); }
     Ok(mk_summary(vf, sym_str.to_string(), "Spliced", out.start_line, out.end_line, out.original_snippet, out.new_snippet))
+}
+
+fn normalize_eol(txt: &str, eol: &str) -> String {
+    let lf = txt.replace("\r\n", "\n");
+    if eol == "\r\n" { lf.replace('\n', "\r\n") } else { lf }
 }

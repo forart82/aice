@@ -222,15 +222,59 @@ if [[ "$LOCAL_REPO" -eq 1 ]]; then
   fi
 fi
 
+MIN_RUST_MAJOR=1
+MIN_RUST_MINOR=89
+
+rustc_meets_msrv() {
+  command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1 || return 1
+  local ver major minor
+  ver="$(rustc --version 2>/dev/null | awk '{print $2}')"
+  major="${ver%%.*}"
+  minor="${ver#*.}"
+  minor="${minor%%.*}"
+  [[ "$major" =~ ^[0-9]+$ ]] && [[ "$minor" =~ ^[0-9]+$ ]] || return 1
+  (( major > MIN_RUST_MAJOR || (major == MIN_RUST_MAJOR && minor >= MIN_RUST_MINOR) ))
+}
+
+ensure_rust_msrv() {
+  if rustc_meets_msrv; then
+    return 0
+  fi
+  local cargo_bin="${CARGO_HOME:-${HOME}/.cargo}/bin"
+  if [[ -s "$CARGO_ENV_FILE" ]]; then
+    # shellcheck disable=SC1090
+    . "$CARGO_ENV_FILE"
+    export PATH="${cargo_bin}:${PATH}"
+    rustc_meets_msrv && return 0
+  fi
+  if command -v rustup >/dev/null 2>&1; then
+    log_info "Updating Rust toolchain via rustup (requires rustc >= ${MIN_RUST_MAJOR}.${MIN_RUST_MINOR})..."
+    rustup update stable
+    rustup default stable
+  else
+    log_info "Installing Rust toolchain via rustup (requires rustc >= ${MIN_RUST_MAJOR}.${MIN_RUST_MINOR})..."
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+    if [[ -s "$CARGO_ENV_FILE" ]]; then
+      # shellcheck disable=SC1090
+      . "$CARGO_ENV_FILE"
+    fi
+  fi
+  export PATH="${cargo_bin}:${PATH}"
+  if ! rustc_meets_msrv; then
+    log_err "Rust >= ${MIN_RUST_MAJOR}.${MIN_RUST_MINOR} required, found: $(rustc --version 2>/dev/null || echo none)"
+    exit 1
+  fi
+}
+
 NEED_RUST=0
 if [[ "$LOCAL_REPO" -eq 1 ]]; then
-  if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+  if ! rustc_meets_msrv; then
     NEED_RUST=1
   fi
 fi
 
 if [[ ${#MISSING_PKGS[@]} -gt 0 ]] || [[ "$NEED_RUST" -eq 1 ]]; then
-  log_warn "Missing prerequisites (missing_pkgs=${MISSING_PKGS[*]:-none}, need_rust=${NEED_RUST})."
+  log_warn "Missing prerequisites (missing_pkgs=${MISSING_PKGS[*]:-none}, need_rust=${NEED_RUST}, min_rustc=${MIN_RUST_MAJOR}.${MIN_RUST_MINOR})."
   if [[ "$AUTO_YES" -eq 0 ]] && [[ "$DRY_RUN" -eq 0 ]] && [[ -t 0 ]]; then
     printf 'Install missing prerequisites now? [Y/n] '
     read -r confirm || confirm="y"
@@ -247,15 +291,10 @@ if [[ ${#MISSING_PKGS[@]} -gt 0 ]] || [[ "$NEED_RUST" -eq 1 ]]; then
   fi
 
   if [[ "$NEED_RUST" -eq 1 ]]; then
-    log_info "Installing Rust toolchain via rustup..."
     if [[ "$DRY_RUN" -eq 1 ]]; then
-      printf '  [dry-run] curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y\n'
+      printf '  [dry-run] ensure rustc >= %s.%s via rustup\n' "$MIN_RUST_MAJOR" "$MIN_RUST_MINOR"
     else
-      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-      if [[ -s "$CARGO_ENV_FILE" ]]; then
-        # shellcheck disable=SC1090
-        . "$CARGO_ENV_FILE"
-      fi
+      ensure_rust_msrv
     fi
   fi
 fi
@@ -378,10 +417,19 @@ else
     printf '  [dry-run] curl -fsSL %s -o %s/aice (fallback: git clone + cargo build --release)\n' "$RELEASE_URL" "$LOCAL_BIN"
   else
     log_info "Downloading standalone AICE binary from ${RELEASE_URL}..."
+    DOWNLOAD_OK=0
     if curl -fsSL "$RELEASE_URL" -o "${LOCAL_BIN}/aice" 2>/dev/null; then
       chmod 755 "${LOCAL_BIN}/aice"
+      if "${LOCAL_BIN}/aice" --version >/dev/null 2>&1; then
+        DOWNLOAD_OK=1
+      else
+        log_warn "Prebuilt binary failed smoke test on this host (likely older glibc/musl on WSL/Linux); falling back to source build..."
+        rm -f "${LOCAL_BIN}/aice"
+      fi
     else
       log_warn "Prebuilt release asset unavailable for ${ARCH}; cloning and building from source..."
+    fi
+    if [[ "$DOWNLOAD_OK" -eq 0 ]]; then
       [[ -z "$STANDALONE_TMP_DIR" ]] && STANDALONE_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/aice-install.XXXXXX")"
       if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
         case "$PKG_MGR" in
@@ -390,10 +438,7 @@ else
           *)       install_sys_packages gcc ;;
         esac
       fi
-      if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-        [[ -s "$CARGO_ENV_FILE" ]] && . "$CARGO_ENV_FILE"
-      fi
+      ensure_rust_msrv
       git clone --depth 1 https://github.com/forart82/aice.git "${STANDALONE_TMP_DIR}/aice"
       cargo build --release --manifest-path "${STANDALONE_TMP_DIR}/aice/Cargo.toml"
       install -m 755 "${STANDALONE_TMP_DIR}/aice/target/release/aice" "${LOCAL_BIN}/aice"
@@ -405,24 +450,31 @@ else
   log_ok "Installed standalone binary: ${LOCAL_BIN}/aice (v${LOCAL_VER})"
 fi
 
-# Ensure $HOME/.local/bin is in PATH
-if [[ ":${PATH}:" != *":${LOCAL_BIN}:"* ]]; then
-  export PATH="${LOCAL_BIN}:${PATH}"
-  ACTIVE_RC="${HOME}/.profile"
+# Ensure $HOME/.local/bin is in PATH (both ~/.profile / ~/.bash_profile for login/non-interactive WSL & active shell rc)
+if [[ ":${PATH}:" != *":${LOCAL_BIN}:"* ]] || [[ -n "${WSL_DISTRO_NAME:-}" ]]; then
+  if [[ ":${PATH}:" != *":${LOCAL_BIN}:"* ]]; then
+    export PATH="${LOCAL_BIN}:${PATH}"
+  fi
+  PATH_RCS=("${HOME}/.profile")
+  if [[ -f "${HOME}/.bash_profile" ]]; then
+    PATH_RCS+=("${HOME}/.bash_profile")
+  fi
   if [[ "${SHELL:-}" == */zsh ]]; then
-    ACTIVE_RC="${HOME}/.zshrc"
-  elif [[ "${SHELL:-}" == */bash ]]; then
-    ACTIVE_RC="${HOME}/.bashrc"
+    PATH_RCS+=("${HOME}/.zshrc")
+  elif [[ "${SHELL:-}" == */bash ]] || [[ -f "${HOME}/.bashrc" ]]; then
+    PATH_RCS+=("${HOME}/.bashrc")
   fi
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '  [dry-run] append export PATH="$HOME/.local/bin:$PATH" to %s\n' "$ACTIVE_RC"
-  else
-    touch "$ACTIVE_RC"
-    if ! grep -Fq '.local/bin' "$ACTIVE_RC" 2>/dev/null; then
-      printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$ACTIVE_RC"
-      log_ok "Added \$HOME/.local/bin to PATH in ${ACTIVE_RC}"
+  for rc_target in "${PATH_RCS[@]}"; do
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      printf '  [dry-run] ensure export PATH="$HOME/.local/bin:$PATH" in %s\n' "$rc_target"
+    else
+      touch "$rc_target"
+      if ! grep -Eq '^[[:space:]]*[^#]*\.local/bin' "$rc_target" 2>/dev/null; then
+        printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc_target"
+        log_ok "Added \$HOME/.local/bin to PATH in ${rc_target}"
+      fi
     fi
-  fi
+  done
 fi
 
 # ── Substep 2.4: Active Zsh Detection & Interactive Startup Cheatsheet ───────
@@ -597,7 +649,9 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
 else
   if [[ "$NO_AGENTS" -eq 0 ]]; then
     log_info "Configuring global CLI coding agents (aice agents setup)..."
-    "$AICE_BIN" agents setup
+    if ! "$AICE_BIN" agents setup; then
+      log_warn "One or more agent config files reported setup errors (see 'aice agents status' below)."
+    fi
 
     AGENT_HOME="${AICE_AGENT_HOME:-${HOME}}"
     MCP_SCHEMA_DIR="${AGENT_HOME}/.gemini/antigravity-cli/mcp/aice"

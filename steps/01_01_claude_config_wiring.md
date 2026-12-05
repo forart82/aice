@@ -1,0 +1,14 @@
+# Step 01_01: Claude CLI Config Wiring, Absolute Command, Permissions & CLAUDE_CONFIG_DIR
+- **Type:** Child (Parent: 01)
+- **SSOT Target:** `SPEC.md` §1 & §2 (Claude Code CLI global MCP config integrity, permissions, exit codes, WSL PATH safety)
+- **TDD (No Mocking Data):** `crates/aice-governance/tests/wsl_claude_compat.rs` (7 tests) + `crates/aice-cli/tests/wsl_claude_mcp.rs` (`hebar_claude_config_dir_non_login_spawn_and_nonzero_error_exit`, `hebar_aice_analyze_json_reports_claude_transcript_summary_and_agent_home_isolation`):
+  - Pre-existing `~/.claude/settings.json` never receives `mcpServers`; legacy `mcpServers.aice` is auto-stripped and empty `mcpServers` removed.
+  - `setup_agents` writes resolved absolute `aice` binary path (`current_exe` when `aice`, else `~/.local/bin/aice`, else `PATH`); Goose YAML & Codex TOML quote/sanitize command paths.
+  - `write_file_atomic` preserves `0600` on creation (`OpenOptionsExt::mode`), handles dangling symlinks, retries `AlreadyExists` + transient renames (`[10..160]ms`), calls `sync_all` tolerantly, and restores `0444` on failure.
+  - Non-UTF-8 / unreadable `~/.claude.json` fails closed without wiping original bytes; Node.js lone UTF-16 surrogates merge cleanly while strict `parse_json` still rejects lone surrogates.
+  - `CLAUDE_CONFIG_DIR` overrides Claude paths unless `AICE_AGENT_HOME` is explicitly set; `aice agents setup`/`remove` exit `1` on errors.
+  - `detect_binary_in_path_with` skips `/mnt/<drive>` (6+ chars) when WSL env vars are non-empty without demoting non-WSL Linux paths.
+- **BDD / HEBAR (No Mocking Data):** Compiled `aice agents setup -a claude` against isolated `HOME`/`CLAUDE_CONFIG_DIR`/`AICE_AGENT_HOME`, followed by spawning the exact written MCP command under `env_clear()` + `PATH=/usr/bin:/bin`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Live Anthropic `claude` binary was not executed locally; verified against Claude Code's documented `.claude.json`/`settings.json`/`CLAUDE_CONFIG_DIR` schema.
+- **Verified Result:** `✅ Verified` — `wsl_claude_compat` 7/7 passed, `wsl_claude_mcp` 4/4 passed, full workspace 707/707 passed.

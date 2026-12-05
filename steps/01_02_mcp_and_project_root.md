@@ -1,0 +1,12 @@
+# Step 01_02: Claude Code MCP Protocol Hardening & Subdirectory Root Discovery
+- **Type:** Child (Parent: 01)
+- **SSOT Target:** `SPEC.md` §1 & §2 (Strict 2-tool MCP server, governance root discovery & path containment)
+- **TDD (No Mocking Data):** `crates/aice-cli/tests/wsl_claude_mcp.rs` + `crates/aice-governance/tests/wsl_claude_compat.rs`:
+  - `initialize` negotiates `protocolVersion` (`2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`; missing defaults to `2024-11-05`, unknown returns latest `2025-11-25`) and emits `InitializeResult.instructions` aligned with `AiceConfig::default()`.
+  - `find_project_root` walks upward from repo subdirectories while stopping strictly at `$HOME` (lexical + canonical), `/`, `/home`, `/Users`, `/tmp`, `/var/tmp`, `temp_dir` (canonical), `/mnt`, `/mnt/wsl`, `/mnt/<drive>`.
+  - `is_path_contained` rejects `project_root == "/"` and case-insensitive `/ETC`; `valid_root_candidate` uses `starts_with_contained`, blocks `/mnt/<drive>` root & `/mnt/<drive>/Windows`, and `translate_wsl_windows_path` translates WSL UNC (`\\wsl.localhost\...`, `wsl$/...`) and drive paths when `/mnt/<drive>` exists.
+  - `mcp_server.rs` wraps request handling in `catch_unwind` with `emitted` + `is_notif` guards (preventing double responses and notification errors) and computes `initialize` state before mutating `session_cwd`/`initialized`.
+- **BDD / HEBAR (No Mocking Data):** Spawned compiled `aice mcp` inside `/repo/packages/web` with parent `aice.config.json` (`enabled: true` allows sibling `../shared/util.ts`; `enabled: false` blocks).
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Server-initiated `roots/list` is intentionally not emitted to avoid deadlocking synchronous clients; `catch_unwind` recovery path is verified structurally (no intentional panic injection hook in production code).
+- **Verified Result:** `✅ Verified` — `wsl_claude_mcp` 4/4, `w4_m3_mcp_server` 14/14, `cli_and_mcp_adversarial` 9/9, full workspace 707/707 passed.

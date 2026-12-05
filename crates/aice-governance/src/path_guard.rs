@@ -46,12 +46,14 @@ pub fn is_blocked_system_path(resolved: &Path) -> bool {
     if resolved == Path::new("/") {
         return true;
     }
+    let lowered = resolved.to_string_lossy().to_ascii_lowercase();
+    let lower_path = Path::new(&lowered);
     for blocked in BLOCKED_SYSTEM_PREFIXES {
-        if resolved.starts_with(blocked) {
+        if resolved.starts_with(blocked) || lower_path.starts_with(blocked) {
             return true;
         }
     }
-    if resolved.starts_with("/root") {
+    if resolved.starts_with("/root") || lower_path.starts_with("/root") {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         if home.as_deref() != Some(Path::new("/root")) {
             return true;
@@ -139,7 +141,10 @@ pub fn is_path_contained(candidate: &Path, project_root: &Path, allowed_roots: &
     let Some(root_canon) = resolve_contained_path(project_root, project_root) else {
         return false;
     };
-    if resolved.starts_with(&root_canon) {
+    if is_blocked_system_path(&root_canon) {
+        return false;
+    }
+    if starts_with_contained(&resolved, &root_canon) {
         return true;
     }
     allowed_roots.iter().any(|root| {
@@ -149,8 +154,41 @@ pub fn is_path_contained(candidate: &Path, project_root: &Path, allowed_roots: &
         if is_blocked_system_path(&canon) {
             return false;
         }
-        resolved.starts_with(&canon)
+        starts_with_contained(&resolved, &canon)
     })
+}
+
+pub fn starts_with_contained(resolved: &Path, root: &Path) -> bool {
+    if resolved.starts_with(root) {
+        return true;
+    }
+    let root_comps: Vec<_> = root.components().collect();
+    let res_comps: Vec<_> = resolved.components().collect();
+    if res_comps.len() < root_comps.len() {
+        return false;
+    }
+    let mut prefix = PathBuf::new();
+    for (a, b) in res_comps.iter().zip(root_comps.iter()) {
+        if !a.as_os_str().eq_ignore_ascii_case(b.as_os_str()) {
+            return false;
+        }
+        prefix.push(a.as_os_str());
+    }
+    same_dir_identity(&prefix, root)
+}
+
+#[cfg(unix)]
+fn same_dir_identity(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    ma.is_dir() && mb.is_dir() && ma.dev() == mb.dev() && ma.ino() == mb.ino()
+}
+
+#[cfg(not(unix))]
+fn same_dir_identity(_a: &Path, _b: &Path) -> bool {
+    false
 }
 
 #[cfg(test)]

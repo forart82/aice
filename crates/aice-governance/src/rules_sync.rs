@@ -31,8 +31,14 @@ pub fn upsert_markdown_directive(
     force: bool,
 ) -> Result<RulesSyncStatus, String> {
     let directive = block.unwrap_or(MANDATORY_AGENT_RULES_MARKDOWN).trim();
-    let existing = std::fs::read_to_string(md_path).unwrap_or_default();
-    let (raw_stripped, _) = strip_all_markdown_directives(&existing);
+    let existing = match std::fs::read_to_string(md_path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Failed to read {}: {e}", md_path.display())),
+    };
+    let has_bom = existing.starts_with('\u{FEFF}');
+    let existing_body = existing.strip_prefix('\u{FEFF}').unwrap_or(&existing);
+    let (raw_stripped, _) = strip_all_markdown_directives(existing_body);
     let stripped = strip_orphan_markers_outside_fences(&raw_stripped);
     let next_content = if stripped.is_empty() {
         format!("{directive}\n")
@@ -51,6 +57,8 @@ pub fn upsert_markdown_directive(
     } else {
         format!("{directive}\n\n{stripped}\n")
     };
+    let normalized = apply_eol(next_content, existing_body);
+    let next_content = if has_bom { format!("\u{FEFF}{normalized}") } else { normalized };
 
     if enforce_byte_cap && next_content.len() > MAX_AGENTS_MD_BYTES && !force {
         return Ok(RulesSyncStatus {
@@ -72,9 +80,11 @@ pub fn remove_markdown_directive(md_path: &Path, remove_if_empty: bool) -> Resul
     }
     let existing = std::fs::read_to_string(md_path)
         .map_err(|e| format!("Failed to read {}: {e}", md_path.display()))?;
-    let (stripped, had) = strip_all_markdown_directives(&existing);
+    let has_bom = existing.starts_with('\u{FEFF}');
+    let existing_body = existing.strip_prefix('\u{FEFF}').unwrap_or(&existing);
+    let (stripped, had) = strip_all_markdown_directives(existing_body);
     if !had {
-        if remove_if_empty && existing.trim().is_empty() {
+        if remove_if_empty && existing_body.trim().is_empty() {
             let _ = remove_file_if_exists(md_path);
         }
         return Ok(false);
@@ -87,10 +97,34 @@ pub fn remove_markdown_directive(md_path: &Path, remove_if_empty: bool) -> Resul
                 .map_err(|e| format!("Failed to write {}: {e}", md_path.display()))?;
         }
     } else {
-        write_file_atomic(md_path, &format!("{stripped}\n"))
+        let eol_ref = if has_crlf_outside_directives(existing_body) { "\r\n" } else { "\n" };
+        let normalized = apply_eol(format!("{stripped}\n"), eol_ref);
+        let next = if has_bom { format!("\u{FEFF}{normalized}") } else { normalized };
+        write_file_atomic(md_path, &next)
             .map_err(|e| format!("Failed to write {}: {e}", md_path.display()))?;
     }
     Ok(true)
+}
+
+fn has_crlf_outside_directives(markdown: &str) -> bool {
+    let spans = find_all_directive_spans_outside_fences(markdown);
+    let mut cursor = 0usize;
+    for (s, e) in spans {
+        if markdown[cursor..s].contains("\r\n") {
+            return true;
+        }
+        cursor = e;
+    }
+    markdown[cursor..].contains("\r\n")
+}
+
+fn apply_eol(content: String, eol_reference: &str) -> String {
+    let lf = content.replace("\r\n", "\n");
+    if eol_reference.contains("\r\n") {
+        lf.replace('\n', "\r\n")
+    } else {
+        lf
+    }
 }
 
 pub fn upsert_always_on_rule_file(path: &Path) -> Result<(), String> {

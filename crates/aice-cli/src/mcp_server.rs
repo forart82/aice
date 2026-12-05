@@ -9,7 +9,7 @@ use crate::mcp_framing::{FrameEvent, McpFrameReader};
 use crate::mcp_map_read::handle_read;
 use crate::mcp_map_write::handle_write;
 use crate::mcp_schemas::{
-    build_initialize_result, build_tools_list_result, resolve_workspace_root,
+    build_initialize_result_for, build_tools_list_result, resolve_workspace_root,
 };
 
 pub const MCP_EXPOSED_TOOLS: [&str; 2] = ["aice_read", "aice_splice"];
@@ -43,7 +43,27 @@ pub fn run_mcp(op: AdminOp, cwd: &Path) -> i32 {
                 );
             }
             Ok(Some(FrameEvent::Message(msg))) => {
-                handle_message(&msg, &mut session_cwd, &mut initialized, reader.is_framed());
+                let framed = reader.is_framed();
+                let is_notif = msg
+                    .as_object()
+                    .is_some_and(|o| o.get("method").and_then(JsonValue::as_str).is_some() && matches!(o.get("id"), None | Some(JsonValue::Null)));
+                let mut emitted = false;
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_message(&msg, &mut session_cwd, &mut initialized, framed, &mut emitted);
+                }));
+                if res.is_err() && !is_notif && !emitted {
+                    let req_id = msg
+                        .as_object()
+                        .and_then(|o| o.get("id"))
+                        .cloned()
+                        .unwrap_or(JsonValue::Null);
+                    StdoutWriter::emit_mcp_error(
+                        &req_id,
+                        -32603,
+                        "Internal error while handling MCP request",
+                        framed,
+                    );
+                }
             }
             Err(_) => break,
         }
@@ -57,14 +77,17 @@ fn handle_message(
     session_cwd: &mut PathBuf,
     initialized: &mut bool,
     framed: bool,
+    emitted: &mut bool,
 ) {
     let Some(obj) = msg.as_object() else {
+        *emitted = true;
         StdoutWriter::emit_mcp_error(&JsonValue::Null, -32600, "Invalid Request", framed);
         return;
     };
 
     let req_id = obj.get("id").cloned().unwrap_or(JsonValue::Null);
     let Some(method) = obj.get("method").and_then(JsonValue::as_str) else {
+        *emitted = true;
         StdoutWriter::emit_mcp_error(&req_id, -32600, "Invalid Request", framed);
         return;
     };
@@ -76,15 +99,23 @@ fn handle_message(
 
     match method {
         "initialize" => {
+            let next_root = if !*initialized {
+                resolve_workspace_root(obj.get("params"), session_cwd)
+            } else {
+                None
+            };
+            let result = build_initialize_result_for(obj.get("params"));
             if !*initialized {
-                if let Some(root) = resolve_workspace_root(obj.get("params"), session_cwd) {
+                if let Some(root) = next_root {
                     *session_cwd = root;
                 }
                 *initialized = true;
             }
-            StdoutWriter::emit_mcp_result(&req_id, &build_initialize_result(), framed);
+            *emitted = true;
+            StdoutWriter::emit_mcp_result(&req_id, &result, framed);
         }
         "ping" => {
+            *emitted = true;
             StdoutWriter::emit_mcp_result(
                 &req_id,
                 &JsonValue::Object(BTreeMap::new()),
@@ -92,12 +123,16 @@ fn handle_message(
             );
         }
         "tools/list" => {
-            StdoutWriter::emit_mcp_result(&req_id, &build_tools_list_result(), framed);
+            let list = build_tools_list_result();
+            *emitted = true;
+            StdoutWriter::emit_mcp_result(&req_id, &list, framed);
         }
         "tools/call" => {
+            *emitted = true;
             dispatch_tools_call(obj.get("params"), &req_id, session_cwd, framed);
         }
         other => {
+            *emitted = true;
             StdoutWriter::emit_mcp_error(
                 &req_id,
                 -32601,
