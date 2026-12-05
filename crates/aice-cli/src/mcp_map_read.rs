@@ -12,6 +12,16 @@ use aice_telemetry::TelemetryOpKind;
 
 use crate::mcp_args::{RpcErr, opt_bool, opt_str, opt_usize, split_read_target_string};
 
+const KNOWN_READ_KEYS: &[&str] = &[
+    "path", "paths", "targets", "files", "filesOrDirs", "filePath", "fileOrDir", "file",
+    "dir", "target", "inputPath", "source", "symbol", "selector", "sym", "range", "search",
+    "filesOnly", "files_only", "filesWithMatches", "files_with_matches", "contextLines",
+    "context_lines", "context", "outline", "outlineTarget", "outline_target", "full",
+    "depth", "maxTokens", "max_tokens", "compact", "types", "includeTypes",
+    "include_types", "includeDeps", "include_deps", "deps", "includeCallers",
+    "include_callers", "callers", "stats", "json",
+];
+
 pub fn handle_read(
     args: &BTreeMap<String, JsonValue>,
     id: &JsonValue,
@@ -41,6 +51,20 @@ pub fn handle_read(
     let json = opt_bool(args, &["json"])?.unwrap_or(false);
 
     if targets.is_empty() && !files_only && search.is_none() {
+        let unknown: Vec<&str> = args
+            .keys()
+            .map(String::as_str)
+            .filter(|k| !KNOWN_READ_KEYS.contains(k))
+            .collect();
+        if !unknown.is_empty() {
+            return Err((
+                -32602,
+                format!(
+                    "Unknown argument(s) for aice_read: {}. Valid keys: path, paths, symbol, search, filesOnly, outline, full, depth, contextLines, maxTokens.",
+                    unknown.join(", ")
+                ),
+            ));
+        }
         targets.push(".".to_string());
     }
 

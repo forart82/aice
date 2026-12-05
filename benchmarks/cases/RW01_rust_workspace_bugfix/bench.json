@@ -1,0 +1,28 @@
+{
+  "id": "RW01_rust_workspace_bugfix",
+  "title": "Tier C: Multi-crate Rust billing workspace bugfix & regression tests",
+  "tier": "C",
+  "category": "bugfix_and_test",
+  "hypothesis": "Multi-file Rust workspace (>140L modules) with failing cargo tests tests both multi-file code exploration/splicing (AICE strength) and test-runner output compression (RTK strength).",
+  "expected_direction": "mixed_rtk_and_aice",
+  "languages": ["rust"],
+  "required_toolchains": ["git", "cargo", "rustc"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 360,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["crates/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

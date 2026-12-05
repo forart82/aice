@@ -3,7 +3,7 @@ use std::path::Path;
 use aice_ast_engine::DefaultSyntaxFirewall;
 use aice_lang_registry::{FirewallVerdict, LanguageId, SyntaxFirewall};
 
-use crate::aice_lower::{is_explicit_aice_module, lower_snippet_with_scope};
+use crate::aice_lower::{is_explicit_aice_module, lower_line_range_candidates};
 use crate::diagnostics::format_range_rejected;
 use crate::hunk::{extract_hunk_blocks, has_hunk_markers};
 use crate::hunk_match::{EnclosingContext, apply_hunk_blocks, slice_enclosing};
@@ -279,17 +279,21 @@ pub fn apply_line_range(
     let fw = DefaultSyntaxFirewall;
     if !force_aice_ir && (matches!(lang, LanguageId::Aice | LanguageId::PlainText) || !is_explicit_aice_module(payload, lang)) {
         let (raw_lines, _) = split_lines_keep(payload);
-        if let Ok(outcome) = try_apply_line_repl(
-            src, orig_disk, display_path, canonical_path, lang, eol,
-            &lines, trailing_nl, start, end, &orig_snippet, &raw_lines, &fw,
-        )? {
+    if let Ok(outcome) = try_apply_line_repl(src, orig_disk, display_path, canonical_path, lang, eol, &lines, trailing_nl, start, end, &orig_snippet, &raw_lines, &fw)? {
             return Ok(outcome);
         }
     }
-    let lowered = lower_snippet_with_scope(payload, lang, force_aice_ir, false, None, &fw, canonical_path, false, false)?;
-    let (repl_lines, _) = split_lines_keep(&lowered);
-    try_apply_line_repl(
-        src, orig_disk, display_path, canonical_path, lang, eol,
-        &lines, trailing_nl, start, end, &orig_snippet, &repl_lines, &fw,
-    )?
+    let in_class = net_delim_balance(&lines[..start - 1]).0 > 0;
+    let first_line = lines[start - 1].trim_start_matches('\u{FEFF}');
+    let base_indent = &first_line[..first_line.bytes().take_while(|&b| b == b' ' || b == b'\t').count()];
+    let cands = lower_line_range_candidates(payload, lang, force_aice_ir, in_class, base_indent, &fw, canonical_path)?;
+    let mut last_err = String::new();
+    for cand in cands {
+        let (repl_lines, _) = split_lines_keep(&cand);
+        match try_apply_line_repl(src, orig_disk, display_path, canonical_path, lang, eol, &lines, trailing_nl, start, end, &orig_snippet, &repl_lines, &fw)? {
+            Ok(outcome) => return Ok(outcome),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
 }

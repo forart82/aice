@@ -1450,8 +1450,14 @@ fn w5_m5_subcommand_help_mcp_schemas_and_benchmark() {
     assert_eq!(b_json.status.code(), Some(0), "{}", stderr_str(&b_json));
     let bj = parse_json(&stdout_str(&b_json)).expect("valid benchmark json");
     assert_eq!(field(&bj, "status").and_then(JsonValue::as_str), Some("ok"));
+    let totals = field(&bj, "totals").expect("benchmark totals");
+    assert_eq!(field(totals, "passthroughCases").and_then(JsonValue::as_u64), Some(0));
     let cases = field(&bj, "cases").and_then(JsonValue::as_array).unwrap();
     assert!(cases.len() >= 10);
+    assert!(
+        cases.iter().all(|c| field(c, "transpiled").and_then(JsonValue::as_bool) == Some(true)),
+        "all built-in benchmark cases must transpile without passthrough"
+    );
 
     let b_md = tw.run_isolated(&["benchmark", "--markdown"], true);
     assert_eq!(b_md.status.code(), Some(0), "{}", stderr_str(&b_md));

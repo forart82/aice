@@ -676,5 +676,66 @@ fn wave4_cli_f40_f41_f54_f55_f42_end_to_end_ux_and_stderr_newlines() {
     assert!(ol_out.contains("let count # [L1-L1]"), "{ol_out}");
     assert!(ol_out.contains("const MAX # [L2-L2]"), "{ol_out}");
 
+    // Cycle 2 P2.1: `aice read --raw` returns actionable hint
+    let raw_out = run(&["read", "--raw", "src/app.ts"]);
+    assert_eq!(raw_out.status.code(), Some(1));
+    let raw_err = String::from_utf8_lossy(&raw_out.stderr);
+    assert!(raw_err.contains("--full") && raw_err.contains("--outline"), "missing --raw hint: {raw_err}");
+
+    // Cycle 2 P0.5: unknown MCP read args (e.g. `{"command":"find -d 4"}`) return -32602 instead of dumping `.`
+    let mut child = Command::new(bin)
+        .arg("mcp")
+        .current_dir(&dir)
+        .env("HOME", &home)
+        .env("AICE_HOME", &home)
+        .env_remove("AICE_TELEMETRY_PATH")
+        .env_remove("AICE_TELEMETRY_ERRORS_PATH")
+        .env_remove("AICE_TELEMETRY_SUPPRESS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        child.stdin.as_mut().unwrap(),
+        concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"aice_read\",\"arguments\":{\"command\":\"find -d 4\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"aice_read\",\"arguments\":{}}}\n",
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    drop(child.stdin.take());
+    let mcp_unknown = child.wait_with_output().unwrap();
+    assert_eq!(mcp_unknown.status.code(), Some(0));
+    let mcp_lines: Vec<String> = String::from_utf8_lossy(&mcp_unknown.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    assert_eq!(mcp_lines.len(), 2, "expected 2 MCP responses: {mcp_lines:?}");
+    assert!(
+        mcp_lines[0].contains("-32602") && mcp_lines[0].contains("Unknown argument(s)") && mcp_lines[0].contains("command"),
+        "expected -32602 for unknown arg: {}",
+        mcp_lines[0]
+    );
+    assert!(
+        !mcp_lines[1].contains("-32602") && mcp_lines[1].contains("app.ts"),
+        "empty {{}} must still read project dir: {}",
+        mcp_lines[1]
+    );
+
+    // Cycle 2 P1.1: canonical rules include Turn-1 inline MCP signatures & no aice.config.json pre-read
+    for doc in [
+        aice_governance::MANDATORY_AGENT_RULES_MARKDOWN,
+        aice_governance::ALWAYS_ON_AICE_RULE_FILE,
+    ] {
+        assert!(doc.contains("do NOT read it first"), "missing gate auto-enforce note: {doc}");
+        assert!(doc.contains("aice_read({paths:"), "missing inline MCP read sig: {doc}");
+        assert!(doc.contains("aice_splice({code:"), "missing inline MCP splice sig: {doc}");
+        assert!(doc.contains("NEVER wrap full replacements in `<<< >>>`"), "missing hunk guard rule: {doc}");
+        assert!(aice_telemetry::count_cl100k(doc) <= 650, "rule exceeds 650 BPE tokens");
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }

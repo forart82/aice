@@ -1,0 +1,28 @@
+{
+  "id": "RW02_polyglot_service_feature",
+  "title": "Tier C: Polyglot Node.js + Python task service cross-file priority feature",
+  "tier": "C",
+  "category": "feature_refactor",
+  "hypothesis": "Cross-module feature spanning 5+ >130L files across Node.js and Python showcases AICE auto-outline, symbol slicing, batch read, and atomic multi-file splicing.",
+  "expected_direction": "aice_favored",
+  "languages": ["javascript", "python"],
+  "required_toolchains": ["git", "node", "python3"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 300,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["api/**", "worker/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

@@ -1,4 +1,5 @@
 pub mod aice_lower;
+mod aice_lower_splice;
 mod aice_unwrap;
 mod aice_unwrap_cls;
 pub mod ast_select;
@@ -23,10 +24,11 @@ pub mod tx_commit;
 pub mod tx_order;
 pub mod tx_rollback;
 pub mod types;
+mod wire_meter;
 
 use aice_governance::{Governed, OperationKind, OperationTargets, WriteOp};
 
-pub use diff::format_splice_json;
+pub use diff::{SpliceJsonWire, format_splice_json, format_splice_json_with_wire};
 pub use tx_commit::TOKENS_SAVED_PLACEHOLDER;
 pub use types::{BatchWriteReport, JsonBatchEdit, JsonSpliceInfo};
 
@@ -89,6 +91,8 @@ pub fn execute_batch_write(governed: &Governed, op: &WriteOp) -> Result<BatchWri
         Err(msg) => {
             return Ok(BatchWriteReport {
                 raw_baseline: String::new(),
+                native_write_input: String::new(),
+                aice_write_input: String::new(),
                 emitted_output: msg,
                 file_label: label,
                 exit_code: 1,

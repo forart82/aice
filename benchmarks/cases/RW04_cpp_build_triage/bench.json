@@ -1,0 +1,28 @@
+{
+  "id": "RW04_cpp_build_triage",
+  "title": "Tier C (RTK Control): Multi-file C++17 ring-buffer build & verbose test triage",
+  "tier": "C",
+  "category": "build_log_triage",
+  "hypothesis": "Honest RTK-favored control: noisy g++ -Wall -Wextra -Werror compiler diagnostics and verbose test logs test whether RTK shell compression outperforms or ties AICE when shell stderr/stdout dominates.",
+  "expected_direction": "rtk_favored",
+  "languages": ["cpp"],
+  "required_toolchains": ["git", "g++"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 300,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["include/**", "src/**", "tests/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

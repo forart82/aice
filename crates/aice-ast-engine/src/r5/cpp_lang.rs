@@ -83,6 +83,27 @@ fn clean_cpp_ns_name(raw: &str) -> String {
         .join("::")
 }
 
+fn cpp_template_wrapper(node: tree_sitter::Node<'_>) -> tree_sitter::Node<'_> {
+    match node.parent() {
+        Some(p) if p.kind() == "template_declaration" => p,
+        _ => node,
+    }
+}
+
+fn strip_cpp_template_args(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut depth = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
 fn walk_cpp(
     root: tree_sitter::Node<'_>,
     src: &str,
@@ -109,8 +130,9 @@ fn walk_cpp(
             "class_specifier" | "struct_specifier" if node.child_by_field_name("body").is_some() => {
                 if let Some(name) = field_text(node, "name", src) {
                     let kind = if node.kind() == "class_specifier" { SymbolKind::Class } else { SymbolKind::Struct };
-                    push_sym(out, name, qualified(scope, name, "::"), kind, node, src);
-                    scope.push(name.to_string());
+                    let clean_name = strip_cpp_template_args(name);
+                    push_sym(out, &clean_name, qualified(scope, &clean_name, "::"), kind, cpp_template_wrapper(node), src);
+                    scope.push(clean_name);
                     stack.push(Step::Pop);
                     child_in_class = true;
                 }
@@ -129,10 +151,11 @@ fn walk_cpp(
                 if let Some(decl) = node.child_by_field_name("declarator")
                     && let Some(raw) = unwrap_c_declarator(decl, src)
                 {
-                    let short = raw.rsplit("::").next().unwrap_or(&raw).to_string();
-                    let q = if raw.contains("::") { qualified(scope, &raw, "::") } else { qualified(scope, &short, "::") };
-                    let kind = if in_class || raw.contains("::") { SymbolKind::Method } else { SymbolKind::Function };
-                    push_sym(out, short, q, kind, node, src);
+                    let clean_raw = strip_cpp_template_args(&raw);
+                    let short = clean_raw.rsplit("::").next().unwrap_or(&clean_raw).to_string();
+                    let q = if clean_raw.contains("::") { qualified(scope, &clean_raw, "::") } else { qualified(scope, &short, "::") };
+                    let kind = if in_class || clean_raw.contains("::") { SymbolKind::Method } else { SymbolKind::Function };
+                    push_sym(out, short, q, kind, cpp_template_wrapper(node), src);
                 }
                 continue;
             }

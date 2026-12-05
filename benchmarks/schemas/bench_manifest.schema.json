@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AICE Honest Benchmark Manifest",
+  "type": "object",
+  "required": [
+    "id",
+    "title",
+    "tier",
+    "category",
+    "hypothesis",
+    "expected_direction",
+    "languages",
+    "required_toolchains",
+    "arms",
+    "repeats",
+    "timeout_seconds",
+    "oracle",
+    "gates"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^(A|RW)[0-9]{2}_[a-z0-9_]+$"
+    },
+    "title": { "type": "string", "minLength": 8 },
+    "tier": { "type": "string", "enum": ["A", "C"] },
+    "category": {
+      "type": "string",
+      "enum": [
+        "zero_error_roundtrip",
+        "firewall_and_rollback",
+        "bugfix_and_test",
+        "feature_refactor",
+        "api_migration",
+        "build_log_triage",
+        "negative_control"
+      ]
+    },
+    "hypothesis": { "type": "string", "minLength": 15 },
+    "expected_direction": {
+      "type": "string",
+      "enum": [
+        "zero_errors",
+        "aice_favored",
+        "mixed_rtk_and_aice",
+        "rtk_favored",
+        "native_favored_negative_control"
+      ]
+    },
+    "languages": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" }
+    },
+    "required_toolchains": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "arms": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "enum": [
+          "aice_integrity",
+          "gemini_native",
+          "gemini_rtk",
+          "gemini_aice_mcp",
+          "gemini_aice_cli",
+          "gemini_aice_both"
+        ]
+      }
+    },
+    "repeats": { "type": "integer", "minimum": 1, "maximum": 10 },
+    "timeout_seconds": { "type": "integer", "minimum": 30, "maximum": 1800 },
+    "oracle": {
+      "type": "object",
+      "required": ["setup_script", "verify_script", "allowed_changed_globs"],
+      "properties": {
+        "setup_script": { "type": "string" },
+        "verify_script": { "type": "string" },
+        "allowed_changed_globs": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "gates": {
+      "type": "object",
+      "required": ["min_oracle_pass_rate", "max_silent_corruptions"],
+      "properties": {
+        "min_oracle_pass_rate": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "max_silent_corruptions": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

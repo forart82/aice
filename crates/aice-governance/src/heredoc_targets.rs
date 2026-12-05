@@ -32,10 +32,10 @@ fn strip_heredoc_modifiers(raw: &str) -> &str {
     let mut cur = raw.trim();
     loop {
         let (prev, lower) = (cur, cur.to_ascii_lowercase());
-        for sfx in ["--delete", "(delete)", ":delete", "-d", "@replace-docs", "@strip-docs", "@drop-docs"] {
+        for sfx in ["--delete", "(delete)", ":delete", "-d", "--force", "(force)", "--overwrite", "(overwrite)", "--create", "(create)", "@replace-docs", "@strip-docs", "@drop-docs"] {
             if lower.ends_with(sfx) && cur.len() > sfx.len() {
                 let pfx = &cur[..cur.len() - sfx.len()];
-                if matches!(sfx, "(delete)" | ":delete") || pfx.ends_with(|c: char| c.is_ascii_whitespace()) { cur = pfx.trim_end(); break; }
+                if matches!(sfx, "(delete)" | ":delete" | "(force)" | "(overwrite)" | "(create)") || pfx.ends_with(|c: char| c.is_ascii_whitespace()) { cur = pfx.trim_end(); break; }
             }
         }
         if cur == prev && let Some(s) = strip_clone_suffix(cur) { cur = s; }
@@ -61,9 +61,7 @@ fn parse_heredoc_header_line(trimmed: &str) -> Option<&str> {
 }
 
 fn is_relative_selector(target: &str) -> bool { target.starts_with(':') || target.starts_with('#') }
-fn is_clean_relative(target: &str) -> bool {
-    is_relative_selector(target) && !has_non_drive_colon_slash_str(target) && !target.contains("..")
-}
+fn is_clean_relative(target: &str) -> bool { is_relative_selector(target) && !has_non_drive_colon_slash_str(target) && !target.contains("..") }
 pub fn is_text_or_md_ext(ext: &str) -> bool { matches!(ext, "md" | "markdown" | "txt") }
 
 pub fn is_md_or_txt_section_target(target: &str) -> bool {
@@ -93,10 +91,18 @@ pub fn parse_md_fence_open(trimmed: &str) -> Option<(u8, usize)> {
     (count >= 3 && !(ch == b'`' && trimmed[count..].contains('`'))).then_some((ch, count))
 }
 
-pub fn is_md_fence_close(trimmed: &str, ch: u8, min_len: usize) -> bool {
-    let count = trimmed.bytes().take_while(|&b| b == ch).count();
-    count >= min_len && trimmed[count..].trim().is_empty()
+pub fn is_hunk_fence_line(trimmed: &str, ch: u8) -> bool {
+    let n = trimmed.bytes().take_while(|&b| b == ch).count();
+    if n < 3 { return false; }
+    let r = trimmed[n..].trim();
+    r.is_empty() || match ch {
+        b'<' => matches!(r.to_ascii_uppercase().as_str(), "OLD" | "SEARCH" | "ORIGINAL" | "BEFORE" | "HEAD"),
+        b'=' => matches!(r.to_ascii_uppercase().as_str(), "NEW" | "REPLACE" | "AFTER" | "UPDATED"),
+        b'>' => matches!(r.to_ascii_uppercase().as_str(), "END" | "NEW" | "REPLACE" | "AFTER" | "UPDATED"),
+        _ => false,
+    }
 }
+pub fn is_md_fence_close(trimmed: &str, ch: u8, min_len: usize) -> bool { let c = trimmed.bytes().take_while(|&b| b == ch).count(); c >= min_len && trimmed[c..].trim().is_empty() }
 
 pub fn scan_triple_quote_line(line: &str, state: &mut Option<&'static str>, allow_single: bool) {
     let (b, mut i, mut in_sq) = (line.as_bytes(), 0, None);
@@ -119,9 +125,7 @@ pub fn scan_triple_quote_line(line: &str, state: &mut Option<&'static str>, allo
 pub enum RustStrKind { Normal, Raw(usize) }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodeLexState { pub block_depth: usize, pub rs: Option<RustStrKind>, pub tpl: Vec<usize>, pub go_raw: bool, pub tq: bool }
-impl CodeLexState {
-    pub fn is_active(&self) -> bool { self.block_depth > 0 || self.rs.is_some() || !self.tpl.is_empty() || self.go_raw || self.tq }
-}
+impl CodeLexState { pub fn is_active(&self) -> bool { self.block_depth > 0 || self.rs.is_some() || !self.tpl.is_empty() || self.go_raw || self.tq } }
 
 fn supports_block_comment(ext: &str) -> bool {
     matches!(ext, "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "c" | "h" | "cpp" | "cc" | "cxx"
@@ -197,7 +201,6 @@ pub fn scan_code_lex_line(line: &str, ext: &str, st: &mut CodeLexState) -> bool 
 }
 
 pub fn starts_with_heredoc_header(payload: &str) -> bool { starts_with_heredoc_header_for(payload, None) }
-
 pub fn starts_with_heredoc_header_for(payload: &str, default_path: Option<&Path>) -> bool {
     let ext = default_path.map(path_ext).unwrap_or_default();
     split_lines_preservable(payload.trim_start_matches('\u{FEFF}')).into_iter()
@@ -205,12 +208,10 @@ pub fn starts_with_heredoc_header_for(payload: &str, default_path: Option<&Path>
         .find(|t| !t.is_empty())
         .is_some_and(|t| parse_heredoc_header_line(t).is_some_and(|tgt| !is_text_or_md_ext(&ext) || is_md_or_txt_section_target(tgt)))
 }
-
 fn path_ext(p: &Path) -> String {
     let raw = p.to_str().map(|s| Path::new(split_target_selector(s).0)).unwrap_or(p);
     raw.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default()
 }
-
 fn for_each_heredoc_target(payload: &str, default_path: Option<&Path>, mut f: impl FnMut(&str)) {
     let lines = split_lines_preservable(payload.trim_start_matches('\u{FEFF}'));
     let has_unindented = lines.iter().any(|l| {
@@ -224,8 +225,8 @@ fn for_each_heredoc_target(payload: &str, default_path: Option<&Path>, mut f: im
         let trimmed = line.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
         if let Some((fch, flen)) = in_fence { if is_md_fence_close(trimmed, fch, flen) { in_fence = None; } continue; }
         if in_tq.is_none() && !code_st.is_active() {
-            if in_hunk { if trimmed.len() >= 3 && trimmed.bytes().all(|b| b == b'>') { in_hunk = false; } continue; }
-            if trimmed.len() >= 3 && trimmed.bytes().all(|b| b == b'<') { in_hunk = true; continue; }
+            if in_hunk { if is_hunk_fence_line(trimmed, b'>') { in_hunk = false; } continue; }
+            if is_hunk_fence_line(trimmed, b'<') { in_hunk = true; continue; }
         }
         if sec_first && !trimmed.is_empty() {
             sec_first = false;
@@ -274,9 +275,7 @@ fn collect_json_target_strings(val: &JsonValue, f: &mut impl FnMut(&str)) {
     match val {
         JsonValue::Array(items) => items.iter().for_each(|i| collect_json_target_strings(i, f)),
         JsonValue::Object(map) => {
-            for key in ["path", "file", "filePath", "file_path", "target"] {
-                if let Some(JsonValue::String(s)) = map.get(key) { f(s); }
-            }
+            for key in ["path", "file", "filePath", "file_path", "target"] { if let Some(JsonValue::String(s)) = map.get(key) { f(s); } }
             map.values().filter(|v| matches!(v, JsonValue::Array(_) | JsonValue::Object(_))).for_each(|v| collect_json_target_strings(v, f));
         }
         _ => {}

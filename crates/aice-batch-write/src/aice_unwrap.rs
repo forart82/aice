@@ -3,15 +3,95 @@ use aice_lang_registry::LanguageId;
 
 use crate::aice_unwrap_cls::{strip_first_matching_line, unwrap_class_wrappers, unwrap_outer_block};
 
-fn strip_ir_prefixes(s: &str) -> &str {
+fn strip_ir_prefixes_meta(s: &str) -> (&str, bool) {
     let mut cur = s;
-    for vis in ["pub ", "priv ", "prot ", "pkg "] {
-        if let Some(rest) = cur.strip_prefix(vis) { cur = rest; break; }
+    let mut had_vis = false;
+    loop {
+        let prev = cur;
+        for vis in ["pub ", "priv ", "prot ", "pkg "] {
+            if let Some(rest) = cur.strip_prefix(vis) { cur = rest; had_vis = true; break; }
+        }
+        for kw in ["abstract ", "async ", "static "] {
+            if let Some(rest) = cur.strip_prefix(kw) { cur = rest; break; }
+        }
+        if cur == prev { break; }
     }
-    for kw in ["abstract ", "async "] {
-        if let Some(rest) = cur.strip_prefix(kw) { cur = rest; break; }
+    (cur, had_vis)
+}
+
+fn strip_ir_prefixes(s: &str) -> &str {
+    strip_ir_prefixes_meta(s).0
+}
+
+pub(crate) fn dedent_common_indent(raw: &str) -> String {
+    let min_ws = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.bytes().take_while(|&b| b == b' ' || b == b'\t').count())
+        .min()
+        .unwrap_or(0);
+    if min_ws == 0 {
+        return raw.to_string();
     }
-    cur
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.split('\n') {
+        let clean = line.strip_suffix('\r').unwrap_or(line);
+        if clean.trim().is_empty() {
+            out.push('\n');
+        } else {
+            let strip = clean.bytes().take(min_ws).take_while(|&b| b == b' ' || b == b'\t').count();
+            out.push_str(&clean[strip..]);
+            out.push('\n');
+        }
+    }
+    if !raw.ends_with('\n') && out.ends_with('\n') {
+        out.pop();
+    }
+    out
+}
+
+fn strip_trailing_hash_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let (mut in_sq, mut in_dq, mut esc) = (false, false, false);
+    for (i, &b) in bytes.iter().enumerate() {
+        if esc { esc = false; continue; }
+        if (in_sq || in_dq) && b == b'\\' { esc = true; continue; }
+        if !in_dq && b == b'\'' { in_sq = !in_sq; continue; }
+        if !in_sq && b == b'"' { in_dq = !in_dq; continue; }
+        if !in_sq && !in_dq && b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            return line[..i].trim_end();
+        }
+    }
+    line.trim_end()
+}
+
+fn classify_ir_header_line(line: &str) -> (bool, bool) {
+    let clean = strip_trailing_hash_comment(line.trim());
+    if clean.starts_with("module ") && !clean.contains('{') && !clean.contains(';') {
+        return (true, false);
+    }
+    if clean.contains('{') || clean.contains(';') {
+        return (false, false);
+    }
+    let (head, had_vis) = strip_ir_prefixes_meta(clean);
+    if head.starts_with("fn ") || head.starts_with("fn* ") {
+        let is_expr_fn = clean.contains(") = ")
+            || clean.contains(" const = ")
+            || (clean.contains("->") && clean.contains(" = "));
+        return (clean.ends_with(':') || is_expr_fn, false);
+    }
+    let has_ir_head = [
+        "class ", "struct ", "type ", "interface ", "trait ", "enum ",
+        "component ", "style ", "tokens ", "table ", "view ", "model ",
+        "query ", "cypher ", "data ", "proc ", "trig ", "index ", "dbtype ", "migration ",
+    ]
+    .iter()
+    .any(|kw| head.starts_with(kw));
+    if has_ir_head && clean.ends_with(':') {
+        let is_py_cls = !had_vis && head.starts_with("class ");
+        return (true, is_py_cls);
+    }
+    (false, false)
 }
 
 fn is_aice_hash_comment(line: &str) -> bool {
@@ -72,20 +152,38 @@ pub(crate) fn has_explicit_aice_module_header(raw: &str) -> bool {
     first.starts_with("module ") && !first.contains('{') && !first.contains(';')
 }
 
-pub(crate) fn looks_like_full_aice_module(raw: &str) -> bool {
+fn is_aice_top_binding_line(line: &str) -> bool {
+    let clean = strip_trailing_hash_comment(line.trim());
+    if clean.is_empty() || clean.contains('{') || clean.contains(';') {
+        return false;
+    }
+    let (head, _) = strip_ir_prefixes_meta(clean);
+    head.starts_with("const ") || head.contains(":=") || head.contains("::=")
+}
+
+pub(crate) fn looks_like_aice_ir_block(raw: &str) -> bool {
     let first = first_ir_header_line(raw);
-    if first.starts_with("module ") {
+    if classify_ir_header_line(first).0 {
         return true;
     }
-    let head = strip_ir_prefixes(first);
-    let has_ir_head = [
-        "fn ", "class ", "struct ", "type ", "interface ", "trait ", "enum ",
-        "component ", "style ", "tokens ", "table ", "view ", "model ",
-        "query ", "cypher ", "data ", "proc ", "trig ", "index ", "dbtype ", "migration ",
-    ]
-    .iter()
-    .any(|kw| head.starts_with(kw));
-    has_ir_head && first.ends_with(':') && !first.contains('{') && !first.contains(';')
+    is_aice_top_binding_line(first)
+        && raw.lines().any(|l| !l.starts_with([' ', '\t']) && classify_ir_header_line(l).0)
+}
+
+pub(crate) fn is_unambiguous_aice_ir(raw: &str, lang: LanguageId) -> bool {
+    let first = first_ir_header_line(raw);
+    let (first_ir, first_py_cls) = classify_ir_header_line(first);
+    if first_ir {
+        return lang != LanguageId::Python || !first_py_cls;
+    }
+    is_aice_top_binding_line(first)
+        && raw.lines().any(|l| {
+            if l.starts_with([' ', '\t']) {
+                return false;
+            }
+            let (is_ir, is_py_cls) = classify_ir_header_line(l);
+            is_ir && (lang != LanguageId::Python || !is_py_cls)
+        })
 }
 
 pub(crate) fn has_custom_module_name(module: &AiceModule, lang_tag: &str) -> bool {

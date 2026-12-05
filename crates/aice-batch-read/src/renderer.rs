@@ -7,10 +7,11 @@ use aice_governance::{Governed, OutputSurface, ReadOp};
 use aice_lang_registry::LanguageId;
 
 use crate::BatchReadPack;
-use crate::budget::{count_cl100k_exact, effective_read_token_budget};
+use crate::budget::{DEFAULT_MCP_MULTI_BYTE_BUDGET, count_cl100k_exact, effective_read_token_budget};
 use crate::budget_fill::{BudgetCandidate, apply_water_fill_budget};
 use crate::gitignore::{filter_walk_output, to_rel_posix};
 use crate::matcher::{ResolvedTarget, apply_cli_symbol_flag, resolve_targets_with_governance};
+use crate::outline_fmt::cap_bundle_to_inline_bytes;
 use crate::render_json::{
     ReadJsonInput, append_stats_footer_within_budget, format_read_json, resolve_pack_language,
     resolve_stats_fill_budget,
@@ -110,6 +111,9 @@ pub fn render_pack(
     let mut outcome = apply_water_fill_budget(&candidates, fill_budget, topo_prio);
     if reserved_stats && outcome.included_indices.is_empty() {
         outcome = apply_water_fill_budget(&candidates, max_tokens, topo_prio);
+    }
+    if !op.full && !op.json && op.max_tokens.is_none() && !has_explicit_selectors && candidates.len() > 1 {
+        outcome = cap_bundle_to_inline_bytes(&candidates, outcome, fill_budget, DEFAULT_MCP_MULTI_BYTE_BUDGET, topo_prio);
     }
     let bundle = outcome.bundle;
 

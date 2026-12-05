@@ -56,7 +56,25 @@ pub fn resolve_symbol_node<'a>(
         hits = syms.iter().filter(|s| s.name == target).collect();
     }
     if hits.is_empty() {
-        return Err(format!("Symbol '{target}' not found"));
+        let mut avail: Vec<&str> = Vec::new();
+        for s in syms {
+            if !avail.contains(&s.qualified_name.as_str()) {
+                avail.push(&s.qualified_name);
+                if avail.len() >= 12 {
+                    break;
+                }
+            }
+        }
+        let hint = if avail.is_empty() {
+            " (use :imports, :eof, or <<<\\nold\\n===\\nnew\\n>>> hunk)".to_string()
+        } else {
+            let extra = if syms.len() > avail.len() { ", ..." } else { "" };
+            format!(
+                " (available: {}{extra}; or use :imports, :eof, or <<<\\nold\\n===\\nnew\\n>>> hunk)",
+                avail.join(", ")
+            )
+        };
+        return Err(format!("Symbol '{target}' not found{hint}"));
     }
     let ord = ordinal.unwrap_or(1);
     if ord == 0 || ord > hits.len() {

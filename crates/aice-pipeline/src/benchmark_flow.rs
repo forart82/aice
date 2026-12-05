@@ -19,6 +19,7 @@ struct BenchSample {
 struct BenchRow {
     name: &'static str,
     lang: &'static str,
+    transpiled: bool,
     raw_bytes: usize,
     aice_bytes: usize,
     raw_cl100k: usize,
@@ -112,12 +113,12 @@ fn measure_samples() -> Result<Vec<BenchRow>, String> {
         let tree = adapter
             .parse_cst(sample.source)
             .map_err(|e| format!("parse failed for {}: {e}", sample.name))?;
-        let aice_out = match transpiler
+        let (aice_out, transpiled) = match transpiler
             .to_aice(&tree, sample.source, &opts)
             .map_err(|e| format!("transpile failed for {}: {e}", sample.name))?
         {
-            TranspileOutcome::Transpiled(module) => print_aice(&module),
-            TranspileOutcome::UnsupportedPassthrough { raw_text, .. } => raw_text,
+            TranspileOutcome::Transpiled(module) => (print_aice(&module), true),
+            TranspileOutcome::UnsupportedPassthrough { raw_text, .. } => (raw_text, false),
         };
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let raw_bpe = count_both(sample.source);
@@ -125,6 +126,7 @@ fn measure_samples() -> Result<Vec<BenchRow>, String> {
         rows.push(BenchRow {
             name: sample.name,
             lang: sample.lang.canonical_name(),
+            transpiled,
             raw_bytes: sample.source.len(),
             aice_bytes: aice_out.len(),
             raw_cl100k: raw_bpe.cl100k,
@@ -138,7 +140,7 @@ fn measure_samples() -> Result<Vec<BenchRow>, String> {
 }
 
 fn format_json(rows: &[BenchRow]) -> String {
-    let (mut rb, mut ab, mut r1, mut a1, mut r2, mut a2, mut ms) = (0, 0, 0, 0, 0, 0, 0.0);
+    let (mut rb, mut ab, mut r1, mut a1, mut r2, mut a2, mut ms, mut pt) = (0, 0, 0, 0, 0, 0, 0.0, 0);
     for r in rows {
         rb += r.raw_bytes;
         ab += r.aice_bytes;
@@ -147,11 +149,15 @@ fn format_json(rows: &[BenchRow]) -> String {
         r2 += r.raw_o200k;
         a2 += r.aice_o200k;
         ms += r.elapsed_ms;
+        if !r.transpiled {
+            pt += 1;
+        }
     }
-    let mut out = String::from("{\n  \"status\": \"ok\",\n  \"suite\": \"benchmark\",\n  \"version\": ");
+    let status = if pt == 0 { "ok" } else { "degraded_passthrough" };
+    let mut out = format!("{{\n  \"status\": \"{status}\",\n  \"suite\": \"benchmark\",\n  \"version\": ");
     escape_json_str(env!("CARGO_PKG_VERSION"), &mut out);
     out.push_str(&format!(
-        ",\n  \"totals\": {{\n    \"cases\": {},\n    \"rawBytes\": {rb},\n    \"aiceBytes\": {ab},\n    \"rawCl100k\": {r1},\n    \"aiceCl100k\": {a1},\n    \"savedCl100k\": {},\n    \"savedCl100kPct\": {:.2},\n    \"rawO200k\": {r2},\n    \"aiceO200k\": {a2},\n    \"savedO200k\": {},\n    \"savedO200kPct\": {:.2},\n    \"elapsedMs\": {ms:.3}\n  }},\n  \"cases\": [\n",
+        ",\n  \"totals\": {{\n    \"cases\": {},\n    \"passthroughCases\": {pt},\n    \"rawBytes\": {rb},\n    \"aiceBytes\": {ab},\n    \"rawCl100k\": {r1},\n    \"aiceCl100k\": {a1},\n    \"savedCl100k\": {},\n    \"savedCl100kPct\": {:.2},\n    \"rawO200k\": {r2},\n    \"aiceO200k\": {a2},\n    \"savedO200k\": {},\n    \"savedO200kPct\": {:.2},\n    \"elapsedMs\": {ms:.3}\n  }},\n  \"cases\": [\n",
         rows.len(),
         r1 as isize - a1 as isize,
         pct_saved(r1, a1),
@@ -164,7 +170,8 @@ fn format_json(rows: &[BenchRow]) -> String {
         out.push_str(", \"lang\": ");
         escape_json_str(r.lang, &mut out);
         out.push_str(&format!(
-            ", \"rawBytes\": {}, \"aiceBytes\": {}, \"rawCl100k\": {}, \"aiceCl100k\": {}, \"savedCl100k\": {}, \"rawO200k\": {}, \"aiceO200k\": {}, \"savedO200k\": {}, \"elapsedMs\": {:.3}}}",
+            ", \"transpiled\": {}, \"rawBytes\": {}, \"aiceBytes\": {}, \"rawCl100k\": {}, \"aiceCl100k\": {}, \"savedCl100k\": {}, \"rawO200k\": {}, \"aiceO200k\": {}, \"savedO200k\": {}, \"elapsedMs\": {:.3}}}",
+            r.transpiled,
             r.raw_bytes,
             r.aice_bytes,
             r.raw_cl100k,
@@ -198,8 +205,9 @@ fn format_markdown(rows: &[BenchRow]) -> String {
         r2 += r.raw_o200k;
         a2 += r.aice_o200k;
         ms += r.elapsed_ms;
+        let mode = if r.transpiled { "" } else { " [PASSTHROUGH]" };
         out.push_str(&format!(
-            "| {} | {} | {} | {} | {} -> {} ({:+.1}%) | {} -> {} ({:+.1}%) | {:.2} |\n",
+            "| {}{mode} | {} | {} | {} | {} -> {} ({:+.1}%) | {} -> {} ({:+.1}%) | {:.2} |\n",
             r.name, r.lang, r.raw_bytes, r.aice_bytes, r.raw_cl100k, r.aice_cl100k,
             pct_saved(r.raw_cl100k, r.aice_cl100k), r.raw_o200k, r.aice_o200k,
             pct_saved(r.raw_o200k, r.aice_o200k), r.elapsed_ms
@@ -225,8 +233,9 @@ fn format_text(rows: &[BenchRow]) -> String {
         r2 += r.raw_o200k;
         a2 += r.aice_o200k;
         ms += r.elapsed_ms;
+        let mode = if r.transpiled { "" } else { " [PASSTHROUGH]" };
         out.push_str(&format!(
-            "  {:<18} {:<11} cl100k {:>3}->{:<3} ({:+5.1}%)  o200k {:>3}->{:<3}  {:.2}ms\n",
+            "  {:<18} {:<11} cl100k {:>3}->{:<3} ({:+5.1}%)  o200k {:>3}->{:<3}  {:.2}ms{mode}\n",
             r.name, r.lang, r.raw_cl100k, r.aice_cl100k,
             pct_saved(r.raw_cl100k, r.aice_cl100k), r.raw_o200k, r.aice_o200k, r.elapsed_ms
         ));

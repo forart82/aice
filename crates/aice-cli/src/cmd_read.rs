@@ -91,6 +91,11 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                 _ if arg.starts_with("--search=") => {
                     op.search = Some(take_opt_val(args, &mut i, "--search")?);
                 }
+                "--raw" => {
+                    return Err(CliParseError::Message(
+                        "unknown option '--raw' for 'read' (use --full for full file, :sym or :L1-L50 for slices, or --outline for [Lstart-Lend] ranges)".to_string(),
+                    ));
+                }
                 _ => {
                     return Err(CliParseError::Message(format!(
                         "unknown option '{arg}' for 'read'"

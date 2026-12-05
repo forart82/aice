@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AICE Honest Benchmark Run Result",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "provenance",
+    "status",
+    "correctness",
+    "turns_and_tools",
+    "surface_usage",
+    "provider_usage",
+    "timing"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "status": {
+      "type": "string",
+      "enum": ["PASS", "FAIL_ORACLE", "FAIL_RUNNER", "TIMEOUT", "SKIPPED_NO_TOOLCHAIN"]
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "run_id",
+        "timestamp_utc",
+        "case_id",
+        "tier",
+        "arm",
+        "repeat_idx",
+        "model",
+        "git_commit",
+        "git_dirty",
+        "aice_binary_sha256",
+        "fixture_sha256"
+      ],
+      "properties": {
+        "run_id": { "type": "string" },
+        "timestamp_utc": { "type": "string" },
+        "case_id": { "type": "string" },
+        "tier": { "type": "string", "enum": ["A", "C"] },
+        "arm": { "type": "string" },
+        "repeat_idx": { "type": "integer", "minimum": 1 },
+        "model": { "type": "string" },
+        "git_commit": { "type": "string" },
+        "git_dirty": { "type": "boolean" },
+        "aice_binary_sha256": { "type": "string" },
+        "rtk_version": { "type": "string" },
+        "agy_version": { "type": "string" },
+        "fixture_sha256": { "type": "string" },
+        "conversation_id": { "type": "string" }
+      }
+    },
+    "correctness": {
+      "type": "object",
+      "required": [
+        "oracle_passed",
+        "compiler_ok",
+        "tests_passed",
+        "tests_total",
+        "diff_scope_ok",
+        "rollback_ok",
+        "silent_corruptions",
+        "passthrough_count",
+        "changed_files",
+        "errors"
+      ]
+    },
+    "turns_and_tools": {
+      "type": "object",
+      "required": [
+        "llm_turns",
+        "tool_calls_total",
+        "tool_calls_failed",
+        "retry_turns",
+        "isolation_violations",
+        "by_tool"
+      ],
+      "properties": {
+        "llm_turns": { "type": "integer", "minimum": 0 },
+        "tool_calls_total": { "type": "integer", "minimum": 0 },
+        "tool_calls_failed": { "type": "integer", "minimum": 0 },
+        "aice_tool_failed": { "type": "integer", "minimum": 0 },
+        "aice_splice_calls": { "type": "integer", "minimum": 0 },
+        "aice_splice_failed": { "type": "integer", "minimum": 0 },
+        "aice_read_failed": { "type": "integer", "minimum": 0 },
+        "native_tool_failed": { "type": "integer", "minimum": 0 },
+        "shell_cmd_failed": { "type": "integer", "minimum": 0 },
+        "retry_turns": { "type": "integer", "minimum": 0 },
+        "aice_retry_turns": { "type": "integer", "minimum": 0 },
+        "isolation_violations": { "type": "integer", "minimum": 0 },
+        "by_tool": { "type": "object" }
+      }
+    },
+    "surface_usage": {
+      "type": "object",
+      "description": "Explicit breakdown of AICE MCP vs AICE CLI vs RTK vs Native file/shell calls (mandatory for gemini_aice_both audit)",
+      "required": [
+        "aice_mcp_calls",
+        "aice_mcp_by_tool",
+        "aice_cli_calls",
+        "aice_cli_by_subcommand",
+        "rtk_shell_calls",
+        "mcp_schema_reads",
+        "native_file_calls",
+        "native_shell_calls",
+        "aice_mcp_share_pct",
+        "aice_cli_share_pct"
+      ]
+    },
+    "provider_usage": {
+      "type": "object",
+      "required": [
+        "uncached_input_tokens",
+        "cache_read_tokens",
+        "output_tokens",
+        "thinking_tokens",
+        "total_tokens",
+        "billable_quota_Q",
+        "rule_card_bpe_cl100k",
+        "mcp_schema_bpe_cl100k"
+      ]
+    },
+    "timing": {
+      "type": "object",
+      "required": ["wall_ms", "oracle_ms"]
+    }
+  }
+}

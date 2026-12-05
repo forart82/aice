@@ -16,6 +16,7 @@ pub(crate) mod glob_expand;
 pub mod intra_transpile;
 pub(crate) mod intra_wrap;
 pub mod matcher;
+pub(crate) mod outline_fmt;
 pub mod regex_compile;
 pub mod regex_mini;
 pub mod regex_parse;

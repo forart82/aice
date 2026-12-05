@@ -1,0 +1,28 @@
+{
+  "id": "RW05_tiny_1line_neg_control",
+  "title": "Tier C (Negative Control): Tiny 1-line Python bugfix measuring fixed overhead floor",
+  "tier": "C",
+  "category": "negative_control",
+  "hypothesis": "Negative control: on a tiny 28-line file with a 1-line fix, fixed rule-card and MCP schema overhead should make Native Gemini win or break even, proving honest break-even boundaries.",
+  "expected_direction": "native_favored_negative_control",
+  "languages": ["python"],
+  "required_toolchains": ["git", "python3"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 180,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["src/**", "tests/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

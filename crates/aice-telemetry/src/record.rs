@@ -99,6 +99,8 @@ pub struct TelemetryEvent {
     pub saved_o200k: isize,
     pub realistic_native_cl100k: Option<usize>,
     pub realistic_saved_cl100k: Option<isize>,
+    pub native_write_out_cl100k: Option<usize>,
+    pub aice_write_out_cl100k: Option<usize>,
     pub preserved_trivia_tokens: usize,
     pub structural_compression_pct: Option<f64>,
     pub wasted_input_tokens: Option<usize>,
@@ -113,17 +115,49 @@ impl TelemetryEvent {
     pub fn realistic_native(&self) -> usize {
         if self.is_cli_error() {
             0
+        } else if self.is_write
+            && let (Some(nw), Some(_)) = (self.native_write_out_cl100k, self.aice_write_out_cl100k)
+        {
+            nw
         } else {
             self.realistic_native_cl100k.unwrap_or(self.native_cl100k)
+        }
+    }
+
+    pub fn realistic_aice(&self) -> usize {
+        if self.is_cli_error() {
+            self.aice_cl100k
+        } else if self.is_write
+            && let (Some(_), Some(aw)) = (self.native_write_out_cl100k, self.aice_write_out_cl100k)
+        {
+            aw + self.aice_cl100k
+        } else {
+            self.aice_cl100k
         }
     }
 
     pub fn realistic_saved(&self) -> isize {
         if self.is_cli_error() {
             -(self.aice_cl100k as isize)
+        } else if self.is_write
+            && let (Some(nw), Some(aw)) = (self.native_write_out_cl100k, self.aice_write_out_cl100k)
+        {
+            nw as isize - (aw + self.aice_cl100k) as isize
         } else {
             self.realistic_saved_cl100k
                 .unwrap_or_else(|| self.realistic_native() as isize - self.aice_cl100k as isize)
+        }
+    }
+
+    pub fn cost_weighted_write_delta(&self) -> isize {
+        if self.is_cli_error() {
+            -(self.aice_cl100k as isize)
+        } else if self.is_write
+            && let (Some(nw), Some(aw)) = (self.native_write_out_cl100k, self.aice_write_out_cl100k)
+        {
+            (nw as isize - aw as isize) * 4 - self.aice_cl100k as isize
+        } else {
+            self.realistic_saved() * 4
         }
     }
 

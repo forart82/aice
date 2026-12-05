@@ -90,8 +90,23 @@ pub fn meter_rich_payload(input: &TelemetryRichInput<'_>) -> TelemetryRichSummar
     meter_rich_payload_with(input, &std_env)
 }
 
+pub fn meter_rich_payload_with_write_wire(
+    input: &TelemetryRichInput<'_>,
+    write_wire_payloads: Option<(&str, &str)>,
+) -> TelemetryRichSummary {
+    meter_rich_payload_inner(input, write_wire_payloads, &std_env)
+}
+
 pub fn meter_rich_payload_with(
     input: &TelemetryRichInput<'_>,
+    env_fn: &dyn Fn(&str) -> Option<String>,
+) -> TelemetryRichSummary {
+    meter_rich_payload_inner(input, None, env_fn)
+}
+
+fn meter_rich_payload_inner(
+    input: &TelemetryRichInput<'_>,
+    write_wire_payloads: Option<(&str, &str)>,
     env_fn: &dyn Fn(&str) -> Option<String>,
 ) -> TelemetryRichSummary {
     let suppressed = is_telemetry_suppressed();
@@ -101,16 +116,17 @@ pub fn meter_rich_payload_with(
         env_fn,
     );
     let should_count_bpe = input.should_meter_bpe && !suppressed && !excluded;
-    let (native_bpe, aice_bpe, realistic_native_cl100k) = if should_count_bpe {
+    let (native_bpe, aice_bpe, realistic_native_cl100k, write_wire_bpe) = if should_count_bpe {
         let nb = count_both(input.raw_baseline);
         let ab = count_both(input.emitted_payload);
         let rn = input
             .realistic_native_payload
             .map(|p| count_cl100k(p).min(nb.cl100k))
             .unwrap_or(nb.cl100k);
-        (nb, ab, rn)
+        let ww = write_wire_payloads.map(|(nw, aw)| (count_cl100k(nw), count_cl100k(aw)));
+        (nb, ab, rn, ww)
     } else {
-        Default::default()
+        (Default::default(), Default::default(), 0, None)
     };
 
     let native_lines = count_lines(input.raw_baseline);
@@ -164,6 +180,8 @@ pub fn meter_rich_payload_with(
             saved_o200k,
             realistic_native_cl100k: Some(realistic_native_cl100k),
             realistic_saved_cl100k: Some(realistic_saved_cl100k),
+            native_write_out_cl100k: write_wire_bpe.map(|(nw, _)| nw),
+            aice_write_out_cl100k: write_wire_bpe.map(|(_, aw)| aw),
             preserved_trivia_tokens: input.preserved_trivia_tokens,
             structural_compression_pct: None,
             wasted_input_tokens: input.wasted_input_tokens,

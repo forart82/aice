@@ -18,6 +18,7 @@ use crate::types::{
     BatchSpliceItem, BatchWriteReport, EditSummary, JsonBatchEdit, JsonSpliceInfo, VirtualFile,
     detect_eol,
 };
+use crate::wire_meter::{join_vfs_wire, record_item_wire};
 
 pub const TOKENS_SAVED_PLACEHOLDER: &str = "__AICE_TOKENS_SAVED__";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -88,6 +89,8 @@ fn load_vfs(
                 existed_on_disk: existed,
                 eol,
                 replaced_baselines: Vec::new(),
+                native_write_inputs: Vec::new(),
+                aice_write_inputs: Vec::new(),
                 preserved_trivia: Vec::new(),
             },
         );
@@ -187,7 +190,10 @@ pub fn run_transaction(
         };
         let vf = vfs.get_mut(&ap.canonical).expect("loaded in vfs");
         match apply_item_to_vfs(vf, item) {
-            Ok(s) => summary_slots[orig_idx] = Some(s),
+            Ok(s) => {
+                record_item_wire(vf, item, &s);
+                summary_slots[orig_idx] = Some(s);
+            }
             Err(e) => return err_report(e, label, is_batch),
         }
     }
@@ -226,7 +232,8 @@ pub fn run_transaction(
 
 fn err_report(msg: String, label: String, is_batch_rollback: bool) -> BatchWriteReport {
     BatchWriteReport {
-        raw_baseline: String::new(), emitted_output: msg, file_label: label, exit_code: 1,
+        raw_baseline: String::new(), native_write_input: String::new(), aice_write_input: String::new(),
+        emitted_output: msg, file_label: label, exit_code: 1,
         multi_files: Vec::new(), primary_lang: None, realistic_native_payload: None,
         preserved_trivia_text: String::new(), is_batch_rollback,
         banner_needs_tokens: false, json_info: None,
@@ -284,8 +291,9 @@ fn build_success_report(
         let pfx = if op.dry_run { "[Dry Run] " } else { "" };
         format!("{pfx}✔ Batch spliced {} item(s) across {} file(s) ({TOKENS_SAVED_PLACEHOLDER} tokens saved) [{}]\n", summaries.len(), vfs.len(), tags.join(", "))
     };
+    let (native_write_input, aice_write_input) = join_vfs_wire(vfs);
     BatchWriteReport {
-        raw_baseline, emitted_output, file_label: label, exit_code: 0, multi_files, primary_lang,
+        raw_baseline, native_write_input, aice_write_input, emitted_output, file_label: label, exit_code: 0, multi_files, primary_lang,
         realistic_native_payload: None, preserved_trivia_text,
         is_batch_rollback: false, banner_needs_tokens, json_info,
     }

@@ -1053,3 +1053,105 @@ fn w4_m2_bom_crlf_splice_and_first_delete_cli_regression() {
     assert_eq!(r_ow.status.code(), Some(0), "{}", String::from_utf8_lossy(&r_ow.stderr));
     assert_eq!(tw.read("doc_bom.ts"), "export const plain = 1;\n");
 }
+
+#[test]
+fn splice_honest_bidirectional_wire_telemetry_and_zero_hunk_inflation() {
+    let tw = Tw::new("honest_wire");
+    tw.write(
+        "src/calc.ts",
+        concat!(
+            "export class Calc {\n",
+            "  public computeTotal(items: number[], taxRate: number, discount: number): number {\n",
+            "    let sum = 0;\n",
+            "    for (const item of items) {\n",
+            "      sum += item;\n",
+            "    }\n",
+            "    const taxed = sum * (1 + taxRate);\n",
+            "    return Math.max(0, taxed - discount);\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+
+    // 1. Standalone :hunk splice must NOT inflate n1 with search block and must record nw < aw
+    let r_hunk = tw.run(
+        &["splice", "src/calc.ts", "-c", "<<<\n    let sum = 0;\n===\n    let sum = 1;\n>>>"],
+        None,
+    );
+    assert_eq!(r_hunk.status.code(), Some(0), "{}", String::from_utf8_lossy(&r_hunk.stderr));
+    let hunk_out = String::from_utf8_lossy(&r_hunk.stdout);
+    assert!(hunk_out.contains("(-"), "hunk banner must report negative net wire tokens: {hunk_out}");
+    let row_hunk = parse_json(fs::read_to_string(&tw.gains).unwrap().lines().last().unwrap()).unwrap();
+    let mh = row_hunk.as_object().unwrap();
+    assert_eq!(mh.get("n1").and_then(JsonValue::as_u64), Some(0));
+    let nw_h = mh.get("nw").and_then(JsonValue::as_u64).unwrap();
+    let aw_h = mh.get("aw").and_then(JsonValue::as_u64).unwrap();
+    assert!(nw_h < aw_h, "hunk nw ({nw_h}) must be < aw ({aw_h})");
+
+    // 2. Symbol-scoped hunk must NOT inflate n1 with the entire enclosing symbol
+    let r_shunk = tw.run(
+        &["splice", "src/calc.ts", "-s", "Calc.computeTotal", "-c", "<<<\n    let sum = 1;\n===\n    let sum = 0;\n>>>"],
+        None,
+    );
+    assert_eq!(r_shunk.status.code(), Some(0), "{}", String::from_utf8_lossy(&r_shunk.stderr));
+    let row_sh = parse_json(fs::read_to_string(&tw.gains).unwrap().lines().last().unwrap()).unwrap();
+    let msh = row_sh.as_object().unwrap();
+    assert_eq!(msh.get("n1").and_then(JsonValue::as_u64), Some(0));
+    assert!(
+        msh.get("nw").and_then(JsonValue::as_u64).unwrap()
+            < msh.get("aw").and_then(JsonValue::as_u64).unwrap()
+    );
+
+    // 3. --create must record nw < aw and negative banner delta
+    let r_cr = tw.run(&["splice", "src/new_mod.ts", "--create", "-c", "export const VERSION = 1;\n"], None);
+    assert_eq!(r_cr.status.code(), Some(0), "{}", String::from_utf8_lossy(&r_cr.stderr));
+    let cr_out = String::from_utf8_lossy(&r_cr.stdout);
+    assert!(cr_out.contains("(-"), "--create banner must report negative net wire tokens: {cr_out}");
+    let row_cr = parse_json(fs::read_to_string(&tw.gains).unwrap().lines().last().unwrap()).unwrap();
+    let mcr = row_cr.as_object().unwrap();
+    assert!(
+        mcr.get("nw").and_then(JsonValue::as_u64).unwrap()
+            < mcr.get("aw").and_then(JsonValue::as_u64).unwrap()
+    );
+
+    // 4. Substantial symbol replace --json exposes exact bidirectional fields matching gains.jsonl
+    let r_sym = tw.run(
+        &[
+            "splice",
+            "src/calc.ts",
+            "-s",
+            "Calc.computeTotal",
+            "-c",
+            "public computeTotal(items: number[], taxRate: number, discount: number): number {\n  let sum = 0;\n  for (const item of items) {\n    sum += item;\n  }\n  return Math.max(0, sum * (1 + taxRate) - discount);\n}",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(r_sym.status.code(), Some(0), "{}", String::from_utf8_lossy(&r_sym.stderr));
+    let sym_out = String::from_utf8_lossy(&r_sym.stdout);
+    let sym_obj = parse_json(&sym_out).unwrap();
+    let sym_map = sym_obj.as_object().unwrap();
+    let row_sym = parse_json(fs::read_to_string(&tw.gains).unwrap().lines().last().unwrap()).unwrap();
+    let ms = row_sym.as_object().unwrap();
+    let nw_s = ms.get("nw").and_then(JsonValue::as_i64).unwrap();
+    let aw_s = ms.get("aw").and_then(JsonValue::as_i64).unwrap();
+    let a1_s = ms.get("a1").and_then(JsonValue::as_i64).unwrap();
+    assert!(nw_s > aw_s, "symbol replace must save LLM output tokens (nw={nw_s} > aw={aw_s})");
+    assert_eq!(sym_map.get("nativeWriteInputTokens").and_then(JsonValue::as_i64), Some(nw_s));
+    assert_eq!(sym_map.get("aiceWriteInputTokens").and_then(JsonValue::as_i64), Some(aw_s));
+    assert_eq!(sym_map.get("netWireTokensSaved").and_then(JsonValue::as_i64), Some((nw_s - aw_s) - a1_s));
+
+    // 5. `aice gain --json` reflects the honest bidirectional splice/write bucket (0 wins on hunks/create)
+    let r_gain = tw.run(&["gain", "--json"], None);
+    assert_eq!(r_gain.status.code(), Some(0));
+    let g_obj = parse_json(&String::from_utf8_lossy(&r_gain.stdout)).unwrap();
+    let by_cmd = g_obj.as_object().unwrap().get("byCommand").and_then(JsonValue::as_array).unwrap();
+    let sw = by_cmd
+        .iter()
+        .find(|c| c.as_object().and_then(|m| m.get("command")).and_then(JsonValue::as_str) == Some("splice/write"))
+        .and_then(JsonValue::as_object)
+        .unwrap();
+    assert_eq!(sw.get("calls").and_then(JsonValue::as_u64), Some(4));
+    assert_eq!(sw.get("winCalls").and_then(JsonValue::as_u64), Some(0), "hunks+create+json must not count as wins: {sw:?}");
+    assert_eq!(sw.get("lossCalls").and_then(JsonValue::as_u64), Some(4));
+}

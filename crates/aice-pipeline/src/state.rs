@@ -23,6 +23,7 @@ pub struct Executed {
     language: Option<String>,
     preserved_trivia_tokens: usize,
     wasted_input_tokens: Option<usize>,
+    write_wire_payloads: Option<(String, String)>,
 }
 
 impl Executed {
@@ -44,6 +45,11 @@ impl Executed {
     pub(crate) fn language(&self) -> Option<&str> { self.language.as_deref() }
     pub(crate) fn preserved_trivia_tokens(&self) -> usize { self.preserved_trivia_tokens }
     pub(crate) fn wasted_input_tokens(&self) -> Option<usize> { self.wasted_input_tokens }
+    pub(crate) fn write_wire_payloads(&self) -> Option<(&str, &str)> {
+        self.write_wire_payloads
+            .as_ref()
+            .map(|(nw, aw)| (nw.as_str(), aw.as_str()))
+    }
     pub(crate) fn into_streams(self) -> (String, String) {
         (self.emitted_payload, self.stderr_payload)
     }
@@ -58,6 +64,7 @@ pub(crate) struct SealRichMeta {
     pub(crate) language: Option<String>,
     pub(crate) preserved_trivia_tokens: usize,
     pub(crate) wasted_input_tokens: Option<usize>,
+    pub(crate) write_wire_payloads: Option<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -153,6 +160,7 @@ impl PipelineResult<Executed> {
                 language: meta.language,
                 preserved_trivia_tokens: meta.preserved_trivia_tokens,
                 wasted_input_tokens: meta.wasted_input_tokens,
+                write_wire_payloads: meta.write_wire_payloads,
             },
         }
     }

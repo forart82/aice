@@ -6,6 +6,7 @@ use crate::parser::Parser;
 use crate::parser_class::parse_method_decl;
 use crate::parser_expr::parse_expr;
 use crate::parser_stmt::{is_walrus_ahead, parse_binding_name, parse_optional_body_with_trivia};
+use crate::parser_new::parse_fn_name;
 pub(crate) use crate::parser_types::{parse_type_expr, parse_type_params};
 
 pub(crate) fn parse_import(p: &mut Parser<'_>, vis: Visibility, trivia: Trivia) -> Result<AiceItem, TranspileError> {
@@ -159,14 +160,16 @@ pub(crate) fn parse_fn_decl(p: &mut Parser<'_>, vis: Visibility, is_async: bool,
     let sp = p.peek().span;
     p.expect(TokenKind::Fn, "Expected 'fn'")?;
     let is_gen = p.eat(TokenKind::Star);
-    let name = p.expect_ident_or_kw("Expected function name")?.lexeme;
+    let name = parse_fn_name(p)?;
     let type_params = parse_type_params(p)?;
     p.expect(TokenKind::LParen, "Expected '('")?;
     let params = parse_param_list(p)?;
+    let is_const = p.eat(TokenKind::Const);
     let return_type = if p.eat(TokenKind::Arrow) { Some(parse_type_expr(p)?) } else { None };
     let mut tr = trivia;
     let body = parse_optional_body_with_trivia(p, &mut tr)?;
-    let decorators = if is_gen { vec!["generator".to_string()] } else { Vec::new() };
+    let mut decorators = if is_gen { vec!["generator".to_string()] } else { Vec::new() };
+    if is_const { decorators.push("const_method".to_string()); }
     Ok(AiceItem::Fn(FnDecl { vis, is_async, is_static, decorators, name, type_params, params, return_type, body, trivia: tr, span: sp }))
 }
 
@@ -293,8 +296,5 @@ fn parse_interface_constraint(p: &mut Parser<'_>, inline: bool, mut trivia: Triv
     }
     let raw = start.map(|s| p.src[s..end].trim().to_string()).unwrap_or_default();
     if trivia.trailing.is_none() { trivia.trailing = p.take_trailing_comment(); }
-    FieldDecl {
-        name: String::new(), vis: Visibility::Default, is_readonly: false, is_optional: false,
-        sigil: FieldSigil::None, ty: Some(crate::ir_types::AiceType::Raw(raw)), default: None, trivia,
-    }
+    FieldDecl { name: String::new(), vis: Visibility::Default, is_readonly: false, is_optional: false, sigil: FieldSigil::None, ty: Some(crate::ir_types::AiceType::Raw(raw)), default: None, trivia }
 }

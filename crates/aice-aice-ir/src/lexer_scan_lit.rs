@@ -238,6 +238,32 @@ impl<'a> Scanner<'a> {
         Err(TranspileError::at("Unclosed template literal", Span::new(sl, sc, start, self.i)))
     }
 
+    pub(crate) fn scan_num_suffix(&mut self) {
+        let mut end = self.i;
+        if end < self.b.len() && self.b[end] == b'_' {
+            end += 1;
+        }
+        let s_start = end;
+        while end < self.b.len() && self.b[end].is_ascii_alphanumeric() {
+            end += 1;
+        }
+        if end > s_start && (end >= self.b.len() || self.b[end] != b'_') {
+            let suf = &self.src[s_start..end];
+            if matches!(
+                suf,
+                "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+                    | "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+                    | "f32" | "f64" | "f" | "F" | "d" | "D" | "m" | "M"
+                    | "l" | "L" | "u" | "U" | "ul" | "uL" | "Ul" | "UL"
+                    | "lu" | "lU" | "Lu" | "LU" | "ll" | "LL"
+                    | "ull" | "uLL" | "Ull" | "ULL" | "llu" | "llU" | "LLu" | "LLU"
+                    | "n" | "j" | "J"
+            ) {
+                self.i = end;
+            }
+        }
+    }
+
     fn unescape(&mut self) -> char {
         self.i += 1;
         match self.next_char() {

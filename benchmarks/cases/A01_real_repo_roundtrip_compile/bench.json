@@ -1,0 +1,22 @@
+{
+  "id": "A01_real_repo_roundtrip_compile",
+  "title": "Tier A: Real multi-language monorepo 2x AICE roundtrip + native compiler & test oracle",
+  "tier": "A",
+  "category": "zero_error_roundtrip",
+  "hypothesis": "Opaque-box 2x AICE IR read -> splice roundtrips across real Rust, Go, Python, JavaScript, and C++17 multi-file projects produce 0 syntax errors and 0 silent semantic corruptions under real native compilers and unit test suites.",
+  "expected_direction": "zero_errors",
+  "languages": ["rust", "go", "python", "javascript", "cpp"],
+  "required_toolchains": ["git", "cargo", "rustc", "go", "python3", "node", "g++"],
+  "arms": ["aice_integrity"],
+  "repeats": 1,
+  "timeout_seconds": 300,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

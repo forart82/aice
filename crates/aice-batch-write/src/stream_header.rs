@@ -6,6 +6,9 @@ use aice_governance::split_target_selector;
 #[derive(Default)]
 pub(crate) struct HeaderMods {
     pub delete: bool,
+    pub force: bool,
+    pub overwrite: bool,
+    pub create: bool,
     pub preserve_docs: bool,
     pub clone_from: Option<String>,
     pub insert_after: Option<String>,
@@ -71,17 +74,29 @@ fn strip_mods(raw: &str, mods: &mut HeaderMods) -> String {
             "(delete)",
             ":delete",
             "-d",
+            "--force",
+            "(force)",
+            "--overwrite",
+            "(overwrite)",
+            "--create",
+            "(create)",
             "@replace-docs",
             "@strip-docs",
             "@drop-docs",
         ] {
             if lower.ends_with(suf) && cur.len() > suf.len() {
                 let prefix = &cur[..cur.len() - suf.len()];
-                if matches!(suf, "(delete)" | ":delete")
+                if matches!(suf, "(delete)" | ":delete" | "(force)" | "(overwrite)" | "(create)")
                     || prefix.ends_with(|c: char| c.is_ascii_whitespace())
                 {
                     if matches!(suf, "--delete" | "(delete)" | ":delete" | "-d") {
                         mods.delete = true;
+                    } else if matches!(suf, "--force" | "(force)") {
+                        mods.force = true;
+                    } else if matches!(suf, "--overwrite" | "(overwrite)") {
+                        mods.overwrite = true;
+                    } else if matches!(suf, "--create" | "(create)") {
+                        mods.create = true;
                     } else {
                         mods.preserve_docs = false;
                     }

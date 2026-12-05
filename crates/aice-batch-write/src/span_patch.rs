@@ -184,7 +184,6 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
         let orig = vf.current.clone();
         let ctx = EnclosingContext::full_file(vf.original_disk.as_deref());
         vf.current = apply_hunk_blocks(&vf.current, &hunks, &vf.canonical, lang, eol, 1, &ctx)?;
-        vf.replaced_baselines.push(hunks.iter().map(|h| h.search.as_str()).collect::<Vec<_>>().join("\n"));
         let lc = orig.lines().count().max(1);
         return Ok(mk_summary(vf, ":hunk".into(), "Spliced", 1, lc, String::new(), item.payload.clone()));
     }
@@ -221,7 +220,9 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
         let (s, e) = lr?;
         let out = apply_line_range(&vf.current, vf.original_disk.as_deref(), Path::new(&item.requested_display), &vf.canonical, lang, eol, s, e, &item.payload, false, item.force_aice_ir)?;
         vf.current = out.new_src;
-        vf.replaced_baselines.push(out.original_snippet.clone());
+        if !has_hunk_markers(&item.payload) {
+            vf.replaced_baselines.push(out.original_snippet.clone());
+        }
         return Ok(mk_summary(vf, sym_str.to_string(), "Spliced", out.start_line, out.end_line, out.original_snippet, out.new_snippet));
     }
 
@@ -242,7 +243,10 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
             return Err(format!("Refusing to overwrite existing file '{}' with empty content without --overwrite", item.requested_display));
         }
         if vf.existed_on_disk && orig_ref.lines().count() > 25 && !item.force {
-            return Err(format!("Target file '{}' already exists (>25 lines); pass --force to overwrite or splice surgically", item.requested_display));
+            return Err(format!(
+                "Target file '{}' already exists (>25 lines); pass --force / force: true (or === {} --force ===) to overwrite, or splice surgically (=== {}:sym === or <<<\\nold\\n===\\nnew\\n>>> hunk)",
+                item.requested_display, item.requested_display, item.requested_display
+            ));
         }
         let lowered = lower_snippet(&item.payload, lang, item.force_aice_ir, false, None, &fw, &vf.canonical)?;
         let orig = vf.original_disk.clone().unwrap_or_default();
@@ -259,7 +263,9 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
     }
     let out = apply_ast_splice(&vf.current, vf.original_disk.as_deref(), &vf.canonical, lang, eol, sym_str, &item.payload, false, item.preserve_docs, item.force_aice_ir)?;
     vf.current = out.new_src;
-    vf.replaced_baselines.push(out.original_snippet.clone());
+    if !has_hunk_markers(&item.payload) {
+        vf.replaced_baselines.push(out.original_snippet.clone());
+    }
     if !out.preserved_trivia.is_empty() { vf.preserved_trivia.push(out.preserved_trivia); }
     Ok(mk_summary(vf, sym_str.to_string(), "Spliced", out.start_line, out.end_line, out.original_snippet, out.new_snippet))
 }

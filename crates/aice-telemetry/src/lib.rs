@@ -39,6 +39,7 @@ pub use ledger::{
 };
 pub use meter::{
     TelemetryMeterInput, TelemetryOpKind, TelemetryRichInput, TelemetryRichSummary,
-    TelemetrySummary, meter_payload, meter_rich_payload, record_cli_failure_telemetry,
+    TelemetrySummary, meter_payload, meter_rich_payload, meter_rich_payload_with_write_wire,
+    record_cli_failure_telemetry,
 };
 pub use record::{CanonicalTelemetryCommand, TelemetryEvent, detect_language_name};

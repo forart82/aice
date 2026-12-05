@@ -61,7 +61,7 @@ pub fn compute_project_systemic_economics(
 
     let (mut wrapper_tax, mut parallel_calls, mut seq_pag_turns) = (0usize, 0usize, 0usize);
     let (mut real_nat_sum, mut real_saved_sum) = (0usize, 0isize);
-    let (mut read_non_err_saved, mut write_non_err_saved) = (0isize, 0isize);
+    let (mut read_non_err_saved, mut write_non_err_cw_delta) = (0isize, 0isize);
     let (mut single_reads, mut single_losses) = (0usize, 0usize);
     let mut last_read_by_file: BTreeMap<String, (u64, bool)> = BTreeMap::new();
     let mut last_read_ts: Option<u64> = None;
@@ -87,6 +87,7 @@ pub fn compute_project_systemic_economics(
         }
 
         let rnat = ev.realistic_native();
+        let raice = ev.realistic_aice();
         let rsav = ev.realistic_saved();
         real_nat_sum += rnat;
         real_saved_sum += rsav;
@@ -95,11 +96,11 @@ pub fn compute_project_systemic_economics(
         if let Some(b) = buckets.get_mut(&cmd) {
             b.calls += 1;
             b.realistic_native_cl100k += rnat;
-            b.aice_cl100k += ev.aice_cl100k;
+            b.aice_cl100k += raice;
             b.raw_native_ref_cl100k += ev.native_cl100k;
             if ev.is_cli_error() {
                 b.error_calls += 1;
-            } else if ev.aice_cl100k <= rnat {
+            } else if raice <= rnat {
                 b.win_calls += 1;
             } else {
                 b.loss_calls += 1;
@@ -107,7 +108,7 @@ pub fn compute_project_systemic_economics(
         }
         if !ev.is_cli_error() {
             if ev.is_write {
-                write_non_err_saved += rsav;
+                write_non_err_cw_delta += ev.cost_weighted_write_delta();
                 last_write_ts = Some(ev.timestamp_ms);
             } else {
                 read_non_err_saved += rsav;
@@ -222,7 +223,7 @@ pub fn compute_project_systemic_economics(
     let total_tax = wrapper_tax + rule_tax + mcp_tax + pag_tax + retry_tax;
     let total_cw_tax = wrapper_tax + rule_tax + mcp_tax + pag_cw + retry_cw;
     let net_e2e = real_saved_sum - total_tax as isize;
-    let cw_net = (read_non_err_saved + write_non_err_saved * 4) - total_cw_tax as isize;
+    let cw_net = (read_non_err_saved + write_non_err_cw_delta) - total_cw_tax as isize;
     let splice_b = by_command
         .iter()
         .find(|c| c.command == CanonicalTelemetryCommand::SpliceWrite);

@@ -210,3 +210,45 @@ pub(crate) fn step_new_cont(
         _ => unreachable!(),
     }
 }
+
+fn has_qual_after_angles(p: &Parser<'_>) -> bool {
+    let (mut i, mut d) = (0usize, 0usize);
+    loop {
+        let k = p.peek_n(i).kind;
+        match k {
+            TokenKind::Lt => d += 1,
+            TokenKind::Gt | TokenKind::Shr => {
+                d = d.saturating_sub(if k == TokenKind::Shr { 2 } else { 1 });
+                if d == 0 { return p.peek_n(i + 1).kind == TokenKind::ColonColon; }
+            }
+            TokenKind::Eof | TokenKind::Newline | TokenKind::LParen | TokenKind::Colon => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+pub(crate) fn parse_fn_name(p: &mut Parser<'_>) -> Result<String, TranspileError> {
+    let mut name = if p.eat(TokenKind::Tilde) { format!("~{}", p.expect_ident_or_kw("Expected function name")?.lexeme) }
+        else { p.expect_ident_or_kw("Expected function name")?.lexeme };
+    while p.peek_kind() == TokenKind::ColonColon || (p.peek_kind() == TokenKind::Lt && has_qual_after_angles(p)) {
+        if p.peek_kind() == TokenKind::Lt {
+            let (s, mut e, mut d) = (p.peek().span.start_byte, 0usize, 0usize);
+            while !p.at_eof() {
+                let t = p.advance();
+                e = e.max(t.span.end_byte);
+                if t.kind == TokenKind::Lt { d += 1; }
+                else if matches!(t.kind, TokenKind::Gt | TokenKind::Shr) {
+                    d = d.saturating_sub(if t.kind == TokenKind::Shr { 2 } else { 1 });
+                    if d == 0 { break; }
+                }
+            }
+            if e > s { name.push_str(&p.src[s..e]); }
+        }
+        if !p.eat(TokenKind::ColonColon) { break; }
+        name.push_str("::");
+        if p.eat(TokenKind::Tilde) { name.push('~'); }
+        name.push_str(&p.expect_ident_or_kw("Expected qualified function name")?.lexeme);
+    }
+    Ok(name)
+}

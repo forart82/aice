@@ -30,11 +30,7 @@ fn read_input_schema() -> JsonValue {
     let read_props = obj(vec![
         ("path", prop_desc("string", "File/dir, f:sym, f:L1-L50, or space-separated list")),
         ("paths", prop_array("string")),
-        ("targets", prop_array("string")),
-        ("filePath", prop_type("string")),
-        ("fileOrDir", prop_type("string")),
         ("symbol", prop_desc("string", "Symbol, L1-L30, /pat/, outline")),
-        ("selector", prop_type("string")),
         ("search", prop_type("string")),
         ("filesOnly", prop_type("boolean")),
         ("contextLines", prop_type("number")),
@@ -59,16 +55,8 @@ fn read_input_schema() -> JsonValue {
 fn splice_input_schema() -> JsonValue {
     let splice_props = obj(vec![
         ("filePath", prop_desc("string", "File or file:selector")),
-        ("path", prop_type("string")),
-        ("fileOrDir", prop_type("string")),
         ("symbolSelector", prop_desc("string", "Symbol, L1-L25, imports, eof, :overwrite")),
-        ("symbol", prop_type("string")),
-        ("selector", prop_type("string")),
-        ("range", prop_type("string")),
-        ("code", prop_desc("string", "Code, multi-line hunk, or === file:sym === stream")),
-        ("content", prop_type("string")),
-        ("newAiceCode", prop_type("string")),
-        ("body", prop_type("string")),
+        ("code", prop_desc("string", "Native code, <<<\\nold\\n===\\nnew\\n>>> hunk, or === file:sym === stream")),
         ("delete", prop_type("boolean")),
         ("create", prop_type("boolean")),
         ("force", prop_type("boolean")),
@@ -78,8 +66,6 @@ fn splice_input_schema() -> JsonValue {
         ("preserveDocs", prop_type("boolean")),
         ("dryRun", prop_type("boolean")),
         ("edits", prop_array("object")),
-        ("batch", prop_array("object")),
-        ("files", prop_array("object")),
     ]);
     obj(vec![
         ("type", jstr("object")),
@@ -89,7 +75,7 @@ fn splice_input_schema() -> JsonValue {
 }
 
 const AICE_READ_DESCRIPTION: &str = "Read files, dirs, symbols, :L, search, or file list. Batch 2-4 targets (<8KB/~200L) in path/paths; for 5+ targets, fan out parallel aice_read calls in the SAME turn (never 1-by-1 across turns or one >10KB blob).";
-const AICE_SPLICE_DESCRIPTION: &str = "Create, overwrite, or splice files/symbols/:L/hunks. Batch multi-file atomic edits in one === file:sym === code stream (auto SyntaxFirewall + rollback).";
+const AICE_SPLICE_DESCRIPTION: &str = "Create, overwrite, or splice files/symbols/:imports/:eof/hunks. Batch multi-file native edits in one === file:sym === code stream (no <<< >>> unless <<<\\nold\\n===\\nnew\\n>>> partial hunk; === file --force === if >25L; auto SyntaxFirewall + rollback).";
 
 const MCP_INSTRUCTIONS_MD: &str = "\
 # AICE MCP Server Instructions
@@ -99,14 +85,14 @@ AICE exposes strictly 2 stdio tools: `aice_read` (read/outline/search/find) and 
 ## Zero-Turn Inline Batching (`aice_read`)
 - Keep EACH `aice_read` call to `2-4` targets (`<= 200` lines / `< 8 KB`) so host tool-output caps (`~10 KB`) never spill to `output.txt`.
 - For `5+` files/slices, issue `2-4` **parallel** `aice_read` calls in the **SAME turn** (`~2 ms` each on persistent `aice mcp`, 100% inline, zero paging turns). Never loop 1-by-1 across turns or cram 5+ slices into one `> 10 KB` call.
-- Prefer `file:Symbol`, `outline: true`, or `search` over `200+` line `:L` dumps.
-- Inputs: `path` (single or space-separated targets like `\"a.rs:foo b.rs:bar\"`), `paths`/`targets` (array), `symbol`, `search`, `outline`, `filesOnly`, `depth`, `maxTokens`.
+- Prefer `file:Symbol`, `outline: true`, or `search` over `200+` line `:L` dumps; use `full: true` only on 1-2 files `< 8 KB`.
+- Inputs: `path` (single or space-separated targets like `\"a.rs:foo b.rs:bar\"`), `paths` (array), `symbol`, `search`, `outline`, `filesOnly`, `depth`, `maxTokens`.
 
 ## Atomic Multi-File Edits (`aice_splice`)
-- Use `aice_splice` with `=== file:sym ===`, `=== file:L1-L20 ===`, `=== file ===`, or multi-line `<<< === >>>` hunks in `code` for multi-file atomic edits (auto SyntaxFirewall + rollback).
+- Batch multi-file edits into ONE `aice_splice` call using `=== file:sym ===`, `:imports`, `:eof`, or `=== file --force ===` (if `>25L`) in `code`. Paste native code directly (NEVER wrap full replacements in `<<< >>>`); ONLY use `<<<\\nold\\n===\\nnew\\n>>>` for partial hunks. IR lines != disk lines: never guess `:L` from IR.
 
 ## Gate
-- Active only when project `aice.config.json` has `\"enabled\": true`; use `aice disable` / `aice enable` if blocked.
+- Enforced automatically via project `aice.config.json` (do not read it first); use native tools or `aice disable`/`aice enable` if disabled.
 ";
 
 pub fn build_tools_list_result() -> JsonValue {

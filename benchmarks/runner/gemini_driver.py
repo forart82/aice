@@ -1,0 +1,419 @@
+"""Drives headless `agy` on `gemini-4-hydrogen-medium` and parses exact metrics."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+from arms import ArmProvisionResult
+from config import NATIVE_FILE_TOOLS, PINNED_MODEL, compute_billable_quota
+
+AICE_CLI_SUBCMD_RE = re.compile(
+    r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?aice\s+([a-zA-Z0-9_-]+)"
+)
+RTK_CLI_RE = re.compile(r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?rtk(?:\s|$)")
+
+
+def _extract_aice_subcommands(cmd: str) -> list[str]:
+    found: list[str] = []
+    for m in AICE_CLI_SUBCMD_RE.finditer(cmd):
+        sub = m.group(1).lower()
+        if sub in ("context", "ctx"):
+            sub = "read"
+        elif sub == "grep":
+            sub = "search"
+        elif sub == "tree":
+            sub = "find"
+        elif sub == "write":
+            sub = "splice"
+        found.append(sub)
+    return found
+
+
+RTK_HOOK_NOTICE_RE = re.compile(
+    r"(?:hook\s+(?:rewr|overwr|modif)|rewr(?:ote|itten)\s+.*CommandLine|RTK token compression)",
+    re.I,
+)
+COMPOUND_FIND_FLAGS = (" -o ", " -not ", " -exec ", " -prune ", " ! ")
+
+
+def _rtk_would_rewrite(cmd: str) -> bool:
+    rtk_bin = shutil.which("rtk")
+    stripped = cmd.strip()
+    if not rtk_bin or not stripped:
+        return False
+    if stripped.startswith("find ") or " find " in stripped:
+        if any(flag in stripped for flag in COMPOUND_FIND_FLAGS):
+            return False
+    try:
+        res = subprocess.run(
+            [rtk_bin, "rewrite", stripped], capture_output=True, text=True, timeout=2
+        )
+        rewritten = res.stdout.strip()
+        # rtk 0.34+ / 0.43.0 exits 0 (auto-allow rewrite) or 3 (rewrite requiring hook/permission)
+        return res.returncode in (0, 3) and bool(rewritten) and rewritten != stripped
+    except Exception:
+        return False
+
+
+def _extract_error_text(tinfo: dict) -> str:
+    err = tinfo.get("error")
+    if isinstance(err, dict):
+        return str(err.get("message") or err.get("error") or json.dumps(err))
+    if err:
+        return str(err)
+    return ""
+
+
+LINE_ERROR_START_RE = re.compile(r"(?i)^\s*(?:❌|error:)")
+
+
+def _output_indicates_failure(tool_name: str, output_text: str, error_text: str = "") -> bool:
+    if error_text.strip():
+        return True
+    if not output_text:
+        return False
+    lower = output_text.lower()
+    if "benchmark isolation" in lower:
+        return True
+    if tool_name == "call_mcp_tool" and '"iserror": true' in lower:
+        return True
+    if "Command exited with code " in output_text:
+        return "Command exited with code 0." not in output_text
+    if LINE_ERROR_START_RE.match(output_text[:250]):
+        return True
+    return False
+
+
+def _load_audit_records(audit_log_path: Path) -> list[dict]:
+    records: list[dict] = []
+    if not audit_log_path.is_file():
+        return records
+    for ln in audit_log_path.read_text(encoding="utf-8").splitlines():
+        if not ln.strip():
+            continue
+        try:
+            records.append(json.loads(ln))
+        except Exception:
+            pass
+    return records
+
+
+def _consume_audit_rtk_rewrite(audit_rtk_cmds: list[tuple[str, str]], cmd: str) -> bool:
+    """Match a run_command step against audit-logged RTK hook rewrites (1-to-1)."""
+    probe = cmd[:400]
+    for idx, (orig, rewr) in enumerate(audit_rtk_cmds):
+        if probe == orig or (rewr and probe == rewr):
+            audit_rtk_cmds.pop(idx)
+            return True
+    return False
+
+
+def parse_stream_and_audit(
+    stream_lines: list[str],
+    arm: str,
+    audit_log_path: Path,
+    rule_bpe: int,
+    schema_bpe: int,
+) -> dict:
+    conversation_id = ""
+    status = "FAIL_RUNNER"
+    llm_turns = 0
+    tool_calls_total = 0
+    tool_calls_failed = 0
+    retry_turns = 0
+    aice_retry_turns = 0
+    aice_tool_failed = 0
+    aice_splice_calls = 0
+    aice_splice_failed = 0
+    aice_read_failed = 0
+    native_tool_failed = 0
+    shell_cmd_failed = 0
+    by_tool: dict[str, int] = {}
+
+    aice_mcp_calls = 0
+    aice_mcp_by_tool: dict[str, int] = {}
+    aice_cli_calls = 0
+    aice_cli_by_subcommand: dict[str, int] = {}
+    rtk_shell_calls = 0
+    mcp_schema_reads = 0
+    native_file_calls = 0
+    native_shell_calls = 0
+
+    sum_in = 0
+    sum_cache = 0
+    sum_out = 0
+    sum_think = 0
+    sum_total = 0
+    result_usage: dict | None = None
+
+    audit_records = _load_audit_records(audit_log_path)
+    audit_rtk_cmds: list[tuple[str, str]] = [
+        (str(rec.get("command", "")), str(rec.get("rewritten_command", "")))
+        for rec in audit_records
+        if rec.get("tool") == "run_command" and rec.get("rtk_rewritten") is True
+    ]
+
+    last_step_failed = False
+    last_aice_step_failed = False
+
+    for line in stream_lines:
+        s = line.strip()
+        if not s.startswith("{"):
+            continue
+        try:
+            ev = json.loads(s)
+        except Exception:
+            continue
+
+        if ev.get("conversation_id") and not conversation_id:
+            conversation_id = str(ev["conversation_id"])
+
+        kind = ev.get("event")
+        if kind == "step_update":
+            su = ev.get("step_update", {}) or {}
+            if su.get("conversation_id") and not conversation_id:
+                conversation_id = str(su["conversation_id"])
+            state = su.get("state")
+            stype = su.get("step_type")
+
+            if stype == "agent_response" and state == "DONE":
+                llm_turns += 1
+                if last_step_failed:
+                    retry_turns += 1
+                    last_step_failed = False
+                if last_aice_step_failed:
+                    aice_retry_turns += 1
+                    last_aice_step_failed = False
+                u = su.get("usage") or {}
+                sum_in += int(u.get("input_tokens", 0) or 0)
+                sum_cache += int(u.get("cache_read_tokens", 0) or 0)
+                sum_out += int(u.get("output_tokens", 0) or 0)
+                sum_think += int(u.get("thinking_tokens", 0) or 0)
+                sum_total += int(u.get("total_tokens", 0) or 0)
+
+            elif stype == "tool" and state in ("DONE", "ERROR"):
+                tinfo = su.get("tool_info") or {}
+                tname = str(su.get("tool_name") or tinfo.get("name") or "unknown")
+                params = tinfo.get("parameters") or {}
+                out_txt = str(tinfo.get("output") or "")
+                err_txt = _extract_error_text(tinfo)
+                tool_calls_total += 1
+                by_tool[tname] = by_tool.get(tname, 0) + 1
+
+                failed = (state == "ERROR") or _output_indicates_failure(tname, out_txt, err_txt)
+                if failed:
+                    tool_calls_failed += 1
+                    last_step_failed = True
+
+                # Classify surface usage cleanly
+                if tname in ("aice_read", "aice_splice"):
+                    aice_mcp_calls += 1
+                    aice_mcp_by_tool[tname] = aice_mcp_by_tool.get(tname, 0) + 1
+                    if tname == "aice_splice":
+                        aice_splice_calls += 1
+                        if failed:
+                            aice_splice_failed += 1
+                    elif failed:
+                        aice_read_failed += 1
+                    if failed:
+                        aice_tool_failed += 1
+                        last_aice_step_failed = True
+                elif tname == "call_mcp_tool" and str(params.get("ServerName", "")).lower() == "aice":
+                    mcp_tool = str(params.get("ToolName") or "aice_unknown")
+                    aice_mcp_calls += 1
+                    aice_mcp_by_tool[mcp_tool] = aice_mcp_by_tool.get(mcp_tool, 0) + 1
+                    if mcp_tool == "aice_splice":
+                        aice_splice_calls += 1
+                        if failed:
+                            aice_splice_failed += 1
+                    elif mcp_tool == "aice_read" and failed:
+                        aice_read_failed += 1
+                    if failed:
+                        aice_tool_failed += 1
+                        last_aice_step_failed = True
+                elif tname == "run_command":
+                    cmd = str(params.get("CommandLine") or "")
+                    aice_subs = _extract_aice_subcommands(cmd)
+                    if aice_subs:
+                        aice_cli_calls += 1
+                        for sub in aice_subs:
+                            aice_cli_by_subcommand[sub] = aice_cli_by_subcommand.get(sub, 0) + 1
+                        if "splice" in aice_subs:
+                            aice_splice_calls += 1
+                            if failed:
+                                aice_splice_failed += 1
+                        elif failed and any(sub in ("read", "search", "find") for sub in aice_subs):
+                            aice_read_failed += 1
+                        if failed:
+                            aice_tool_failed += 1
+                            last_aice_step_failed = True
+                    else:
+                        is_rtk_call = bool(RTK_CLI_RE.search(cmd))
+                        if not is_rtk_call and arm == "gemini_rtk":
+                            if _consume_audit_rtk_rewrite(audit_rtk_cmds, cmd):
+                                is_rtk_call = True
+                            elif RTK_HOOK_NOTICE_RE.search(out_txt[:400]):
+                                is_rtk_call = True
+                        if is_rtk_call:
+                            rtk_shell_calls += 1
+                        else:
+                            native_shell_calls += 1
+                        if failed:
+                            shell_cmd_failed += 1
+                elif tname in NATIVE_FILE_TOOLS:
+                    p_arg = str(params.get("Path") or params.get("AbsolutePath") or "")
+                    if "/mcp/" in p_arg and p_arg.endswith(".json"):
+                        mcp_schema_reads += 1
+                    else:
+                        native_file_calls += 1
+                    if failed:
+                        native_tool_failed += 1
+
+        elif kind == "result":
+            res = ev.get("result", {}) or {}
+            if res.get("conversation_id"):
+                conversation_id = str(res["conversation_id"])
+            if str(res.get("status", "")).upper() == "SUCCESS":
+                status = "OK"
+            if isinstance(res.get("usage"), dict):
+                result_usage = res["usage"]
+
+    # Prefer final authoritative result.usage if present; fall back to step sums
+    if result_usage:
+        uncached_in = int(result_usage.get("input_tokens", sum_in) or 0)
+        cache_read = int(result_usage.get("cache_read_tokens", sum_cache) or 0)
+        output_tok = int(result_usage.get("output_tokens", sum_out) or 0)
+        thinking_tok = int(result_usage.get("thinking_tokens", sum_think) or 0)
+        total_tok = int(result_usage.get("total_tokens", sum_total) or 0)
+    else:
+        uncached_in, cache_read, output_tok, thinking_tok, total_tok = (
+            sum_in, sum_cache, sum_out, sum_think, sum_total
+        )
+
+    # Check isolation violations from both audit log & observed calls
+    isolation_violations = sum(1 for rec in audit_records if rec.get("decision") == "deny")
+    if arm == "gemini_native" and (aice_mcp_calls > 0 or aice_cli_calls > 0 or rtk_shell_calls > 0):
+        isolation_violations += 1
+    elif arm == "gemini_rtk" and (aice_mcp_calls > 0 or aice_cli_calls > 0):
+        isolation_violations += 1
+    elif arm == "gemini_aice_mcp" and (aice_cli_calls > 0 or rtk_shell_calls > 0):
+        isolation_violations += 1
+    elif arm == "gemini_aice_cli" and (aice_mcp_calls > 0 or rtk_shell_calls > 0):
+        isolation_violations += 1
+    elif arm == "gemini_aice_both" and rtk_shell_calls > 0:
+        isolation_violations += 1
+
+    total_aice = aice_mcp_calls + aice_cli_calls
+    mcp_share = round((aice_mcp_calls / total_aice) * 100.0, 1) if total_aice > 0 else 0.0
+    cli_share = round((aice_cli_calls / total_aice) * 100.0, 1) if total_aice > 0 else 0.0
+
+    return {
+        "runner_status": status,
+        "conversation_id": conversation_id,
+        "turns_and_tools": {
+            "llm_turns": llm_turns,
+            "tool_calls_total": tool_calls_total,
+            "tool_calls_failed": tool_calls_failed,
+            "aice_tool_failed": aice_tool_failed,
+            "aice_splice_calls": aice_splice_calls,
+            "aice_splice_failed": aice_splice_failed,
+            "aice_read_failed": aice_read_failed,
+            "native_tool_failed": native_tool_failed,
+            "shell_cmd_failed": shell_cmd_failed,
+            "retry_turns": retry_turns,
+            "aice_retry_turns": aice_retry_turns,
+            "isolation_violations": isolation_violations,
+            "by_tool": dict(sorted(by_tool.items())),
+        },
+        "surface_usage": {
+            "aice_mcp_calls": aice_mcp_calls,
+            "aice_mcp_by_tool": dict(sorted(aice_mcp_by_tool.items())),
+            "aice_cli_calls": aice_cli_calls,
+            "aice_cli_by_subcommand": dict(sorted(aice_cli_by_subcommand.items())),
+            "rtk_shell_calls": rtk_shell_calls,
+            "mcp_schema_reads": mcp_schema_reads,
+            "native_file_calls": native_file_calls,
+            "native_shell_calls": native_shell_calls,
+            "aice_mcp_share_pct": mcp_share,
+            "aice_cli_share_pct": cli_share,
+        },
+        "provider_usage": {
+            "uncached_input_tokens": uncached_in,
+            "cache_read_tokens": cache_read,
+            "output_tokens": output_tok,
+            "thinking_tokens": thinking_tok,
+            "total_tokens": total_tok,
+            "billable_quota_Q": compute_billable_quota(uncached_in, cache_read, output_tok),
+            "rule_card_bpe_cl100k": rule_bpe,
+            "mcp_schema_bpe_cl100k": schema_bpe,
+        },
+    }
+
+
+def run_gemini_session(
+    workspace: Path,
+    prompt_text: str,
+    arm_prov: ArmProvisionResult,
+    aice_bin: Path,
+    timeout_seconds: int,
+    stream_dump_path: Path,
+) -> tuple[dict, float, bool]:
+    env = dict(os.environ)
+    env["PATH"] = f"{aice_bin.parent}:{env.get('PATH', '')}"
+    env["AICE_TELEMETRY_PATH"] = str(arm_prov.telemetry_path)
+    env["AICE_BENCH_ARM"] = arm_prov.arm
+    env["AICE_BENCH_AUDIT_LOG"] = str(arm_prov.audit_log_path)
+
+    cmd = [
+        "agy",
+        "--print",
+        prompt_text,
+        "--model",
+        PINNED_MODEL,
+        "--output-format",
+        "stream-json",
+        "--disable-slash-commands",
+        "--dangerously-skip-permissions",
+    ]
+
+    t0 = time.monotonic()
+    timed_out = False
+    stdout_text = ""
+    stderr_text = ""
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+        )
+        stdout_text = proc.stdout
+        stderr_text = proc.stderr
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        stdout_text = (exc.stdout or "") if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
+        stderr_text = (exc.stderr or "") if isinstance(exc.stderr, str) else (exc.stderr or b"").decode("utf-8", "replace")
+    wall_ms = round((time.monotonic() - t0) * 1000.0, 2)
+
+    stream_dump_path.write_text(stdout_text, encoding="utf-8")
+    if stderr_text.strip():
+        stream_dump_path.with_suffix(".stderr.txt").write_text(stderr_text, encoding="utf-8")
+
+    parsed = parse_stream_and_audit(
+        stdout_text.splitlines(),
+        arm_prov.arm,
+        arm_prov.audit_log_path,
+        arm_prov.rule_card_bpe_cl100k,
+        arm_prov.mcp_schema_bpe_cl100k,
+    )
+    if timed_out:
+        parsed["runner_status"] = "TIMEOUT"
+    return parsed, wall_ms, timed_out

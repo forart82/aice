@@ -92,6 +92,13 @@ pub(crate) fn parse_type_expr(p: &mut Parser<'_>) -> Result<AiceType, TranspileE
                 while p.eat(TokenKind::Question) {
                     ty = AiceType::Option(Box::new(ty));
                 }
+                if is_trailing_c_ptr_ref(p) {
+                    let mut raw = crate::printer_expr::print_type(&ty);
+                    while is_trailing_c_ptr_ref(p) {
+                        raw.push_str(&p.advance().lexeme);
+                    }
+                    ty = AiceType::Raw(raw);
+                }
                 vals.push(ty);
             }
             TyTask::Primary => step_primary_type(p, &mut stack, &mut vals)?,
@@ -213,6 +220,9 @@ fn step_primary_type(
             stack.push(TyTask::Expr);
         }
         TokenKind::Nil => { p.advance(); vals.push(AiceType::Primitive(PrimitiveType::Nil)); }
+        TokenKind::Const if matches!(p.peek_n(1).kind, TokenKind::Ident) || p.peek_n(1).is_keyword() => {
+            vals.push(parse_c_const_prefixed_type(p)?);
+        }
         _ => step_named_or_prim(p, stack, vals)?,
     }
     Ok(())
@@ -263,4 +273,24 @@ fn finish_named_type(path: Vec<String>, mut args: Vec<AiceType>) -> AiceType {
         return AiceType::Result { ok: Box::new(ok), err: Box::new(err) };
     }
     AiceType::Named { path, args }
+}
+
+fn is_trailing_c_ptr_ref(p: &Parser<'_>) -> bool {
+    matches!(p.peek_kind(), TokenKind::Star | TokenKind::AmpAmp)
+        || (p.peek_kind() == TokenKind::Amp
+            && matches!(
+                p.peek_n(1).kind,
+                TokenKind::RParen | TokenKind::Comma | TokenKind::Equal | TokenKind::Colon
+                    | TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof | TokenKind::Arrow
+                    | TokenKind::RBracket | TokenKind::RBrace | TokenKind::Const
+                    | TokenKind::Star | TokenKind::Amp
+            ))
+}
+
+fn parse_c_const_prefixed_type(p: &mut Parser<'_>) -> Result<AiceType, TranspileError> {
+    p.advance();
+    let inner = parse_type_expr(p)?;
+    let s = crate::printer_expr::print_type(&inner);
+    let inner_clean = s.strip_prefix('"').and_then(|r| r.strip_suffix('"')).unwrap_or(&s);
+    Ok(AiceType::Raw(format!("const {inner_clean}")))
 }

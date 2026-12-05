@@ -80,7 +80,8 @@ fn walk_go(root: tree_sitter::Node<'_>, src: &str, out: &mut Vec<SymbolNode>) {
                         Some("interface_type") => SymbolKind::Interface,
                         _ => SymbolKind::Struct,
                     };
-                    push_sym(out, name, name, kind, node, src);
+                    let span_node = single_go_decl_span(node, "type_declaration");
+                    push_sym(out, name, name, kind, span_node, src);
                 }
                 continue;
             }
@@ -102,7 +103,13 @@ fn walk_go(root: tree_sitter::Node<'_>, src: &str, out: &mut Vec<SymbolNode>) {
             }
             "const_spec" | "var_spec" => {
                 if let Some(name) = field_text(node, "name", src) {
-                    push_sym(out, name, name, SymbolKind::Constant, node, src);
+                    let parent_kind = if node.kind() == "const_spec" {
+                        "const_declaration"
+                    } else {
+                        "var_declaration"
+                    };
+                    let span_node = single_go_decl_span(node, parent_kind);
+                    push_sym(out, name, name, SymbolKind::Constant, span_node, src);
                 }
                 continue;
             }
@@ -114,6 +121,29 @@ fn walk_go(root: tree_sitter::Node<'_>, src: &str, out: &mut Vec<SymbolNode>) {
             }
         }
     }
+}
+
+fn single_go_decl_span<'a>(
+    node: tree_sitter::Node<'a>,
+    parent_kind: &str,
+) -> tree_sitter::Node<'a> {
+    let Some(parent) = node.parent() else {
+        return node;
+    };
+    if parent.kind() != parent_kind {
+        return node;
+    }
+    let mut spec_count = 0usize;
+    let mut cur = parent.walk();
+    for ch in parent.children(&mut cur) {
+        if !ch.is_named() && ch.kind() == "(" {
+            return node;
+        }
+        if ch.is_named() && ch.kind() != "comment" {
+            spec_count += 1;
+        }
+    }
+    if spec_count == 1 { parent } else { node }
 }
 
 fn extract_go_receiver(method: tree_sitter::Node<'_>, src: &str) -> Option<String> {

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use aice_governance::heredoc_targets::{
-    CodeLexState, is_md_fence_close, parse_md_fence_open, scan_code_lex_line,
+    CodeLexState, is_hunk_fence_line, is_md_fence_close, parse_md_fence_open, scan_code_lex_line,
     scan_triple_quote_line,
 };
 use aice_governance::{WriteOp, split_target_selector};
@@ -92,7 +92,7 @@ pub fn parse_heredoc_stream(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceIt
         }
         if in_tq.is_none() && !code_st.is_active() {
             if in_hunk {
-                if trimmed.len() >= 3 && trimmed.bytes().all(|b| b == b'>') {
+                if is_hunk_fence_line(trimmed, b'>') {
                     in_hunk = false;
                 }
                 if let Some(sec) = sections.last_mut() {
@@ -100,7 +100,7 @@ pub fn parse_heredoc_stream(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceIt
                 }
                 continue;
             }
-            if trimmed.len() >= 3 && trimmed.bytes().all(|b| b == b'<') {
+            if is_hunk_fence_line(trimmed, b'<') {
                 in_hunk = true;
                 if let Some(sec) = sections.last_mut() {
                     sec.2.push(line);
@@ -249,10 +249,10 @@ fn build_items(
             insert_after: mods.insert_after,
             insert_before: mods.insert_before,
             clone_from: mods.clone_from,
-            create: op.create || is_bare_file || explicit_create_sel,
-            explicit_create_flag: op.create,
-            overwrite: op.overwrite || explicit_overwrite,
-            force: op.force,
+            create: op.create || is_bare_file || explicit_create_sel || mods.create,
+            explicit_create_flag: op.create || mods.create,
+            overwrite: op.overwrite || explicit_overwrite || mods.overwrite,
+            force: op.force || mods.force,
             preserve_docs: mods.preserve_docs,
         });
     }

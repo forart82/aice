@@ -122,11 +122,28 @@ fn walk_c(root: tree_sitter::Node<'_>, src: &str, out: &mut Vec<SymbolNode>) {
 pub fn unwrap_c_declarator(mut node: tree_sitter::Node<'_>, src: &str) -> Option<String> {
     loop {
         match node.kind() {
-            "identifier" | "type_identifier" | "field_identifier" | "qualified_identifier" => {
+            "identifier" | "type_identifier" | "field_identifier" | "qualified_identifier"
+            | "destructor_name" | "operator_name" | "template_function" => {
                 let s = node_text(node, src).trim();
                 return (!s.is_empty()).then(|| s.to_string());
             }
-            _ => node = node.child_by_field_name("declarator")?,
+            _ => {
+                if let Some(inner) = node.child_by_field_name("declarator") {
+                    node = inner;
+                } else if matches!(node.kind(), "reference_declarator" | "pointer_declarator") {
+                    let mut found = None;
+                    for i in 0..node.named_child_count() {
+                        if let Some(c) = node.named_child(i as u32)
+                            && c.kind() != "type_qualifier"
+                        {
+                            found = Some(c);
+                        }
+                    }
+                    node = found?;
+                } else {
+                    return None;
+                }
+            }
         }
     }
 }

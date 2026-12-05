@@ -91,7 +91,14 @@ pub(crate) fn step_stmt_task<'a>(
                         format!("for _, {binding} := range {it} {{")
                     }
                 }
-                LanguageId::TypeScript | LanguageId::Tsx | LanguageId::JavaScript => format!("for (const {binding} of {it}) {{"),
+                LanguageId::TypeScript | LanguageId::Tsx | LanguageId::JavaScript => {
+                    let b = binding
+                        .strip_prefix('(')
+                        .and_then(|s| s.strip_suffix(')'))
+                        .filter(|inner| inner.starts_with('[') || inner.starts_with('{'))
+                        .unwrap_or(binding);
+                    format!("for (const {b} of {it}) {{")
+                }
                 LanguageId::CSharp => format!("foreach (var {binding} in {it}) {{"),
                 LanguageId::Java => format!("for (var {binding} : {it}) {{"),
                 LanguageId::Dart => format!("for (var {binding} in {it}) {{"),

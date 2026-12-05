@@ -139,6 +139,8 @@ fn rules_markdown_enforces_parallel_inline_batching_without_output_txt_paging() 
         assert!(doc.contains("5+ targets"), "missing 5+ parallel guidance: {doc}");
         assert!(doc.contains("parallel `aice_read`/`aice read`"), "missing parallel rule: {doc}");
         assert!(doc.contains("output.txt"), "missing output.txt spill warning: {doc}");
+        assert!(doc.contains("`--full` only for 1-2 files `<8KB`"), "missing CLI --full parity: {doc}");
+        assert!(doc.contains("batch multi-file edits in 1 `aice splice --stdin << 'EOF'`"), "missing CLI multi-file splice batching parity: {doc}");
         assert!(doc.len() <= 1600, "rule block unexpectedly large: {} bytes", doc.len());
     }
 }

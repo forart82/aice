@@ -1,0 +1,28 @@
+{
+  "id": "RW03_go_module_api_migration",
+  "title": "Tier C: Multi-package Go Store interface migration across 4 packages",
+  "tier": "C",
+  "category": "api_migration",
+  "hypothesis": "Cross-package Go interface refactor spanning 4 packages (>130L files) tests symbol search, caller discovery, and multi-file atomic editing.",
+  "expected_direction": "aice_favored",
+  "languages": ["go"],
+  "required_toolchains": ["git", "go"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 300,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["pkg/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Main CLI runner for the AICE Honest Benchmark Suite."""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+RUNNER_DIR = Path(__file__).resolve().parent
+if str(RUNNER_DIR) not in sys.path:
+    sys.path.insert(0, str(RUNNER_DIR))
+
+from arms import McpStateGuard, provision_arm_workspace
+from bpe_meter import ExactBpeMeter
+from config import (
+    ALL_ARMS,
+    PINNED_MODEL,
+    RESULTS_DIR,
+    collect_host_provenance,
+    resolve_aice_bin,
+    sha256_tree,
+)
+from gemini_driver import run_gemini_session
+from oracle import run_oracle
+from report import generate_report
+from validate import discover_cases, validate_all_cases
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _missing_toolchains(required: list[str]) -> list[str]:
+    return [t for t in required if not shutil.which(t)]
+
+
+def _empty_result(
+    provenance_base: dict,
+    case_id: str,
+    tier: str,
+    arm: str,
+    repeat_idx: int,
+    status: str,
+    errors: list[str],
+) -> dict:
+    return {
+        "schema_version": "1.0",
+        "status": status,
+        "provenance": {
+            "run_id": f"{case_id}__{arm}__r{repeat_idx}",
+            "timestamp_utc": _utc_now(),
+            "case_id": case_id,
+            "tier": tier,
+            "arm": arm,
+            "repeat_idx": repeat_idx,
+            "model": PINNED_MODEL if tier == "C" else "deterministic",
+            "git_commit": provenance_base["git_commit"],
+            "git_dirty": provenance_base["git_dirty"],
+            "aice_binary_sha256": provenance_base["aice_binary_sha256"],
+            "rtk_version": provenance_base["rtk_version"],
+            "agy_version": provenance_base["agy_version"],
+            "fixture_sha256": "",
+            "conversation_id": "",
+        },
+        "correctness": {
+            "oracle_passed": False,
+            "compiler_ok": False,
+            "tests_passed": 0,
+            "tests_total": 0,
+            "diff_scope_ok": False,
+            "rollback_ok": False,
+            "silent_corruptions": 0,
+            "passthrough_count": 0,
+            "changed_files": [],
+            "errors": errors,
+        },
+        "turns_and_tools": {
+            "llm_turns": 0,
+            "tool_calls_total": 0,
+            "tool_calls_failed": 0,
+            "aice_tool_failed": 0,
+            "aice_splice_calls": 0,
+            "aice_splice_failed": 0,
+            "aice_read_failed": 0,
+            "native_tool_failed": 0,
+            "shell_cmd_failed": 0,
+            "retry_turns": 0,
+            "aice_retry_turns": 0,
+            "isolation_violations": 0,
+            "by_tool": {},
+        },
+        "surface_usage": {
+            "aice_mcp_calls": 0,
+            "aice_mcp_by_tool": {},
+            "aice_cli_calls": 0,
+            "aice_cli_by_subcommand": {},
+            "rtk_shell_calls": 0,
+            "mcp_schema_reads": 0,
+            "native_file_calls": 0,
+            "native_shell_calls": 0,
+            "aice_mcp_share_pct": 0.0,
+            "aice_cli_share_pct": 0.0,
+        },
+        "provider_usage": {
+            "uncached_input_tokens": 0,
+            "cache_read_tokens": 0,
+            "output_tokens": 0,
+            "thinking_tokens": 0,
+            "total_tokens": 0,
+            "billable_quota_Q": 0.0,
+            "rule_card_bpe_cl100k": 0,
+            "mcp_schema_bpe_cl100k": 0,
+        },
+        "timing": {"wall_ms": 0.0, "oracle_ms": 0.0},
+    }
+
+
+def _setup_workspace(case_dir: Path, manifest: dict, workspace: Path) -> str:
+    setup_script = case_dir / manifest["oracle"]["setup_script"]
+    subprocess.run(
+        ["python3", str(setup_script), str(workspace)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return sha256_tree(workspace)
+
+
+def execute_case_run(
+    case_dir: Path,
+    manifest: dict,
+    arm: str,
+    repeat_idx: int,
+    aice_bin: Path,
+    bpe: ExactBpeMeter,
+    provenance_base: dict,
+    out_dir: Path,
+    mcp_guard: McpStateGuard | None,
+) -> dict:
+    case_id = manifest["id"]
+    tier = manifest["tier"]
+    missing = _missing_toolchains(manifest.get("required_toolchains", []))
+    if tier == "C":
+        if not shutil.which("agy"):
+            missing.append("agy")
+        if arm == "gemini_rtk" and not shutil.which("rtk"):
+            missing.append("rtk")
+    if missing:
+        return _empty_result(
+            provenance_base,
+            case_id,
+            tier,
+            arm,
+            repeat_idx,
+            "SKIPPED_NO_TOOLCHAIN",
+            [f"Missing required toolchains: {sorted(set(missing))}"],
+        )
+
+    run_id = f"{case_id}__{arm}__r{repeat_idx}"
+    run_artifacts = out_dir / "artifacts" / run_id
+    run_artifacts.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix=f"aice_bench_{case_id}_{arm}_") as td:
+        workspace = Path(td) / "repo"
+        fixture_hash = _setup_workspace(case_dir, manifest, workspace)
+
+        if tier == "A":
+            correctness, oracle_ms = run_oracle(case_dir, manifest, workspace, aice_bin)
+            rec = _empty_result(
+                provenance_base,
+                case_id,
+                tier,
+                arm,
+                repeat_idx,
+                "PASS" if correctness["oracle_passed"] else "FAIL_ORACLE",
+                correctness["errors"],
+            )
+            rec["provenance"]["fixture_sha256"] = fixture_hash
+            rec["correctness"] = correctness
+            rec["timing"] = {"wall_ms": oracle_ms, "oracle_ms": oracle_ms}
+            return rec
+
+        # Tier C live Gemini Hydrogen Medium run
+        arm_prov = provision_arm_workspace(workspace, run_artifacts, arm, bpe)
+        if mcp_guard is not None:
+            mcp_guard.set_aice_mcp(arm_prov.aice_mcp_enabled)
+
+        prompt_text = (case_dir / "prompt.md").read_text(encoding="utf-8")
+        stream_dump = run_artifacts / "stream.jsonl"
+        parsed, wall_ms, timed_out = run_gemini_session(
+            workspace=workspace,
+            prompt_text=prompt_text,
+            arm_prov=arm_prov,
+            aice_bin=aice_bin,
+            timeout_seconds=int(manifest.get("timeout_seconds", 300)),
+            stream_dump_path=stream_dump,
+        )
+
+        # Save git diff artifact for forensic inspection
+        diff_res = subprocess.run(
+            ["git", "diff"], cwd=workspace, capture_output=True, text=True, timeout=15
+        )
+        (run_artifacts / "final.diff").write_text(diff_res.stdout, encoding="utf-8")
+
+        correctness, oracle_ms = run_oracle(case_dir, manifest, workspace, aice_bin)
+
+        if timed_out:
+            final_status = "TIMEOUT"
+        elif parsed["runner_status"] != "OK":
+            final_status = "FAIL_RUNNER"
+        elif correctness["oracle_passed"]:
+            final_status = "PASS"
+        else:
+            final_status = "FAIL_ORACLE"
+
+        return {
+            "schema_version": "1.0",
+            "status": final_status,
+            "provenance": {
+                "run_id": run_id,
+                "timestamp_utc": _utc_now(),
+                "case_id": case_id,
+                "tier": tier,
+                "arm": arm,
+                "repeat_idx": repeat_idx,
+                "model": PINNED_MODEL,
+                "git_commit": provenance_base["git_commit"],
+                "git_dirty": provenance_base["git_dirty"],
+                "aice_binary_sha256": provenance_base["aice_binary_sha256"],
+                "rtk_version": provenance_base["rtk_version"],
+                "agy_version": provenance_base["agy_version"],
+                "fixture_sha256": fixture_hash,
+                "conversation_id": parsed["conversation_id"],
+            },
+            "correctness": correctness,
+            "turns_and_tools": parsed["turns_and_tools"],
+            "surface_usage": parsed["surface_usage"],
+            "provider_usage": parsed["provider_usage"],
+            "timing": {"wall_ms": wall_ms, "oracle_ms": oracle_ms},
+        }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="AICE Honest Benchmark Runner (Gemini Hydrogen Medium)")
+    ap.add_argument("--validate", action="store_true", help="Validate all benchmark cases and exit")
+    ap.add_argument("--tier", choices=["A", "C", "all"], default="A", help="Tier to execute")
+    ap.add_argument("--case", action="append", default=[], help="Filter specific case ID(s)")
+    ap.add_argument("--arm", action="append", choices=list(ALL_ARMS), default=[], help="Filter specific arm(s)")
+    ap.add_argument("--repeats", type=int, default=None, help="Override repeat count per case/arm")
+    ap.add_argument("--bin", dest="aice_bin", default=None, help="Path to compiled aice release binary")
+    ap.add_argument("--out", default=None, help="Output directory for results")
+    ap.add_argument("--report-only", default=None, help="Regenerate REPORT.md from existing raw_runs.jsonl")
+    args = ap.parse_args(argv)
+
+    if args.report_only:
+        jsonl_path = Path(args.report_only).resolve()
+        prov_path = jsonl_path.parent / "provenance.json"
+        prov = json.loads(prov_path.read_text(encoding="utf-8")) if prov_path.is_file() else {}
+        out_md = jsonl_path.parent / "REPORT.md"
+        generate_report(jsonl_path, prov, out_md)
+        print(f"Generated {out_md}")
+        return 0
+
+    count, errs = validate_all_cases()
+    if errs:
+        print(f"VALIDATION FAILED ({len(errs)} error(s) across {count} case(s)):", file=sys.stderr)
+        for e in errs:
+            print(f"  - {e}", file=sys.stderr)
+        return 1
+    print(f"Validation OK: {count} benchmark case(s) conform to PROTOCOL.md")
+    if args.validate:
+        return 0
+
+    aice_bin = resolve_aice_bin(args.aice_bin)
+    bpe = ExactBpeMeter(aice_bin)
+    prov = collect_host_provenance(aice_bin)
+
+    cases = discover_cases(tier=args.tier, case_filter=args.case or None)
+    if not cases:
+        print("No matching benchmark cases found.", file=sys.stderr)
+        return 1
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = Path(args.out).resolve() if args.out else (RESULTS_DIR / f"{stamp}_{prov['git_short']}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "provenance.json").write_text(json.dumps(prov, indent=2) + "\n", encoding="utf-8")
+    raw_jsonl = out_dir / "raw_runs.jsonl"
+
+    needs_mcp_guard = any(m["tier"] == "C" for _, m in cases)
+    any_failed = False
+
+    def _run_all(mcp_guard: McpStateGuard | None) -> None:
+        nonlocal any_failed
+        for case_dir, manifest in cases:
+            cid = manifest["id"]
+            arms = [a for a in manifest["arms"] if not args.arm or a in args.arm]
+            repeats = args.repeats if args.repeats is not None else int(manifest["repeats"])
+            if manifest["tier"] == "A":
+                repeats = 1
+            for arm in arms:
+                for rep in range(1, repeats + 1):
+                    print(f"[RUN] {cid} | arm={arm} | repeat={rep}/{repeats}", flush=True)
+                    rec = execute_case_run(
+                        case_dir=case_dir,
+                        manifest=manifest,
+                        arm=arm,
+                        repeat_idx=rep,
+                        aice_bin=aice_bin,
+                        bpe=bpe,
+                        provenance_base=prov,
+                        out_dir=out_dir,
+                        mcp_guard=mcp_guard,
+                    )
+                    with raw_jsonl.open("a", encoding="utf-8") as f:
+                        f.write(json.dumps(rec) + "\n")
+                    q = rec["provider_usage"]["billable_quota_Q"]
+                    think = rec["provider_usage"].get("thinking_tokens", 0)
+                    tt = rec["turns_and_tools"]
+                    t = tt["llm_turns"]
+                    su = rec["surface_usage"]
+                    print(
+                        f"  -> {rec['status']} | turns={t} | Q={q:.1f} | think={think} | "
+                        f"aice_err={tt.get('aice_tool_failed', 0)}(spl={tt.get('aice_splice_failed', 0)}) | "
+                        f"mcp={su['aice_mcp_calls']} cli={su['aice_cli_calls']} rtk={su['rtk_shell_calls']} "
+                        f"nat_f={su['native_file_calls']} | wall={rec['timing']['wall_ms']:.0f}ms",
+                        flush=True,
+                    )
+                    if rec["status"] != "PASS" and rec["status"] != "SKIPPED_NO_TOOLCHAIN":
+                        any_failed = True
+
+    if needs_mcp_guard:
+        with McpStateGuard() as guard:
+            _run_all(guard)
+    else:
+        _run_all(None)
+
+    report_md = out_dir / "REPORT.md"
+    generate_report(raw_jsonl, prov, report_md)
+    print(f"\nReport written to: {report_md}")
+    return 1 if any_failed and args.tier == "A" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

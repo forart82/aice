@@ -1,3 +1,5 @@
+use aice_governance::heredoc_targets::is_hunk_fence_line;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HunkBlock {
     pub search: String,
@@ -6,11 +8,27 @@ pub struct HunkBlock {
 
 pub fn has_hunk_markers(payload: &str) -> bool {
     let mut saw_open = false;
+    let mut fence: Option<(u8, usize)> = None;
     for raw in payload.split('\n') {
         let t = raw.strip_suffix('\r').unwrap_or(raw).trim();
-        if t.len() >= 3 && t.bytes().all(|b| b == b'<') {
+        if let Some((fch, flen)) = fence {
+            if t.len() >= flen && t.bytes().all(|b| b == fch) {
+                fence = None;
+            }
+            continue;
+        }
+        let fb = t.as_bytes().first().copied();
+        if matches!(fb, Some(b'`' | b'~')) {
+            let ch = fb.unwrap();
+            let count = t.bytes().take_while(|&b| b == ch).count();
+            if count >= 3 && (ch == b'~' || !t[count..].contains('`')) {
+                fence = Some((ch, count));
+                continue;
+            }
+        }
+        if is_hunk_fence_line(t, b'<') {
             saw_open = true;
-        } else if saw_open && t.len() >= 3 && t.bytes().all(|b| b == b'=') {
+        } else if saw_open && (is_hunk_fence_line(t, b'=') || is_hunk_fence_line(t, b'>')) {
             return true;
         }
     }
@@ -105,7 +123,7 @@ pub fn strip_numbered_gutter_prefixes(text: &str) -> String {
 }
 
 fn is_marker(trimmed: &str, ch: u8) -> bool {
-    trimmed.len() >= 3 && trimmed.bytes().all(|b| b == ch)
+    is_hunk_fence_line(trimmed, ch)
 }
 
 fn is_ignorable_outside_line(trimmed: &str) -> bool {
@@ -139,7 +157,9 @@ pub fn extract_hunk_blocks(payload: &str) -> Result<Vec<HunkBlock>, String> {
                 i += 1;
             }
             if !found_sep {
-                return Err("Malformed hunk: missing '===' separator inside <<< ... >>>".into());
+                return Err(
+                    "Malformed hunk: missing '===' separator inside <<< ... >>> (use <<<\\nold\\n===\\nnew\\n>>> for partial hunks, or omit <<< and >>> for full symbol replacement)".into(),
+                );
             }
             let mut repl_lines = Vec::new();
             let mut found_end = false;

@@ -5,7 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aice_telemetry::gain_json::gain_report_to_json;
 use aice_telemetry::gain_report::{GainQuery, build_gain_report};
 use aice_telemetry::meter::{
-    TelemetryRichInput, meter_payload, meter_rich_payload, record_cli_failure_telemetry,
+    TelemetryRichInput, meter_payload, meter_rich_payload, meter_rich_payload_with_write_wire,
+    record_cli_failure_telemetry,
 };
 use aice_telemetry::{
     CanonicalTelemetryCommand, TelemetryEvent, TelemetryMeterInput, TelemetryOpKind, count_cl100k,
@@ -301,4 +302,113 @@ fn bt6_full_stdout_including_headers_and_stats_footer_metered() {
     assert_eq!(res.aice_cl100k, count_cl100k(&full_stdout));
     assert_ne!(res.aice_cl100k, count_cl100k(body_only));
     assert_eq!(res.aice_o200k, count_o200k(&full_stdout));
+}
+
+#[test]
+fn bt7_splice_bidirectional_write_wire_honesty() {
+    let tmp = unique_temp_dir("bt7_wire");
+    let gains = tmp.join("gains.jsonl");
+    let proj = Path::new("/home/test/bt7_proj");
+
+    // 1. Hunk splice: LLM emitted search+replace+markers -> nw < aw -> honest negative delta
+    let hunk_native = "let x = 1;\nlet x = 2;";
+    let hunk_aice = "src/a.ts:hunk\n<<<\nlet x = 1;\n===\nlet x = 2;\n>>>";
+    let hunk_banner = "✔ Spliced ':hunk' in src/a.ts (-20 tokens saved)\n";
+    let _ = meter_rich_payload_with_write_wire(
+        &TelemetryRichInput {
+            project_root: proj,
+            file_label: "src/a.ts",
+            op_kind: TelemetryOpKind::Splice,
+            surface_label: "cli",
+            raw_baseline: "",
+            emitted_payload: hunk_banner,
+            realistic_native_payload: None,
+            multi_files: &[],
+            language: Some("TypeScript"),
+            agent: None,
+            is_search_mode: false,
+            preserved_trivia_tokens: 0,
+            wasted_input_tokens: None,
+            explicit_telemetry_path: Some(&gains),
+            record_ledger: true,
+            should_meter_bpe: true,
+        },
+        Some((hunk_native, hunk_aice)),
+    );
+
+    let rows_hunk = aice_telemetry::load_telemetry_events(&gains, false);
+    assert_eq!(rows_hunk.len(), 1);
+    let ev_h = &rows_hunk[0];
+    let nw_h = count_cl100k(hunk_native);
+    let aw_h = count_cl100k(hunk_aice);
+    let a1_h = count_cl100k(hunk_banner);
+    assert_eq!(ev_h.native_write_out_cl100k, Some(nw_h));
+    assert_eq!(ev_h.aice_write_out_cl100k, Some(aw_h));
+    assert!(nw_h < aw_h, "hunk markers+selector must cost more than raw search+replace");
+    assert_eq!(ev_h.realistic_native(), nw_h);
+    assert_eq!(ev_h.realistic_aice(), aw_h + a1_h);
+    assert_eq!(ev_h.realistic_saved(), nw_h as isize - (aw_h + a1_h) as isize);
+    assert!(ev_h.realistic_saved() < 0);
+    assert_eq!(
+        ev_h.cost_weighted_write_delta(),
+        (nw_h as isize - aw_h as isize) * 4 - a1_h as isize
+    );
+
+    let rep_h = build_gain_report(&GainQuery {
+        telemetry_path: Some(gains.clone()),
+        ..GainQuery::default()
+    });
+    let sb_h = rep_h
+        .economics
+        .by_command
+        .iter()
+        .find(|b| b.command == CanonicalTelemetryCommand::SpliceWrite)
+        .expect("splice/write bucket");
+    assert_eq!(sb_h.win_calls, 0);
+    assert_eq!(sb_h.loss_calls, 1);
+    assert!(sb_h.net_delta_cl100k < 0);
+
+    // 2. Substantial symbol replace: native emits old+new, AICE emits sel+new + banner
+    let gains2 = tmp.join("gains2.jsonl");
+    let old_fn = "pub fn compute_ledger(items: &[i64], fee_bps: i64, cap: i64) -> i64 {\n    let mut total = 0i64;\n    for item in items {\n        let fee = (*item * fee_bps) / 10_000;\n        total = total.saturating_add(item - fee);\n    }\n    total.min(cap)\n}";
+    let new_fn = "pub fn compute_ledger(items: &[i64], fee_bps: i64, cap: i64) -> i64 {\n    let mut total = 0i64;\n    for item in items {\n        let fee = item.saturating_mul(fee_bps) / 10_000;\n        total = total.saturating_add(item - fee);\n    }\n    total.clamp(0, cap)\n}";
+    let sym_native = format!("{old_fn}\n{new_fn}");
+    let sym_aice = format!("src/ledger.rs:compute_ledger\n{new_fn}");
+    let sym_banner = "✔ Spliced 'compute_ledger' in src/ledger.rs (40 tokens saved)\n";
+    let _ = meter_rich_payload_with_write_wire(
+        &TelemetryRichInput {
+            project_root: proj,
+            file_label: "src/ledger.rs",
+            op_kind: TelemetryOpKind::Splice,
+            surface_label: "cli",
+            raw_baseline: old_fn,
+            emitted_payload: sym_banner,
+            realistic_native_payload: None,
+            multi_files: &[],
+            language: Some("Rust"),
+            agent: None,
+            is_search_mode: false,
+            preserved_trivia_tokens: 0,
+            wasted_input_tokens: None,
+            explicit_telemetry_path: Some(&gains2),
+            record_ledger: true,
+            should_meter_bpe: true,
+        },
+        Some((&sym_native, &sym_aice)),
+    );
+    let rows_s = aice_telemetry::load_telemetry_events(&gains2, false);
+    let ev_s = &rows_s[0];
+    let nw_s = count_cl100k(&sym_native);
+    let aw_s = count_cl100k(&sym_aice);
+    let a1_s = count_cl100k(sym_banner);
+    assert_eq!(ev_s.realistic_saved(), nw_s as isize - (aw_s + a1_s) as isize);
+    assert!(ev_s.realistic_saved() > 0);
+    // 4x applies ONLY to LLM output delta (nw - aw), NOT to stdout banner (1x)
+    assert_eq!(
+        ev_s.cost_weighted_write_delta(),
+        (nw_s as isize - aw_s as isize) * 4 - a1_s as isize
+    );
+    assert_ne!(ev_s.cost_weighted_write_delta(), ev_s.realistic_saved() * 4);
+
+    let _ = fs::remove_dir_all(&tmp);
 }

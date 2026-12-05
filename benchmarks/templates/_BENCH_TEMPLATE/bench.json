@@ -1,0 +1,28 @@
+{
+  "id": "RW99_template_example",
+  "title": "Template real-world multi-file engineering benchmark",
+  "tier": "C",
+  "category": "bugfix_and_test",
+  "hypothesis": "State clearly what mechanism this task tests and which arm is expected to win or break even.",
+  "expected_direction": "aice_favored",
+  "languages": ["python"],
+  "required_toolchains": ["python3", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 300,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["src/**", "tests/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

@@ -1,4 +1,6 @@
-use aice_batch_write::{TOKENS_SAVED_PLACEHOLDER, execute_batch_write, format_splice_json};
+use aice_batch_write::{
+    SpliceJsonWire, TOKENS_SAVED_PLACEHOLDER, execute_batch_write, format_splice_json_with_wire,
+};
 use aice_governance::{Governed, OperationTargets, WriteOp};
 use aice_lang_registry::detect_language;
 use aice_telemetry::{TelemetryOpKind, count_cl100k};
@@ -91,11 +93,27 @@ pub(crate) fn run(
         .as_deref()
         .map(|p| (count_cl100k(p) as isize).min(base_tok))
         .unwrap_or(base_tok);
+    let (native_wire_tok, aice_wire_tok) = if report.exit_code == 0 {
+        (
+            count_cl100k(&report.native_write_input),
+            count_cl100k(&report.aice_write_input),
+        )
+    } else {
+        (0, 0)
+    };
+    let wire_out_delta = native_wire_tok as isize - aice_wire_tok as isize;
+    let write_wire_payloads = (report.exit_code == 0).then(|| {
+        (
+            report.native_write_input.clone(),
+            report.aice_write_input.clone(),
+        )
+    });
     let mut meta = SealRichMeta {
         language,
         multi_files: report.multi_files,
         realistic_native_payload: report.realistic_native_payload,
         preserved_trivia_tokens: trivia_tokens,
+        write_wire_payloads,
         ..SealRichMeta::default()
     };
 
@@ -119,17 +137,43 @@ pub(crate) fn run(
         };
         let mut saved = 0isize;
         let mut realistic_saved = realistic_base_tok - base_tok;
-        let mut rendered = format_splice_json(&info, saved, info_trivia, realistic_saved);
+        let mut net_wire = wire_out_delta;
+        let mut rendered = format_splice_json_with_wire(
+            &info,
+            saved,
+            info_trivia,
+            realistic_saved,
+            Some(SpliceJsonWire {
+                native_write_input_tokens: native_wire_tok,
+                aice_write_input_tokens: aice_wire_tok,
+                net_wire_tokens_saved: net_wire,
+            }),
+        );
         for _ in 0..6 {
             let out_tok = count_cl100k(&rendered) as isize;
             let next_saved = base_tok - out_tok;
             let next_realistic = realistic_base_tok - out_tok;
-            if next_saved == saved && next_realistic == realistic_saved {
+            let next_wire = wire_out_delta - out_tok;
+            if next_saved == saved
+                && next_realistic == realistic_saved
+                && next_wire == net_wire
+            {
                 break;
             }
             saved = next_saved;
             realistic_saved = next_realistic;
-            rendered = format_splice_json(&info, saved, info_trivia, realistic_saved);
+            net_wire = next_wire;
+            rendered = format_splice_json_with_wire(
+                &info,
+                saved,
+                info_trivia,
+                realistic_saved,
+                Some(SpliceJsonWire {
+                    native_write_input_tokens: native_wire_tok,
+                    aice_write_input_tokens: aice_wire_tok,
+                    net_wire_tokens_saved: net_wire,
+                }),
+            );
         }
         rendered
     } else if report.banner_needs_tokens {
@@ -137,7 +181,7 @@ pub(crate) fn run(
         let mut rendered = report.emitted_output.replace(TOKENS_SAVED_PLACEHOLDER, "0");
         for _ in 0..6 {
             let out_tok = count_cl100k(&rendered) as isize;
-            let next_saved = base_tok - out_tok;
+            let next_saved = wire_out_delta - out_tok;
             if next_saved == saved {
                 break;
             }

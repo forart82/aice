@@ -50,6 +50,8 @@ pub struct JsonSpliceInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchWriteReport {
     pub raw_baseline: String,
+    pub native_write_input: String,
+    pub aice_write_input: String,
     pub emitted_output: String,
     pub file_label: String,
     pub exit_code: i32,
@@ -85,6 +87,8 @@ pub struct VirtualFile {
     pub existed_on_disk: bool,
     pub eol: &'static str,
     pub replaced_baselines: Vec<String>,
+    pub native_write_inputs: Vec<String>,
+    pub aice_write_inputs: Vec<String>,
     pub preserved_trivia: Vec<String>,
 }
 

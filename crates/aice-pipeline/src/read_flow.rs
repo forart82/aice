@@ -75,6 +75,7 @@ pub(crate) fn run(
             language,
             preserved_trivia_tokens: pack.preserved_trivia_tokens,
             wasted_input_tokens: pack.wasted_input_tokens,
+            ..SealRichMeta::default()
         },
     ))
 }

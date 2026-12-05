@@ -125,11 +125,28 @@ fn esc(s: &str) -> String {
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpliceJsonWire {
+    pub native_write_input_tokens: usize,
+    pub aice_write_input_tokens: usize,
+    pub net_wire_tokens_saved: isize,
+}
+
 pub fn format_splice_json(
     info: &JsonSpliceInfo,
     tokens_saved: isize,
     preserved_trivia_tokens: usize,
     realistic_tokens_saved: isize,
+) -> String {
+    format_splice_json_with_wire(info, tokens_saved, preserved_trivia_tokens, realistic_tokens_saved, None)
+}
+
+pub fn format_splice_json_with_wire(
+    info: &JsonSpliceInfo,
+    tokens_saved: isize,
+    preserved_trivia_tokens: usize,
+    realistic_tokens_saved: isize,
+    wire: Option<SpliceJsonWire>,
 ) -> String {
     let mut out = format!(
         concat!(
@@ -162,6 +179,12 @@ pub fn format_splice_json(
         realistic_tokens_saved,
         info.dry_run
     );
+    if let Some(w) = wire {
+        out.push_str(&format!(
+            ",\n  \"nativeWriteInputTokens\": {},\n  \"aiceWriteInputTokens\": {},\n  \"netWireTokensSaved\": {}",
+            w.native_write_input_tokens, w.aice_write_input_tokens, w.net_wire_tokens_saved
+        ));
+    }
     if !info.batch_edits.is_empty() || !info.modified_files.is_empty() {
         let files: Vec<String> = info.modified_files.iter().map(|f| esc(f)).collect();
         let results: Vec<String> = info

@@ -1,0 +1,22 @@
+{
+  "id": "A02_real_repo_splice_rollback",
+  "title": "Tier A: Real repo multi-file splice, MCP/CLI parity, SyntaxFirewall & atomic rollback gate",
+  "tier": "A",
+  "category": "firewall_and_rollback",
+  "hypothesis": "AICE CLI and MCP reject 100% of broken syntax, mid-batch failures, missing symbols, and binary writes with 0 bytes of disk corruption, while valid multi-file symbol refactors compile and pass real native test suites.",
+  "expected_direction": "zero_errors",
+  "languages": ["rust", "python", "javascript"],
+  "required_toolchains": ["git", "cargo", "rustc", "python3", "node"],
+  "arms": ["aice_integrity"],
+  "repeats": 1,
+  "timeout_seconds": 300,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

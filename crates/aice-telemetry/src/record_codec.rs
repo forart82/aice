@@ -57,6 +57,9 @@ impl TelemetryEvent {
         if let Some(rs) = self.realistic_saved_cl100k {
             out.push_str(&format!(",\"rs\":{rs}"));
         }
+        if let (Some(nw), Some(aw)) = (self.native_write_out_cl100k, self.aice_write_out_cl100k) {
+            out.push_str(&format!(",\"nw\":{nw},\"aw\":{aw}"));
+        }
         if self.preserved_trivia_tokens > 0 {
             out.push_str(&format!(",\"pt\":{}", self.preserved_trivia_tokens));
         }
@@ -154,6 +157,8 @@ impl TelemetryEvent {
             saved_o200k: n2 as isize - a2 as isize,
             realistic_native_cl100k: rn,
             realistic_saved_cl100k: rs,
+            native_write_out_cl100k: opt_usize_field(map, &["nw", "nativeWriteOutCl100k"]),
+            aice_write_out_cl100k: opt_usize_field(map, &["aw", "aiceWriteOutCl100k"]),
             preserved_trivia_tokens: opt_usize_field(map, &["pt", "preservedTriviaTokens"])
                 .unwrap_or(0),
             structural_compression_pct: map.get("sc").and_then(JsonValue::as_f64),

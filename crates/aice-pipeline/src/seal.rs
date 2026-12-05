@@ -3,7 +3,8 @@ use std::path::Path;
 use aice_governance::{OutputSurface, find_project_root};
 use aice_telemetry::{
     RecordTelemetryErrorInput, TelemetryOpKind, TelemetryRichInput, TelemetrySummary, count_cl100k,
-    meter_rich_payload, record_cli_failure_telemetry, record_error_event,
+    meter_rich_payload, meter_rich_payload_with_write_wire, record_cli_failure_telemetry,
+    record_error_event,
 };
 
 use crate::state::{Executed, PipelineResult};
@@ -98,24 +99,27 @@ pub fn meter_and_seal_to(
             .summary
         }
     } else {
-        meter_rich_payload(&TelemetryRichInput {
-            project_root: exec.project_root(),
-            file_label: exec.file_label(),
-            op_kind: exec.op_kind(),
-            surface_label,
-            raw_baseline: exec.raw_baseline_payload(),
-            emitted_payload: exec.emitted_payload(),
-            realistic_native_payload: exec.realistic_native_payload(),
-            multi_files: exec.multi_files(),
-            language: exec.language(),
-            agent: None,
-            is_search_mode: exec.is_search_mode(),
-            preserved_trivia_tokens: exec.preserved_trivia_tokens(),
-            wasted_input_tokens: exec.wasted_input_tokens(),
-            explicit_telemetry_path,
-            record_ledger: exec.record_ledger(),
-            should_meter_bpe: exec.should_meter_bpe(),
-        })
+        meter_rich_payload_with_write_wire(
+            &TelemetryRichInput {
+                project_root: exec.project_root(),
+                file_label: exec.file_label(),
+                op_kind: exec.op_kind(),
+                surface_label,
+                raw_baseline: exec.raw_baseline_payload(),
+                emitted_payload: exec.emitted_payload(),
+                realistic_native_payload: exec.realistic_native_payload(),
+                multi_files: exec.multi_files(),
+                language: exec.language(),
+                agent: None,
+                is_search_mode: exec.is_search_mode(),
+                preserved_trivia_tokens: exec.preserved_trivia_tokens(),
+                wasted_input_tokens: exec.wasted_input_tokens(),
+                explicit_telemetry_path,
+                record_ledger: exec.record_ledger(),
+                should_meter_bpe: exec.should_meter_bpe(),
+            },
+            exec.write_wire_payloads(),
+        )
         .summary
     };
 

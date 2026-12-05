@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use aice_governance::heredoc_targets::starts_with_heredoc_header_for;
+use aice_governance::heredoc_targets::{is_hunk_fence_line, starts_with_heredoc_header_for};
 use aice_governance::{
     GovernanceError, JsonValue, OperationTargets, OutputSurface, PipelineRequest, WriteOp,
     authorize, parse_json, split_target_selector,
@@ -281,11 +281,10 @@ fn has_hunk_block(payload: &str) -> bool {
     let mut stage = 0u8;
     for raw in payload.split('\n') {
         let t = raw.strip_suffix('\r').unwrap_or(raw).trim();
-        let is_marker = |ch: u8| t.len() >= 3 && t.bytes().all(|b| b == ch);
         match stage {
-            0 if is_marker(b'<') => stage = 1,
-            1 if is_marker(b'=') => stage = 2,
-            2 if is_marker(b'>') => return true,
+            0 if is_hunk_fence_line(t, b'<') => stage = 1,
+            1 if is_hunk_fence_line(t, b'=') => stage = 2,
+            2 if is_hunk_fence_line(t, b'>') => return true,
             _ => {}
         }
     }

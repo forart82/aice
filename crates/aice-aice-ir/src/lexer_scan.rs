@@ -192,6 +192,7 @@ fn scan_number(s: &mut Scanner<'_>, start: usize) -> Result<(), TranspileError> 
         while s.i < s.b.len() && (s.b[s.i].is_ascii_hexdigit() || s.b[s.i] == b'_') {
             s.i += 1;
         }
+        s.scan_num_suffix();
         s.push_tok(TokenKind::Number, s.src[start..s.i].to_string(), start, s.i);
         return Ok(());
     }
@@ -213,6 +214,7 @@ fn scan_number(s: &mut Scanner<'_>, start: usize) -> Result<(), TranspileError> 
             s.i += 1;
         }
     }
+    s.scan_num_suffix();
     s.push_tok(TokenKind::Number, s.src[start..s.i].to_string(), start, s.i);
     Ok(())
 }

@@ -5,8 +5,7 @@ use aice_aice_ir::printer::print_aice_with_opts;
 use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome};
 use aice_ast_engine::EngineRegistry;
 use aice_lang_registry::{
-    AdapterLookup, AstSlice, LanguageId, OutlineView, ParsedTree, SymbolKind, SymbolNode,
-    detect_language,
+    AdapterLookup, AstSlice, LanguageId, OutlineView, ParsedTree, SymbolNode, detect_language,
 };
 
 use crate::aice_project::{ProjectWindowArgs, project_module_window};
@@ -15,8 +14,9 @@ use crate::aice_project_util::{
     balance_closers_for_lang, compute_line_starts, wrap_method_for_lang,
 };
 pub use crate::intra_transpile::transpile_intra_block_aice;
+use crate::outline_fmt::format_outline_entries;
 use crate::transpile_helpers::{
-    dedent_block, extract_raw_imports_for_rn, extract_ts_reexport_outline, js_ts_const_tag,
+    dedent_block, extract_raw_imports_for_rn, extract_ts_reexport_outline,
     normalize_fragment_comments, try_clean_aice,
 };
 
@@ -179,26 +179,7 @@ pub fn render_outline_aice_with_src(
         out.push_str(&format!("// (no AST symbols in {rel_path})\n"));
         return out;
     }
-    let src_lines: Vec<&str> = src.lines().collect();
-    for e in &outline.entries {
-        let tag = if e.kind == SymbolKind::Constant {
-            let line = src_lines.get(e.start_line.saturating_sub(1)).copied();
-            js_ts_const_tag(lang, e.signature.as_deref(), line)
-        } else {
-            outline_kind_tag(e.kind)
-        };
-        let sig = e
-            .signature
-            .as_deref()
-            .map(|s| s.trim().trim_end_matches('{').trim())
-            .filter(|s| !s.is_empty() && *s != e.name)
-            .map(|s| format!(" : {s}"))
-            .unwrap_or_default();
-        out.push_str(&format!(
-            "{tag} {} # [L{}-L{}]{sig}\n",
-            e.name, e.start_line, e.end_line
-        ));
-    }
+    format_outline_entries(&outline.entries, lang, src, is_auto, &mut out);
     out
 }
 
@@ -275,24 +256,4 @@ pub fn sibling_hints(syms: &[SymbolNode], matched_name: &str) -> Option<String> 
     let shown = &siblings[start..start + MAX_SIBLING_HINTS];
     let rem = siblings.len() - MAX_SIBLING_HINTS;
     Some(format!("// siblings in {container}: {} (+{rem} more)\n", shown.join(", ")))
-}
-
-fn outline_kind_tag(kind: SymbolKind) -> &'static str {
-    match kind {
-        SymbolKind::Module => "mod",
-        SymbolKind::Struct => "struct",
-        SymbolKind::Class => "class",
-        SymbolKind::Interface => "iface",
-        SymbolKind::Trait => "trait",
-        SymbolKind::Enum => "enum",
-        SymbolKind::Function | SymbolKind::Method => "fn",
-        SymbolKind::Constant => "const",
-        SymbolKind::Table => "table",
-        SymbolKind::View => "view",
-        SymbolKind::Trigger => "trigger",
-        SymbolKind::Procedure => "proc",
-        SymbolKind::Query => "query",
-        SymbolKind::Section => "sec",
-        SymbolKind::Block => "block",
-    }
 }
