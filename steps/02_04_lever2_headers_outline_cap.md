@@ -1,10 +1,14 @@
 # Step 02_04: Lever 2 — Disk Line Anchors, Outline Function Packing, Multi-File `full:true` 8.8KB Cap & MCP Auto-Outline Hints
 - **Type:** Child (Parent: 02)
-- **SSOT Target:** `SPEC.md` §1–§2 & `benchmarks/PROTOCOL.md` (kill post-read `--outline` turns, pack repetitive short functions/methods, eliminate `>8,800B` multi-file `full:true` / `--full` `output.txt` spills, emit MCP-native auto-outline hints)
+- **SSOT Target:** `SPEC.md` §1–§2 & `benchmarks/PROTOCOL.md`
 - **TDD (No Mocking Data):**
-  - `crates/aice-batch-read/tests/lever2_outline_and_cap.rs`: real Rust/Go/JS files verifying `[L1-LN]` file headers + `[Lstart-Lend]` symbol anchors, short function packing on `>16`-symbol outlines (both explicit `--outline` and auto-outline), multi-file `full: true` capped `<= 8,800B` (both MCP & CLI), and MCP auto-outline omitting CLI `"aice read "` flags.
-  - Tier A `A03` progresses from `2/9` to `6/9` (`non_expansion`, `raw_flag`, `line_anchors`, `outline_pack`, `multifile_full_cap`, `mcp_auto_outline_hint`).
-- **BDD / HEBAR (No Mocking Data):** Fast Dev screening on `RW01..RW05` (`gemini_native`, `gemini_aice_mcp`, `gemini_aice_cli`, `N = 3`) + `triage.py` Keep/Revert evaluation against Lever 1 (`ef355a5`).
+  - `crates/aice-batch-read/tests/lever2_outline_and_cap.rs`: `3/3` passed (file `[L1-LN]` + symbol `[Lstart-Lend]` anchors, short function packing on `>16`-entry outlines, `<=8,800B` cap on multi-file `full:true`/`--full`, MCP auto-outline hint parity).
+  - Full `aice-batch-read` + `tools/check_line_limits.py` (`PASS: 577 files, max 300 lines`) + `tests/e2e/run_e2e.py` (`215/215` passed) + Tier A `A01` (5/5 PASS), `A02` (11/11 PASS), `A03` progressed `2/9 -> 6/9`.
+- **BDD / HEBAR (No Mocking Data):** Clean-commit (`0fe59fb`, `git_dirty=False`) targeted screening on `RW01..RW03` (`benchmarks/results/screen_lever2_hydrogen_medium/`, 3 arms × 3 repeats = 27 live sessions):
+  - **Spills (`>8,800B` / `output.txt`) dropped to `0`** (from 12 in Cycle 4 and 5 in Lever 1); **post-read outlines dropped to `0`**.
+  - `RW01..RW03` sum of medians: `gemini_aice_mcp` `214,318.9 Q` (15.0T, **-3,762 Q** and **-1.0T** vs Lever 1 `218,080.5 Q` / 16T; RW02 jumped `+16.7% -> +22.1%`, `-6,290 Q`); `gemini_aice_cli` `229,803.9 Q` (18.0T, **-2,426 Q** vs Lever 1 `232,229.8 Q`; RW02 jumped `+10.2% -> +17.0%`, `-7,790 Q`; RW03 saved `-2,165 Q` / `-1T`).
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
-- **Adversarial Honesty / Disproof & Limitations:** Keeps `<= 300L` modularity gate across all `crates/*/src/**` (`renderer.rs` currently 297L — zero line growth), zero subprocess spawns, single-file `--full` & `--raw` remain uncapped.
-- **Verified Result:** *In progress.*
+- **Adversarial Honesty / Disproof & Limitations:**
+  - **KEEP VERDICT:** Net savings on both MCP (`-3,762 Q`, `-1T`) and CLI (`-2,426 Q`), 0 spills, 0 post-read outlines.
+  - Surfaced 2 new root causes for Levers 4 & 5: (1) RW01 CLI wasted 1 extra turn (`aice find -d 3` -> `-d 4`) because `AICE_CLI_RULES_MD` told it `aice find -d 2`; (2) RW01 MCP r3 exposed a real `aice-batch-write` bug where `=== file:eof ===` with `<<< ... === ... >>>` hunk markers pasted literal `<<<` into disk code instead of applying the hunk.
+- **Verified Result:** `✅ Verified & KEPT` (`0fe59fb`).

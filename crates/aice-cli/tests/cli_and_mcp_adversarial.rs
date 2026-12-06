@@ -725,7 +725,7 @@ fn wave4_cli_f40_f41_f54_f55_f42_end_to_end_ux_and_stderr_newlines() {
         mcp_lines[1]
     );
 
-    // Cycle 2 P1.1: canonical rules include Turn-1 inline MCP signatures & no aice.config.json pre-read
+    // Lever 4: compact canonical rules include Turn-1 inline MCP signatures & <= 300 BPE tokens
     for doc in [
         aice_governance::MANDATORY_AGENT_RULES_MARKDOWN,
         aice_governance::ALWAYS_ON_AICE_RULE_FILE,
@@ -734,7 +734,7 @@ fn wave4_cli_f40_f41_f54_f55_f42_end_to_end_ux_and_stderr_newlines() {
         assert!(doc.contains("aice_read({paths:"), "missing inline MCP read sig: {doc}");
         assert!(doc.contains("aice_splice({code:"), "missing inline MCP splice sig: {doc}");
         assert!(doc.contains("NEVER wrap full replacements in `<<< >>>`"), "missing hunk guard rule: {doc}");
-        assert!(aice_telemetry::count_cl100k(doc) <= 650, "rule exceeds 650 BPE tokens");
+        assert!(aice_telemetry::count_cl100k(doc) <= 300, "rule exceeds 300 BPE tokens: {}", aice_telemetry::count_cl100k(doc));
     }
 
     let _ = std::fs::remove_dir_all(&dir);

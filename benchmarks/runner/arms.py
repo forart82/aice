@@ -13,31 +13,12 @@ from bpe_meter import ExactBpeMeter
 
 DEFAULT_MCP_LOCK_PATH = Path("/tmp/aice_bench_mcp_guard.lock")
 
-# Canonical 2-tool AICE MCP schema JSON (matches crates/aice-telemetry/src/economics_reconcile.rs)
+# Canonical 2-tool AICE MCP schema JSON fallback (matches crates/aice-telemetry/src/economics_reconcile.rs)
 AICE_MCP_SCHEMA_JSON = (
-    r'[{"description":"Read files, dirs, symbols, :L, search, or file list. '
-    r'Batch 2-4 targets (<8KB/~200L) in path/paths; for 5+ targets, fan out parallel aice_read '
-    r'calls in the SAME turn (never 1-by-1 across turns or one >10KB blob).",'
-    r'"inputSchema":{"properties":{"compact":{"type":"boolean"},"contextLines":{"type":"number"},'
-    r'"depth":{"type":"number"},"filesOnly":{"type":"boolean"},"full":{"type":"boolean"},'
-    r'"includeCallers":{"type":"boolean"},"includeDeps":{"type":"boolean"},"json":{"type":"boolean"},'
-    r'"maxTokens":{"type":"number"},"outline":{"type":"boolean"},'
-    r'"path":{"description":"File/dir, f:sym, f:L1-L50, or space-separated list","type":"string"},'
-    r'"paths":{"items":{"type":"string"},"type":"array"},"search":{"type":"string"},'
-    r'"stats":{"type":"boolean"},"symbol":{"description":"Symbol, L1-L30, /pat/, outline","type":"string"},'
-    r'"types":{"type":"boolean"}},"required":[],"type":"object"},"name":"aice_read"},'
-    r'{"description":"Create, overwrite, or splice files/symbols/:imports/:eof/hunks. '
-    r'Batch multi-file native edits in one === file:sym === code stream (no <<< >>> unless '
-    r'<<<\\nold\\n===\\nnew\\n>>> partial hunk; === file --force === if >25L; auto SyntaxFirewall + rollback).",'
-    r'"inputSchema":{"properties":{"code":{"description":"Native code, <<<\\nold\\n===\\nnew\\n>>> '
-    r'hunk, or === file:sym === stream","type":"string"},"create":{"type":"boolean"},'
-    r'"delete":{"type":"boolean"},"dryRun":{"type":"boolean"},'
-    r'"edits":{"items":{"type":"object"},"type":"array"},'
-    r'"filePath":{"description":"File or file:selector","type":"string"},'
-    r'"force":{"type":"boolean"},"insertAfter":{"type":"string"},"insertBefore":{"type":"string"},'
-    r'"overwrite":{"type":"boolean"},"preserveDocs":{"type":"boolean"},'
-    r'"symbolSelector":{"description":"Symbol, L1-L25, imports, eof, :overwrite","type":"string"}},'
-    r'"required":[],"type":"object"},"name":"aice_splice"}]'
+    r'[{"description":"Read files/symbols/:L, outline, search, or file list. Batch 2-4 targets (<8KB) in path/paths; for 5+, call parallel aice_read in the SAME turn.",'
+    r'"inputSchema":{"properties":{"filesOnly":{"type":"boolean"},"full":{"type":"boolean"},"outline":{"type":"boolean"},"path":{"type":"string"},"paths":{"items":{"type":"string"},"type":"array"},"search":{"type":"string"}},"required":[],"type":"object"},"name":"aice_read"},'
+    r'{"description":"Atomic multi-file create/edit/delete via one === file === code stream. Prefer minimal <<<\\nold\\n===\\nnew\\n>>> hunks for partial edits; use === file:sym === or :eof for full symbol/append; --force if >25L overwrite.",'
+    r'"inputSchema":{"properties":{"code":{"type":"string"},"filePath":{"type":"string"},"force":{"type":"boolean"}},"required":[],"type":"object"},"name":"aice_splice"}]'
 )
 
 RTK_RULES_MD = """---
@@ -65,37 +46,27 @@ rtk find "*.rs" .
 """
 
 AICE_MCP_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
-## AICE MCP-Only Mode (v0.9.53)
-- Gate: Auto-enforced via `aice.config.json` (do NOT read it first).
-### Batch Read & Splice (MCP ONLY)
-- Use ONLY `aice_read` and `aice_splice` MCP tools (`call_mcp_tool` on server `aice`); do NOT run `aice` CLI via `run_command` and do NOT use `view_file`/`replace_file_content`/`sed`/`grep`/`cat`/`find`.
-- MCP: `aice_read({paths:["f1:sym","f2"], search, filesOnly, outline})` (`full:true` only for 1-2 files `<8KB`) | `aice_splice({code:"=== f1:sym ===\n...\n=== f2:sym ===\n..."})` — call directly on Turn 1 (no schema reads); batch multi-file edits in 1 call.
-- Batching: 2-4 targets (`<8KB`) per call (`f:sym1`, `f:sym2`, or `search`); for 5+ targets run parallel `aice_read` calls in 1 turn (no `output.txt` paging or `:L` walk loops).
-- Splice: headers `=== f:sym ===`, `:imports`, `:eof`, `--delete`, `=== f --force ===` (`>25L`). Paste native code (NEVER wrap full replacements in `<<< >>>`); use `<<<\nold\n===\nnew\n>>>` only for partial hunks. IR != disk lines: never guess `:L` from IR (`outline:true` gives `[Lstart-Lend]`).
+## AICE MCP (v0.9.53)
+- Use ONLY `aice_read` and `aice_splice` MCP (`call_mcp_tool`, server `aice`); no `aice` CLI or native file tools; do NOT read `aice.config.json`.
+- Read: `aice_read({paths:["f1","f2:sym"], filesOnly, search, outline})` directly on Turn 1 (2-4 targets `<8KB`/call; parallel calls in 1 turn for 5+ targets).
+- Splice: batch all files in 1 `aice_splice({code:"=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n..."})`. Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; use `:sym`/`:eof`/`--force` (`>25L`) for full replacements.
 <!-- AICE:END -->
 """
 
 AICE_CLI_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
-## AICE CLI-Only Mode (v0.9.53)
-- Gate: Auto-enforced via `aice.config.json` (do NOT read it first).
-### Batch Read & Splice (CLI ONLY)
-- Use ONLY `aice` CLI commands via `run_command` (`aice read`, `aice search`, `aice find`, `aice splice`); do NOT use `view_file`/`replace_file_content`/`sed`/`grep`/`cat`/`find`.
-- CLI: `aice read f1:sym f2` (`--full` only for 1-2 files `<8KB`), `'f:/a|b/'`, `aice search <pat> [dir]`, `aice find -d 2` | batch multi-file edits in 1 `aice splice --stdin << 'EOF'` (`=== f1:sym ===` ... `=== f2:sym ===`).
-- Batching: 2-4 targets (`<8KB`) per call (`f:sym1 f:sym2` or `aice search <pat> f`); for 5+ targets run parallel `aice read` calls in 1 turn (no `output.txt` paging or `:L` walk loops).
-- Splice: headers `=== f:sym ===`, `:imports`, `:eof`, `--delete`, `=== f --force ===` (`>25L`). Paste native code (NEVER wrap full replacements in `<<< >>>`); use `<<<\nold\n===\nnew\n>>>` only for partial hunks. IR != disk lines: never guess `:L` from IR (`--outline` gives `[Lstart-Lend]`).
+## AICE CLI (v0.9.53)
+- Use ONLY `aice` CLI (`aice read`, `aice search`, `aice find`, `aice splice`); no native file tools or `sed`/`grep`/`cat`/`find`; do NOT read `aice.config.json`.
+- Read: `aice find`, `aice search <pat> [dir]`, `aice read f1 f2:sym` (2-4 targets `<8KB`/call; parallel calls in 1 turn for 5+ targets).
+- Splice: batch all files in 1 `aice splice --stdin << 'EOF'` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n...`). Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; use `:sym`/`:eof`/`--force` (`>25L`) for full replacements.
 <!-- AICE:END -->
 """
 
 AICE_BOTH_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 ## AICE (v0.9.53)
-- Gate: Auto-enforced via `aice.config.json` (do NOT read it first); if disabled/blocked, use native tools or `aice disable`/`aice enable`.
-### Batch Read & Splice
-- ONLY `aice_read`/`aice_splice` (MCP) or `aice read`/`search`/`find`/`splice` (CLI); no shell writes or `sed`/`grep`/`cat`/`find`. Prefer MCP if active.
-- MCP: `aice_read({paths:["f1:sym","f2"], search, filesOnly, outline})` (`full:true` only for 1-2 files `<8KB`) | `aice_splice({code:"=== f1:sym ===\n...\n=== f2:sym ===\n..."})` — call directly on Turn 1 (no schema reads); batch multi-file edits in 1 call.
-- CLI: `aice read f1:sym f2` (`--full` only for 1-2 files `<8KB`), `'f:/a|b/'`, `aice search <pat> [dir]`, `aice find -d 2` | batch multi-file edits in 1 `aice splice --stdin << 'EOF'` (`=== f1:sym ===` ... `=== f2:sym ===`).
-- Batching: 2-4 targets (`<8KB`) per call (`f:sym1 f:sym2` or `aice search <pat> f`); for 5+ targets run parallel `aice_read`/`aice read` calls in 1 turn (no `output.txt` paging or `:L` walk loops).
-- Splice: headers `=== f:sym ===`, `:imports`, `:eof`, `--delete`, `=== f --force ===` (`>25L`). Paste native code (NEVER wrap full replacements in `<<< >>>`); use `<<<\nold\n===\nnew\n>>>` only for partial hunks. IR != disk lines: never guess `:L` from IR (`--outline` gives `[Lstart-Lend]`).
-- Briefs: "Use AICE (aice read / aice splice) for all file exploration and edits."
+- Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.
+- ONLY `aice_read`/`aice_splice` (MCP) or `aice read`/`search`/`find`/`splice` (CLI); no `sed`/`grep`/`cat`/`find`.
+- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:["f1","f2:sym"]})`, `aice read f1 f2:sym`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).
+- Splice: 1 `aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`. Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks under `=== f ===`; `:sym`/`:eof`/`--delete`/`--force` (`>25L`) for full edits (NEVER wrap full replacements in `<<< >>>`).
 <!-- AICE:END -->
 """
 

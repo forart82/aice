@@ -226,12 +226,11 @@ fn build_success_report(
     } else if summaries.len() == 1 && vfs.len() == 1 {
         banner_needs_tokens = true;
         let (s, pfx) = (&summaries[0], if op.dry_run { "[Dry Run] " } else { "" });
-        format!("{pfx}✔ {} '{}' in {} ({TOKENS_SAVED_PLACEHOLDER} tokens saved)\n", s.verb, s.symbol_label, s.file_rel)
+        format!("{pfx}OK {} ({TOKENS_SAVED_PLACEHOLDER}t)\n", s.file_rel)
     } else {
         banner_needs_tokens = true;
-        let tags: Vec<String> = summaries.iter().map(|s| format!("{}:{}", s.file_rel, s.symbol_label)).collect();
         let pfx = if op.dry_run { "[Dry Run] " } else { "" };
-        format!("{pfx}✔ Batch spliced {} item(s) across {} file(s) ({TOKENS_SAVED_PLACEHOLDER} tokens saved) [{}]\n", summaries.len(), vfs.len(), tags.join(", "))
+        format!("{pfx}OK {}/{} ({TOKENS_SAVED_PLACEHOLDER}t)\n", summaries.len(), vfs.len())
     };
     let (native_write_input, aice_write_input) = join_vfs_wire(vfs);
     BatchWriteReport {

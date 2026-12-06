@@ -20,7 +20,7 @@ fn jstr(s: &str) -> JsonValue {
 const SUPPORTED_MCP_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const LATEST_MCP_VERSION: &str = "2025-11-25";
 
-const MCP_INIT_INSTRUCTIONS: &str = "Use aice_read (read/search/find) and aice_splice (symbol/line/hunk/batch edits) for all workspace file reads and writes unless aice.config.json sets enabled:false. Prefer 1-turn batched/parallel aice_read calls with selectors (file:sym, file:L1-L50) over sequential paging; batch multi-file edits in one aice_splice call using === file:sym === or <<< === >>> hunks.";
+const MCP_INIT_INSTRUCTIONS: &str = "Use aice_read (batch 2-4 targets/parallel) and aice_splice (one === file === stream; prefer minimal <<< === >>> hunks) for workspace I/O.";
 
 pub fn build_initialize_result() -> JsonValue {
     build_initialize_result_for(None)

@@ -18,32 +18,18 @@ fn prop_type(ty: &str) -> JsonValue {
     obj(vec![("type", jstr(ty))])
 }
 
-fn prop_desc(ty: &str, desc: &str) -> JsonValue {
-    obj(vec![("type", jstr(ty)), ("description", jstr(desc))])
-}
-
 fn prop_array(item_ty: &str) -> JsonValue {
     obj(vec![("type", jstr("array")), ("items", prop_type(item_ty))])
 }
 
 fn read_input_schema() -> JsonValue {
     let read_props = obj(vec![
-        ("path", prop_desc("string", "File/dir, f:sym, f:L1-L50, or space-separated list")),
+        ("path", prop_type("string")),
         ("paths", prop_array("string")),
-        ("symbol", prop_desc("string", "Symbol, L1-L30, /pat/, outline")),
         ("search", prop_type("string")),
         ("filesOnly", prop_type("boolean")),
-        ("contextLines", prop_type("number")),
         ("outline", prop_type("boolean")),
         ("full", prop_type("boolean")),
-        ("depth", prop_type("number")),
-        ("maxTokens", prop_type("number")),
-        ("includeDeps", prop_type("boolean")),
-        ("includeCallers", prop_type("boolean")),
-        ("compact", prop_type("boolean")),
-        ("types", prop_type("boolean")),
-        ("stats", prop_type("boolean")),
-        ("json", prop_type("boolean")),
     ]);
     obj(vec![
         ("type", jstr("object")),
@@ -54,18 +40,9 @@ fn read_input_schema() -> JsonValue {
 
 fn splice_input_schema() -> JsonValue {
     let splice_props = obj(vec![
-        ("filePath", prop_desc("string", "File or file:selector")),
-        ("symbolSelector", prop_desc("string", "Symbol, L1-L25, imports, eof, :overwrite")),
-        ("code", prop_desc("string", "Native code, <<<\\nold\\n===\\nnew\\n>>> hunk, or === file:sym === stream")),
-        ("delete", prop_type("boolean")),
-        ("create", prop_type("boolean")),
+        ("code", prop_type("string")),
+        ("filePath", prop_type("string")),
         ("force", prop_type("boolean")),
-        ("overwrite", prop_type("boolean")),
-        ("insertAfter", prop_type("string")),
-        ("insertBefore", prop_type("string")),
-        ("preserveDocs", prop_type("boolean")),
-        ("dryRun", prop_type("boolean")),
-        ("edits", prop_array("object")),
     ]);
     obj(vec![
         ("type", jstr("object")),
@@ -74,8 +51,8 @@ fn splice_input_schema() -> JsonValue {
     ])
 }
 
-const AICE_READ_DESCRIPTION: &str = "Read files, dirs, symbols, :L, search, or file list. Batch 2-4 targets (<8KB/~200L) in path/paths; for 5+ targets, fan out parallel aice_read calls in the SAME turn (never 1-by-1 across turns or one >10KB blob).";
-const AICE_SPLICE_DESCRIPTION: &str = "Create, overwrite, or splice files/symbols/:imports/:eof/hunks. Batch multi-file native edits in one === file:sym === code stream (no <<< >>> unless <<<\\nold\\n===\\nnew\\n>>> partial hunk; === file --force === if >25L; auto SyntaxFirewall + rollback).";
+const AICE_READ_DESCRIPTION: &str = "Read files/symbols/:L, outline, search, or file list. Batch 2-4 targets (<8KB) in path/paths; for 5+, call parallel aice_read in the SAME turn.";
+const AICE_SPLICE_DESCRIPTION: &str = "Atomic multi-file create/edit/delete via one === file === code stream. Prefer minimal <<<\\nold\\n===\\nnew\\n>>> hunks for partial edits; use === file:sym === or :eof for full symbol/append; --force if >25L overwrite.";
 
 const MCP_INSTRUCTIONS_MD: &str = "\
 # AICE MCP Server Instructions
@@ -89,7 +66,7 @@ AICE exposes strictly 2 stdio tools: `aice_read` (read/outline/search/find) and 
 - Inputs: `path` (single or space-separated targets like `\"a.rs:foo b.rs:bar\"`), `paths` (array), `symbol`, `search`, `outline`, `filesOnly`, `depth`, `maxTokens`.
 
 ## Atomic Multi-File Edits (`aice_splice`)
-- Batch multi-file edits into ONE `aice_splice` call using `=== file:sym ===`, `:imports`, `:eof`, or `=== file --force ===` (if `>25L`) in `code`. Paste native code directly (NEVER wrap full replacements in `<<< >>>`); ONLY use `<<<\\nold\\n===\\nnew\\n>>>` for partial hunks. IR lines != disk lines: never guess `:L` from IR.
+- Batch multi-file edits into ONE `aice_splice` call using `=== file ===` + minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks for partial edits, `=== file:sym ===` / `:eof` for full symbols/appends, or `=== file --force ===` (`>25L` overwrite). Reads return native disk lines with `[L1-LN]` headers.
 
 ## Gate
 - Enforced automatically via project `aice.config.json` (do not read it first); use native tools or `aice disable`/`aice enable` if disabled.
