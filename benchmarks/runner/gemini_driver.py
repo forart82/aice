@@ -268,7 +268,7 @@ def parse_stream_and_audit(
                             shell_cmd_failed += 1
                 elif tname in NATIVE_FILE_TOOLS:
                     p_arg = str(params.get("Path") or params.get("AbsolutePath") or "")
-                    if "/mcp/" in p_arg and p_arg.endswith(".json"):
+                    if "/mcp/" in p_arg and (p_arg.endswith(".json") or p_arg.endswith("instructions.md")):
                         mcp_schema_reads += 1
                     else:
                         native_file_calls += 1
@@ -302,11 +302,11 @@ def parse_stream_and_audit(
         isolation_violations += 1
     elif arm == "gemini_rtk" and (aice_mcp_calls > 0 or aice_cli_calls > 0):
         isolation_violations += 1
-    elif arm == "gemini_aice_mcp" and (aice_cli_calls > 0 or rtk_shell_calls > 0):
+    elif arm == "gemini_aice_mcp" and (aice_cli_calls > 0 or rtk_shell_calls > 0 or native_file_calls > 0):
         isolation_violations += 1
-    elif arm == "gemini_aice_cli" and (aice_mcp_calls > 0 or rtk_shell_calls > 0):
+    elif arm == "gemini_aice_cli" and (aice_mcp_calls > 0 or rtk_shell_calls > 0 or native_file_calls > 0):
         isolation_violations += 1
-    elif arm == "gemini_aice_both" and rtk_shell_calls > 0:
+    elif arm == "gemini_aice_both" and (rtk_shell_calls > 0 or native_file_calls > 0):
         isolation_violations += 1
 
     total_aice = aice_mcp_calls + aice_cli_calls

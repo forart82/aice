@@ -129,6 +129,36 @@ fn mcp_read_supports_lines_string_array_start_end_and_ranges_objects() {
 }
 
 #[test]
+fn mcp_read_supports_array_and_string_range_and_rejects_malformed_range() {
+    let ws = TempWs::new("array_range");
+    let mut big = String::new();
+    for i in 1..=150 {
+        big.push_str(&format!("export function item_{i}() {{ return {i}; }}\n"));
+    }
+    ws.write("src/scheduler.js", &big);
+
+    let msgs = ws.run_mcp(&[
+        // Exact HO02 repro: `{"paths":["src/scheduler.js"],"range":[10,14]}`
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"range":[10,14]}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"range":"20-22"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":[{"path":"src/scheduler.js","range":[30,32]}]}}}"#,
+        // Adversarial: malformed array/boolean range MUST fail cleanly
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"range":[1,2,3]}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"range":true}}}"#,
+    ]);
+
+    assert_eq!(msgs.len(), 5);
+    for (idx, msg) in msgs.iter().enumerate().take(3) {
+        assert!(!has_rpc_error(msg), "msg[{idx}] errored: {}", msg.to_compact_string());
+    }
+    assert!(resp_text(&msgs[0]).contains("// slice: L10-L14") && resp_text(&msgs[0]).contains("item_10"));
+    assert!(resp_text(&msgs[1]).contains("// slice: L20-L22") && resp_text(&msgs[1]).contains("item_20"));
+    assert!(resp_text(&msgs[2]).contains("// slice: L30-L32") && resp_text(&msgs[2]).contains("item_30"));
+    assert!(has_rpc_error(&msgs[3]), "3-element range array must fail");
+    assert!(has_rpc_error(&msgs[4]), "boolean range must fail");
+}
+
+#[test]
 fn cli_find_accepts_pattern_flags_and_rejects_unknown_flags() {
     let ws = TempWs::new("find_pattern_flag");
     ws.write("pkg/store/store.go", "package store\n");

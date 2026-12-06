@@ -200,7 +200,7 @@ fn normalize_lines_str(raw: &str) -> Option<String> {
 }
 
 pub fn opt_line_range_selector(map: &BTreeMap<String, JsonValue>) -> Result<Option<String>, RpcErr> {
-    for &k in &["lines", "lineRange", "line_range"] {
+    for &k in &["lines", "lineRange", "line_range", "range"] {
         let Some(v) = map.get(k) else { continue };
         return match v {
             JsonValue::Null => Ok(None),

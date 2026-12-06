@@ -32,7 +32,7 @@ pub fn handle_read(
     framed: bool,
 ) -> Result<(), RpcErr> {
     let (mut targets, full_override) = collect_read_targets(args, cwd)?;
-    let mut symbol = opt_str(args, &["symbol", "selector", "sym", "range"])?;
+    let mut symbol = opt_str(args, &["symbol", "selector", "sym"])?;
     if symbol.is_none() {
         symbol = opt_line_range_selector(args)?;
     }

@@ -611,6 +611,19 @@ fn wave3_f39_mcp_schemas_expose_required_empty_array_on_both_tools() {
     for kw in ["aice_read", "aice_splice", "2-4", "parallel", "output.txt", "outline", "=== file:sym ==="] {
         assert!(inst.contains(kw), "instructions.md missing '{kw}':\n{inst}");
     }
+    for stale in ["`depth`", "`maxTokens`"] {
+        assert!(!inst.contains(stale), "instructions.md still advertises pruned schema key {stale}:\n{inst}");
+    }
+    let splice_desc = tools[1]
+        .as_object()
+        .unwrap()
+        .get("description")
+        .and_then(JsonValue::as_str)
+        .unwrap();
+    assert!(
+        splice_desc.contains("2-4"),
+        "aice_splice description must guide 2-4 file batches to avoid mega-batch rollback:\n{splice_desc}"
+    );
 
     // aice_read description teaches parallel inline batching and stays byte-exact with telemetry SSOT
     let tools_val = list.as_object().unwrap().get("tools").unwrap();

@@ -254,7 +254,7 @@ fn build_items(
             insert_after: mods.insert_after,
             insert_before: mods.insert_before,
             clone_from: mods.clone_from,
-            create: op.create || is_bare_file || explicit_create_sel || mods.create,
+            create: op.create || is_bare_file || explicit_create_sel || explicit_overwrite || mods.create,
             explicit_create_flag: op.create || mods.create,
             overwrite: op.overwrite || explicit_overwrite || mods.overwrite,
             force: op.force || mods.force,

@@ -229,3 +229,33 @@ fn hunk_closed_with_equals_or_missing_gt_before_next_file_header_does_not_swallo
         "governance MUST catch smuggled /etc/shadow after unclosed hunk"
     );
 }
+
+#[test]
+fn colon_overwrite_and_star_create_new_files_in_heredoc_while_firewall_still_blocks_broken_syntax() {
+    let ws = TempWs::new("colon_overwrite_create");
+    ws.write("src/existing.js", "export const a = 1;\n");
+
+    // Exact HO02 repro: `=== test/deadLetter.test.js:overwrite ===` on a brand-new file
+    let stream = concat!(
+        "=== src/existing.js ===\n",
+        "<<<\n",
+        "export const a = 1;\n",
+        "===\n",
+        "export const a = 2;\n",
+        ">>>\n",
+        "=== test/deadLetter.test.js:overwrite ===\n",
+        "export const created = true;\n",
+        "=== test/star_new.js:* ===\n",
+        "export const starCreated = 42;\n",
+    );
+    let rep = ws.splice_stream(stream);
+    assert_eq!(rep.exit_code, 0, "heredoc :overwrite/:* new file failed: {}", rep.emitted_output);
+    assert!(ws.read("src/existing.js").contains("export const a = 2;"));
+    assert_eq!(ws.read("test/deadLetter.test.js"), "export const created = true;\n");
+    assert_eq!(ws.read("test/star_new.js"), "export const starCreated = 42;\n");
+
+    // Adversarial: broken syntax on new file via `:overwrite` MUST still be rejected by SyntaxFirewall
+    let bad = ws.splice_stream("=== test/broken_new.js:overwrite ===\nexport const broken = (\n");
+    assert_eq!(bad.exit_code, 1, "broken syntax on new :overwrite file must fail");
+    assert!(!ws.0.join("test/broken_new.js").exists(), "rejected file must not exist on disk");
+}

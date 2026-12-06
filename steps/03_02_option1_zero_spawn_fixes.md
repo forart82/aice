@@ -1,0 +1,12 @@
+# Step 03_02: Zero-Spawn Option 1 Fixes (Splice Batching, `:overwrite` Auto-Create, Array `range`, AICE Native-File Isolation)
+- **Type:** Child (Parent: 03)
+- **SSOT Target:** `SPEC.md` §1–§2 & `benchmarks/PROTOCOL.md` (strictly zero-spawn; eliminate `HO01` 10-file atomic rollback amplification, `HO02` `:overwrite` missing-file rejections, MCP array `range` `-32602` rejections, and `gemini_aice_both` native-file isolation blind spot)
+- **TDD (No Mocking Data):**
+  - `crates/aice-batch-write/tests/lever5_splice_ergonomics.rs`: `colon_overwrite_and_star_create_new_files_in_heredoc_while_firewall_still_blocks_broken_syntax` (verified RED → GREEN; single-file CLI `--overwrite` on nonexistent file still fails cleanly per `batch_write_specs.rs:1544` & `T2-F02-06`).
+  - `crates/aice-cli/tests/mcp_read_lines_ranges.rs`: `mcp_read_supports_array_and_string_range_and_rejects_malformed_range` (verified RED → GREEN for `range: [10, 14]`, `range: "20-22"`, nested `ranges: [{path, range: [30, 32]}]`, and adversarial rejection of `[1, 2, 3]` / `true`).
+  - `crates/aice-pipeline/tests/seal_enforcement.rs`, `crates/aice-governance/tests/rules_and_agents.rs`, `crates/aice-cli/tests/cli_and_mcp_adversarial.rs`: verified `2-4` file splice batch guidance, byte-exact `CANONICAL_MCP_TOOLS_JSON`, pruned `instructions.md` (`!contains("`depth`")` / `!contains("`maxTokens`")`), rules `<= 900B` & `<= 300` cl100k tokens.
+  - `benchmarks/runner/test_runner_hardening.py`: `test_aice_arms_flag_native_file_calls_as_isolation_violation_except_mcp_schemas` and `test_arm_guard_blocks_native_file_tools_on_aice_arms_except_mcp_schemas` (verified RED → GREEN across `gemini_aice_mcp`, `gemini_aice_cli`, `gemini_aice_both` with `/mcp/` exemption).
+- **BDD / HEBAR (No Mocking Data):** Full 215-case E2E suite + Tier A `A01–A03` (`3/3` PASS) + live 5-arm Proof Runs (`03_03`).
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Preserves 100% zero-spawn (`0` `process::Command` in `crates/*/src/**`), `578/578` `.rs` files `<= 300L`, `0` clippy warnings, strict 2-tool MCP lock, and single-file CLI `--create` safety guard.
+- **Verified Result:** `✅ Verified` — `722/722` Rust workspace tests pass (`0` failed), `215/215` E2E pass, `7/7` runner tests pass, Tier A `A01–A03` `3/3` PASS, `578` files `<= 300L`, `0` clippy warnings, release binary SHA-256 `7d493b5b31909297...`.

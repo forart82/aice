@@ -129,6 +129,100 @@ class RunnerHardeningTests(unittest.TestCase):
         self.assertIn("arm_summary", data)
         self.assertIn("gemini_aice_cli", data["arm_summary"])
 
+    def test_aice_arms_flag_native_file_calls_as_isolation_violation_except_mcp_schemas(self) -> None:
+        import gemini_driver  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="aice_iso_test_") as td:
+            audit_path = Path(td) / "audit.jsonl"
+            audit_path.write_text("", encoding="utf-8")
+
+            leak_stream = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "write_file",
+                        "tool_info": {
+                            "name": "write_file",
+                            "parameters": {"Path": "/tmp/ws/test/deadLetter.test.js"},
+                            "output": "Created file.",
+                        },
+                    },
+                }),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "usage": {}}}),
+            ]
+            for arm in ("gemini_aice_mcp", "gemini_aice_cli", "gemini_aice_both"):
+                parsed = gemini_driver.parse_stream_and_audit(leak_stream, arm, audit_path, 0, 0)
+                self.assertEqual(parsed["surface_usage"]["native_file_calls"], 1, arm)
+                self.assertGreaterEqual(
+                    parsed["turns_and_tools"]["isolation_violations"],
+                    1,
+                    f"{arm} failed to flag native write_file call as isolation violation",
+                )
+
+            # Exemption: reading MCP schema JSON / instructions.md is NOT a violation
+            schema_stream = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "read_file",
+                        "tool_info": {
+                            "name": "read_file",
+                            "parameters": {"Path": "/home/user/.gemini/antigravity-cli/mcp/aice/aice_read.json"},
+                            "output": "{}",
+                        },
+                    },
+                }),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "usage": {}}}),
+            ]
+            parsed_ok = gemini_driver.parse_stream_and_audit(schema_stream, "gemini_aice_both", audit_path, 0, 0)
+            self.assertEqual(parsed_ok["surface_usage"]["mcp_schema_reads"], 1)
+            self.assertEqual(parsed_ok["surface_usage"]["native_file_calls"], 0)
+            self.assertEqual(parsed_ok["turns_and_tools"]["isolation_violations"], 0)
+
+    def test_arm_guard_blocks_native_file_tools_on_aice_arms_except_mcp_schemas(self) -> None:
+        import arms  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="aice_guard_test_") as td:
+            guard = Path(td) / "guard.py"
+            guard.write_text(arms.ARM_GUARD_SCRIPT, encoding="utf-8")
+            audit = Path(td) / "audit.jsonl"
+
+            def run_guard(arm: str, tool_name: str, tool_args: dict) -> dict:
+                env = dict(**{k: v for k, v in __import__("os").environ.items()})
+                env["AICE_BENCH_ARM"] = arm
+                env["AICE_BENCH_AUDIT_LOG"] = str(audit)
+                payload = json.dumps({"toolCall": {"name": tool_name, "args": tool_args}})
+                res = subprocess.run(
+                    ["python3", str(guard)],
+                    input=payload,
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=5,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                return json.loads(res.stdout)
+
+            for arm in ("gemini_aice_mcp", "gemini_aice_cli", "gemini_aice_both"):
+                dec = run_guard(arm, "write_file", {"Path": "/tmp/repo/test/deadLetter.test.js"})
+                self.assertEqual(dec["decision"], "deny", f"{arm} must deny native write_file")
+
+            # MCP schema reads MUST stay allowed
+            allow_schema = run_guard(
+                "gemini_aice_both",
+                "read_file",
+                {"Path": "/home/forart/.gemini/antigravity-cli/mcp/aice/aice_read.json"},
+            )
+            self.assertEqual(allow_schema["decision"], "allow")
+
+            # Native arm MUST still allow write_file
+            allow_nat = run_guard("gemini_native", "write_file", {"Path": "/tmp/repo/foo.py"})
+            self.assertEqual(allow_nat["decision"], "allow")
+
 
 if __name__ == "__main__":
     unittest.main()

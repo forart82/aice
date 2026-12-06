@@ -52,7 +52,7 @@ fn splice_input_schema() -> JsonValue {
 }
 
 const AICE_READ_DESCRIPTION: &str = "Read files/symbols/:L, outline, search, or file list. Batch 2-4 targets (<8KB) in path/paths; for 5+, call parallel aice_read in the SAME turn.";
-const AICE_SPLICE_DESCRIPTION: &str = "Atomic multi-file create/edit/delete via one === file === code stream. Prefer minimal <<<\\nold\\n===\\nnew\\n>>> hunks for partial edits; use === file:sym === or :eof for full symbol/append; --force if >25L overwrite.";
+const AICE_SPLICE_DESCRIPTION: &str = "Atomic create/edit/delete via === file === stream (batch 2-4 files/call; split 5+ across calls). Prefer minimal <<<\\nold\\n===\\nnew\\n>>> hunks; === file:sym ===, :eof, or :overwrite for full edits.";
 
 const MCP_INSTRUCTIONS_MD: &str = "\
 # AICE MCP Server Instructions
@@ -63,10 +63,10 @@ AICE exposes strictly 2 stdio tools: `aice_read` (read/outline/search/find) and 
 - Keep EACH `aice_read` call to `2-4` targets (`<= 200` lines / `< 8 KB`) so host tool-output caps (`~10 KB`) never spill to `output.txt`.
 - For `5+` files/slices, issue `2-4` **parallel** `aice_read` calls in the **SAME turn** (`~2 ms` each on persistent `aice mcp`, 100% inline, zero paging turns). Never loop 1-by-1 across turns or cram 5+ slices into one `> 10 KB` call.
 - Prefer `file:Symbol`, `outline: true`, or `search` over `200+` line `:L` dumps; use `full: true` only on 1-2 files `< 8 KB`.
-- Inputs: `path` (single or space-separated targets like `\"a.rs:foo b.rs:bar\"`), `paths` (array), `symbol`, `search`, `outline`, `filesOnly`, `depth`, `maxTokens`.
+- Inputs: `path` (single or space-separated targets like `\"a.rs:foo b.rs:bar\"`), `paths` (array), `search`, `outline`, `filesOnly`, `full`.
 
 ## Atomic Multi-File Edits (`aice_splice`)
-- Batch multi-file edits into ONE `aice_splice` call using `=== file ===` + minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks for partial edits, `=== file:sym ===` / `:eof` for full symbols/appends, or `=== file --force ===` (`>25L` overwrite). Reads return native disk lines with `[L1-LN]` headers.
+- Batch `2-4` files per `aice_splice` call (split `5+` files across calls to avoid full-batch rollback retries) using `=== file ===` + minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks for partial edits, or `=== file:sym ===` / `:eof` / `:overwrite` for full symbols/appends/new files. Reads return native disk lines with `[L1-LN]` headers.
 
 ## Gate
 - Enforced automatically via project `aice.config.json` (do not read it first); use native tools or `aice disable`/`aice enable` if disabled.

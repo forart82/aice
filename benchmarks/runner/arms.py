@@ -17,7 +17,7 @@ DEFAULT_MCP_LOCK_PATH = Path("/tmp/aice_bench_mcp_guard.lock")
 AICE_MCP_SCHEMA_JSON = (
     r'[{"description":"Read files/symbols/:L, outline, search, or file list. Batch 2-4 targets (<8KB) in path/paths; for 5+, call parallel aice_read in the SAME turn.",'
     r'"inputSchema":{"properties":{"filesOnly":{"type":"boolean"},"full":{"type":"boolean"},"outline":{"type":"boolean"},"path":{"type":"string"},"paths":{"items":{"type":"string"},"type":"array"},"search":{"type":"string"}},"required":[],"type":"object"},"name":"aice_read"},'
-    r'{"description":"Atomic multi-file create/edit/delete via one === file === code stream. Prefer minimal <<<\\nold\\n===\\nnew\\n>>> hunks for partial edits; use === file:sym === or :eof for full symbol/append; --force if >25L overwrite.",'
+    r'{"description":"Atomic create/edit/delete via === file === stream (batch 2-4 files/call; split 5+ across calls). Prefer minimal <<<\\nold\\n===\\nnew\\n>>> hunks; === file:sym ===, :eof, or :overwrite for full edits.",'
     r'"inputSchema":{"properties":{"code":{"type":"string"},"filePath":{"type":"string"},"force":{"type":"boolean"}},"required":[],"type":"object"},"name":"aice_splice"}]'
 )
 
@@ -49,7 +49,7 @@ AICE_MCP_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 ## AICE MCP (v0.9.53)
 - Use ONLY `aice_read` and `aice_splice` MCP (`call_mcp_tool`, server `aice`); no `aice` CLI or native file tools; do NOT read `aice.config.json`.
 - Read: `aice_read({paths:["f1","f2"], full:true})` for 1-3 small files (`<8KB`), `f:sym`/`f:L1-L50`/`search`/`outline` on large files, `filesOnly:true` only if paths unknown (parallel calls in 1 turn for 5+ targets).
-- Splice: batch all files in 1 `aice_splice({code:"=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n..."})`. Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits.
+- Splice: batch 2-4 files/call in `aice_splice({code:"=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n..."})` (split 5+ files across calls). Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits/new files.
 <!-- AICE:END -->
 """
 
@@ -57,16 +57,16 @@ AICE_CLI_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 ## AICE CLI (v0.9.53)
 - Use ONLY `aice` CLI (`aice read`, `aice search`, `aice find`, `aice splice`); no native file tools or `sed`/`grep`/`cat`/`find`; do NOT read `aice.config.json`.
 - Read: `aice read --full f1 f2` for 1-3 small files (`<8KB`), `f:sym`/`f:L1-L50`/`--outline`/`aice search <pat>` on large files, `aice find` only if paths unknown (parallel calls in 1 turn for 5+ targets).
-- Splice: batch all files in 1 `aice splice --stdin << 'EOF'` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n...`). Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits.
+- Splice: batch 2-4 files/call in `aice splice --stdin << 'EOF'` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n...`) (split 5+ files across calls). Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits/new files.
 <!-- AICE:END -->
 """
 
 AICE_BOTH_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 ## AICE (v0.9.53)
 - Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.
-- ONLY `aice_read`/`aice_splice` (MCP) or `aice read`/`search`/`find`/`splice` (CLI); no `sed`/`grep`/`cat`/`find`.
-- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:["f1","f2"], full:true})`, `aice read --full f1 f2`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).
-- Splice: 1 `aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`. Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks under `=== f ===`; `:sym`/`:eof`/`--delete`/`--force` (`>25L`) for full edits (NEVER wrap full replacements in `<<< >>>`).
+- ONLY `aice_read`/`aice_splice` (MCP) or `aice read`/`search`/`find`/`splice` (CLI); no native file tools/`sed`/`grep`/`cat`.
+- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:["f1"], full:true})`, `aice read --full f1`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).
+- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`; split 5+); minimal `<<<\nold\n===\nnew\n>>>` hunks under `=== f ===`, `:sym`/`:eof`/`:overwrite`/`--delete` for full edits (NEVER wrap full replacements in `<<< >>>`).
 <!-- AICE:END -->
 """
 
@@ -97,6 +97,19 @@ AUDIT_LOG = os.environ.get("AICE_BENCH_AUDIT_LOG", "")
 AICE_CMD_RE = re.compile(r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?aice(?:\s|$)")
 RTK_CMD_RE = re.compile(r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?rtk(?:\s|$)")
 COMPOUND_FIND_FLAGS = (" -o ", " -not ", " -exec ", " -prune ", " ! ")
+NATIVE_FILE_TOOLS = frozenset({
+    "view_file",
+    "read_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "edit_file",
+    "write_to_file",
+    "write_file",
+    "grep_search",
+    "find_by_name",
+    "list_dir",
+    "sed_file",
+})
 
 
 def _rtk_rewrite_cmd(cmd: str) -> str:
@@ -161,6 +174,13 @@ def main() -> None:
     cmd = str(args.get("CommandLine", "")) if name == "run_command" else ""
     is_aice_cli = bool(cmd and AICE_CMD_RE.search(cmd))
     is_rtk_cli = bool(cmd and RTK_CMD_RE.search(cmd))
+    p_arg = str(args.get("Path") or args.get("AbsolutePath") or args.get("path") or "")
+    is_mcp_schema_read = (
+        name in ("read_file", "view_file")
+        and "/mcp/" in p_arg
+        and (p_arg.endswith(".json") or p_arg.endswith("instructions.md"))
+    )
+    is_native_file = (name in NATIVE_FILE_TOOLS) and not is_mcp_schema_read
 
     if ARM == "gemini_native":
         if is_aice_mcp or is_aice_cli:
@@ -175,14 +195,20 @@ def main() -> None:
             decision, reason = "deny", "Benchmark isolation (gemini_aice_mcp): use ONLY aice_read / aice_splice MCP tools, not aice CLI."
         elif is_rtk_cli:
             decision, reason = "deny", "Benchmark isolation (gemini_aice_mcp): RTK is disabled for this arm."
+        elif is_native_file:
+            decision, reason = "deny", "Benchmark isolation (gemini_aice_mcp): use aice_read / aice_splice instead of native file tools."
     elif ARM == "gemini_aice_cli":
         if is_aice_mcp:
             decision, reason = "deny", "Benchmark isolation (gemini_aice_cli): use ONLY aice CLI via run_command, not aice MCP."
         elif is_rtk_cli:
             decision, reason = "deny", "Benchmark isolation (gemini_aice_cli): RTK is disabled for this arm."
+        elif is_native_file:
+            decision, reason = "deny", "Benchmark isolation (gemini_aice_cli): use aice CLI instead of native file tools."
     elif ARM == "gemini_aice_both":
         if is_rtk_cli:
             decision, reason = "deny", "Benchmark isolation (gemini_aice_both): RTK is disabled for this arm."
+        elif is_native_file:
+            decision, reason = "deny", "Benchmark isolation (gemini_aice_both): use AICE MCP or CLI instead of native file tools."
 
     rtk_rewritten = False
     rewritten_cmd = ""
@@ -298,7 +324,7 @@ def provision_arm_workspace(
         "bench-arm-guard": {
             "PreToolUse": [
                 {
-                    "matcher": "run_command|call_mcp_tool|aice_read|aice_splice",
+                    "matcher": "run_command|call_mcp_tool|aice_read|aice_splice|view_file|read_file|replace_file_content|multi_replace_file_content|edit_file|write_to_file|write_file|grep_search|find_by_name|list_dir|sed_file",
                     "hooks": [
                         {
                             "type": "command",
