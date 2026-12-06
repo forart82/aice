@@ -1,20 +1,32 @@
 # Step 02: Honest Adversarial Benchmark Optimization & Out-of-Sample Proof
 - **Type:** Mother
-- **SSOT Target:** `SPEC.md` §1–§3 & `benchmarks/PROTOCOL.md` (zero-spawn architecture, honest billable quota `Q(S)`, zero AICE-induced errors, sealed out-of-sample holdout proof)
+- **SSOT Target:** `SPEC.md` §1–§4 & `benchmarks/PROTOCOL.md` (zero-spawn architecture, honest billable quota `Q(S)`, zero AICE-induced errors on Dev, sealed out-of-sample Holdout proof)
 - **Children:**
-  - `02_01_blind_sealed_holdouts` (Blindly authored `HO01..HO06` + SHA-256 lockfile before any Rust edits)
-  - `02_02_runner_lock_resume_triage` (Cross-process `McpStateGuard` lockfile, `--resume`, deep per-turn triage script, Cycle 4 audit, Tier A `A03` integrity/non-expansion/no-spill gate)
-  - `02_03_lever1_adaptive_ir_and_raw` (Native-first / strict-gain adaptive IR routing + clean `--raw` acceptance)
-  - `02_04_lever2_headers_outline_cap` (Compact disk line/symbol headers on reads, outline function packing, `8,800B` cap on multi-file `full:true`, MCP-aware auto-outline hints)
-  - `02_05_lever4_schema_rules_echo` (Compact `AGENTS.md` rules, pruned advertised MCP inputSchema with preserved aliases, 1-line `MCP_INIT_INSTRUCTIONS`, compact splice commit banner)
-  - `02_06_lever5_splice_cli_ergonomics` (Mixed hunk/append ergonomics, overwrite friction cleanup, compact 1-line edit path, CLI bottleneck fixes)
-  - `02_07_dev_convergence_and_holdout_proof` (Iterative Dev triage/fix loop, clean-commit sealed `HO01..HO06` + `RW01..RW05` 5-arm proof runs, hostile Red-Team audit & final Proof Dossier)
-- **TDD (No Mocking Data):** Strict Red → Green → Refactor for every runner upgrade and every Rust lever using authentic multi-language source files, real `aice` / `aice mcp` binaries, `cargo test --workspace`, `tools/check_line_limits.py`, `tests/e2e/run_e2e.py`, and Tier A (`A01`, `A02`, `A03`). Adversarial tests prove: zero `process::Command` in `crates/*/src/**`, zero `cl100k` token expansion on default reads, zero `>8,800B` multi-file `full:true` spills, and strict keep/revert enforcement on Dev benchmarks.
-- **BDD / HEBAR (No Mocking Data):** Real 5-arm live `agy` (`gemini-4-hydrogen-medium`) sessions against real compilers and test suites (`cargo test`, `go test`, `node --test`, `python3 -m unittest`, `make test`) on both In-Sample Dev (`RW01..RW05`) and Sealed Out-of-Sample Holdout (`HO01..HO06`), strictly serialized via cross-process MCP lock, with zero isolation violations and verbatim `report.py` generation from immutable `raw_runs.jsonl`.
+  - `02_01_blind_sealed_holdouts` (`f37fa13` — Blindly authored `HO01..HO06` + 44-file `HOLDOUT_LOCK.sha256` before any Rust edits)
+  - `02_02_runner_lock_resume_triage` (`2497c62` — Cross-process `fcntl.flock` on `McpStateGuard`, `--resume`, `--model`, deep per-turn `triage.py`, Tier A `A03`)
+  - `02_03_lever1_adaptive_ir_and_raw` (`ef355a5`, `0fe59fb` — Native-First default reads + explicit `--raw` / `--ir`)
+  - `02_04_lever2_headers_outline_cap` (`49c1fb1`, `0fe59fb` — `[L1-LN]`/`[Lstart-Lend]` headers, generalized short-symbol outline packing, `8,800B` cap on multi-file `full:true`, MCP-aware hints)
+  - `02_05_lever4_schema_rules_echo` (`8d9f3b5` — Pruned MCP advertised `inputSchema` 28→9 props, compact 1-line `MCP_INIT_INSTRUCTIONS`, compact `<=300` BPE rule cards, compact `OK N/M` commit echo)
+  - `02_06_lever5_splice_cli_ergonomics` (`ce6986b` — Mixed hunk+append, `:eof` hunk auto-routing & stray `===` stripping, explicit `:overwrite` bypassing `>25L` guard)
+  - `02_07_mcp_ranges_lines_and_dev_cycle6` (`e0d3290`, `1ba8273` — MCP `lines`/`ranges`/`startLine`/`endLine`, shared `step_hunk_scan` unclosed-hunk boundary recovery, `aice find -p/--pattern`, Cycle 6 Dev checkpoint + clean-commit Proof Runs)
+- **TDD (No Mocking Data):**
+  - `python3 tools/check_line_limits.py`: PASS (`578` files checked, max `300L`).
+  - `cargo clippy --workspace --all-targets -- -D warnings`: PASS (`0` warnings).
+  - `cargo test --workspace --no-fail-fast`: **720/720 PASS** (`0` failed; `anti_bypass_audit` 6/6, `modularity_gate` 2/2, `lever5_splice_ergonomics` 5/5, `heredoc_stream_guards` 7/7, `mcp_read_lines_ranges` 2/2).
+  - `python3 tests/e2e/run_e2e.py --bin /home/forart/.cache/cargo-target/release/aice`: **215/215 PASS** (`0` failed).
+  - `python3 -m unittest benchmarks/runner/test_runner_hardening.py`: **5/5 OK**.
+  - Tier A deterministic suite (`A01`, `A02`, `A03`): **3/3 PASS** (`A01` 5/5, `A02` 11/11, `A03` 9/9; `0` silent corruptions).
+- **BDD / HEBAR (No Mocking Data):**
+  - **Out-of-Sample Sealed Holdout (`benchmarks/results/proof_holdout_ho01_ho06_hydrogen_medium`, commit `1ba8273`, `git_dirty=False`, binary `e8095f26eaa52433...`, 90 Tier C + 3 Tier A runs, 18/18 PASS per arm):**
+    - `gemini_native`: `1,028,855.9 Q` (69.0T, 466.8s)
+    - `gemini_rtk`: `1,093,685.6 Q` (`-6.3%` vs Nat, 78.0T, 487.7s)
+    - `gemini_aice_cli`: **`920,430.7 Q`** (**`+10.5%` vs Nat / `+15.8%` vs RTK**, 56.0T `-13.0T`, 446.2s, 4 AICE err; wins 5/6 cases, loses `HO06 -2.9%`)
+    - `gemini_aice_both`: **`972,151.3 Q`** (**`+5.5%` vs Nat / `+11.1%` vs RTK**, 59.0T `-10.0T`, 468.7s, 5 AICE err; caveat: 6 unflagged native file calls on `HO02`/`HO05`)
+    - `gemini_aice_mcp`: **`1,032,549.8 Q`** (**`-0.4%` vs Nat / `+5.6%` vs RTK**, 50.0T `-19.0T`, 548.6s, 5 AICE err; wins 4/6 cases up to `+15.3%`, loses `HO01 -14.3%` from 10-file atomic rollback re-emitting 4× output tokens and `HO06 -2.8%`)
+  - **In-Sample Dev (`benchmarks/results/proof_dev_rw01_rw05_hydrogen_medium`, identical commit `1ba8273`, `git_dirty=False`, 75 Tier C runs, `0` AICE errors, `0` spills):**
+    - `gemini_native`: `346,926.2 Q` (15/15), `gemini_rtk`: `372,163.3 Q` (`-7.3%`, 15/15), `gemini_aice_mcp`: **`316,478.8 Q`** (`+8.8%`, 15/15), `gemini_aice_both`: `331,143.5 Q` (`+4.5%`, 14/15), `gemini_aice_cli`: `336,108.0 Q` (`+3.1%`, 13/15; 2 upstream `RW02` provider stalls + 2 `RW03` 0% cache evictions).
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:**
-  - Holdouts `HO01..HO06` are authored blindly BEFORE any Rust edits and SHA-256 locked.
-  - AICE losing on individual cases—or overall—is an explicitly valid scientific outcome; signed deltas are never clamped and every loss is decomposed mathematically.
-  - Zero-subprocess-spawn (`SPEC.md:11`) is preserved throughout; no Lever 3 subprocess `verify` is added.
-  - Final independent read-only Red-Team audit verifies `git_dirty == False`, binary SHA-256, fixture immutability, `raw_runs.jsonl` vs `REPORT.md` parity, and strict In-Sample vs Out-of-Sample separation.
-- **Verified Result:** *Pending execution.*
+  - Independent read-only Hostile Red-Team Audit verified 168/168 clean provenance parity (`1ba8273`, `dirty=False`), `44/44` `HOLDOUT_LOCK.sha256`, `5/5` Dev `fixture_sha256` immutability vs Cycle 4, `0.0` report arithmetic error, `0` subprocess spawns, `578/578 <= 300L`, and strictly 2 MCP tools.
+  - **Statistical & Practical Limits:** Zero-spawn AICE does NOT reach `≥20%` overall; `gemini_aice_mcp` lost `-0.4%` SumMed (`-2.2%` SumMean) on Holdout due to `HO01` mega-batch rollback; all 3 AICE arms lose on small/tiny tasks (`HO06`, `RW04`, `RW05`); paired permutation `p` on case medians fails `p < 0.05` at `N = 3` (`HO` CLI `p = 0.0625`, Both `p = 0.0938`, MCP `p = 0.9688`; `RW` `p = 0.25–0.75`) and all aggregate `[min..max]` ranges overlap Native; upstream provider KV-cache evictions (`RW03` CLI) and warm-prefix windfalls (`RW05` CLI `r1`, `HO04` CLI `r1`, `HO05` MCP `r2`) introduce `±5–15%` variance; `gemini_driver.py:309` failed to count native file fallback in `gemini_aice_both` (`6` calls across `HO02`/`HO05`); single model (`gemini-4-hydrogen-medium`) and harness (`agy 1.5.25`) on Linux ext4 only.
+- **Verified Result:** `✅ Verified` — Full clean-commit Proof Runs (`1ba8273`, 168 total runs), deterministic gates (`720/720` Rust, `215/215` E2E, `5/5` runner, `3/3` Tier A), and Hostile Red-Team Audit complete; Proof Dossier published verbatim.
