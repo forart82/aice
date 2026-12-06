@@ -166,3 +166,67 @@ pub fn split_read_target_string(raw: &str, cwd: &Path) -> Vec<String> {
     }
     parts
 }
+
+fn parse_pos_usize(v: &JsonValue, key: &str) -> Result<usize, RpcErr> {
+    let f = v
+        .as_f64()
+        .filter(|n| n.is_finite() && *n >= 1.0 && n.fract() == 0.0)
+        .ok_or_else(|| (-32602, format!("Expected positive integer in '{key}'")))?;
+    if f > usize::MAX as f64 {
+        return Err((-32602, format!("Integer overflow in '{key}'")));
+    }
+    usize::try_from(v.as_u64().ok_or_else(|| (-32602, format!("Invalid integer in '{key}'")))?)
+        .map_err(|_| (-32602, format!("Integer overflow in '{key}'")))
+}
+
+fn normalize_lines_str(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let clean = s.replace("..", "-");
+    if let Some((a, b)) = clean.split_once('-') {
+        let a = a.trim().trim_start_matches(['L', 'l']);
+        let b = b.trim().trim_start_matches(['L', 'l']);
+        if a.chars().all(|c| c.is_ascii_digit()) && b.chars().all(|c| c.is_ascii_digit()) && !a.is_empty() && !b.is_empty() {
+            return Some(format!("L{a}-L{b}"));
+        }
+    }
+    let single = clean.trim_start_matches(['L', 'l']);
+    if !single.is_empty() && single.chars().all(|c| c.is_ascii_digit()) {
+        return Some(format!("L{single}-L{single}"));
+    }
+    Some(s.to_string())
+}
+
+pub fn opt_line_range_selector(map: &BTreeMap<String, JsonValue>) -> Result<Option<String>, RpcErr> {
+    for &k in &["lines", "lineRange", "line_range"] {
+        let Some(v) = map.get(k) else { continue };
+        return match v {
+            JsonValue::Null => Ok(None),
+            JsonValue::String(s) => Ok(normalize_lines_str(s)),
+            JsonValue::Array(arr) if arr.len() == 2 => {
+                let s = parse_pos_usize(&arr[0], k)?;
+                let e = parse_pos_usize(&arr[1], k)?;
+                Ok(Some(format!("L{s}-L{e}")))
+            }
+            JsonValue::Array(arr) if arr.len() == 1 => {
+                let s = parse_pos_usize(&arr[0], k)?;
+                Ok(Some(format!("L{s}-L{s}")))
+            }
+            JsonValue::Number(_) => {
+                let s = parse_pos_usize(v, k)?;
+                Ok(Some(format!("L{s}-L{s}")))
+            }
+            _ => Err((-32602, format!("Invalid '{k}' line range (expected \"1-50\" or [start, end])"))),
+        };
+    }
+    let start = opt_usize(map, &["startLine", "start_line", "start"])?;
+    let end = opt_usize(map, &["endLine", "end_line", "end"])?;
+    match (start, end) {
+        (Some(s), Some(e)) => Ok(Some(format!("L{s}-L{e}"))),
+        (Some(s), None) => Ok(Some(format!("L{s}-L{s}"))),
+        (None, Some(e)) => Ok(Some(format!("L1-L{e}"))),
+        (None, None) => Ok(None),
+    }
+}

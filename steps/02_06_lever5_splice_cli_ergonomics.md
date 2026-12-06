@@ -1,10 +1,17 @@
 # Step 02_06: Lever 5 — Mixed Hunk+Append, `:eof` Hunk Auto-Routing, Stray `===` Guard, Explicit `:overwrite` & Rule Restoration
 - **Type:** Child (Parent: 02)
-- **SSOT Target:** `SPEC.md` §1–§2 & `benchmarks/PROTOCOL.md` (zero AICE-induced splice failures across real-world benchmarks while keeping SyntaxFirewall + rollback unbypassable)
+- **SSOT Target:** `SPEC.md` §1–§2 & `benchmarks/PROTOCOL.md`
 - **TDD (No Mocking Data):**
-  - `crates/aice-batch-write/tests/lever5_splice_ergonomics.rs`: real Rust/Python/JS files proving (1) mixed `<<< ... === ... >>>` hunk + trailing appended lines in `=== file ===`, (2) `=== file:eof ===` with `<<< ... === ... >>>` auto-routes cleanly through hunk matcher instead of pasting raw `<<<`, (3) `=== file:eof ===` strips stray trailing `===` delimiter on code files, (4) explicit `=== file:overwrite ===` on `>25L` succeeds without extra `--force` while bare `=== file ===` and `--overwrite` still enforce `--force`, and (5) `SyntaxFirewall` remains unbypassable on broken mixed hunk+append.
-  - Tier A `A01`, `A02`, AND `A03` (`9/9`) ALL PASS `100%`.
-- **BDD / HEBAR (No Mocking Data):** Full clean-commit 5-arm `N = 3` Dev Checkpoint (`RW01..RW05`, 75 sessions) + `triage.py` audit against Cycle 4.
+  - `crates/aice-batch-write/tests/lever5_splice_ergonomics.rs`: `4/4` passed (`0` failed) including adversarial SyntaxFirewall rejection on broken mixed hunk+append.
+  - Full deterministic gate: `clippy --workspace --all-targets -- -D warnings` (`0` warnings), `tools/check_line_limits.py` (`PASS: 577 files, max 300 lines`), `anti_bypass_audit` (`6/6`), `modularity_gate` (`2/2`), `tests/e2e/run_e2e.py` (`215/215`), `test_runner_hardening.py` (`5/5`), Tier A `A01` (5/5), `A02` (11/11), `A03` (`9/9` PASS!).
+- **BDD / HEBAR (No Mocking Data):** Clean-commit (`ce6986b`, `git_dirty=False`) full 5-arm Cycle 5 Dev Checkpoint (`benchmarks/results/cycle_5_dev_checkpoint_hydrogen_medium/`, `RW01..RW05`, 75 Tier C + 3 Tier A runs, 31m57s):
+  - `gemini_native`: `343,292.1 Q` (28.0T, 125.3s)
+  - `gemini_rtk`: `362,368.6 Q` (`-5.6%` vs Native, 30.0T)
+  - `gemini_aice_cli`: `325,571.8 Q` (**+5.2%** vs Native, **+10.2%** vs RTK, `-29,294 Q` vs Cycle 4; **0 AICE errors**, `118.3s` faster than Native!)
+  - `gemini_aice_both`: `334,705.3 Q` (**+2.5%** vs Native, **+7.6%** vs RTK, 2 AICE errors: 1 `-32602` on `"ranges"` + 1 genuine LLM Python syntax typo caught by SyntaxFirewall)
+  - `gemini_aice_mcp`: `342,851.1 Q` (**+0.1%** vs Native, **+5.4%** vs RTK, **0 AICE errors**, `0` spills, `0` post-read outlines)
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
-- **Adversarial Honesty / Disproof & Limitations:** Keeps `<= 300L` modularity, 0 warnings under `clippy -D warnings`, 0 subprocess spawns; tests hostile malformed hunks and broken syntax in mixed hunk+append to prove zero SyntaxFirewall weakening.
-- **Verified Result:** *In progress.*
+- **Adversarial Honesty / Disproof & Limitations:**
+  - **KEEP VERDICT** for Lever 5 write fixes (`0` splice errors on MCP & CLI, `A03` 9/9 PASS, CLI improved `-29.3K Q` vs Cycle 4).
+  - Deep triage of Cycle 5 exposed 2 concrete root-cause regressions to fix in Step `02_07`: (1) `mcp_map_read.rs` silently ignored `"lines"` (`"1-60"` / `[108, 115]`) and rejected `"ranges"` (`[{"path", "start", "end"}]`) with `-32602`, burning 3 full extra turns (~20,000 Q) across RW01 Both r2, RW02 MCP r2, and RW03 MCP r1; (2) listing `aice find` first in `AICE_CLI_RULES_MD` caused extra `aice find` turns on RW05 when paths were already known.
+- **Verified Result:** `✅ Verified & KEPT` (`ce6986b`).

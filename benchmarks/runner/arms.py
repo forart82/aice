@@ -48,7 +48,7 @@ rtk find "*.rs" .
 AICE_MCP_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 ## AICE MCP (v0.9.53)
 - Use ONLY `aice_read` and `aice_splice` MCP (`call_mcp_tool`, server `aice`); no `aice` CLI or native file tools; do NOT read `aice.config.json`.
-- Read: `aice_read({paths:["f1","f2"], full:true})` for 1-3 small files (`<8KB`), or `f:sym`/`search`/`outline`/`filesOnly` on large files (parallel calls in 1 turn for 5+ targets).
+- Read: `aice_read({paths:["f1","f2"], full:true})` for 1-3 small files (`<8KB`), `f:sym`/`f:L1-L50`/`search`/`outline` on large files, `filesOnly:true` only if paths unknown (parallel calls in 1 turn for 5+ targets).
 - Splice: batch all files in 1 `aice_splice({code:"=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n..."})`. Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits.
 <!-- AICE:END -->
 """
@@ -56,7 +56,7 @@ AICE_MCP_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 AICE_CLI_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 ## AICE CLI (v0.9.53)
 - Use ONLY `aice` CLI (`aice read`, `aice search`, `aice find`, `aice splice`); no native file tools or `sed`/`grep`/`cat`/`find`; do NOT read `aice.config.json`.
-- Read: `aice find`, `aice search <pat> [dir]`, `aice read --full f1 f2` for 1-3 small files (`<8KB`), or `f:sym`/`--outline` on large files (parallel calls in 1 turn for 5+ targets).
+- Read: `aice read --full f1 f2` for 1-3 small files (`<8KB`), `f:sym`/`f:L1-L50`/`--outline`/`aice search <pat>` on large files, `aice find` only if paths unknown (parallel calls in 1 turn for 5+ targets).
 - Splice: batch all files in 1 `aice splice --stdin << 'EOF'` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n...`). Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits.
 <!-- AICE:END -->
 """

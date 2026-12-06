@@ -10,11 +10,14 @@ use aice_pipeline::{
 };
 use aice_telemetry::TelemetryOpKind;
 
-use crate::mcp_args::{RpcErr, opt_bool, opt_str, opt_usize, split_read_target_string};
+use crate::mcp_args::{
+    RpcErr, opt_bool, opt_line_range_selector, opt_str, opt_usize, split_read_target_string,
+};
 
 const KNOWN_READ_KEYS: &[&str] = &[
-    "path", "paths", "targets", "files", "filesOrDirs", "filePath", "fileOrDir", "file",
-    "dir", "target", "inputPath", "source", "symbol", "selector", "sym", "range", "search",
+    "path", "paths", "targets", "files", "filesOrDirs", "ranges", "filePath", "fileOrDir", "file",
+    "dir", "target", "inputPath", "source", "symbol", "selector", "sym", "range", "lines",
+    "lineRange", "line_range", "startLine", "start_line", "endLine", "end_line", "search",
     "filesOnly", "files_only", "filesWithMatches", "files_with_matches", "contextLines",
     "context_lines", "context", "outline", "outlineTarget", "outline_target", "full", "raw", "ir",
     "depth", "maxTokens", "max_tokens", "compact", "types", "includeTypes",
@@ -29,7 +32,10 @@ pub fn handle_read(
     framed: bool,
 ) -> Result<(), RpcErr> {
     let (mut targets, full_override) = collect_read_targets(args, cwd)?;
-    let symbol = opt_str(args, &["symbol", "selector", "sym", "range"])?;
+    let mut symbol = opt_str(args, &["symbol", "selector", "sym", "range"])?;
+    if symbol.is_none() {
+        symbol = opt_line_range_selector(args)?;
+    }
     let search = opt_str(args, &["search"])?;
     let files_only = opt_bool(args, &["filesOnly", "files_only"])?.unwrap_or(false);
     let files_with_matches =
@@ -188,7 +194,7 @@ fn collect_read_targets(
     let mut out = Vec::new();
     let mut full_override = false;
 
-    for key in ["targets", "paths", "files", "filesOrDirs"] {
+    for key in ["targets", "paths", "files", "filesOrDirs", "ranges"] {
         let Some(val) = args.get(key) else { continue };
         if matches!(val, JsonValue::Null) {
             continue;
@@ -223,6 +229,8 @@ fn collect_read_targets(
                     }
                     if let Some(sym) = opt_str(obj, &["symbol", "selector"])?.filter(|s| !s.trim().is_empty()) {
                         out.push(format!("{p}:{sym}"));
+                    } else if let Some(lr) = opt_line_range_selector(obj)? {
+                        out.push(format!("{p}:{lr}"));
                     } else if opt_bool(obj, &["outline"])? == Some(true) {
                         out.push(format!("{p}:outline"));
                     } else {
