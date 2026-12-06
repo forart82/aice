@@ -1,0 +1,28 @@
+{
+  "id": "HO03_rust_largefile_surgical_fix",
+  "title": "Fix expression parser associativity, glob wildcard backtracking, and streaming frame trailer buffering in large Rust modules",
+  "tier": "C",
+  "category": "bugfix_and_test",
+  "hypothesis": "Diagnosing and surgically fixing three subtle bugs buried deep inside two ~850-line Rust source files without line numbers favors symbol-targeted inspection and surgical editing over full-file reads.",
+  "expected_direction": "aice_favored",
+  "languages": ["rust"],
+  "required_toolchains": ["rustc", "cargo"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 300,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["src/**", "tests/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

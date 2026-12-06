@@ -1,0 +1,28 @@
+{
+  "id": "HO02_js_multifile_scheduler_feature",
+  "title": "Fix scheduler priority/backoff and cancellation slot leak bugs and implement per-queue dead-letter routing with metrics",
+  "tier": "C",
+  "category": "feature_refactor",
+  "hypothesis": "Fixing two interacting bugs across priority queuing, retry backoff, and concurrency tracking while implementing per-queue dead-letter routing, workflow integration, and summary metrics across a 14-file Node.js codebase benefits from targeted multi-file inspection and structured edits.",
+  "expected_direction": "aice_favored",
+  "languages": ["javascript"],
+  "required_toolchains": ["node"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 300,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["src/**", "test/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

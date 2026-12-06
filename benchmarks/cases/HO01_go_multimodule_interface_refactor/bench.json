@@ -1,0 +1,28 @@
+{
+  "id": "HO01_go_multimodule_interface_refactor",
+  "title": "Migrate multi-package Go ledger repository interface to context, optimistic versioning, and idempotency",
+  "tier": "C",
+  "category": "api_migration",
+  "hypothesis": "Cross-package Go interface migration spanning 5 packages, 4 repository implementations/decorators, services, HTTP handlers, and tests benefits from targeted symbol lookup and batch editing over repeated full-file reads.",
+  "expected_direction": "aice_favored",
+  "languages": ["go"],
+  "required_toolchains": ["go"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 300,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["pkg/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

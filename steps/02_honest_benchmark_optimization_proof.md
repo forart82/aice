@@ -1,0 +1,20 @@
+# Step 02: Honest Adversarial Benchmark Optimization & Out-of-Sample Proof
+- **Type:** Mother
+- **SSOT Target:** `SPEC.md` §1–§3 & `benchmarks/PROTOCOL.md` (zero-spawn architecture, honest billable quota `Q(S)`, zero AICE-induced errors, sealed out-of-sample holdout proof)
+- **Children:**
+  - `02_01_blind_sealed_holdouts` (Blindly authored `HO01..HO06` + SHA-256 lockfile before any Rust edits)
+  - `02_02_runner_lock_resume_triage` (Cross-process `McpStateGuard` lockfile, `--resume`, deep per-turn triage script, Cycle 4 audit, Tier A `A03` integrity/non-expansion/no-spill gate)
+  - `02_03_lever1_adaptive_ir_and_raw` (Native-first / strict-gain adaptive IR routing + clean `--raw` acceptance)
+  - `02_04_lever2_headers_outline_cap` (Compact disk line/symbol headers on reads, outline function packing, `8,800B` cap on multi-file `full:true`, MCP-aware auto-outline hints)
+  - `02_05_lever4_schema_rules_echo` (Compact `AGENTS.md` rules, pruned advertised MCP inputSchema with preserved aliases, 1-line `MCP_INIT_INSTRUCTIONS`, compact splice commit banner)
+  - `02_06_lever5_splice_cli_ergonomics` (Mixed hunk/append ergonomics, overwrite friction cleanup, compact 1-line edit path, CLI bottleneck fixes)
+  - `02_07_dev_convergence_and_holdout_proof` (Iterative Dev triage/fix loop, clean-commit sealed `HO01..HO06` + `RW01..RW05` 5-arm proof runs, hostile Red-Team audit & final Proof Dossier)
+- **TDD (No Mocking Data):** Strict Red → Green → Refactor for every runner upgrade and every Rust lever using authentic multi-language source files, real `aice` / `aice mcp` binaries, `cargo test --workspace`, `tools/check_line_limits.py`, `tests/e2e/run_e2e.py`, and Tier A (`A01`, `A02`, `A03`). Adversarial tests prove: zero `process::Command` in `crates/*/src/**`, zero `cl100k` token expansion on default reads, zero `>8,800B` multi-file `full:true` spills, and strict keep/revert enforcement on Dev benchmarks.
+- **BDD / HEBAR (No Mocking Data):** Real 5-arm live `agy` (`gemini-4-hydrogen-medium`) sessions against real compilers and test suites (`cargo test`, `go test`, `node --test`, `python3 -m unittest`, `make test`) on both In-Sample Dev (`RW01..RW05`) and Sealed Out-of-Sample Holdout (`HO01..HO06`), strictly serialized via cross-process MCP lock, with zero isolation violations and verbatim `report.py` generation from immutable `raw_runs.jsonl`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Holdouts `HO01..HO06` are authored blindly BEFORE any Rust edits and SHA-256 locked.
+  - AICE losing on individual cases—or overall—is an explicitly valid scientific outcome; signed deltas are never clamped and every loss is decomposed mathematically.
+  - Zero-subprocess-spawn (`SPEC.md:11`) is preserved throughout; no Lever 3 subprocess `verify` is added.
+  - Final independent read-only Red-Team audit verifies `git_dirty == False`, binary SHA-256, fixture immutability, `raw_runs.jsonl` vs `REPORT.md` parity, and strict In-Sample vs Out-of-Sample separation.
+- **Verified Result:** *Pending execution.*

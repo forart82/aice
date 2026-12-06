@@ -1,0 +1,31 @@
+{
+  "id": "HO06_tiny_python_neg_control",
+  "title": "Tiny Python pricing boundary and discount-cap fix (negative control)",
+  "tier": "C",
+  "category": "negative_control",
+  "hypothesis": "On a tiny 2-file Python repository requiring a 2-line boundary and cap fix, fixed external tool and rule overhead should show no net advantage over native editing.",
+  "expected_direction": "native_favored_negative_control",
+  "languages": ["python"],
+  "required_toolchains": ["python3"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 180,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": [
+      "src/**",
+      "tests/**"
+    ]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

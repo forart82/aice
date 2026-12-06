@@ -1,0 +1,34 @@
+{
+  "id": "HO04_polyglot_schema_config_debug",
+  "title": "Polyglot SQLite, JSON policy, Python reconciler, and Node.js reporter reconciliation fixes",
+  "tier": "C",
+  "category": "bugfix_and_test",
+  "hypothesis": "Cross-layer debugging across SQL schema, JSON config, Python services, and Node.js modules exercises both targeted symbol inspection/editing and multi-runtime test log interpretation.",
+  "expected_direction": "mixed_rtk_and_aice",
+  "languages": ["python", "javascript", "sql", "json"],
+  "required_toolchains": ["python3", "node"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 300,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": [
+      "db/**",
+      "config/**",
+      "py_service/**",
+      "js_reporter/**",
+      "tests/**"
+    ]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

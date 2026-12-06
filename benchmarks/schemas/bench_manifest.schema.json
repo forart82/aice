@@ -21,7 +21,7 @@
   "properties": {
     "id": {
       "type": "string",
-      "pattern": "^(A|RW)[0-9]{2}_[a-z0-9_]+$"
+      "pattern": "^(A|RW|DEV|HO)[0-9]{2}_[a-z0-9_]+$"
     },
     "title": { "type": "string", "minLength": 8 },
     "tier": { "type": "string", "enum": ["A", "C"] },

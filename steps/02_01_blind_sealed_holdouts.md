@@ -1,0 +1,17 @@
+# Step 02_01: Blind Sealed Holdout Suite (`HO01..HO06`)
+- **Type:** Child (Parent: 02)
+- **SSOT Target:** `benchmarks/PROTOCOL.md` §3–§4 & `AGENTS.md` Pillar 6 (Out-of-Sample Separation)
+- **TDD (No Mocking Data):** Every holdout case `HO01..HO06` validated via `python3 benchmarks/runner/run_bench.py --validate` (`Validation OK: 13 benchmark case(s)`), materialized via `setup.py` into clean offline git repos, verified to FAIL cleanly on untouched buggy code and PASS `verify.py` + `oracle.run_oracle` against independent reference fixes in deleted `/tmp` sandboxes.
+- **BDD / HEBAR (No Mocking Data):** Sealed untouched for Stage 3 live 5-arm `agy` proof run; zero live traces run or inspected during Stage 2.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Authored by two fresh `blind-holdout-author` subagents explicitly barred from reading `benchmarks/results/`, `crates/`, `steps/`, `docs/`, `SPEC.md`, or `benchmarks/cases/RW*`, BEFORE any Rust optimization edits.
+  - All 44 files across `HO01..HO06` (24 files) and `RW01..RW05` (20 files) SHA-256 locked in `benchmarks/HOLDOUT_LOCK.sha256` and committed prior to any Stage 1/2 code changes.
+  - Remaining limitation: synthetic/generated real-compiler repos (~91 to 2,537 LOC) rather than external 50K+ LOC open-source git clones, bounded by offline self-contained reproducibility.
+- **Verified Result:** `✅ Verified` — `python3 benchmarks/runner/run_bench.py --validate` (`13` cases OK), `sha256sum -c benchmarks/HOLDOUT_LOCK.sha256` (`44/44` OK):
+  - `HO01_go_multimodule_interface_refactor` (17 `.go` files, 2,058 LOC, Go 1.22)
+  - `HO02_js_multifile_scheduler_feature` (14 `.js` files, 1,479 LOC, Node v24 ESM)
+  - `HO03_rust_largefile_surgical_fix` (5 `.rs` files, 2,537 LOC, `query.rs` 1,141L / `codec.rs` 896L, Rust 2021)
+  - `HO04_polyglot_schema_config_debug` (14 files, 1,531 LOC, Python+SQLite+Node+SQL+JSON)
+  - `HO05_cpp_noisy_build_triage` (14 files, 1,138 LOC, C++17 `-Wall -Wextra -Werror`)
+  - `HO06_tiny_python_neg_control` (2 files, 91 LOC, Python negative control)

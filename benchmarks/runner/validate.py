@@ -7,7 +7,7 @@ from pathlib import Path
 
 from config import ALL_ARMS, CASES_DIR, TIER_A_ARMS, TIER_C_ARMS
 
-ID_RE = re.compile(r"^(A|RW)[0-9]{2}_[a-z0-9_]+$")
+ID_RE = re.compile(r"^(A|RW|DEV|HO)[0-9]{2}_[a-z0-9_]+$")
 
 VALID_CATEGORIES = {
     "zero_error_roundtrip",
@@ -75,7 +75,7 @@ def validate_case_dir(case_dir: Path) -> list[str]:
 
     cid = m.get("id", "")
     if not isinstance(cid, str) or not ID_RE.match(cid):
-        errs.append(f"{case_dir.name}: id '{cid}' must match ^(A|RW)[0-9]{{2}}_[a-z0-9_]+$")
+        errs.append(f"{case_dir.name}: id '{cid}' must match ^(A|RW|DEV|HO)[0-9]{{2}}_[a-z0-9_]+$")
     elif cid != case_dir.name:
         errs.append(f"{case_dir.name}: directory name must match manifest id '{cid}'")
 
