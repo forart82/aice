@@ -78,8 +78,10 @@ fn strip_mods(raw: &str, mods: &mut HeaderMods) -> String {
             "(force)",
             "--overwrite",
             "(overwrite)",
+            ":overwrite",
             "--create",
             "(create)",
+            ":create",
             "@replace-docs",
             "@strip-docs",
             "@drop-docs",
@@ -93,9 +95,9 @@ fn strip_mods(raw: &str, mods: &mut HeaderMods) -> String {
                         mods.delete = true;
                     } else if matches!(suf, "--force" | "(force)") {
                         mods.force = true;
-                    } else if matches!(suf, "--overwrite" | "(overwrite)") {
+                    } else if matches!(suf, "--overwrite" | "(overwrite)" | ":overwrite") {
                         mods.overwrite = true;
-                    } else if matches!(suf, "--create" | "(create)") {
+                    } else if matches!(suf, "--create" | "(create)" | ":create") {
                         mods.create = true;
                     } else {
                         mods.preserve_docs = false;

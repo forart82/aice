@@ -68,31 +68,25 @@ pub fn render_pack(
         );
     }
 
+    let has_sel = |t: &ResolvedTarget| {
+        !t.is_expanded && t.spec.selectors.iter().any(|s| {
+            matches!(s, TargetSelector::Symbol(_) | TargetSelector::LineRange { .. } | TargetSelector::Regex(_) | TargetSelector::IntraBlock(_))
+        })
+    };
+    let has_explicit_selectors = rendered.iter().any(|(t, _)| has_sel(t));
     let candidates: Vec<BudgetCandidate> = rendered
         .iter()
         .map(|(t, s)| BudgetCandidate {
             rel_path: t.rel_path.clone(),
             header: s.header.clone(),
             emitted: s.emitted.clone(),
-            outline_text: s.outline_text.clone(),
+            outline_text: if has_sel(t) { String::new() } else { s.outline_text.clone() },
             is_expanded: t.is_expanded,
             synthetic_module_line: (s.lang != LanguageId::PlainText && s.lang != LanguageId::Aice)
                 .then(|| format!("module {}", s.lang.canonical_name())),
         })
         .collect();
     let caller_paths: Vec<String> = topo.caller_hits.iter().map(|h| h.caller_path.clone()).collect();
-    let has_explicit_selectors = rendered.iter().any(|(t, _)| {
-        !t.is_expanded
-            && t.spec.selectors.iter().any(|s| {
-                matches!(
-                    s,
-                    TargetSelector::Symbol(_)
-                        | TargetSelector::LineRange { .. }
-                        | TargetSelector::Regex(_)
-                        | TargetSelector::IntraBlock(_)
-                )
-            })
-    });
     let max_tokens = effective_read_token_budget(
         governed.surface(),
         op.max_tokens,
@@ -112,7 +106,10 @@ pub fn render_pack(
     if reserved_stats && outcome.included_indices.is_empty() {
         outcome = apply_water_fill_budget(&candidates, max_tokens, topo_prio);
     }
-    if !op.raw && !op.json && op.max_tokens.is_none() && !has_explicit_selectors && candidates.len() > 1 {
+    let cap_inline = !op.raw && !op.json && op.max_tokens.is_none()
+        && ((candidates.len() > 1 && !has_explicit_selectors)
+            || (governed.surface() == OutputSurface::Mcp && (candidates.len() > 1 || (has_explicit_selectors && specs.len() > 1))));
+    if cap_inline {
         outcome = cap_bundle_to_inline_bytes(&candidates, outcome, fill_budget, DEFAULT_MCP_MULTI_BYTE_BUDGET, topo_prio);
     }
     let bundle = outcome.bundle;

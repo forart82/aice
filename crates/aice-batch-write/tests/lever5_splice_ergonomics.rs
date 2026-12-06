@@ -259,3 +259,34 @@ fn colon_overwrite_and_star_create_new_files_in_heredoc_while_firewall_still_blo
     assert_eq!(bad.exit_code, 1, "broken syntax on new :overwrite file must fail");
     assert!(!ws.0.join("test/broken_new.js").exists(), "rejected file must not exist on disk");
 }
+
+#[test]
+fn spaced_colon_overwrite_and_trailing_overwrite_never_create_trailing_space_filenames() {
+    let ws = TempWs::new("spaced_overwrite");
+
+    // Exact Red-Team Bug #1 repro: space before `:overwrite` inside header + trailing `:overwrite` outside `===`
+    let stream = concat!(
+        "=== tests/cond.py :overwrite ===\n",
+        "def ok():\n    return 1\n",
+        "=== tests/trailing.py === :overwrite\n",
+        "def ok2():\n    return 2\n",
+    );
+    let rep = ws.splice_stream(stream);
+    assert_eq!(rep.exit_code, 0, "spaced/trailing :overwrite failed: {}", rep.emitted_output);
+    assert!(ws.0.join("tests/cond.py").exists(), "tests/cond.py must exist cleanly");
+    assert!(!ws.0.join("tests/cond.py ").exists(), "must NOT create trailing-space filename");
+    assert!(ws.0.join("tests/trailing.py").exists(), "tests/trailing.py must exist cleanly");
+    assert!(!ws.0.join("tests/trailing.py ").exists(), "must NOT create trailing-space filename");
+
+    // Spaced `:eof` must also target exact path without trailing space
+    let rep2 = ws.splice_stream("=== tests/cond.py :eof ===\ndef appended():\n    return 3\n");
+    assert_eq!(rep2.exit_code, 0, "spaced :eof failed: {}", rep2.emitted_output);
+    assert!(!ws.0.join("tests/cond.py ").exists(), "spaced :eof must NOT create trailing-space file");
+    let after = ws.read("tests/cond.py");
+    assert!(after.contains("def ok():") && after.contains("def appended():"), "after={after}");
+
+    // Adversarial: syntax firewall still rejects invalid code on spaced `:overwrite`
+    let bad = ws.splice_stream("=== tests/bad.py :overwrite ===\ndef broken(:\n");
+    assert_eq!(bad.exit_code, 1, "broken syntax on spaced :overwrite must fail");
+    assert!(!ws.0.join("tests/bad.py").exists() && !ws.0.join("tests/bad.py ").exists());
+}

@@ -7,9 +7,9 @@ pub fn split_target_selector(raw: &str) -> (&str, Option<&str>) {
     if let Some(pos) = tail.find([':', '#']) {
         let split_at = offset + pos;
         if split_at > 0 {
-            let file_part = &raw[..split_at];
+            let file_part = raw[..split_at].trim_end();
             let sel_part = &raw[split_at + 1..];
-            if is_valid_selector_tail(sel_part) {
+            if !file_part.is_empty() && is_valid_selector_tail(sel_part) {
                 return (file_part, Some(sel_part));
             }
         }
@@ -35,9 +35,9 @@ pub fn split_target_selector_in_dir<'a>(raw: &'a str, cwd: &Path) -> (&'a str, O
         if split_at == 0 {
             continue;
         }
-        let file_part = &raw[..split_at];
+        let file_part = raw[..split_at].trim_end();
         let sel_part = &raw[split_at + 1..];
-        if is_valid_selector_tail(sel_part) && resolve_candidate(file_part, cwd).exists() {
+        if !file_part.is_empty() && is_valid_selector_tail(sel_part) && resolve_candidate(file_part, cwd).exists() {
             return (file_part, Some(sel_part));
         }
     }

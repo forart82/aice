@@ -214,3 +214,59 @@ fn p04_mcp_multi_file_bare_read_caps_bytes_inline_without_output_txt_spillover()
     assert!(mcp_pack.emitted_output.contains("// file: src/service_1.ts"));
     assert!(mcp_pack.emitted_output.contains("// file: src/service_5.ts"));
 }
+
+#[test]
+fn mcp_multi_slice_explicit_reads_cap_below_inline_limit_without_downgrading_to_outline() {
+    let ws = TempWs::new("mcp_multi_slice_cap");
+    let mut codec = String::from("package veloxrpc\n\n");
+    for i in 1..=90 {
+        codec.push_str(&format!(
+            "func DecodeBlock{i}(buf []byte, flags uint8) (int, error) {{\n\tval := int(flags) + {i}\n\tif len(buf) < val {{ return 0, nil }}\n\treturn val * 2, nil\n}}\n"
+        ));
+    }
+    let mut eval = String::from("package veloxrpc\n\n");
+    for i in 1..=35 {
+        eval.push_str(&format!(
+            "func EvalOp{i}(lhs int, rhs int) int {{\n\tif lhs > {i} {{ return lhs + rhs }}\n\treturn rhs - lhs\n}}\n"
+        ));
+    }
+    ws.write("codec.go", &codec);
+    ws.write("evaluator.go", &eval);
+
+    // Exact Red-Team Bug #2 repro: multi-file multi-slice MCP batch > 10KB
+    let multi = ws.run_read(
+        vec!["codec.go:L3-L220", "codec.go:L225-L450", "evaluator.go:L3-L140"],
+        OutputSurface::Mcp,
+        false,
+    );
+    assert_eq!(multi.exit_code, 0);
+    assert!(
+        multi.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        "MCP multi-slice batch spilled past {}B cap: {}B",
+        DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        multi.emitted_output.len()
+    );
+    assert!(multi.emitted_output.contains("// file: codec.go"), "missing codec.go");
+    assert!(multi.emitted_output.contains("// file: evaluator.go"), "missing evaluator.go");
+    assert!(multi.emitted_output.contains("func EvalOp1("), "smaller explicit slice must stay intact");
+    assert!(
+        !multi.emitted_output.contains("// [compacted to :outline"),
+        "explicit :L slices must NOT be downgraded to whole-file :outline"
+    );
+
+    // Same-file multi-slice MCP batch > 10KB must also stay <= 8,800B
+    let same_file = ws.run_read(
+        vec!["codec.go:L3-L220", "codec.go:L225-L450"],
+        OutputSurface::Mcp,
+        false,
+    );
+    assert_eq!(same_file.exit_code, 0);
+    assert!(
+        same_file.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        "MCP same-file multi-slice batch spilled past {}B cap: {}B",
+        DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        same_file.emitted_output.len()
+    );
+    assert!(same_file.emitted_output.contains("func DecodeBlock1("));
+    assert!(!same_file.emitted_output.contains("// [compacted to :outline"));
+}

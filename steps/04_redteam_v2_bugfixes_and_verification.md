@@ -1,0 +1,13 @@
+# Step 04: Fix Red-Team Audit v2 Bugs #1 & #2 (Spaced `:overwrite` Trailing-Space Filenames + MCP Multi-Slice `8,800B` Inline Cap)
+- **Type:** Mother
+- **SSOT Target:** `SPEC.md` §1–§4 (zero trailing-space filename corruption on spaced `:overwrite`/`:eof` headers; zero `>10KB` silent MCP multi-slice output drops in `agy`, preserving 100% zero-spawn invariant & `<= 300L` modularity)
+- **Children:** Atomic single-step bugfix with paired TDD suites (`04_01` inline below — 2 surgical bugs in disjoint crates).
+- **TDD (No Mocking Data):**
+  - Bug #1 (`crates/aice-batch-write/tests/lever5_splice_ergonomics.rs`): `spaced_colon_overwrite_and_trailing_overwrite_never_create_trailing_space_filenames` (repro of `HO02`/`HO08` `=== tests/cond.py :overwrite ===`, `=== tests/trailing.py === :overwrite`, `=== tests/cond.py :eof ===`, plus `SyntaxFirewall` adversarial rejection).
+  - Bug #2 (`crates/aice-batch-read/tests/cycle2_read_regressions.rs`): `mcp_multi_slice_explicit_reads_cap_below_inline_limit_without_downgrading_to_outline` (repro of `HO07`/`HO09` `>10KB` multi-slice MCP reads on multi-file and same-file batches; asserts `<= 8,800B`, preserves requested slice lines, never downgrades explicit slices to `:outline`, and preserves `w4_m3_mcp_server.rs` single-file `>9KB` advisory contract).
+- **BDD / HEBAR (No Mocking Data):**
+  - Full deterministic gate (`check_line_limits.py`, `clippy -D warnings`, `cargo test --workspace`, `tests/e2e/run_e2e.py`, `test_runner_hardening.py`, Tier A `A01–A03`).
+  - Clean-commit targeted live 5-arm (`N = 3`) verification on demoted `HO09` (plus `HO08` AICE arms) explicitly labeled **`DEMOTED IN-SAMPLE (PREVIOUSLY INSPECTED)`** to prove `0` `>10KB` MCP drops on `HO09` and `0` trailing-space filename corruptions on `HO08`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** `HO08` and `HO09` were inspected in Step 03 and are explicitly demoted to in-sample verification here (NOT out-of-sample proof); zero `process::Command` in `crates/*/src/**`; `60/60` `HOLDOUT_LOCK.sha256` untouched.
+- **Verified Result:** *In progress.*
