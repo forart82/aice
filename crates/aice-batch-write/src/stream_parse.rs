@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use aice_governance::heredoc_targets::{
-    CodeLexState, is_hunk_fence_line, is_md_fence_close, parse_md_fence_open, scan_code_lex_line,
+    CodeLexState, is_md_fence_close, parse_md_fence_open, scan_code_lex_line,
     scan_triple_quote_line,
 };
+use aice_governance::hunk_scan::{HunkScanAction, step_hunk_scan};
 use aice_governance::{WriteOp, split_target_selector};
 
 use crate::hunk::has_hunk_markers;
@@ -76,10 +77,10 @@ pub fn parse_heredoc_stream(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceIt
             )
     });
     let mut ext = op.path.as_deref().map(path_ext).unwrap_or_default();
-    let (mut sec_first, mut in_fence, mut in_hunk, mut in_tq, mut code_st) =
-        (op.path.is_some(), None::<(u8, usize)>, false, None, CodeLexState::default());
+    let (mut sec_first, mut in_fence, mut hunk_stage, mut in_tq, mut code_st) =
+        (op.path.is_some(), None::<(u8, usize)>, 0u8, None, CodeLexState::default());
     let mut sections: Vec<(String, HeaderMods, Vec<&str>)> = Vec::new();
-    for line in lines {
+    for (idx, &line) in lines.iter().enumerate() {
         let trimmed = line.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
         if let Some((fch, flen)) = in_fence {
             if is_md_fence_close(trimmed, fch, flen) {
@@ -91,21 +92,25 @@ pub fn parse_heredoc_stream(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceIt
             continue;
         }
         if in_tq.is_none() && !code_st.is_active() {
-            if in_hunk {
-                if is_hunk_fence_line(trimmed, b'>') {
-                    in_hunk = false;
+            match step_hunk_scan(&lines, idx, trimmed, &ext, &mut hunk_stage) {
+                HunkScanAction::Consume => {
+                    if let Some(sec) = sections.last_mut() {
+                        sec.2.push(line);
+                    }
+                    continue;
                 }
-                if let Some(sec) = sections.last_mut() {
-                    sec.2.push(line);
+                HunkScanAction::ReplaceWithClose => {
+                    if let Some(sec) = sections.last_mut() {
+                        sec.2.push(">>>");
+                    }
+                    continue;
                 }
-                continue;
-            }
-            if is_hunk_fence_line(trimmed, b'<') {
-                in_hunk = true;
-                if let Some(sec) = sections.last_mut() {
-                    sec.2.push(line);
+                HunkScanAction::CloseBeforeHeader => {
+                    if let Some(sec) = sections.last_mut() {
+                        sec.2.push(">>>");
+                    }
                 }
-                continue;
+                HunkScanAction::NotInHunk => {}
             }
         }
         if sec_first && !trimmed.is_empty() {
@@ -155,7 +160,7 @@ pub fn parse_heredoc_stream(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceIt
         {
             in_fence = None;
             sec_first = true;
-            in_hunk = false;
+            hunk_stage = 0;
             in_tq = None;
             code_st = CodeLexState::default();
             if !(target.starts_with(':') || target.starts_with('#')) {

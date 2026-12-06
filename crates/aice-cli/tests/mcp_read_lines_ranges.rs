@@ -127,3 +127,41 @@ fn mcp_read_supports_lines_string_array_start_end_and_ranges_objects() {
     let t4 = resp_text(&msgs[3]);
     assert!(t4.contains("// slice: L20-L22") && t4.contains("fn_20") && !t4.contains("Auto-outlined"), "t4={t4}");
 }
+
+#[test]
+fn cli_find_accepts_pattern_flags_and_rejects_unknown_flags() {
+    let ws = TempWs::new("find_pattern_flag");
+    ws.write("pkg/store/store.go", "package store\n");
+    ws.write("pkg/audit/audit.go", "package audit\n");
+    ws.write("README.md", "# doc\n");
+
+    for args in [
+        &["find", "-p", "*.go"][..],
+        &["find", "--pattern", "*.go"][..],
+        &["find", "--pattern=*.go"][..],
+        &["find", "-p", "*.go", "pkg"][..],
+        &["find", "--name", "*.go"][..],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_aice"))
+            .args(args)
+            .current_dir(&ws.0)
+            .env("AICE_TELEMETRY_SUPPRESS", "1")
+            .output()
+            .expect("run aice find");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "args={args:?} stderr={stderr}");
+        assert!(stdout.contains("store.go") && stdout.contains("audit.go"), "args={args:?} stdout={stdout}");
+        assert!(!stdout.contains("README.md"), "args={args:?} should filter out README.md: {stdout}");
+    }
+
+    // Adversarial: unknown flag MUST still fail
+    let bad = Command::new(env!("CARGO_BIN_EXE_aice"))
+        .args(["find", "--totally-bogus"])
+        .current_dir(&ws.0)
+        .env("AICE_TELEMETRY_SUPPRESS", "1")
+        .output()
+        .expect("run aice find bogus");
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("unknown option"));
+}

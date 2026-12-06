@@ -145,7 +145,7 @@ fn existing_glob_prefix(raw: &str, cwd: &Path) -> Option<String> {
 
 pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseError> {
     let mut positionals = Vec::new();
-    let (mut depth, mut search, mut full) = (None, None, false);
+    let (mut depth, mut search, mut opt_pattern, mut full) = (None, None, None, false);
     let (mut max_tokens, mut json, mut i, mut past_dd) = (None, false, 0, false);
 
     while i < args.len() {
@@ -161,6 +161,9 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
                     max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?);
                 }
                 "--search" => search = Some(take_opt_val(args, &mut i, "--search")?),
+                "-p" | "--pattern" | "-name" | "--name" | "--glob" => {
+                    opt_pattern = Some(take_opt_val(args, &mut i, "-p/--pattern")?);
+                }
                 _ if arg.starts_with("--depth=") => {
                     depth = Some(parse_usize_opt(args, &mut i, "--depth")?);
                 }
@@ -169,6 +172,12 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
                 }
                 _ if arg.starts_with("--search=") => {
                     search = Some(take_opt_val(args, &mut i, "--search")?);
+                }
+                _ if arg.starts_with("--pattern=")
+                    || arg.starts_with("--name=")
+                    || arg.starts_with("--glob=") =>
+                {
+                    opt_pattern = Some(take_opt_val(args, &mut i, "--pattern")?);
                 }
                 _ => {
                     return Err(CliParseError::Message(format!(
@@ -182,7 +191,19 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
         i += 1;
     }
 
-    let (pattern, targets) = if search.is_some() || positionals.is_empty() {
+    let (pattern, targets) = if let Some(pat) = opt_pattern {
+        if positionals.is_empty()
+            && has_glob_magic(&pat)
+            && !pat.contains("..")
+            && !Path::new(&pat).is_absolute()
+            && !cwd.join(&pat).exists()
+            && let Some(prefix) = existing_glob_prefix(&pat, cwd)
+            && prefix != "."
+        {
+            positionals.push(prefix);
+        }
+        (Some(pat), positionals)
+    } else if search.is_some() || positionals.is_empty() {
         (None, positionals)
     } else if positionals.len() >= 2
         && looks_like_path_target(&positionals[0], cwd)

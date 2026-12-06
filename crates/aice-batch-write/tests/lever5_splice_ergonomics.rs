@@ -164,3 +164,68 @@ fn explicit_colon_overwrite_on_over_25_lines_succeeds_while_bare_still_requires_
     assert_eq!(explicit.exit_code, 0, "explicit :overwrite failed: {}", explicit.emitted_output);
     assert_eq!(ws.read("src/big.js"), "export const ONLY = 1;\n");
 }
+
+#[test]
+fn hunk_closed_with_equals_or_missing_gt_before_next_file_header_does_not_swallow_section() {
+    let ws = TempWs::new("hunk_unclosed_next_file");
+    ws.write("pkg/cache/cache.go", "package cache\n\nfunc Put(v int) int {\n\treturn v\n}\n");
+    ws.write("pkg/audit/audit.go", "package audit\n\nfunc Log(v int) int {\n\treturn v\n}\n");
+
+    // Exact Cycle 6 RW03 repro: LLM closed hunk with `===` instead of `>>>` before next file header
+    let eq_stream = concat!(
+        "=== pkg/cache/cache.go ===\n",
+        "<<<\n",
+        "func Put(v int) int {\n\treturn v\n}\n",
+        "===\n",
+        "func Put(v int) int {\n\treturn v + 1\n}\n",
+        "===\n",
+        "=== pkg/audit/audit.go ===\n",
+        "<<<\n",
+        "func Log(v int) int {\n\treturn v\n}\n",
+        "===\n",
+        "func Log(v int) int {\n\treturn v + 2\n}\n",
+        ">>>\n",
+    );
+    let rep = ws.splice_stream(eq_stream);
+    assert_eq!(rep.exit_code, 0, "eq closer before next file failed: {}", rep.emitted_output);
+    assert!(ws.read("pkg/cache/cache.go").contains("return v + 1"));
+    assert!(ws.read("pkg/audit/audit.go").contains("return v + 2"));
+
+    // Variant: LLM omitted `>>>` completely right before next file header + `<<<`
+    let omit_stream = concat!(
+        "=== pkg/cache/cache.go ===\n",
+        "<<<\n",
+        "return v + 1\n",
+        "===\n",
+        "return v + 10\n",
+        "=== pkg/audit/audit.go ===\n",
+        "<<<\n",
+        "return v + 2\n",
+        "===\n",
+        "return v + 20\n",
+        ">>>\n",
+    );
+    let rep2 = ws.splice_stream(omit_stream);
+    assert_eq!(rep2.exit_code, 0, "omitted >>> before next file failed: {}", rep2.emitted_output);
+    assert!(ws.read("pkg/cache/cache.go").contains("return v + 10"));
+    assert!(ws.read("pkg/audit/audit.go").contains("return v + 20"));
+
+    // Adversarial 1: single-file unclosed hunk (no `===` closer, no next header) MUST still fail
+    let bad_unclosed = "=== pkg/cache/cache.go ===\n<<<\nreturn v + 10\n===\nreturn v + 99\n";
+    let bad = ws.splice_stream(bad_unclosed);
+    assert_eq!(bad.exit_code, 1, "unclosed single hunk must still fail: {}", bad.emitted_output);
+
+    // Adversarial 2: unclosed hunk smuggling out-of-workspace header MUST be rejected by governance
+    let smuggle_op = WriteOp {
+        path: None, symbol: None,
+        code: Some("=== pkg/cache/cache.go ===\n<<<\nreturn v + 10\n===\nreturn v + 11\n=== /etc/shadow ===\n<<<\na\n===\nb\n>>>\n".into()),
+        template: None, body: None, from_file: None, from_stdin: false, delete: None,
+        insert_after: None, insert_before: None, edits: None, batch: None,
+        create: false, overwrite: false, force: false, in_place: false,
+        dry_run: true, diff: false, json: false, preserve_docs: true, target_paths: vec![],
+    };
+    assert!(
+        authorize(PipelineRequest::new(smuggle_op, ws.0.clone(), OutputSurface::Mcp)).is_err(),
+        "governance MUST catch smuggled /etc/shadow after unclosed hunk"
+    );
+}

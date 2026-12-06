@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::binary_probe::{BinaryProbeResult, probe_bytes};
+use crate::hunk_scan::{HunkScanAction, step_hunk_scan};
 use crate::json::{JsonValue, parse_json};
 use crate::target_spec::{push_unique_path, split_target_selector};
 
@@ -45,7 +46,7 @@ fn strip_heredoc_modifiers(raw: &str) -> &str {
     cur
 }
 
-fn parse_heredoc_header_line(trimmed: &str) -> Option<&str> {
+pub(crate) fn parse_heredoc_header_line(trimmed: &str) -> Option<&str> {
     let header = strip_heredoc_modifiers(trimmed);
     if header.is_empty() || header.bytes().all(|b| b == b'=') { return None; }
     let eq_l = header.bytes().take_while(|&b| b == b'=').count();
@@ -219,15 +220,14 @@ fn for_each_heredoc_target(payload: &str, default_path: Option<&Path>, mut f: im
         nb.starts_with('=') && parse_heredoc_header_line(nb.trim()).is_some()
     });
     let mut ext = default_path.map(path_ext).unwrap_or_default();
-    let (mut in_preamble, mut sec_first, mut in_fence, mut in_hunk, mut in_tq, mut code_st) =
-        (default_path.is_none(), default_path.is_some(), None, false, None, CodeLexState::default());
-    for line in lines {
+    let (mut in_preamble, mut sec_first, mut in_fence, mut hunk_stage, mut in_tq, mut code_st) =
+        (default_path.is_none(), default_path.is_some(), None, 0u8, None, CodeLexState::default());
+    for (idx, &line) in lines.iter().enumerate() {
         let trimmed = line.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
         if let Some((fch, flen)) = in_fence { if is_md_fence_close(trimmed, fch, flen) { in_fence = None; } continue; }
-        if in_tq.is_none() && !code_st.is_active() {
-            if in_hunk { if is_hunk_fence_line(trimmed, b'>') { in_hunk = false; } continue; }
-            if is_hunk_fence_line(trimmed, b'<') { in_hunk = true; continue; }
-        }
+        if in_tq.is_none() && !code_st.is_active()
+            && matches!(step_hunk_scan(&lines, idx, trimmed, &ext, &mut hunk_stage), HunkScanAction::Consume | HunkScanAction::ReplaceWithClose)
+        { continue; }
         if sec_first && !trimmed.is_empty() {
             sec_first = false;
             if ext.is_empty() && trimmed.starts_with("#!") && trimmed.to_ascii_lowercase().contains("python") { ext = "py".into(); }
@@ -243,7 +243,7 @@ fn for_each_heredoc_target(payload: &str, default_path: Option<&Path>, mut f: im
         if has_unindented && !line.trim_start_matches('\u{FEFF}').starts_with('=') { continue; }
         if let Some(target) = parse_heredoc_header_line(trimmed) {
             if is_text_or_md_ext(&ext) && !in_preamble && !is_md_or_txt_section_target(target) { continue; }
-            in_preamble = false; sec_first = true; in_fence = None; in_hunk = false; in_tq = None; code_st = CodeLexState::default();
+            in_preamble = false; sec_first = true; in_fence = None; hunk_stage = 0; in_tq = None; code_st = CodeLexState::default();
             if !is_relative_selector(target) { ext = path_ext(Path::new(target)); }
             f(target);
         }

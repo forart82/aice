@@ -7,6 +7,7 @@ pub mod binary_probe;
 pub mod config;
 pub mod config_discovery;
 pub mod heredoc_targets;
+pub mod hunk_scan;
 pub mod json;
 mod json_parser;
 pub mod ops;

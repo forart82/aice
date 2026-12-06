@@ -1,9 +1,15 @@
-# Step 02_07: MCP `lines`/`ranges`/`startLine` Support, Rule Ordering Polish & Cycle 6 Dev Convergence
+# Step 02_07: MCP `lines`/`ranges`/`startLine` Support, Hunk Boundary Recovery, `find -p` & Cycle 6 Dev Convergence
 - **Type:** Child (Parent: 02)
-- **SSOT Target:** `SPEC.md` §1–§2 & `benchmarks/PROTOCOL.md` (zero MCP read silent argument drops or `-32602` rejections on natural line-range shapes; eliminate spurious `aice find` turns on tiny tasks)
+- **SSOT Target:** `SPEC.md` §1–§2 & `benchmarks/PROTOCOL.md` (zero MCP read silent argument drops or `-32602` rejections; eliminate unclosed-hunk section swallowing and `find -p` failures; eliminate spurious `aice find` turns on tiny tasks)
 - **TDD (No Mocking Data):**
-  - `crates/aice-cli/tests/mcp_read_lines_ranges.rs`: live `aice mcp` JSON-RPC tests verifying `lines: "1-30"`, `lines: [5, 10]`, `ranges: [{path, start, end}, ...]`, and `startLine`/`endLine` all return exact `// slice: L...` output instead of auto-outlining or throwing `-32602`, while rejecting malformed/inverted ranges cleanly.
-- **BDD / HEBAR (No Mocking Data):** Clean-commit full 5-arm `N = 3` Cycle 6 Dev Checkpoint (`RW01..RW05`, 75 Tier C + 3 Tier A) + `triage.py` convergence check against Cycle 5.
+  - `crates/aice-cli/tests/mcp_read_lines_ranges.rs`:
+    - `mcp_read_supports_lines_string_array_start_end_and_ranges_objects`: live `aice mcp` JSON-RPC tests verifying `lines: "1-30"`, `lines: [5, 10]`, `ranges: [{path, start, end}, ...]`, and `startLine`/`endLine` all return exact `// slice: L...` output instead of auto-outlining or throwing `-32602`.
+    - `cli_find_accepts_pattern_flags_and_rejects_unknown_flags`: verifies `aice find -p/--pattern/--pattern=/--name` filters glob matches cleanly while rejecting unknown flags (`--totally-bogus`).
+  - `crates/aice-batch-write/tests/lever5_splice_ergonomics.rs`:
+    - `hunk_closed_with_equals_or_missing_gt_before_next_file_header_does_not_swallow_section`: verifies exact Cycle 6 RW03 repro (hunk closed with bare `===` or omitted `>>>` before `=== pkg/audit/audit.go ===`) edits both files cleanly via shared `aice_governance::hunk_scan::step_hunk_scan`, while single-file unclosed hunks still fail and governance still blocks smuggled `/etc/shadow` targets.
+- **BDD / HEBAR (No Mocking Data):**
+  - Cycle 6 Full 5-Arm Dev Checkpoint (`benchmarks/results/cycle_6_dev_proof_hydrogen_medium`, commit `e0d3290`, `dirty=False`, 78/78 PASS): `gemini_aice_cli` `+16.8%` vs Native (`+14.1%` vs RTK, `-6.0T`, `-163` thinking tokens), `gemini_aice_mcp` `+14.2%` vs Native (`+11.5%` vs RTK, `-5.0T`), `gemini_aice_both` `+12.8%` vs Native (`+10.0%` vs RTK, `-4.0T`), `0` spills, `0` post-read outlines, `0` isolation violations.
+  - Deep triage of Cycle 6 identified the exact 2 remaining bugs causing all 3 AICE errors (`RW03 MCP r3`, `RW03 CLI r2` unclosed hunk swallowing next file header; `RW03 Both r3` `aice find -p "*.go"`), fixed here with TDD + targeted RW03 live check before sealing the official Stage 3 Proof Runs.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
-- **Adversarial Honesty / Disproof & Limitations:** Keeps `<= 300L` modularity, 0 warnings under `clippy -D warnings`, 0 subprocess spawns, strict 2-tool MCP lock.
-- **Verified Result:** *In progress.*
+- **Adversarial Honesty / Disproof & Limitations:** Keeps `<= 300L` modularity (`578` files, max `300L`), `0` warnings under `clippy --workspace --all-targets -- -D warnings`, `0` subprocess spawns (`anti_bypass_audit` 6/6), strict 2-tool MCP lock, and governance-parser parity via shared `step_hunk_scan`. `RW05` tiny 1-line edit remains `-1.3%` to `-2.2%` vs Native under the zero-spawn invariant (fixed rule-card/schema overhead).
+- **Verified Result:** `✅ Verified` — `720/720` Rust workspace tests pass (`0` failed), `215/215` E2E pass, `5/5` runner tests pass, Tier A `A01`/`A02`/`A03` `3/3` PASS, `578` files `<= 300L`, `0` clippy warnings.
