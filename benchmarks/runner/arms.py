@@ -1,6 +1,7 @@
 """5-arm provisioning, strict isolation hooks, rule cards, and MCP state guard."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
@@ -9,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bpe_meter import ExactBpeMeter
+
+DEFAULT_MCP_LOCK_PATH = Path("/tmp/aice_bench_mcp_guard.lock")
 
 # Canonical 2-tool AICE MCP schema JSON (matches crates/aice-telemetry/src/economics_reconcile.rs)
 AICE_MCP_SCHEMA_JSON = (
@@ -260,11 +263,46 @@ def _add_git_excludes(workspace: Path, entries: list[str]) -> None:
         exclude.write_text(existing + sep + "\n".join(additions) + "\n", encoding="utf-8")
 
 
+def query_live_mcp_schema_json(aice_bin: Path | None) -> str:
+    """Query the exact live tools/list schema JSON from the compiled `aice mcp` binary."""
+    if aice_bin is None or not aice_bin.is_file():
+        return AICE_MCP_SCHEMA_JSON
+    payload = (
+        json.dumps({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "bench", "version": "1"}},
+        })
+        + "\n"
+        + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        + "\n"
+    )
+    res = subprocess.run(
+        [str(aice_bin), "mcp"],
+        input=payload,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+    )
+    for line in res.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        msg = json.loads(line)
+        if msg.get("id") == 2 and isinstance(msg.get("result"), dict):
+            tools = msg["result"].get("tools", [])
+            return json.dumps(tools, separators=(",", ":"), sort_keys=True)
+    return AICE_MCP_SCHEMA_JSON
+
+
 def provision_arm_workspace(
     workspace: Path,
     meta_dir: Path,
     arm: str,
     bpe: ExactBpeMeter,
+    aice_bin: Path | None = None,
 ) -> ArmProvisionResult:
     meta_dir.mkdir(parents=True, exist_ok=True)
     audit_log = meta_dir / "arm_audit.jsonl"
@@ -322,7 +360,8 @@ def provision_arm_workspace(
     _add_git_excludes(workspace, [".agents/", "AGENTS.md", "aice.config.json"])
 
     rule_bpe = bpe.count_cl100k(rule_text) if rule_text else 0
-    schema_bpe = bpe.count_cl100k(AICE_MCP_SCHEMA_JSON) if aice_mcp_enabled else 0
+    schema_json = query_live_mcp_schema_json(aice_bin) if aice_mcp_enabled else ""
+    schema_bpe = bpe.count_cl100k(schema_json) if aice_mcp_enabled else 0
     return ArmProvisionResult(
         arm=arm,
         aice_mcp_enabled=aice_mcp_enabled,
@@ -335,9 +374,11 @@ def provision_arm_workspace(
 
 
 class McpStateGuard:
-    """Safely toggles `aice` MCP server per arm and guarantees full state restoration."""
+    """Safely toggles `aice` MCP server per arm under an exclusive cross-process flock."""
 
-    def __init__(self) -> None:
+    def __init__(self, lock_path: Path = DEFAULT_MCP_LOCK_PATH) -> None:
+        self._lock_path = Path(lock_path)
+        self._lock_fh = None
         self._original_enabled: bool | None = None
         self._current_enabled: bool | None = None
 
@@ -349,20 +390,44 @@ class McpStateGuard:
                 return parts[2].lower() == "enabled"
         return False
 
+    def _apply_aice_mcp(self, enabled: bool) -> None:
+        cmd = ["agy", "mcp", "enable" if enabled else "disable", "aice"]
+        subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=True)
+
     def __enter__(self) -> "McpStateGuard":
-        self._original_enabled = self._query_aice_enabled()
-        self._current_enabled = self._original_enabled
-        return self
+        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = self._lock_path.open("a+", encoding="utf-8")
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            self._lock_fh = fh
+            self._original_enabled = self._query_aice_enabled()
+            self._current_enabled = self._original_enabled
+            return self
+        except Exception:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                fh.close()
+                self._lock_fh = None
+            raise
 
     def set_aice_mcp(self, enabled: bool) -> None:
         if self._current_enabled == enabled:
             return
-        cmd = ["agy", "mcp", "enable" if enabled else "disable", "aice"]
-        subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=True)
+        self._apply_aice_mcp(enabled)
         self._current_enabled = enabled
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        if self._original_enabled is not None and self._current_enabled != self._original_enabled:
-            cmd = ["agy", "mcp", "enable" if self._original_enabled else "disable", "aice"]
-            subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-            self._current_enabled = self._original_enabled
+        try:
+            if self._original_enabled is not None and self._current_enabled != self._original_enabled:
+                try:
+                    self._apply_aice_mcp(self._original_enabled)
+                finally:
+                    self._current_enabled = self._original_enabled
+        finally:
+            if self._lock_fh is not None:
+                try:
+                    fcntl.flock(self._lock_fh.fileno(), fcntl.LOCK_UN)
+                finally:
+                    self._lock_fh.close()
+                    self._lock_fh = None

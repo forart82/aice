@@ -1,0 +1,22 @@
+{
+  "id": "A03_real_repo_compression_and_ergonomics",
+  "title": "Tier A: Zero-expansion read, 8.8KB cap, compact schema/echo & mixed-hunk ergonomics gate",
+  "tier": "A",
+  "category": "zero_error_roundtrip",
+  "hypothesis": "Across real Rust, Go, Python, JavaScript, and C++17 files, AICE default reads never expand cl100k tokens, support --raw cleanly, expose disk line anchors, enforce the 8,800B multi-file inline cap, keep MCP schema/commit echoes compact, and splice mixed hunk+append blocks cleanly with zero silent corruptions.",
+  "expected_direction": "zero_errors",
+  "languages": ["rust", "go", "python", "javascript", "cpp"],
+  "required_toolchains": ["git", "python3"],
+  "arms": ["aice_integrity"],
+  "repeats": 1,
+  "timeout_seconds": 120,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

@@ -39,6 +39,36 @@ def _missing_toolchains(required: list[str]) -> list[str]:
     return [t for t in required if not shutil.which(t)]
 
 
+def load_resume_state(out_dir: Path, current_prov: dict) -> set[str]:
+    """Validate matching binary/commit provenance and return completed run_ids for --resume."""
+    prov_path = out_dir / "provenance.json"
+    if prov_path.is_file():
+        old_prov = json.loads(prov_path.read_text(encoding="utf-8"))
+        for key in ("aice_binary_sha256", "git_commit"):
+            old_val = old_prov.get(key)
+            cur_val = current_prov.get(key)
+            if old_val and cur_val and old_val != cur_val:
+                raise ValueError(
+                    f"Cannot --resume in {out_dir}: provenance mismatch on '{key}' "
+                    f"(existing={old_val}, current={cur_val}). Use a fresh --out directory."
+                )
+    completed: set[str] = set()
+    raw_jsonl = out_dir / "raw_runs.jsonl"
+    if raw_jsonl.is_file():
+        for line in raw_jsonl.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+                rid = rec.get("provenance", {}).get("run_id")
+                if rid:
+                    completed.add(str(rid))
+            except Exception:
+                continue
+    return completed
+
+
 def _empty_result(
     provenance_base: dict,
     case_id: str,
@@ -47,6 +77,7 @@ def _empty_result(
     repeat_idx: int,
     status: str,
     errors: list[str],
+    model: str = PINNED_MODEL,
 ) -> dict:
     return {
         "schema_version": "1.0",
@@ -58,7 +89,7 @@ def _empty_result(
             "tier": tier,
             "arm": arm,
             "repeat_idx": repeat_idx,
-            "model": PINNED_MODEL if tier == "C" else "deterministic",
+            "model": model if tier == "C" else "deterministic",
             "git_commit": provenance_base["git_commit"],
             "git_dirty": provenance_base["git_dirty"],
             "aice_binary_sha256": provenance_base["aice_binary_sha256"],
@@ -142,6 +173,7 @@ def execute_case_run(
     provenance_base: dict,
     out_dir: Path,
     mcp_guard: McpStateGuard | None,
+    model: str = PINNED_MODEL,
 ) -> dict:
     case_id = manifest["id"]
     tier = manifest["tier"]
@@ -186,8 +218,8 @@ def execute_case_run(
             rec["timing"] = {"wall_ms": oracle_ms, "oracle_ms": oracle_ms}
             return rec
 
-        # Tier C live Gemini Hydrogen Medium run
-        arm_prov = provision_arm_workspace(workspace, run_artifacts, arm, bpe)
+        # Tier C live Gemini run
+        arm_prov = provision_arm_workspace(workspace, run_artifacts, arm, bpe, aice_bin=aice_bin)
         if mcp_guard is not None:
             mcp_guard.set_aice_mcp(arm_prov.aice_mcp_enabled)
 
@@ -200,6 +232,7 @@ def execute_case_run(
             aice_bin=aice_bin,
             timeout_seconds=int(manifest.get("timeout_seconds", 300)),
             stream_dump_path=stream_dump,
+            model=model,
         )
 
         # Save git diff artifact for forensic inspection
@@ -229,7 +262,7 @@ def execute_case_run(
                 "tier": tier,
                 "arm": arm,
                 "repeat_idx": repeat_idx,
-                "model": PINNED_MODEL,
+                "model": model,
                 "git_commit": provenance_base["git_commit"],
                 "git_dirty": provenance_base["git_dirty"],
                 "aice_binary_sha256": provenance_base["aice_binary_sha256"],
@@ -255,6 +288,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repeats", type=int, default=None, help="Override repeat count per case/arm")
     ap.add_argument("--bin", dest="aice_bin", default=None, help="Path to compiled aice release binary")
     ap.add_argument("--out", default=None, help="Output directory for results")
+    ap.add_argument("--resume", action="store_true", help="Resume an interrupted run in --out (verifies binary/commit match)")
+    ap.add_argument("--model", default=PINNED_MODEL, help=f"Model ID for Tier C runs (default: {PINNED_MODEL})")
     ap.add_argument("--report-only", default=None, help="Regenerate REPORT.md from existing raw_runs.jsonl")
     args = ap.parse_args(argv)
 
@@ -280,16 +315,30 @@ def main(argv: list[str] | None = None) -> int:
     aice_bin = resolve_aice_bin(args.aice_bin)
     bpe = ExactBpeMeter(aice_bin)
     prov = collect_host_provenance(aice_bin)
+    prov["model"] = args.model
 
     cases = discover_cases(tier=args.tier, case_filter=args.case or None)
     if not cases:
         print("No matching benchmark cases found.", file=sys.stderr)
         return 1
 
+    if args.resume and not args.out:
+        print("ERROR: --resume requires an explicit --out <dir>.", file=sys.stderr)
+        return 2
+
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = Path(args.out).resolve() if args.out else (RESULTS_DIR / f"{stamp}_{prov['git_short']}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "provenance.json").write_text(json.dumps(prov, indent=2) + "\n", encoding="utf-8")
+    completed_ids: set[str] = set()
+    if args.resume:
+        try:
+            completed_ids = load_resume_state(out_dir, prov)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        print(f"Resume enabled in {out_dir}: {len(completed_ids)} completed run(s) will be skipped.", flush=True)
+    if not (out_dir / "provenance.json").is_file() or not args.resume:
+        (out_dir / "provenance.json").write_text(json.dumps(prov, indent=2) + "\n", encoding="utf-8")
     raw_jsonl = out_dir / "raw_runs.jsonl"
 
     needs_mcp_guard = any(m["tier"] == "C" for _, m in cases)
@@ -305,6 +354,10 @@ def main(argv: list[str] | None = None) -> int:
                 repeats = 1
             for arm in arms:
                 for rep in range(1, repeats + 1):
+                    run_id = f"{cid}__{arm}__r{rep}"
+                    if run_id in completed_ids:
+                        print(f"[SKIP-RESUME] {run_id}", flush=True)
+                        continue
                     print(f"[RUN] {cid} | arm={arm} | repeat={rep}/{repeats}", flush=True)
                     rec = execute_case_run(
                         case_dir=case_dir,
@@ -316,6 +369,7 @@ def main(argv: list[str] | None = None) -> int:
                         provenance_base=prov,
                         out_dir=out_dir,
                         mcp_guard=mcp_guard,
+                        model=args.model,
                     )
                     with raw_jsonl.open("a", encoding="utf-8") as f:
                         f.write(json.dumps(rec) + "\n")

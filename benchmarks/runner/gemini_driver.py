@@ -363,6 +363,7 @@ def run_gemini_session(
     aice_bin: Path,
     timeout_seconds: int,
     stream_dump_path: Path,
+    model: str = PINNED_MODEL,
 ) -> tuple[dict, float, bool]:
     env = dict(os.environ)
     env["PATH"] = f"{aice_bin.parent}:{env.get('PATH', '')}"
@@ -375,7 +376,7 @@ def run_gemini_session(
         "--print",
         prompt_text,
         "--model",
-        PINNED_MODEL,
+        model,
         "--output-format",
         "stream-json",
         "--disable-slash-commands",
