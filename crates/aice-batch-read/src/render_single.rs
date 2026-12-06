@@ -1,7 +1,7 @@
 use aice_aice_ir::DefaultAiceTranspiler;
 use aice_aice_ir::ir::TranspileOpts;
 use aice_ast_engine::EngineRegistry;
-use aice_governance::ReadOp;
+use aice_governance::{OutputSurface, ReadOp};
 use aice_governance::binary_probe::DEFAULT_MAX_TEXT_FILE_BYTES;
 use aice_lang_registry::{AdapterLookup, LanguageId, SymbolNode, detect_language};
 
@@ -10,7 +10,10 @@ use crate::matcher::ResolvedTarget;
 use crate::render_large::render_oversized_target;
 use crate::render_selector::{SelectorCtx, render_selector_part};
 use crate::selector::TargetSelector;
-use crate::transpile::{parse_for_read, render_outline_aice_with_src, transpile_full_aice};
+use crate::transpile::{
+    parse_for_read, render_outline_aice_for_surface, render_outline_aice_with_src,
+    transpile_full_aice,
+};
 use crate::transpile_helpers::extract_ts_reexport_outline;
 
 pub struct SingleRenderResult {
@@ -29,6 +32,7 @@ pub fn render_resolved_target(
     registry: &EngineRegistry,
     transpiler: &DefaultAiceTranspiler,
     op: &ReadOp,
+    surface: OutputSurface,
 ) -> SingleRenderResult {
     if target.is_binary {
         let bytes = std::fs::metadata(&target.canonical).map_or(0, |m| m.len());
@@ -114,7 +118,16 @@ pub fn render_resolved_target(
         .map(|ov| render_outline_aice_with_src(ov, lang, &src, &target.rel_path, false))
         .unwrap_or_default();
 
-    let mut header = format!("// file: {}\n", target.rel_path);
+    let mut header = if lang != LanguageId::PlainText
+        && total_lines > 3
+        && op.max_tokens.is_none()
+        && !op.raw
+        && !op.ir
+    {
+        format!("// file: {} [L1-L{total_lines}]\n", target.rel_path)
+    } else {
+        format!("// file: {}\n", target.rel_path)
+    };
     if let Some(note) = &target.fuzzy_note {
         header.push_str(note);
     }
@@ -153,7 +166,9 @@ pub fn render_resolved_target(
         && lang != LanguageId::PlainText
         && has_outline_content;
     if want_auto_outline && let Some(ov) = outline_view.as_ref() {
-        let auto_out = render_outline_aice_with_src(ov, lang, &src, &target.rel_path, true);
+        let is_mcp = matches!(surface, OutputSurface::Mcp);
+        let auto_out =
+            render_outline_aice_for_surface(ov, lang, &src, &target.rel_path, true, is_mcp);
         if is_reexport_only {
             emitted.push_str(&auto_out);
         } else if op.ir {

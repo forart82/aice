@@ -48,7 +48,7 @@ pub fn render_pack(
     let mut has_wasted = false;
 
     for t in topo.ordered_targets {
-        let single = render_resolved_target(&t, &registry, &transpiler, op);
+        let single = render_resolved_target(&t, &registry, &transpiler, op, governed.surface());
         if let Some(err) = single.error {
             errors.push(err);
             if let Some(w) = single.wasted_payload {
@@ -112,7 +112,7 @@ pub fn render_pack(
     if reserved_stats && outcome.included_indices.is_empty() {
         outcome = apply_water_fill_budget(&candidates, max_tokens, topo_prio);
     }
-    if !op.full && !op.json && op.max_tokens.is_none() && !has_explicit_selectors && candidates.len() > 1 {
+    if !op.raw && !op.json && op.max_tokens.is_none() && !has_explicit_selectors && candidates.len() > 1 {
         outcome = cap_bundle_to_inline_bytes(&candidates, outcome, fill_budget, DEFAULT_MCP_MULTI_BYTE_BUDGET, topo_prio);
     }
     let bundle = outcome.bundle;

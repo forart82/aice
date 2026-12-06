@@ -166,6 +166,9 @@ pub fn render_selector_part(
             match slicer.slice_symbol(t, ctx.src, sym_sel) {
                 Ok(slice) => {
                     realistic_parts.push(slice.content.clone());
+                    if !use_ir {
+                        emitted.push_str(&format!("// [L{}-L{}]\n", slice.start_line, slice.end_line));
+                    }
                     emit_slice(ctx, &slice, Some(t), Some(&sym_sel.name), use_ir, emitted);
                     if !emitted.ends_with('\n') {
                         emitted.push('\n');
@@ -189,6 +192,9 @@ pub fn render_selector_part(
                                         "// [fuzzy-symbol '{}' -> '{}']\n",
                                         sym_sel.name, matched.qualified_name
                                     ));
+                                }
+                                if !use_ir {
+                                    emitted.push_str(&format!("// [L{}-L{}]\n", slice.start_line, slice.end_line));
                                 }
                                 emit_slice(ctx, &slice, Some(t), Some(&matched.qualified_name), use_ir, emitted);
                                 if !emitted.ends_with('\n') {
@@ -241,6 +247,7 @@ pub fn render_selector_part(
                             opts: ctx.opts,
                         }));
                     } else {
+                        emitted.push_str(&format!("// [L{}-L{}]\n", slice.start_line, slice.end_line));
                         emitted.push_str(&slice.content);
                     }
                 }

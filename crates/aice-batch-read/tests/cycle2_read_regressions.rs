@@ -153,7 +153,13 @@ fn c4_cli_multi_file_bare_read_caps_bytes_inline_like_mcp() {
         "src/worker_5.ts",
     ];
     let full_pack = ws.run_read(targets.clone(), OutputSurface::Cli, true);
-    assert!(full_pack.emitted_output.len() > 11_000, "fixture must exceed 10KB full: {}", full_pack.emitted_output.len());
+    assert!(full_pack.raw_baseline.len() > 11_000, "fixture must exceed 10KB raw: {}", full_pack.raw_baseline.len());
+    assert!(
+        full_pack.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        "CLI multi-file --full spilled past {}B cap: {}B",
+        DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        full_pack.emitted_output.len()
+    );
 
     let cli_pack = ws.run_read(targets, OutputSurface::Cli, false);
     assert_eq!(cli_pack.exit_code, 0);
@@ -189,7 +195,13 @@ fn p04_mcp_multi_file_bare_read_caps_bytes_inline_without_output_txt_spillover()
         "src/service_5.ts",
     ];
     let full_pack = ws.run_read(targets.clone(), OutputSurface::Mcp, true);
-    assert!(full_pack.emitted_output.len() > 11_000, "fixture must exceed 10KB full: {}", full_pack.emitted_output.len());
+    assert!(full_pack.raw_baseline.len() > 11_000, "fixture must exceed 10KB raw: {}", full_pack.raw_baseline.len());
+    assert!(
+        full_pack.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        "MCP multi-file full:true spilled past {}B cap: {}B",
+        DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        full_pack.emitted_output.len()
+    );
 
     let mcp_pack = ws.run_read(targets, OutputSurface::Mcp, false);
     assert_eq!(mcp_pack.exit_code, 0);

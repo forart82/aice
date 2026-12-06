@@ -5,8 +5,13 @@ use crate::budget_fill::{BudgetCandidate, BudgetFillOutcome, apply_water_fill_bu
 use crate::transpile_helpers::js_ts_const_tag;
 
 const MAX_SIG_CHARS: usize = 72;
-const MAX_PACKED_CONSTS_PER_LINE: usize = 6;
-const MAX_PACKED_CONST_LINE_CHARS: usize = 84;
+const MAX_PACKED_ITEMS_PER_LINE: usize = 8;
+const MAX_PACKED_LINE_CHARS: usize = 96;
+
+fn is_packable_short_entry(e: &OutlineEntry) -> bool {
+    e.end_line <= e.start_line.saturating_add(1)
+        && matches!(e.kind, SymbolKind::Constant | SymbolKind::Function | SymbolKind::Method)
+}
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
@@ -149,7 +154,7 @@ pub(crate) fn cap_bundle_to_inline_bytes(
         return outcome;
     }
     let mut cur_tok_budget = count_cl100k_exact(&outcome.bundle).min(initial_budget);
-    for _ in 0..4 {
+    for _ in 0..6 {
         if outcome.bundle.len() <= max_bytes || cur_tok_budget <= 16 {
             break;
         }
@@ -202,22 +207,21 @@ pub(crate) fn format_outline_entries(
     out: &mut String,
 ) {
     let src_lines: Vec<&str> = src.lines().collect();
-    let compact_auto = is_auto && entries.len() > 20;
+    let compact_pack = entries.len() > 16;
     let mut i = 0;
     while i < entries.len() {
         let e = &entries[i];
         let tag = entry_tag(e, lang, &src_lines);
-        if compact_auto && e.kind == SymbolKind::Constant && e.start_line == e.end_line {
+        if compact_pack && is_packable_short_entry(e) {
             let mut end_idx = i + 1;
             let mut names_len = e.name.len();
-            while end_idx < entries.len() && (end_idx - i) < MAX_PACKED_CONSTS_PER_LINE {
+            while end_idx < entries.len() && (end_idx - i) < MAX_PACKED_ITEMS_PER_LINE {
                 let next = &entries[end_idx];
                 let prev = &entries[end_idx - 1];
-                if next.kind != SymbolKind::Constant
-                    || next.start_line != next.end_line
+                if !is_packable_short_entry(next)
                     || next.start_line > prev.end_line.saturating_add(2)
                     || entry_tag(next, lang, &src_lines) != tag
-                    || names_len + 2 + next.name.len() > MAX_PACKED_CONST_LINE_CHARS
+                    || names_len + 2 + next.name.len() > MAX_PACKED_LINE_CHARS
                 {
                     break;
                 }
@@ -237,7 +241,7 @@ pub(crate) fn format_outline_entries(
                 continue;
             }
         }
-        let sig = if compact_auto && e.end_line <= e.start_line.saturating_add(1) {
+        let sig = if compact_pack && e.end_line <= e.start_line.saturating_add(1) {
             String::new()
         } else {
             compact_outline_sig(e)

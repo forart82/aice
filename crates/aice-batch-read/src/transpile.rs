@@ -160,12 +160,30 @@ pub fn render_outline_aice_with_src(
     rel_path: &str,
     is_auto: bool,
 ) -> String {
+    render_outline_aice_for_surface(outline, lang, src, rel_path, is_auto, false)
+}
+
+pub fn render_outline_aice_for_surface(
+    outline: &OutlineView,
+    lang: LanguageId,
+    src: &str,
+    rel_path: &str,
+    is_auto: bool,
+    is_mcp: bool,
+) -> String {
     let mut out = String::new();
     if is_auto {
-        out.push_str(&format!(
-            "// Auto-outlined {rel_path} ({}L) — batch symbols: aice read {rel_path}:<Sym> or aice search <pat> {rel_path}\n",
-            outline.total_lines
-        ));
+        if is_mcp {
+            out.push_str(&format!(
+                "// Auto-outlined {rel_path} ({}L) — batch symbols: aice_read({{paths:[\"{rel_path}:<Sym>\"]}}) or search\n",
+                outline.total_lines
+            ));
+        } else {
+            out.push_str(&format!(
+                "// Auto-outlined {rel_path} ({}L) — batch symbols: aice read {rel_path}:<Sym> or aice search <pat> {rel_path}\n",
+                outline.total_lines
+            ));
+        }
     }
     if outline.entries.is_empty() {
         let reexports = extract_ts_reexport_outline(lang, src);
