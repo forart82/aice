@@ -1,0 +1,21 @@
+# Step 03: Zero-Spawn Option 1 Fixes & Fresh Sealed Holdout Proof (`HO07–HO10`)
+- **Type:** Mother
+- **SSOT Target:** `SPEC.md` §1–§4 & `benchmarks/PROTOCOL.md` (eliminate `HO01` mega-batch rollback blast radius, `HO02` `:overwrite` new-file failures, MCP `range` array rejections, and `gemini_aice_both` native-file isolation blind spot while preserving 100% zero-spawn invariant)
+- **Children:**
+  - `03_01_blind_holdouts_ho07_ho10` (Blindly authored `HO07..HO10` + appended to `benchmarks/HOLDOUT_LOCK.sha256` BEFORE any Rust/runner edits)
+  - `03_02_option1_zero_spawn_fixes` (2–4 file splice batching guidance + MCP instruction sync; heredoc `:overwrite`/`:*` auto-create; MCP array `range`; all-AICE-arm native-file isolation enforcement in `gemini_driver.py` & `arms.py`)
+  - `03_03_demoted_ho01_ho02_and_sealed_ho07_ho10_proof` (Clean-commit 5-arm `N=3` regression check on demoted `HO01–HO02` + first-try sealed Out-of-Sample Proof Run on `A01–A03` + `HO07–HO10` + independent Hostile Red-Team Audit & `proof_dossier_v2.md`)
+- **TDD (No Mocking Data):**
+  - Red → Green tests for every fix:
+    - `crates/aice-batch-write/tests/lever5_splice_ergonomics.rs`: `=== test/deadLetter.test.js:overwrite ===` creates nonexistent file cleanly in heredoc while single-file CLI `--overwrite` on nonexistent file still fails (`batch_write_specs.rs:1544`).
+    - `crates/aice-cli/tests/mcp_read_lines_ranges.rs`: `range: [10, 14]`, `range: "20-24"`, nested `ranges: [{path, range: [30, 32]}]` succeed; malformed `range: [1, 2, 3]` / `range: true` fail cleanly.
+    - `crates/aice-pipeline/tests/seal_enforcement.rs`, `crates/aice-governance/tests/rules_and_agents.rs`, `crates/aice-cli/tests/cli_and_mcp_adversarial.rs`: byte-exact `CANONICAL_MCP_TOOLS_JSON`, `instructions.md` drift removed, rules `<= 900B` & `<= 300` cl100k.
+    - `benchmarks/runner/test_runner_hardening.py`: `native_file_calls > 0` increments `isolation_violations` on `gemini_aice_mcp`, `gemini_aice_cli`, and `gemini_aice_both` while preserving `/mcp/*.json` schema-read exemption, and `ARM_GUARD_SCRIPT` blocks native file tools on AICE arms except `/mcp/`.
+  - Full deterministic gate: `check_line_limits.py` (`<= 300L`), `clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --no-fail-fast`, `tests/e2e/run_e2e.py`, `test_runner_hardening.py`, Tier A `A01–A03`.
+- **BDD / HEBAR (No Mocking Data):**
+  - Clean-commit (`git_dirty=False`) 5-arm `N=3` verification on demoted `HO01–HO02` (30 runs, explicitly labeled `DEMOTED IN-SAMPLE`) + brand-new untouched Sealed Out-of-Sample Holdout Proof Run (`A01–A03` + `HO07–HO10`, 63 runs) on the identical clean commit & release binary.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - `HO01–HO06` Proof Run 1 (`1ba8273`) is preserved 100% verbatim and published side-by-side with `HO07–HO10` Proof Run 2; zero retro-editing, zero clamping, zero `process::Command` in `crates/*/src/**`.
+  - Independent read-only Hostile Red-Team Auditor verifies clean provenance, `60/60` `HOLDOUT_LOCK.sha256`, `0` native file leaks on `gemini_aice_both`, arithmetic parity, and full statistical bounds (`p`-values, `[min..max]` overlap, cache anomalies).
+- **Verified Result:** *In progress.*

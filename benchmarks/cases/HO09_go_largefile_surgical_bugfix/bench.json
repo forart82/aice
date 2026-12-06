@@ -1,0 +1,28 @@
+{
+  "id": "HO09_go_largefile_surgical_bugfix",
+  "title": "Surgical multi-bug diagnosis and regression testing across large Go wire-protocol and policy-engine files",
+  "tier": "C",
+  "category": "bugfix_and_test",
+  "hypothesis": "Targeted symbol/range navigation across two ~900+ LOC Go source files reduces unnecessary full-file reads and billable input tokens while maintaining 100% oracle pass rate.",
+  "expected_direction": "aice_favored",
+  "languages": ["go"],
+  "required_toolchains": ["go", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 360,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["*.go", "**/*.go"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

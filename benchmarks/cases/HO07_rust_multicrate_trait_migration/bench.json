@@ -1,0 +1,28 @@
+{
+  "id": "HO07_rust_multicrate_trait_migration",
+  "title": "Multi-crate Rust telemetry routing trait migration and tenant byte quota policy",
+  "tier": "C",
+  "category": "api_migration",
+  "hypothesis": "Migrating a shared EventSink trait signature, delivery context metadata, receipt/error contracts, and adding a stateful quota policy rule across five Cargo workspace crates requires coordinated cross-crate navigation and symbol-level edits.",
+  "expected_direction": "aice_favored",
+  "languages": ["rust"],
+  "required_toolchains": ["rustc", "cargo", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 420,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["crates/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

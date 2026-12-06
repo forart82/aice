@@ -1,0 +1,28 @@
+{
+  "id": "HO08_python_multifile_workflow_feature",
+  "title": "Multi-module Python build workflow bugfixes and conditional execution feature",
+  "tier": "C",
+  "category": "feature_refactor",
+  "hypothesis": "Diagnosing two cross-module bugs and implementing conditional execution with failure tolerance across seven Python modules plus a new unit test module requires coordinated multi-file exploration and targeted class/method edits.",
+  "expected_direction": "aice_favored",
+  "languages": ["python"],
+  "required_toolchains": ["python3", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 360,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["buildflow/**", "tests/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}

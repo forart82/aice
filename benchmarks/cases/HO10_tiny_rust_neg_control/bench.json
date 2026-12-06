@@ -1,0 +1,28 @@
+{
+  "id": "HO10_tiny_rust_neg_control",
+  "title": "Tiny Rust sliding-window off-by-one boundary fix negative control",
+  "tier": "C",
+  "category": "negative_control",
+  "hypothesis": "On a tiny 2-file <=100 LOC Rust crate requiring a 1-line boundary fix and 1 unit test, fixed wrapper/tool-schema setup overhead may exceed navigation savings, making native tooling competitive or superior.",
+  "expected_direction": "native_favored_negative_control",
+  "languages": ["rust"],
+  "required_toolchains": ["cargo", "rustc", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 3,
+  "timeout_seconds": 180,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["src/**", "tests/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  }
+}
