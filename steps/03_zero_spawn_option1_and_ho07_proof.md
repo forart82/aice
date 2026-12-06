@@ -18,4 +18,4 @@
 - **Adversarial Honesty / Disproof & Limitations:**
   - `HO01–HO06` Proof Run 1 (`1ba8273`) is preserved 100% verbatim and published side-by-side with `HO07–HO10` Proof Run 2; zero retro-editing, zero clamping, zero `process::Command` in `crates/*/src/**`.
   - Independent read-only Hostile Red-Team Auditor verifies clean provenance, `60/60` `HOLDOUT_LOCK.sha256`, `0` native file leaks on `gemini_aice_both`, arithmetic parity, and full statistical bounds (`p`-values, `[min..max]` overlap, cache anomalies).
-- **Verified Result:** *In progress.*
+- **Verified Result:** `✅ Verified` — All 3 child steps (`03_01` at `5e78e16`, `03_02` at `27149ee`, `03_03` live proof + Red-Team Audit v2) complete: `722/722` Rust tests, `215/215` E2E, `7/7` runner tests, `3/3` Tier A, `60/60` `HOLDOUT_LOCK.sha256`, `578/578 <= 300L`, `0` subprocess spawns; `gemini_aice_cli` **`+11.5%`** on fresh sealed `HO07–HO10` (`4/4` wins, `12/12` PASS) and **`+10.9%`** across 10 blind repos (`9/10` wins, `p = 0.0059` med / `0.0020` mean; 2-commit split disclosed); `aice_mcp +6.6%` (`0` err, `HO09 -20.2%`), `aice_both -1.8%`, `rtk -10.3%`. Proof Dossier v2 published verbatim.
