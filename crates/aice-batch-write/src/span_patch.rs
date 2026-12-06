@@ -6,7 +6,10 @@ use aice_lang_registry::{AdapterLookup, FirewallVerdict, LanguageId, SyntaxFirew
 use crate::aice_lower::{lower_for_splice, lower_snippet};
 use crate::ast_splice::{apply_ast_splice, apply_insert_relative, resolve_symbol_node};
 use crate::diagnostics::format_firewall_diagnostics;
-use crate::hunk::{extract_hunk_blocks, has_hunk_markers};
+use crate::hunk::{
+    extract_hunk_blocks, extract_hunk_blocks_with_append, has_hunk_markers,
+    strip_trailing_eof_equals,
+};
 use crate::hunk_match::{EnclosingContext, apply_hunk_blocks};
 use crate::imports_splice::apply_imports_splice;
 use crate::line_splice::{apply_line_range, parse_line_range_selector};
@@ -175,24 +178,34 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
     }
 
     let sym_str = item.symbol.as_deref().unwrap_or("");
-    let is_hunk = is_hunk_sel(sym_str) || (sym_str.is_empty() && has_hunk_markers(&item.payload));
+    let is_hunk = is_hunk_sel(sym_str)
+        || ((sym_str.is_empty() || is_eof_sel(sym_str)) && has_hunk_markers(&item.payload));
     if is_hunk {
         if !vf.existed_on_disk {
             return Err(format!("Source file not found: {} (cannot apply <<< === >>> hunk to a non-existent file)", item.requested_display));
         }
-        let hunks = extract_hunk_blocks(&item.payload)?;
+        let parsed = extract_hunk_blocks_with_append(&item.payload)?;
         let orig = vf.current.clone();
         let ctx = EnclosingContext::full_file(vf.original_disk.as_deref());
-        vf.current = apply_hunk_blocks(&vf.current, &hunks, &vf.canonical, lang, eol, 1, &ctx)?;
+        let mut next = apply_hunk_blocks(&vf.current, &parsed.blocks, &vf.canonical, lang, eol, 1, &ctx)?;
+        if let Some(extra) = parsed.trailing_append {
+            if !next.is_empty() && !next.ends_with('\n') {
+                next.push_str(eol);
+            }
+            next.push_str(&normalize_eol(&extra, eol));
+            next.push_str(eol);
+        }
+        vf.current = next;
         let lc = orig.lines().count().max(1);
         return Ok(mk_summary(vf, ":hunk".into(), "Spliced", 1, lc, String::new(), item.payload.clone()));
     }
 
     if is_eof_sel(sym_str) {
         if !vf.existed_on_disk { return Err(format!("Source file not found: {}", item.requested_display)); }
-        if item.payload.trim().is_empty() { return Err("Cannot append empty payload to :eof".into()); }
+        let cleaned_eof = strip_trailing_eof_equals(&item.payload, lang);
+        if cleaned_eof.trim().is_empty() { return Err("Cannot append empty payload to :eof".into()); }
         let (next_src, body) = lower_for_splice(
-            &item.payload, lang, item.force_aice_ir, false, false, vf.original_disk.as_deref(), &fw, &vf.canonical,
+            &cleaned_eof, lang, item.force_aice_ir, false, false, vf.original_disk.as_deref(), &fw, &vf.canonical,
             |txt| {
                 let body = normalize_eol(txt.trim_end_matches(['\r', '\n']), eol);
                 let mut cand = vf.current.clone();
@@ -247,7 +260,7 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
         if vf.existed_on_disk && item.payload.is_empty() && !exp_ow && !item.force && !item.create {
             return Err(format!("Refusing to overwrite existing file '{}' with empty content without --overwrite", item.requested_display));
         }
-        if vf.existed_on_disk && orig_ref.lines().count() > 25 && !item.force {
+        if vf.existed_on_disk && orig_ref.lines().count() > 25 && !item.force && !is_overwrite_sel(sym_str) {
             return Err(format!(
                 "Target file '{}' already exists (>25 lines); pass --force / force: true (or === {} --force ===) to overwrite, or splice surgically (=== {}:sym === or <<<\\nold\\n===\\nnew\\n>>> hunk)",
                 item.requested_display, item.requested_display, item.requested_display

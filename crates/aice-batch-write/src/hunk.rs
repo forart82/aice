@@ -130,15 +130,40 @@ fn is_ignorable_outside_line(trimmed: &str) -> bool {
     trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#')
 }
 
-pub fn extract_hunk_blocks(payload: &str) -> Result<Vec<HunkBlock>, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedHunkPayload {
+    pub blocks: Vec<HunkBlock>,
+    pub trailing_append: Option<String>,
+}
+
+pub fn strip_trailing_eof_equals(payload: &str, lang: aice_lang_registry::LanguageId) -> String {
+    if matches!(lang, aice_lang_registry::LanguageId::Markdown | aice_lang_registry::LanguageId::PlainText) {
+        return payload.to_string();
+    }
+    let mut lines: Vec<&str> = payload.split('\n').collect();
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    if lines.last().is_some_and(|l| is_marker(l.trim(), b'=')) {
+        lines.pop();
+        return lines.join("\n");
+    }
+    payload.to_string()
+}
+
+pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayload, String> {
     let norm = payload.replace("\r\n", "\n");
     let lines: Vec<&str> = norm.split('\n').collect();
     let mut blocks = Vec::new();
+    let mut append_lines: Vec<&str> = Vec::new();
     let mut i = 0;
 
     while i < lines.len() {
         let trimmed = lines[i].trim();
         if is_ignorable_outside_line(trimmed) {
+            if !append_lines.is_empty() {
+                append_lines.push(lines[i]);
+            }
             i += 1;
             continue;
         }
@@ -184,6 +209,9 @@ pub fn extract_hunk_blocks(payload: &str) -> Result<Vec<HunkBlock>, String> {
             blocks.push(HunkBlock { search, replace });
         } else if is_marker(trimmed, b'=') || is_marker(trimmed, b'>') {
             return Err(format!("Unexpected hunk marker '{trimmed}' outside <<< ... >>> block"));
+        } else if !blocks.is_empty() {
+            append_lines.push(lines[i]);
+            i += 1;
         } else {
             return Err(format!(
                 "Unexpected non-hunk line outside <<< ... >>> block: '{}'",
@@ -194,5 +222,22 @@ pub fn extract_hunk_blocks(payload: &str) -> Result<Vec<HunkBlock>, String> {
     if blocks.is_empty() {
         return Err("No <<< ... === ... >>> hunk blocks found".into());
     }
-    Ok(blocks)
+    let trailing_append = if append_lines.iter().any(|l| !l.trim().is_empty()) {
+        Some(append_lines.join("\n").trim_end_matches('\n').to_string())
+    } else {
+        None
+    };
+    Ok(ParsedHunkPayload { blocks, trailing_append })
+}
+
+pub fn extract_hunk_blocks(payload: &str) -> Result<Vec<HunkBlock>, String> {
+    let parsed = extract_hunk_blocks_with_append(payload)?;
+    if let Some(extra) = parsed.trailing_append {
+        let first = extra.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+        return Err(format!(
+            "Unexpected non-hunk line outside <<< ... >>> block: '{}'",
+            first.chars().take(60).collect::<String>()
+        ));
+    }
+    Ok(parsed.blocks)
 }

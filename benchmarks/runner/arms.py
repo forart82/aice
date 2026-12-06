@@ -48,16 +48,16 @@ rtk find "*.rs" .
 AICE_MCP_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 ## AICE MCP (v0.9.53)
 - Use ONLY `aice_read` and `aice_splice` MCP (`call_mcp_tool`, server `aice`); no `aice` CLI or native file tools; do NOT read `aice.config.json`.
-- Read: `aice_read({paths:["f1","f2:sym"], filesOnly, search, outline})` directly on Turn 1 (2-4 targets `<8KB`/call; parallel calls in 1 turn for 5+ targets).
-- Splice: batch all files in 1 `aice_splice({code:"=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n..."})`. Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; use `:sym`/`:eof`/`--force` (`>25L`) for full replacements.
+- Read: `aice_read({paths:["f1","f2"], full:true})` for 1-3 small files (`<8KB`), or `f:sym`/`search`/`outline`/`filesOnly` on large files (parallel calls in 1 turn for 5+ targets).
+- Splice: batch all files in 1 `aice_splice({code:"=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n..."})`. Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits.
 <!-- AICE:END -->
 """
 
 AICE_CLI_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 ## AICE CLI (v0.9.53)
 - Use ONLY `aice` CLI (`aice read`, `aice search`, `aice find`, `aice splice`); no native file tools or `sed`/`grep`/`cat`/`find`; do NOT read `aice.config.json`.
-- Read: `aice find`, `aice search <pat> [dir]`, `aice read f1 f2:sym` (2-4 targets `<8KB`/call; parallel calls in 1 turn for 5+ targets).
-- Splice: batch all files in 1 `aice splice --stdin << 'EOF'` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n...`). Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; use `:sym`/`:eof`/`--force` (`>25L`) for full replacements.
+- Read: `aice find`, `aice search <pat> [dir]`, `aice read --full f1 f2` for 1-3 small files (`<8KB`), or `f:sym`/`--outline` on large files (parallel calls in 1 turn for 5+ targets).
+- Splice: batch all files in 1 `aice splice --stdin << 'EOF'` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n...`). Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits.
 <!-- AICE:END -->
 """
 
@@ -65,7 +65,7 @@ AICE_BOTH_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 ## AICE (v0.9.53)
 - Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.
 - ONLY `aice_read`/`aice_splice` (MCP) or `aice read`/`search`/`find`/`splice` (CLI); no `sed`/`grep`/`cat`/`find`.
-- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:["f1","f2:sym"]})`, `aice read f1 f2:sym`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).
+- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:["f1","f2"], full:true})`, `aice read --full f1 f2`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).
 - Splice: 1 `aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`. Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks under `=== f ===`; `:sym`/`:eof`/`--delete`/`--force` (`>25L`) for full edits (NEVER wrap full replacements in `<<< >>>`).
 <!-- AICE:END -->
 """

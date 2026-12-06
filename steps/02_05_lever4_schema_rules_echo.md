@@ -1,10 +1,13 @@
 # Step 02_05: Lever 4 — Compact Rules, Pruned Advertised MCP Schema, 1-Line Init Instructions & Compact Commit Echo
 - **Type:** Child (Parent: 02)
-- **SSOT Target:** `SPEC.md` §1–§2 & `benchmarks/PROTOCOL.md` (cut Turn-1 overhead & commit echo bytes; steer surgical hunks to cut 4× output-token splice payload verbosity; remove stale `IR != disk lines` and `aice find -d 2` pitfalls)
+- **SSOT Target:** `SPEC.md` §1–§2 & `benchmarks/PROTOCOL.md`
 - **TDD (No Mocking Data):**
-  - `crates/aice-pipeline/tests/seal_enforcement.rs` (`CANONICAL_MCP_TOOLS_JSON` byte-exact parity, `cl100k <= 220`), `crates/aice-cli/tests/wsl_claude_mcp.rs` (`MCP_INIT_INSTRUCTIONS <= 140` chars), `crates/aice-governance/tests/rules_and_agents.rs` (`MANDATORY_AGENT_RULES_MARKDOWN <= 240` cl100k), `crates/aice-batch-write/src/tx_commit.rs` compact commit banner (`<= 40` chars).
-  - Tier A `A03` progresses from `6/9` to `8/9` (`mcp_schema_budget`, `compact_commit_echo` — wait: `compact_commit_echo` checks `sp_res.stdout` after mixed-hunk succeeds in Lever 5, so `A03` hits `7/9` now and `9/9` after Lever 5!).
-- **BDD / HEBAR (No Mocking Data):** Fast targeted screening on `RW01`, `RW02`, `RW04`, `RW05` (specifically testing RW05 tiny negative-control fixed overhead drop + RW01 CLI `aice find` fix + RW02 4× splice payload drop) under Keep/Revert.
+  - `seal_enforcement`: `7/7`, `rules_and_agents`: `3/3`, `cli_and_mcp_adversarial`: `9/9`, `w4_m2_batch_write`: `16/16`, `w4_m3_mcp_server`: `14/14`, `wsl_claude_mcp`: `4/4`, `E2E`: `215/215`, `check_line_limits.py`: PASS (`577 files, max 300 lines`), Tier A `A03` progressed `6/9 -> 7/9` (`mcp_schema_budget` GREEN, 0 compiler warnings).
+- **BDD / HEBAR (No Mocking Data):** Clean-commit (`8d9f3b5`, `git_dirty=False`) targeted screening on `RW01`, `RW02`, `RW05` (`benchmarks/results/screen_lever4_hydrogen_medium/`, 3 arms × 3 repeats = 27 sessions):
+  - `aice_splice` 4× output-token argument bytes cut nearly in half (`8,039B -> 4,639B`, matching `native_edit_file` `4,341B`).
+  - `RW05` tiny negative control improved sharply: MCP `-4.7% -> -1.4%` (`Think Δ = -16`), CLI `-3.5% -> +0.1%` (beat Native!).
+  - `RW01 CLI` improved `-7.2% (79.9K, 7T) -> +3.5% (73.1K, 6T)` (`-6,762 Q` saved after dropping `aice find -d 2`).
+  - Exposed 1 subtle rule omission: dropping `full:true`/`--full` from the compact rule card caused 6/6 `RW01` runs to hit `120L` auto-outline on 126L `invoice.rs` and spend an extra Turn 3 (restored in Step `02_06` while keeping rules `<= 300` BPE tokens). Also exposed stray trailing `===` on `:eof` in `RW02 CLI r3` (fixed in Step `02_06`).
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
-- **Adversarial Honesty / Disproof & Limitations:** Keeps full dynamic MCP alias parsing in `mcp_map_read.rs` & `mcp_map_write.rs` (zero breaking changes to callers); keeps `<= 300L` modularity & zero subprocess spawns.
-- **Verified Result:** *In progress.*
+- **Adversarial Honesty / Disproof & Limitations:** **KEEP VERDICT** (with 1-line `full:true`/`--full` restoration folded into Step `02_06`).
+- **Verified Result:** `✅ Verified & KEPT` (`8d9f3b5`).
