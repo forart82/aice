@@ -1,10 +1,16 @@
 # Step 02_03: Lever 1 — Native-First Default Reads, `--raw` & `--ir` Opt-In
 - **Type:** Child (Parent: 02)
-- **SSOT Target:** `SPEC.md` §1–§2 & `benchmarks/PROTOCOL.md` (zero body token expansion, eliminate reverse-transpilation thinking-token tax, accept `--raw`, preserve 32-language AICE IR behind `--ir`)
+- **SSOT Target:** `SPEC.md` §1–§2 & `benchmarks/PROTOCOL.md`
 - **TDD (No Mocking Data):**
-  - `crates/aice-batch-read/tests/lever1_native_first_read.rs` + CLI/MCP tests: real Rust/Go/C++/Python/JS files verified via `DefaultPipelineExecutor` & `aice_telemetry::count_cl100k`: default read emits exact native syntax (no `raw "`/`::=`/quoted types), body `cl100k <= raw_cl100k`, total `< native_read_file`, `--raw` bypasses auto-outline & returns verbatim disk text, `--ir` / `ir: true` emits full AICE IR.
-  - Legacy AICE IR test suites updated to explicitly pass `--ir` / `ir: true` where asserting AICE IR syntax (`module ...`, `assert_is_aice_transformed`), preserving 100% IR test coverage.
-- **BDD / HEBAR (No Mocking Data):** Fast Dev screening on `RW01..RW05` (`gemini_native` vs `gemini_aice_mcp` vs `gemini_aice_cli`, `N = 3`) + `triage.py` Keep/Revert evaluation against Cycle 4.
+  - `crates/aice-batch-read/tests/lever1_native_first_read.rs`: `3/3` passed (native-first default without IR artifacts/expansion, `--ir` opt-in emits full AICE IR, `--raw` bypasses auto-outline).
+  - Full workspace: `710/710` Rust tests passed (`0` failed), `tools/check_line_limits.py` (`PASS: 577 files checked, max 300 lines`), `tests/e2e/run_e2e.py` (`215/215` passed), Tier A `A01` (5/5 PASS), `A02` (11/11 PASS), `A03` progressed `0/9 -> 2/9` (`non_expansion`, `raw_flag`).
+- **BDD / HEBAR (No Mocking Data):** Clean-commit (`ef355a5`, `git_dirty=False`) Dev screening (`benchmarks/results/screen_lever1_hydrogen_medium/`, `RW01..RW05`, 3 arms × 3 repeats = 45 live sessions):
+  - `gemini_native`: `374,886.3 Q` (32.0 turns, Think `6,742`)
+  - `gemini_aice_mcp`: `318,068.1 Q` (**+15.16%** vs Native, `-11,416 Q` vs Cycle 4; 25.0 turns `-7.0`; Think `6,929` `Δ=+187` down from Cycle 4's `+3,470`; **0 AICE errors**)
+  - `gemini_aice_cli`: `335,101.2 Q` (**+10.61%** vs Native, `-19,764 Q` vs Cycle 4; 27.0 turns `-5.0`; Think `7,119` `Δ=+377` down from Cycle 4's `+3,478`; **0 AICE errors**)
+  - Per-case `ΔQ vs Native`: RW01 `+26.7%`/`+20.4%`, RW02 `+16.7%`/`+10.2%`, RW03 `+16.5%`/`+14.0%`, RW04 `+7.5%`/`+1.9%`, RW05 `-4.7%`/`-3.5%`.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
-- **Adversarial Honesty / Disproof & Limitations:** Keeps full `<= 300L` modularity, zero prohibited crates, zero subprocess spawns; records exact signed `ΔQ` and `thinking_tokens` delta on Dev screening before deciding Keep/Revert.
-- **Verified Result:** *In progress.*
+- **Adversarial Honesty / Disproof & Limitations:**
+  - **KEEP VERDICT:** Strong win on both MCP and CLI (both vs same-run Native AND vs Cycle 4 absolute Q) with 0 AICE errors and ~90–95% reduction in thinking-token tax.
+  - Remaining leaks exposed by `triage.py`: RW02 MCP spent 2 extra turns on post-read outlines/re-reads (addressed in Lever 2), CLI hit 5 `10,239B output.txt` spills (addressed in Lever 2), RW05 negative control still pays rule/schema overhead (addressed in Lever 4), and `aice_splice` emits `~10.6–10.8KB` argument bytes vs native `edit_file`'s `6.6KB` (addressed in Lever 4 + Lever 5).
+- **Verified Result:** `✅ Verified & KEPT` (`ef355a5`).
