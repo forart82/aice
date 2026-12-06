@@ -155,6 +155,8 @@ class AiceAdapter:
         selector_as_flag: bool = False,
         outline: bool = False,
         full: bool = False,
+        raw: bool = False,
+        ir: bool = False,
         max_tokens: int | None = None,
         deps: bool | None = None,
         callers: bool | None = None,
@@ -176,6 +178,10 @@ class AiceAdapter:
             args.append("--outline")
         if full:
             args.append("--full")
+        if raw:
+            args.append("--raw")
+        if ir:
+            args.append("--ir")
         if max_tokens is not None:
             args.extend(["--max-tokens", str(max_tokens)])
         if deps is True:

@@ -676,11 +676,11 @@ fn wave4_cli_f40_f41_f54_f55_f42_end_to_end_ux_and_stderr_newlines() {
     assert!(ol_out.contains("let count # [L1-L1]"), "{ol_out}");
     assert!(ol_out.contains("const MAX # [L2-L2]"), "{ol_out}");
 
-    // Cycle 2 P2.1: `aice read --raw` returns actionable hint
+    // Lever 1: `aice read --raw` succeeds cleanly and returns verbatim native disk source
     let raw_out = run(&["read", "--raw", "src/app.ts"]);
-    assert_eq!(raw_out.status.code(), Some(1));
-    let raw_err = String::from_utf8_lossy(&raw_out.stderr);
-    assert!(raw_err.contains("--full") && raw_err.contains("--outline"), "missing --raw hint: {raw_err}");
+    assert_eq!(raw_out.status.code(), Some(0));
+    let raw_txt = String::from_utf8_lossy(&raw_out.stdout);
+    assert!(raw_txt.contains("let count") && raw_txt.contains("const MAX"), "raw output: {raw_txt}");
 
     // Cycle 2 P0.5: unknown MCP read args (e.g. `{"command":"find -d 4"}`) return -32602 instead of dumping `.`
     let mut child = Command::new(bin)

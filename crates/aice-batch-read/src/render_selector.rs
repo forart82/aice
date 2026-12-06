@@ -29,21 +29,50 @@ pub struct SelectorCtx<'a> {
     pub op: &'a ReadOp,
 }
 
+fn emit_slice(
+    ctx: &SelectorCtx<'_>,
+    slice: &AstSlice,
+    tree: Option<&ParsedTree>,
+    sym_hint: Option<&str>,
+    use_ir: bool,
+    emitted: &mut String,
+) {
+    if use_ir {
+        emitted.push_str(&transpile_slice_aice(&SliceTranspileReq {
+            registry: ctx.registry,
+            transpiler: ctx.transpiler,
+            tree,
+            lang: ctx.lang,
+            full_src: ctx.src,
+            slice,
+            sym_hint,
+            opts: ctx.opts,
+        }));
+    } else {
+        emitted.push_str(&slice.content);
+    }
+}
+
 pub fn render_selector_part(
     sel: &TargetSelector,
     ctx: &SelectorCtx<'_>,
     emitted: &mut String,
     realistic_parts: &mut Vec<String>,
 ) -> Result<(), String> {
+    let use_ir = ctx.op.ir && !ctx.op.raw;
     match sel {
         TargetSelector::Full => {
-            emitted.push_str(&transpile_full_aice(
-                ctx.transpiler,
-                ctx.tree,
-                ctx.lang,
-                ctx.src,
-                ctx.opts,
-            ));
+            if use_ir {
+                emitted.push_str(&transpile_full_aice(
+                    ctx.transpiler,
+                    ctx.tree,
+                    ctx.lang,
+                    ctx.src,
+                    ctx.opts,
+                ));
+            } else {
+                emitted.push_str(ctx.src);
+            }
         }
         TargetSelector::Outline => {
             if let (Some(slicer), Some(t)) = (ctx.registry.slicer(ctx.lang), ctx.tree) {
@@ -72,7 +101,13 @@ pub fn render_selector_part(
                 ctx.src,
                 ctx.opts,
             );
-            emitted.push_str(&body);
+            if use_ir {
+                emitted.push_str(&body);
+            } else if let Some(ref raw) = raw_imports {
+                emitted.push_str(raw);
+            } else {
+                emitted.push_str(&body);
+            }
             if let Some(raw) = raw_imports {
                 realistic_parts.push(raw);
             }
@@ -87,17 +122,7 @@ pub fn render_selector_part(
             let slice = slice_lines(ctx.src, *start, *end);
             realistic_parts.push(slice.content.clone());
             emitted.push_str(&format!("// slice: L{}-L{}\n", slice.start_line, slice.end_line));
-            let body = transpile_slice_aice(&SliceTranspileReq {
-                registry: ctx.registry,
-                transpiler: ctx.transpiler,
-                tree: ctx.tree,
-                lang: ctx.lang,
-                full_src: ctx.src,
-                slice: &slice,
-                sym_hint: None,
-                opts: ctx.opts,
-            });
-            emitted.push_str(&body);
+            emit_slice(ctx, &slice, ctx.tree, None, use_ir, emitted);
             if !emitted.ends_with('\n') {
                 emitted.push('\n');
             }
@@ -124,16 +149,7 @@ pub fn render_selector_part(
                             slice.start_line, slice.end_line
                         ));
                     }
-                    emitted.push_str(&transpile_slice_aice(&SliceTranspileReq {
-                        registry: ctx.registry,
-                        transpiler: ctx.transpiler,
-                        tree: ctx.tree,
-                        lang: ctx.lang,
-                        full_src: ctx.src,
-                        slice: &slice,
-                        sym_hint: None,
-                        opts: ctx.opts,
-                    }));
+                    emit_slice(ctx, &slice, ctx.tree, None, use_ir, emitted);
                     if !emitted.ends_with('\n') {
                         emitted.push('\n');
                     }
@@ -150,16 +166,10 @@ pub fn render_selector_part(
             match slicer.slice_symbol(t, ctx.src, sym_sel) {
                 Ok(slice) => {
                     realistic_parts.push(slice.content.clone());
-                    emitted.push_str(&transpile_slice_aice(&SliceTranspileReq {
-                        registry: ctx.registry,
-                        transpiler: ctx.transpiler,
-                        tree: Some(t),
-                        lang: ctx.lang,
-                        full_src: ctx.src,
-                        slice: &slice,
-                        sym_hint: Some(&sym_sel.name),
-                        opts: ctx.opts,
-                    }));
+                    emit_slice(ctx, &slice, Some(t), Some(&sym_sel.name), use_ir, emitted);
+                    if !emitted.ends_with('\n') {
+                        emitted.push('\n');
+                    }
                     if let Some(hint) = sibling_hints(ctx.syms, &sym_sel.name) {
                         emitted.push_str(&hint);
                     }
@@ -180,16 +190,10 @@ pub fn render_selector_part(
                                         sym_sel.name, matched.qualified_name
                                     ));
                                 }
-                                emitted.push_str(&transpile_slice_aice(&SliceTranspileReq {
-                                    registry: ctx.registry,
-                                    transpiler: ctx.transpiler,
-                                    tree: Some(t),
-                                    lang: ctx.lang,
-                                    full_src: ctx.src,
-                                    slice: &slice,
-                                    sym_hint: Some(&matched.qualified_name),
-                                    opts: ctx.opts,
-                                }));
+                                emit_slice(ctx, &slice, Some(t), Some(&matched.qualified_name), use_ir, emitted);
+                                if !emitted.ends_with('\n') {
+                                    emitted.push('\n');
+                                }
                                 if let Some(hint) = sibling_hints(ctx.syms, &matched.qualified_name) {
                                     emitted.push_str(&hint);
                                 }
@@ -225,16 +229,20 @@ pub fn render_selector_part(
             match slicer.slice_intra_block(t, ctx.src, blk_sel) {
                 Ok(slice) => {
                     realistic_parts.push(slice.content.clone());
-                    emitted.push_str(&transpile_intra_block_aice(&SliceTranspileReq {
-                        registry: ctx.registry,
-                        transpiler: ctx.transpiler,
-                        tree: Some(t),
-                        lang: ctx.lang,
-                        full_src: ctx.src,
-                        slice: &slice,
-                        sym_hint: Some(&blk_sel.symbol),
-                        opts: ctx.opts,
-                    }));
+                    if use_ir {
+                        emitted.push_str(&transpile_intra_block_aice(&SliceTranspileReq {
+                            registry: ctx.registry,
+                            transpiler: ctx.transpiler,
+                            tree: Some(t),
+                            lang: ctx.lang,
+                            full_src: ctx.src,
+                            slice: &slice,
+                            sym_hint: Some(&blk_sel.symbol),
+                            opts: ctx.opts,
+                        }));
+                    } else {
+                        emitted.push_str(&slice.content);
+                    }
                 }
                 Err(e) => {
                     return Err(format!("{} in {}", e.message, ctx.target.rel_path));

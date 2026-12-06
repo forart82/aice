@@ -108,17 +108,20 @@ pub(crate) fn render_oversized_target(
             let slice = slice_streamed_lines(&lines, *start, *end);
             realistic_parts.push(slice.content.clone());
             emitted.push_str(&format!("// slice: L{}-L{}\n", slice.start_line, slice.end_line));
-            let body = transpile_slice_aice(&SliceTranspileReq {
-                registry,
-                transpiler,
-                tree: None,
-                lang,
-                full_src: &slice.content,
-                slice: &slice,
-                sym_hint: None,
-                opts: &opts,
-            });
-            emitted.push_str(&body);
+            if op.ir && !op.raw {
+                emitted.push_str(&transpile_slice_aice(&SliceTranspileReq {
+                    registry,
+                    transpiler,
+                    tree: None,
+                    lang,
+                    full_src: &slice.content,
+                    slice: &slice,
+                    sym_hint: None,
+                    opts: &opts,
+                }));
+            } else {
+                emitted.push_str(&slice.content);
+            }
             if !emitted.ends_with('\n') {
                 emitted.push('\n');
             }

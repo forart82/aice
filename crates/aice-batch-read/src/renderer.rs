@@ -96,7 +96,7 @@ pub fn render_pack(
     let max_tokens = effective_read_token_budget(
         governed.surface(),
         op.max_tokens,
-        op.full,
+        op.full || op.raw,
         has_explicit_selectors,
     );
     let topo_prio = op.include_deps || op.include_callers;

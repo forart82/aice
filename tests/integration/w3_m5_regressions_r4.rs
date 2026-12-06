@@ -23,7 +23,7 @@ fn w3_m5_prefix_dec_and_dart_unary_cli() {
         ("src/edge.php", &["-$n", "$i++", "--$j"][..], &["\n    -$j"][..]),
         ("src/dec.dart", &["-n", "not b", "--i"][..], &["---", "not !"][..]),
     ] {
-        let out = tw.run_with_empty_path(&["read", path]);
+        let out = tw.run_with_empty_path(&["read", "--ir", path]);
         assert_eq!(out.status.code(), Some(0), "{path}: {}", stderr_str(&out));
         let txt = stdout_str(&out);
         for m in must {
@@ -43,14 +43,14 @@ fn w3_m5_cpp_else_and_else_if_no_dummy_leak_cli() {
         "src/wb.cpp",
         "int check_cpp(int x) {\n  int y = x + 1;\n  if (x > 0) {\n    return y;\n  } else if (x == 0) {\n    return 0;\n  } else {\n    return -1;\n  }\n}\n",
     );
-    let e_out = tw.run_with_empty_path(&["read", "src/wb.cpp:check_cpp@else"]);
+    let e_out = tw.run_with_empty_path(&["read", "--ir", "src/wb.cpp:check_cpp@else"]);
     assert_eq!(e_out.status.code(), Some(0), "{}", stderr_str(&e_out));
     let e_txt = stdout_str(&e_out);
     assert!(e_txt.contains("else:") && e_txt.contains("ret -1"), "{e_txt}");
     assert!(e_txt.contains("// ... [L"), "{e_txt}");
     assert!(!e_txt.contains("if (false)") && !e_txt.contains("if false") && !e_txt.contains("pass"), "{e_txt}");
 
-    let ei_out = tw.run_with_empty_path(&["read", "src/wb.cpp:check_cpp@else_if"]);
+    let ei_out = tw.run_with_empty_path(&["read", "--ir", "src/wb.cpp:check_cpp@else_if"]);
     assert_eq!(ei_out.status.code(), Some(0), "{}", stderr_str(&ei_out));
     let ei_txt = stdout_str(&ei_out);
     assert!(ei_txt.contains("elif x == 0:") && ei_txt.contains("ret 0"), "{ei_txt}");
@@ -69,7 +69,7 @@ fn w3_m5_csharp_multivar_comma_for_and_ident_init_cli() {
         "src/multi.ts",
         "export function m(n: number): number {\n  let a = 1, b = n, s = 0;\n  for (let i = 0, j = n; i < j; i++, j--) { s += i; }\n  return s + a + b;\n}\n",
     );
-    let cs_out = tw.run_with_empty_path(&["read", "src/Edge.cs"]);
+    let cs_out = tw.run_with_empty_path(&["read", "--ir", "src/Edge.cs"]);
     assert_eq!(cs_out.status.code(), Some(0), "{}", stderr_str(&cs_out));
     let cs_txt = stdout_str(&cs_out);
     assert!(!cs_txt.lines().any(|l| l.trim() == ","), "bare comma:\n{cs_txt}");
@@ -78,7 +78,7 @@ fn w3_m5_csharp_multivar_comma_for_and_ident_init_cli() {
         assert!(cs_txt.contains(needle), "missing {needle:?}:\n{cs_txt}");
     }
 
-    let ts_out = tw.run_with_empty_path(&["read", "src/multi.ts"]);
+    let ts_out = tw.run_with_empty_path(&["read", "--ir", "src/multi.ts"]);
     assert_eq!(ts_out.status.code(), Some(0), "{}", stderr_str(&ts_out));
     let ts_txt = stdout_str(&ts_out);
     for needle in ["a ::= 1", "b ::= n", "i ::= 0", "j ::= n"] {
@@ -107,7 +107,7 @@ fn w3_m5_try_catch_shorter_finally_cli() {
         "src/try_clean.rb:f@catch",
         "src/try_clean.rb:f@rescue",
     ] {
-        let out = tw.run_with_empty_path(&["read", sel]);
+        let out = tw.run_with_empty_path(&["read", "--ir", sel]);
         assert_eq!(out.status.code(), Some(0), "{sel}: {}", stderr_str(&out));
         let txt = stdout_str(&out);
         assert!(txt.contains("catch ") && txt.contains("ret -1"), "{sel}:\n{txt}");
@@ -123,13 +123,13 @@ fn w3_m5_rust_lifetime_intra_block_cli() {
         "src/lt.rs",
         "pub fn pick<'a>(flag: bool, x: &'a str, y: &'a str) -> &'a str {\n    let _s: &'static str = \"ok\";\n    let tag: char = '}';\n    if flag && tag == '}' {\n        let _r: &'a str = x;\n        return _r;\n    } else {\n        let _r: &'a str = y;\n        return _r;\n    }\n}\n",
     );
-    let out_else = tw.run_with_empty_path(&["read", "src/lt.rs:pick@else"]);
+    let out_else = tw.run_with_empty_path(&["read", "--ir", "src/lt.rs:pick@else"]);
     assert_eq!(out_else.status.code(), Some(0), "{}", stderr_str(&out_else));
     let txt_else = stdout_str(&out_else);
     assert!(txt_else.contains("else:") && txt_else.contains("ret _r"), "{txt_else}");
     assert!(!txt_else.contains("} else {") && !txt_else.contains("return _r"), "{txt_else}");
 
-    let out_if = tw.run_with_empty_path(&["read", "src/lt.rs:pick@if"]);
+    let out_if = tw.run_with_empty_path(&["read", "--ir", "src/lt.rs:pick@if"]);
     assert_eq!(out_if.status.code(), Some(0), "{}", stderr_str(&out_if));
     let txt_if = stdout_str(&out_if);
     assert!(txt_if.contains("if flag and tag == raw \"'}'\":") && txt_if.contains("ret _r"), "{txt_if}");
@@ -217,7 +217,7 @@ fn w3_m5_dart_try_on_catch_finally_cli() {
     ];
 
     for (target, must, forbid) in cases {
-        let out = tw.run_with_empty_path(&["read", target]);
+        let out = tw.run_with_empty_path(&["read", "--ir", target]);
         assert_eq!(out.status.code(), Some(0), "{target}: {}", stderr_str(&out));
         let txt = stdout_str(&out);
         for m in *must {

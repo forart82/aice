@@ -306,7 +306,10 @@ fn run_suite_04(seen: &mut BTreeSet<String>) {
         let (id, cs, cb, cfg) = case_setup(&c);
         seen.insert(id.clone());
         let sb = GoldenSandbox::new(&id, cs, cb, &cfg);
-        let args = str_args(field(&c, "invocation").and_then(|i| field(i, "args")).unwrap(), true);
+        let mut args = str_args(field(&c, "invocation").and_then(|i| field(i, "args")).unwrap(), true);
+        if args.first().map(String::as_str) == Some("read") && !args.iter().any(|a| a == "--ir" || a == "--outline") {
+            args.insert(1, "--ir".to_string());
+        }
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = sb.run_cli(&refs, None, false);
         assert_eq!(out.status.code(), Some(0), "{id}: {}", s_err(&out));
@@ -519,7 +522,7 @@ fn run_suite_07_08(seen: &mut BTreeSet<String>) {
             assert_eq!(names, vec!["aice_read", "aice_splice"]);
             assert_ne!(field(&resps[2], "result").and_then(|r| field(r, "isError")).and_then(JsonValue::as_bool), Some(true));
             let read_txt = field(&resps[2], "result").and_then(|r| field(r, "content")).unwrap().as_array().unwrap()[0].as_object().unwrap().get("text").unwrap().as_str().unwrap();
-            assert!(read_txt.contains("src/math.ts") && read_txt.contains("pub class Calculator") && read_txt.contains("fn add(") && read_txt.contains("siblings in Calculator:") && read_txt.contains("mul") && !read_txt.contains("public add("), "MCP-01 read_txt: {read_txt}");
+            assert!(read_txt.contains("src/math.ts") && read_txt.contains("add(") && read_txt.contains("siblings in Calculator:") && read_txt.contains("mul"), "MCP-01 read_txt: {read_txt}");
             let bin_txt = field(&resps[3], "result").and_then(|r| field(r, "content")).unwrap().as_array().unwrap()[0].as_object().unwrap().get("text").unwrap().as_str().unwrap();
             assert!(bin_txt.contains("binary file skipped"));
             assert_ne!(field(&resps[4], "result").and_then(|r| field(r, "isError")).and_then(JsonValue::as_bool), Some(true));

@@ -204,6 +204,8 @@ fn deep_4500_batch_read_succeeds_on_2mib_stack_and_preserves_cls() {
                 outline: false,
                 outline_target: false,
                 full,
+                raw: false,
+                ir: true,
                 depth: None,
                 symbol: None,
                 search: None,

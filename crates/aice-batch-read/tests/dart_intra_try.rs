@@ -8,6 +8,8 @@ fn read_target(root: &std::path::Path, target: &str) -> String {
         outline: false,
         outline_target: false,
         full: false,
+        raw: false,
+        ir: true,
         depth: None,
         symbol: None,
         search: None,

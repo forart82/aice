@@ -32,6 +32,8 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
         outline: false,
         outline_target: false,
         full: false,
+        raw: false,
+        ir: false,
         depth: None,
         symbol: None,
         search: None,
@@ -91,11 +93,8 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                 _ if arg.starts_with("--search=") => {
                     op.search = Some(take_opt_val(args, &mut i, "--search")?);
                 }
-                "--raw" => {
-                    return Err(CliParseError::Message(
-                        "unknown option '--raw' for 'read' (use --full for full file, :sym or :L1-L50 for slices, or --outline for [Lstart-Lend] ranges)".to_string(),
-                    ));
-                }
+                "--raw" => op.raw = true,
+                "--ir" => op.ir = true,
                 _ => {
                     return Err(CliParseError::Message(format!(
                         "unknown option '{arg}' for 'read'"

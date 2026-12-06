@@ -1141,7 +1141,7 @@ fn w4_m4_budget_omitted_read_does_not_pollute_multi_files_or_repeat_reads() {
     tw1.write_file(long_rel, long_src);
     tw1.write_file("src/small.ts", small_src);
 
-    let r15 = tw1.run_isolated(&["read", long_rel, "src/small.ts", "--max-tokens", "15"], true);
+    let r15 = tw1.run_isolated(&["read", long_rel, "src/small.ts", "--max-tokens", "10"], true);
     assert_eq!(r15.status.code(), Some(0), "stderr={:?}", stderr_str(&r15));
     assert!(
         stdout_str(&r15).contains("omitted (budget)"),
@@ -1191,7 +1191,7 @@ fn w4_m4_budget_omitted_read_does_not_pollute_multi_files_or_repeat_reads() {
     assert!(stdout_str(&r0).is_empty(), "expected empty stdout: {:?}", stdout_str(&r0));
 
     let r15_json = tw2.run_isolated(
-        &["read", long_rel, "src/small.ts", "--max-tokens", "15", "--json"],
+        &["read", long_rel, "src/small.ts", "--max-tokens", "10", "--json"],
         true,
     );
     assert_eq!(r15_json.status.code(), Some(0), "stderr={:?}", stderr_str(&r15_json));

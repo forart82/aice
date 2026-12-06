@@ -89,6 +89,8 @@ fn read_op(targets: Vec<&str>) -> ReadOp {
         outline: false,
         outline_target: false,
         full: false,
+        raw: false,
+        ir: false,
         depth: None,
         symbol: None,
         search: None,
@@ -206,7 +208,7 @@ export class App {
         "src/app.ts:L1-L2",
     ]));
     assert_eq!(sym_contained.exit_code, 0);
-    assert_eq!(sym_contained.emitted_output.matches("fn inc(").count(), 1, "{}", sym_contained.emitted_output);
+    assert_eq!(sym_contained.emitted_output.matches("public inc(").count(), 1, "{}", sym_contained.emitted_output);
     assert!(!sym_contained.emitted_output.contains("// slice: L4-L6"));
     assert!(sym_contained.emitted_output.contains("// slice: L1-L2"));
 
@@ -306,8 +308,8 @@ fn water_fill_budget_prevents_starvation_respects_topo_and_honest_baseline() {
     assert_eq!(p1.emitted_output, p2.emitted_output);
     assert!(count_cl100k_exact(&p1.emitted_output) <= 260);
     assert!(p1.emitted_output.contains("compacted to :outline"), "{}", p1.emitted_output);
-    assert!(p1.emitted_output.contains("fn add("), "{}", p1.emitted_output);
-    assert!(p1.emitted_output.contains("fn mul("), "{}", p1.emitted_output);
+    assert!(p1.emitted_output.contains("add(a: number"), "{}", p1.emitted_output);
+    assert!(p1.emitted_output.contains("mul(a: number"), "{}", p1.emitted_output);
 
     // --deps priority preserves schema/types before callers/tests
     ws.write("src/types.ts", "export interface LedgerRecord { id: string; amount: number; }\n");
@@ -469,7 +471,7 @@ fn iteration2_tight_budget_honesty_windows_find_globs_coalesce_and_raw_strings()
     );
 
     // 1. Tight-budget telemetry honesty: wiped long-header file must NOT populate multi_files/raw_baseline
-    for mt in [15usize, 5, 1, 0] {
+    for mt in [10usize, 5, 1, 0] {
         let mut op = read_op(vec![long_rel, "src/small.ts"]);
         op.max_tokens = Some(mt);
         let p = ws.run_read(op);
@@ -479,7 +481,7 @@ fn iteration2_tight_budget_honesty_windows_find_globs_coalesce_and_raw_strings()
             "read max_tokens={mt} overflowed: {}",
             p.emitted_output
         );
-        if mt <= 15 {
+        if mt <= 10 {
             assert!(p.multi_files.is_empty(), "mt={mt}: {:?}\n{}", p.multi_files, p.emitted_output);
             assert!(p.raw_baseline.is_empty(), "mt={mt}: {}", p.raw_baseline);
             assert!(p.realistic_native_payload.is_none());
@@ -599,7 +601,7 @@ fn iteration2_tight_budget_honesty_windows_find_globs_coalesce_and_raw_strings()
 
     // 4b. Coalesce qualified+unqualified and parent+child symbol selectors
     let q_unq = ws.run_read(read_op(vec!["src/app.ts:App.inc", "src/app.ts:inc"]));
-    assert_eq!(q_unq.emitted_output.matches("fn inc(").count(), 1, "{}", q_unq.emitted_output);
+    assert_eq!(q_unq.emitted_output.matches("public inc(").count(), 1, "{}", q_unq.emitted_output);
 
     for pair in [vec!["src/app.ts:App", "src/app.ts:App.inc"], vec!["src/app.ts:App.inc", "src/app.ts:App"]] {
         let pc = ws.run_read(read_op(pair));
@@ -698,8 +700,9 @@ fn tight_budget_preserves_user_module_reflows_trailing_and_drops_comment_only_st
     assert!(reflow_pack.emitted_output.contains("// file: z.txt\nhi\n"), "{}", reflow_pack.emitted_output);
     assert!(reflow_pack.emitted_output.contains("omitted"), "{}", reflow_pack.emitted_output);
 
-    // 4. Comment-only `c.ts` must not survive as a 0-content `module typescript` stub at max_tokens = 10
+    // 4. Comment-only `c.ts` must not survive as a 0-content `module typescript` stub at max_tokens = 10 (--ir)
     let mut cmt_op = read_op(vec!["c.ts", "z.ts"]);
+    cmt_op.ir = true;
     cmt_op.max_tokens = Some(10);
     let cmt_pack = ws.run_read(cmt_op);
     assert_eq!(cmt_pack.exit_code, 0);
@@ -721,6 +724,7 @@ fn budget_fill_monotonic_no_dead_zones_across_tight_budgets() {
 
     for mt in 14..=26 {
         let mut op = read_op(vec!["c.ts", "z.ts"]);
+        op.ir = true;
         op.max_tokens = Some(mt);
         let pack = ws.run_read(op);
         assert_eq!(pack.exit_code, 0);

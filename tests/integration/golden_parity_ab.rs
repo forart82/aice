@@ -31,7 +31,7 @@ fn verify_anti_bypass(id: &str) {
     let sb = GoldenSandbox::new(id, true, true, "enabled");
     match id {
         "B-R1" => {
-            let out = sb.run_cli(&["read", "src/math.ts"], None, false);
+            let out = sb.run_cli(&["read", "--ir", "src/math.ts"], None, false);
             assert_eq!(out.status.code(), Some(0));
             let s = s_out(&out);
             assert!(s.contains("module typescript") && !s.contains("export interface"), "{s}");
@@ -51,14 +51,14 @@ fn verify_anti_bypass(id: &str) {
             assert!(s_out(&out).contains("lateTarget"));
         }
         "B-R4" => {
-            let out = sb.run_cli(&["read", "src/card.twig", "src/config.toml", "src/schema_ansi.sql"], None, false);
+            let out = sb.run_cli(&["read", "--ir", "src/card.twig", "src/config.toml", "src/schema_ansi.sql"], None, false);
             assert_eq!(out.status.code(), Some(0));
             let s = s_out(&out);
             assert!(s.contains("module twig") && s.contains("module toml") && s.contains("module sql"), "{s}");
         }
         "B-R5" => {
             fs::write(sb.ws.join("src/tiny.ts"), "export const x = 1;\n").unwrap();
-            let out = sb.run_cli(&["read", "src/tiny.ts"], None, false);
+            let out = sb.run_cli(&["read", "--ir", "src/tiny.ts"], None, false);
             assert_eq!(out.status.code(), Some(0));
             assert!(s_out(&out).contains("module typescript"));
         }
@@ -68,7 +68,7 @@ fn verify_anti_bypass(id: &str) {
             assert!(!s_out(&out).contains("[AICE AST Fallback]"));
         }
         "B-R7" => {
-            let out = sb.run_cli(&["read", "src/Service.java", "src/build.sh", "src/config.xml", "src/guide.md"], None, false);
+            let out = sb.run_cli(&["read", "--ir", "src/Service.java", "src/build.sh", "src/config.xml", "src/guide.md"], None, false);
             assert_eq!(out.status.code(), Some(0));
             let s = s_out(&out);
             assert!(s.contains("module com.aice.golden") && s.contains("pub class Service") && s.contains("module bash") && s.contains("module xml") && s.contains("module markdown"), "{s}");

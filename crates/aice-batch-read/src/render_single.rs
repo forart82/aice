@@ -130,8 +130,10 @@ pub fn render_resolved_target(
             emitted.push_str(&render_outline_aice_with_src(
                 ov, lang, &src, &target.rel_path, false,
             ));
-        } else {
+        } else if op.ir && !op.raw {
             emitted.push_str(&transpile_full_aice(transpiler, tree.as_ref(), lang, &src, &opts));
+        } else {
+            emitted.push_str(&src);
         }
         return SingleRenderResult {
             header,
@@ -146,6 +148,7 @@ pub fn render_resolved_target(
     }
     let want_auto_outline = is_full_only
         && !op.full
+        && !op.raw
         && total_lines > 120
         && lang != LanguageId::PlainText
         && has_outline_content;
@@ -153,11 +156,14 @@ pub fn render_resolved_target(
         let auto_out = render_outline_aice_with_src(ov, lang, &src, &target.rel_path, true);
         if is_reexport_only {
             emitted.push_str(&auto_out);
-        } else {
+        } else if op.ir {
             let full_aice = transpile_full_aice(transpiler, tree.as_ref(), lang, &src, &opts);
             let use_auto =
                 auto_out.len() * 100 < full_aice.len() * 80 && auto_out.len() < src.len();
             emitted.push_str(if use_auto { &auto_out } else { &full_aice });
+        } else {
+            let use_auto = auto_out.len() * 100 < src.len() * 80;
+            emitted.push_str(if use_auto { &auto_out } else { &src });
         }
         if !emitted.ends_with('\n') {
             emitted.push('\n');

@@ -14,8 +14,8 @@ fn w3_m4_universal_aice_read_full_auto_outline_binary_and_empty() {
     tw.write_bytes("bin/logo.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR");
     tw.write_bytes("src/disguised.txt", b"hello\x00world\xff\xfe");
 
-    // B-R1 & T2-F02-04: default read & --full both emit AICE IR (not raw TS)
-    for args in [&["read", "src/math.ts"][..], &["read", "--full", "src/math.ts"][..]] {
+    // B-R1 & T2-F02-04: --ir and --ir --full emit AICE IR; default read emits native-first
+    for args in [&["read", "--ir", "src/math.ts"][..], &["read", "--ir", "--full", "src/math.ts"][..]] {
         let out = tw.run_with_empty_path(args);
         assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr_str(&out));
         let txt = stdout_str(&out);
@@ -24,6 +24,9 @@ fn w3_m4_universal_aice_read_full_auto_outline_binary_and_empty() {
         assert!(txt.contains("Calculator"));
         assert!(!txt.contains("export interface CalcResult {"));
     }
+    let nat = tw.run_with_empty_path(&["read", "src/math.ts"]);
+    assert_eq!(nat.status.code(), Some(0));
+    assert!(stdout_str(&nat).contains("export interface CalcResult {"));
 
     // PlainText passthrough & 0-byte empty files
     let txt_out = tw.run_isolated(&["read", "src/notes.txt"], true);
@@ -336,6 +339,7 @@ fn w3_m4_polyglot_aice_read_cyclic_diamond_and_path_fuzzy() {
     let poly = tw.run_isolated(
         &[
             "read",
+            "--ir",
             "src/worker.py",
             "src/engine.rs",
             "src/server.go",

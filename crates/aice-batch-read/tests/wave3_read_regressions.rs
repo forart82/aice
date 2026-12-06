@@ -69,6 +69,8 @@ fn read_op(targets: Vec<&str>) -> ReadOp {
         outline: false,
         outline_target: false,
         full: false,
+        raw: false,
+        ir: false,
         depth: None,
         symbol: None,
         search: None,
@@ -207,7 +209,9 @@ fn f44_partial_method_ts_and_nested_python_loop_line_slices_preserve_body() {
     ws.write("tools/verify_vp.py", py_src);
 
     // Line 9 starts at `                violations.append({` (indent 16) and dedents to 12, 8, 4, then 0
-    let py_nested = ws.run_read(read_op(vec!["tools/verify_vp.py:L9-L31"]));
+    let mut py_op = read_op(vec!["tools/verify_vp.py:L9-L31"]);
+    py_op.ir = true;
+    let py_nested = ws.run_read(py_op);
     assert_eq!(py_nested.exit_code, 0);
     for needle in [
         "CORRUPTED_DIMENSIONS",

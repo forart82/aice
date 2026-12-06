@@ -71,6 +71,8 @@ fn read_op(targets: Vec<&str>) -> ReadOp {
         outline: false,
         outline_target: false,
         full: false,
+        raw: false,
+        ir: false,
         depth: None,
         symbol: None,
         search: None,
@@ -312,7 +314,9 @@ impl Calc {
 }
 ",
     );
-    let rs_clean = ws.run_read(read_op(vec!["src/calc.rs:L9-L12"]));
+    let mut rs_op = read_op(vec!["src/calc.rs:L9-L12"]);
+    rs_op.ir = true;
+    let rs_clean = ws.run_read(rs_op);
     assert_eq!(rs_clean.exit_code, 0);
     assert!(rs_clean.emitted_output.contains("c := b + self.base"), "{}", rs_clean.emitted_output);
     assert!(rs_clean.emitted_output.contains("d := c * 3"), "{}", rs_clean.emitted_output);

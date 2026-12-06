@@ -48,6 +48,8 @@ pub struct ReadOp {
     pub outline: bool,
     pub outline_target: bool,
     pub full: bool,
+    pub raw: bool,
+    pub ir: bool,
     pub depth: Option<usize>,
     pub symbol: Option<String>,
     pub search: Option<String>,

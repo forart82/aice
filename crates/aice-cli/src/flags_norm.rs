@@ -241,6 +241,8 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
             "--compact=false" => out.push("--no-compact".to_string()),
             "--outline=true" => out.push("--outline".to_string()),
             "--full=true" => out.push("--full".to_string()),
+            "--raw=true" => out.push("--raw".to_string()),
+            "--ir=true" => out.push("--ir".to_string()),
             "--json=true" => out.push("--json".to_string()),
             "--stats=true" => out.push("--stats".to_string()),
             "--lineNumber" | "--lineNumber=true" | "--line-number=true" => {

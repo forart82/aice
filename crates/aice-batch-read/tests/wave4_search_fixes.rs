@@ -89,6 +89,8 @@ fn read_op(targets: Vec<&str>) -> ReadOp {
         outline: false,
         outline_target: false,
         full: false,
+        raw: false,
+        ir: false,
         depth: None,
         symbol: None,
         search: None,

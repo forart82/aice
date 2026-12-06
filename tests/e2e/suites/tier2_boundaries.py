@@ -438,7 +438,7 @@ class TestTier2F02PipelineAndBinaryBoundaries(unittest.TestCase):
             assert_exit_code(r_dis_json, 1, "--json must obey enabled:false")
 
             sb.seed_config("enabled")
-            r_full = adapter.read_file(sb, "src/sample.ts", full=True)
+            r_full = adapter.read_file(sb, "src/sample.ts", full=True, ir=True)
             assert_exit_code(r_full, 0, "enabled --full read")
             assert_is_aice_transformed(r_full.stdout, "ts", raw_ts, "enabled --full read")
 
@@ -1099,7 +1099,7 @@ class TestTier2F07AstSlicingBoundaries(unittest.TestCase):
             sb.seed_file("src/exact_120.ts", src_120)
             sb.seed_file("src/over_121.ts", src_121)
 
-            r_120 = adapter.read_file(sb, "src/exact_120.ts")
+            r_120 = adapter.read_file(sb, "src/exact_120.ts", ir=True)
             assert_exit_code(r_120, 0, "120L read")
             assert_is_aice_transformed(r_120.stdout, "ts", src_120, "120L read")
             assert_stdout_contains(r_120, "marker_120_body", "120L must include body")

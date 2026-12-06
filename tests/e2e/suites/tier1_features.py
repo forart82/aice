@@ -57,7 +57,7 @@ class TestTier1F01Governance(unittest.TestCase):
             self.assertIsInstance(st.stdout_json, dict)
             self.assertTrue(st.stdout_json.get("enabled"))
 
-            rd = self.adapter.read_file(sb, "src/math.ts")
+            rd = self.adapter.read_file(sb, "src/math.ts", ir=True)
             assert_exit_code(rd, 0, "read with default enabled")
             assert_is_aice_transformed(rd.stdout, "ts", raw, "default enabled read")
 
@@ -139,7 +139,7 @@ class TestTier1F01Governance(unittest.TestCase):
             self.assertIsInstance(st.stdout_json, dict)
             self.assertTrue(st.stdout_json.get("enabled"))
 
-            rd = self.adapter.read_file(sb, "src/sample.ts")
+            rd = self.adapter.read_file(sb, "src/sample.ts", ir=True)
             assert_exit_code(rd, 0, "read with .aicerc")
             assert_is_aice_transformed(rd.stdout, "ts", raw, ".aicerc read")
 
@@ -161,7 +161,7 @@ class TestTier1F01Governance(unittest.TestCase):
             self.assertIsInstance(st.stdout_json, dict)
             self.assertTrue(st.stdout_json.get("enabled"))
 
-            rd = self.adapter.read_file(sb, "src/sample.ts")
+            rd = self.adapter.read_file(sb, "src/sample.ts", ir=True)
             assert_exit_code(rd, 0, "read with package.json#aice")
             assert_is_aice_transformed(rd.stdout, "ts", raw, "package.json read")
 
@@ -178,7 +178,7 @@ class TestTier1F01Governance(unittest.TestCase):
             sb.seed_fixture("r5/valid/sample.ts", "shared/helper.ts", area="outside")
             raw = sb.read_text("shared/helper.ts", area="outside")
 
-            rd = self.adapter.read_file(sb, "../outside/shared/helper.ts")
+            rd = self.adapter.read_file(sb, "../outside/shared/helper.ts", ir=True)
             assert_exit_code(rd, 0, "read inside allowedReadRoots")
             assert_is_aice_transformed(rd.stdout, "ts", raw, "allowedReadRoots read")
 
@@ -533,7 +533,7 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
             sb.seed_fixture(fixture, dest)
             raw = sb.read_text(dest)
 
-            rd = self.adapter.read_file(sb, dest)
+            rd = self.adapter.read_file(sb, dest, ir=True)
             assert_exit_code(rd, 0, f"{lang} read")
             assert_is_aice_transformed(rd.stdout, lang, raw, f"{lang} read")
             assert_no_ast_fallback_marker(rd, f"{lang} read")
@@ -797,7 +797,7 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("r5/valid/sample.ts", "src/sample.ts")
             raw = sb.read_text("src/sample.ts")
-            rd = self.adapter.read_file(sb, "src/sample.ts")
+            rd = self.adapter.read_file(sb, "src/sample.ts", ir=True)
             assert_exit_code(rd, 0, "ts read")
             assert_is_aice_transformed(rd.stdout, "ts", raw, "ts read")
 
@@ -827,7 +827,7 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("r5/valid/sample.js", "src/sample.js")
             raw = sb.read_text("src/sample.js")
-            rd = self.adapter.read_file(sb, "src/sample.js")
+            rd = self.adapter.read_file(sb, "src/sample.js", ir=True)
             assert_exit_code(rd, 0, "js read")
             assert_is_aice_transformed(rd.stdout, "js", raw, "js read")
 
@@ -858,7 +858,7 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("r5/valid/sample.tsx", "src/sample.tsx")
             raw = sb.read_text("src/sample.tsx")
-            rd = self.adapter.read_file(sb, "src/sample.tsx")
+            rd = self.adapter.read_file(sb, "src/sample.tsx", ir=True)
             assert_exit_code(rd, 0, "tsx read")
             assert_is_aice_transformed(rd.stdout, "tsx", raw, "tsx read")
 
@@ -892,7 +892,7 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("r5/valid/sample.py", "src/sample.py")
             raw = sb.read_text("src/sample.py")
-            rd = self.adapter.read_file(sb, "src/sample.py", env_overrides={"PATH": ""})
+            rd = self.adapter.read_file(sb, "src/sample.py", ir=True, env_overrides={"PATH": ""})
             assert_exit_code(rd, 0, "python read PATH=''")
             assert_is_aice_transformed(rd.stdout, "python", raw, "python read")
 
@@ -922,7 +922,7 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("r5/valid/sample.sh", "scripts/sample.sh")
             raw = sb.read_text("scripts/sample.sh")
-            rd = self.adapter.read_file(sb, "scripts/sample.sh", env_overrides={"PATH": ""})
+            rd = self.adapter.read_file(sb, "scripts/sample.sh", ir=True, env_overrides={"PATH": ""})
             assert_exit_code(rd, 0, "bash read PATH=''")
             assert_is_aice_transformed(rd.stdout, "bash", raw, "bash read")
 
@@ -953,7 +953,7 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("r5/valid/sample.json", "cfg/sample.json")
             raw = sb.read_text("cfg/sample.json")
-            rd = self.adapter.read_file(sb, "cfg/sample.json")
+            rd = self.adapter.read_file(sb, "cfg/sample.json", ir=True)
             assert_exit_code(rd, 0, "json read")
             assert_is_aice_transformed(rd.stdout, "json", raw, "json read")
 
@@ -978,7 +978,7 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("r5/valid/sample.yaml", "cfg/sample.yaml")
             raw = sb.read_text("cfg/sample.yaml")
-            rd = self.adapter.read_file(sb, "cfg/sample.yaml")
+            rd = self.adapter.read_file(sb, "cfg/sample.yaml", ir=True)
             assert_exit_code(rd, 0, "yaml read")
             assert_is_aice_transformed(rd.stdout, "yaml", raw, "yaml read")
 
@@ -1002,7 +1002,7 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("r5/valid/sample.toml", "Cargo.toml")
             raw = sb.read_text("Cargo.toml")
-            rd = self.adapter.read_file(sb, "Cargo.toml")
+            rd = self.adapter.read_file(sb, "Cargo.toml", ir=True)
             assert_exit_code(rd, 0, "toml read")
             assert_is_aice_transformed(rd.stdout, "toml", raw, "toml read")
 
@@ -1027,7 +1027,7 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("r5/valid/sample.md", "docs/README.md")
             raw = sb.read_text("docs/README.md")
-            rd = self.adapter.read_file(sb, "docs/README.md")
+            rd = self.adapter.read_file(sb, "docs/README.md", ir=True)
             assert_exit_code(rd, 0, "md read")
             assert_is_aice_transformed(rd.stdout, "markdown", raw, "md read")
 
@@ -1051,7 +1051,7 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("r5/valid/sample.html", "web/index.html")
             raw = sb.read_text("web/index.html")
-            rd = self.adapter.read_file(sb, "web/index.html")
+            rd = self.adapter.read_file(sb, "web/index.html", ir=True)
             assert_exit_code(rd, 0, "html read")
             assert_is_aice_transformed(rd.stdout, "html", raw, "html read")
 
@@ -1075,7 +1075,7 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("r5/valid/sample.css", "web/styles.css")
             raw = sb.read_text("web/styles.css")
-            rd = self.adapter.read_file(sb, "web/styles.css")
+            rd = self.adapter.read_file(sb, "web/styles.css", ir=True)
             assert_exit_code(rd, 0, "css read")
             assert_is_aice_transformed(rd.stdout, "css", raw, "css read")
 
@@ -1100,13 +1100,13 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_fixture("r5/valid/sample.xml", "cfg/catalog.xml")
             sb.seed_fixture("r5/valid/sample.svg", "assets/icon.svg")
 
-            rd_xml = self.adapter.read_file(sb, "cfg/catalog.xml")
+            rd_xml = self.adapter.read_file(sb, "cfg/catalog.xml", ir=True)
             assert_exit_code(rd_xml, 0, "xml read")
             assert_is_aice_transformed(
                 rd_xml.stdout, "xml", sb.read_text("cfg/catalog.xml"), "xml read"
             )
 
-            rd_svg = self.adapter.read_file(sb, "assets/icon.svg")
+            rd_svg = self.adapter.read_file(sb, "assets/icon.svg", ir=True)
             assert_exit_code(rd_svg, 0, "svg read")
             assert_is_aice_transformed(
                 rd_svg.stdout, "svg", sb.read_text("assets/icon.svg"), "svg read"
@@ -1142,7 +1142,7 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("r5/valid/sample.twig", "templates/card.twig")
             raw = sb.read_text("templates/card.twig")
-            rd = self.adapter.read_file(sb, "templates/card.twig")
+            rd = self.adapter.read_file(sb, "templates/card.twig", ir=True)
             assert_exit_code(rd, 0, "twig read")
             assert_is_aice_transformed(rd.stdout, "twig", raw, "twig read")
 
@@ -1176,7 +1176,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
             sb.seed_fixture(fixture, dest)
             raw = sb.read_text(dest)
 
-            rd = self.adapter.read_file(sb, dest)
+            rd = self.adapter.read_file(sb, dest, ir=True)
             assert_exit_code(rd, 0, f"{dialect} read")
             assert_is_aice_transformed(rd.stdout, dialect, raw, f"{dialect} read")
             assert_no_ast_fallback_marker(rd, f"{dialect} read")
@@ -2412,7 +2412,7 @@ class TestTier1F13McpServer(unittest.TestCase):
             raw_math = sb.read_text("src/math.ts")
 
             resp_sym, sess_sym = self.adapter.mcp_call(
-                sb, "aice_read", {"path": "src/math.ts:Calculator.add"}
+                sb, "aice_read", {"path": "src/math.ts:Calculator.add", "ir": True}
             )
             self.assertEqual(sess_sym.exit_code, 0, sess_sym.stderr)
             txt = assert_mcp_text_result(resp_sym, "add")
@@ -2551,7 +2551,7 @@ class TestTier1F14UxCompatPortability(unittest.TestCase):
             sb.seed_config("idioms")
             sb.seed_file("src/big.ts", big_text)
 
-            rd = self.adapter.read_file(sb, "src/big.ts", selector="clampMetric")
+            rd = self.adapter.read_file(sb, "src/big.ts", selector="clampMetric", ir=True)
             assert_exit_code(rd, 0, "read clampMetric")
             assert_is_aice_transformed(rd.stdout, "ts", big_text, "read clampMetric")
 
@@ -2615,7 +2615,7 @@ class TestTier1F14UxCompatPortability(unittest.TestCase):
             sb.seed_fixture("graph/math.ts", "src/math.ts")
             raw = sb.read_text("src/math.ts")
 
-            rd = self.adapter.read_file(sb, "src/math.ts", env_overrides={"PATH": ""})
+            rd = self.adapter.read_file(sb, "src/math.ts", ir=True, env_overrides={"PATH": ""})
             assert_exit_code(rd, 0, "read with PATH=''")
             assert_is_aice_transformed(rd.stdout, "ts", raw, "zero-node read")
 

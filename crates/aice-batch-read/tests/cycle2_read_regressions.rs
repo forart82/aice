@@ -45,6 +45,8 @@ impl TempWs {
             outline,
             outline_target: false,
             full,
+            raw: false,
+            ir: false,
             depth: None,
             symbol: None,
             search: None,

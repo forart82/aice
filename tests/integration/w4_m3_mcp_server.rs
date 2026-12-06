@@ -878,11 +878,11 @@ fn mcp_split_multi_selector_targets_and_ct_only_eof_single_parse_error() {
     assert_eq!(code, 0);
     assert_eq!(msgs.len(), 3);
     assert!(!resp_is_error(&msgs[0]), "{:?}", msgs[0]);
-    assert!(resp_text(&msgs[0]).contains("fn foo") && resp_text(&msgs[0]).contains("fn bar"));
+    assert!(resp_text(&msgs[0]).contains("foo()") && resp_text(&msgs[0]).contains("bar()"));
     assert!(!resp_is_error(&msgs[1]), "{:?}", msgs[1]);
     assert!(resp_text(&msgs[1]).contains("a.ts") && resp_text(&msgs[1]).contains("b.ts"));
     assert!(!resp_is_error(&msgs[2]), "{:?}", msgs[2]);
-    assert!(resp_text(&msgs[2]).contains("space_hit") && resp_text(&msgs[2]).contains("fn bar"));
+    assert!(resp_text(&msgs[2]).contains("space_hit") && resp_text(&msgs[2]).contains("bar()"));
 
     // C1-G6: Content-Type-only EOF mid-header emits a single -32700 Parse error frame
     let mut child = Command::new(aice_bin())

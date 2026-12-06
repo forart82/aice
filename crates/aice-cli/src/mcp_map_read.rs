@@ -16,7 +16,7 @@ const KNOWN_READ_KEYS: &[&str] = &[
     "path", "paths", "targets", "files", "filesOrDirs", "filePath", "fileOrDir", "file",
     "dir", "target", "inputPath", "source", "symbol", "selector", "sym", "range", "search",
     "filesOnly", "files_only", "filesWithMatches", "files_with_matches", "contextLines",
-    "context_lines", "context", "outline", "outlineTarget", "outline_target", "full",
+    "context_lines", "context", "outline", "outlineTarget", "outline_target", "full", "raw", "ir",
     "depth", "maxTokens", "max_tokens", "compact", "types", "includeTypes",
     "include_types", "includeDeps", "include_deps", "deps", "includeCallers",
     "include_callers", "callers", "stats", "json",
@@ -38,6 +38,8 @@ pub fn handle_read(
     let outline = opt_bool(args, &["outline"])?.unwrap_or(false);
     let outline_target = opt_bool(args, &["outlineTarget", "outline_target"])?.unwrap_or(false);
     let full = opt_bool(args, &["full"])?.unwrap_or(false) || full_override;
+    let raw = opt_bool(args, &["raw"])?.unwrap_or(false);
+    let ir = opt_bool(args, &["ir"])?.unwrap_or(false);
     let depth = opt_usize(args, &["depth"])?;
     let max_tokens = opt_usize(args, &["maxTokens", "max_tokens"])?;
     let compact = opt_bool(args, &["compact"])?.unwrap_or(true);
@@ -112,6 +114,8 @@ pub fn handle_read(
         outline,
         outline_target,
         full,
+        raw,
+        ir,
         depth,
         symbol,
         search,

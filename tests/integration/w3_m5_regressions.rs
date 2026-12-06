@@ -68,14 +68,14 @@ fn w3_m5_intra_block_aice_ir_and_cls_preservation() {
         "export class Builder {\n  static fromFlag(cls: Builder, flag: boolean): Builder {\n    // return cls\n    if (flag) {\n      return cls;\n    }\n    return cls;\n  }\n}\n",
     );
 
-    let py_intra = tw.run_isolated(&["read", "src/py_cls.py:from_flag@cls"], true);
+    let py_intra = tw.run_isolated(&["read", "--ir", "src/py_cls.py:from_flag@cls"], true);
     assert_eq!(py_intra.status.code(), Some(0), "{}", stderr_str(&py_intra));
     let py_txt = stdout_str(&py_intra);
     assert!(py_txt.contains("ret cls"), "expected AICE IR 'ret cls':\n{py_txt}");
     assert!(!py_txt.contains("def from_flag("), "must not emit raw python:\n{py_txt}");
     assert!(!py_txt.contains("return class("), "must not corrupt cls->class:\n{py_txt}");
 
-    let ts_intra = tw.run_isolated(&["read", "src/ts_cls.ts:fromFlag@cls"], true);
+    let ts_intra = tw.run_isolated(&["read", "--ir", "src/ts_cls.ts:fromFlag@cls"], true);
     assert_eq!(ts_intra.status.code(), Some(0), "{}", stderr_str(&ts_intra));
     let ts_txt = stdout_str(&ts_intra);
     assert!(ts_txt.contains("ret cls"), "expected AICE IR 'ret cls':\n{ts_txt}");
@@ -103,14 +103,14 @@ fn w3_m5_c_style_for_loops_and_continue_cli() {
     tw.write_file("src/loop_cont.ts", "export function sumOdd(n: number): number {\n  let acc = 0;\n  for (let i = 0; i < n; i++) {\n    if (i % 2 === 0) {\n      continue;\n    }\n    acc += i;\n  }\n  return acc;\n}\n");
 
     for (args, expected) in [
-        (&["read", "src/loop.ts"][..], &["i ::= 0", "while i < n:", "i++"][..]),
-        (&["read", "src/loop.ts:sumTo@loop"][..], &["while i < n:"][..]),
-        (&["read", "src/loop.js"][..], &["i ::= 0", "while i < n:", "i++"][..]),
-        (&["read", "src/loop.c"][..], &["i:int ::= 0", "while i < n:", "i++"][..]),
-        (&["read", "src/Loop.java"][..], &["i:int ::= 0", "while i < n:", "i++"][..]),
-        (&["read", "src/Loop.cs"][..], &["i:int ::= 0", "while i < n:", "i++"][..]),
-        (&["read", "src/loop.go"][..], &["while acc < n:", "loop:"][..]),
-        (&["read", "src/loop.kt"][..], &["for x in xs:"][..]),
+        (&["read", "--ir", "src/loop.ts"][..], &["i ::= 0", "while i < n:", "i++"][..]),
+        (&["read", "--ir", "src/loop.ts:sumTo@loop"][..], &["while i < n:"][..]),
+        (&["read", "--ir", "src/loop.js"][..], &["i ::= 0", "while i < n:", "i++"][..]),
+        (&["read", "--ir", "src/loop.c"][..], &["i:int ::= 0", "while i < n:", "i++"][..]),
+        (&["read", "--ir", "src/Loop.java"][..], &["i:int ::= 0", "while i < n:", "i++"][..]),
+        (&["read", "--ir", "src/Loop.cs"][..], &["i:int ::= 0", "while i < n:", "i++"][..]),
+        (&["read", "--ir", "src/loop.go"][..], &["while acc < n:", "loop:"][..]),
+        (&["read", "--ir", "src/loop.kt"][..], &["for x in xs:"][..]),
     ] {
         let out = tw.run_with_empty_path(args);
         assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr_str(&out));
@@ -121,7 +121,7 @@ fn w3_m5_c_style_for_loops_and_continue_cli() {
         }
     }
 
-    let cont = tw.run_with_empty_path(&["read", "src/loop_cont.ts"]);
+    let cont = tw.run_with_empty_path(&["read", "--ir", "src/loop_cont.ts"]);
     assert_eq!(cont.status.code(), Some(0), "{}", stderr_str(&cont));
     let cont_txt = stdout_str(&cont);
     assert!(!cont_txt.contains("for item in"), "{cont_txt}");
@@ -148,7 +148,7 @@ fn w3_m5_python_elif_else_except_finally_no_dummy_leak() {
         ("src/try_py.py:try_test@except", &["catch err:", "ret -1"][..]),
         ("src/try_py.py:try_test@finally", &["finally:", "x = 0"][..]),
     ] {
-        let out = tw.run_with_empty_path(&["read", sel]);
+        let out = tw.run_with_empty_path(&["read", "--ir", sel]);
         assert_eq!(out.status.code(), Some(0), "{sel}: {}", stderr_str(&out));
         let txt = stdout_str(&out);
         assert!(!txt.contains("if false") && !txt.contains("if False"), "dummy leaked in {sel}:\n{txt}");
@@ -195,7 +195,7 @@ fn w3_m5_brace_php_ruby_else_catch_intra_blocks_emit_aice_ir() {
         ("src/t.rb:err_fn@rescue", &["catch e:", "ret -1"][..]),
         ("src/t.rb:err_fn@ensure", &["finally:", "x = 0"][..]),
     ] {
-        let out = tw.run_with_empty_path(&["read", sel]);
+        let out = tw.run_with_empty_path(&["read", "--ir", sel]);
         assert_eq!(out.status.code(), Some(0), "{sel}: {}", stderr_str(&out));
         let txt = stdout_str(&out);
         assert!(!txt.contains("} else {"), "raw }} else {{ in {sel}:\n{txt}");
@@ -217,7 +217,7 @@ fn w3_m5_sql_cte_slice_projects_aice_ir() {
         "src/q.sql",
         "WITH active_cls AS (\n  SELECT id, name\n  FROM users\n  WHERE active = 1\n)\nSELECT * FROM active_cls;\n",
     );
-    let out = tw.run_with_empty_path(&["read", "src/q.sql:active_cls"]);
+    let out = tw.run_with_empty_path(&["read", "--ir", "src/q.sql:active_cls"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
     let txt = stdout_str(&out);
     assert!(txt.contains("module sql"), "expected module sql:\n{txt}");

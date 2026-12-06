@@ -91,11 +91,23 @@ def main() -> int:
             errors.append(f"non_expansion: aice read {rel} failed: {res.stderr.strip()}")
             continue
         out_txt = res.stdout
+        body_txt = out_txt.split("\n", 1)[1] if out_txt.startswith("// file:") and "\n" in out_txt else out_txt
         raw_tok = _count_cl100k(aice_bin, raw_src, ws)
+        body_tok = _count_cl100k(aice_bin, body_txt, ws)
         out_tok = _count_cl100k(aice_bin, out_txt, ws)
-        if out_tok > raw_tok:
+        raw_lines = raw_src.splitlines()
+        nat_rf = (
+            f"Showing lines 1-{len(raw_lines)} of {len(raw_lines)}\n"
+            + "\n".join(f"{i}: {ln}" for i, ln in enumerate(raw_lines, 1))
+            + "\n"
+        )
+        nat_rf_tok = _count_cl100k(aice_bin, nat_rf, ws)
+        if body_tok > raw_tok:
             non_exp_ok = False
-            errors.append(f"non_expansion: {rel} expanded cl100k ({raw_tok} -> {out_tok})")
+            errors.append(f"non_expansion: {rel} body expanded cl100k ({raw_tok} -> {body_tok})")
+        if out_tok > int(nat_rf_tok * 0.85):
+            non_exp_ok = False
+            errors.append(f"non_expansion: {rel} failed to beat native read_file by >=15% ({out_tok} vs {nat_rf_tok})")
         if 'raw "' in out_txt or "::=" in out_txt:
             non_exp_ok = False
             errors.append(f"non_expansion: {rel} emitted reverse-transpile IR artifact")

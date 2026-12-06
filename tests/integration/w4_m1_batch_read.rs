@@ -75,5 +75,5 @@ fn w4_m1_cli_batch_read_coalesce_glob_budget_and_caveats() {
 
     let q_u = tw.run_isolated(&["read", "src/app.ts:App.inc", "src/app.ts:inc", "--no-deps"], true);
     assert_eq!(q_u.status.code(), Some(0));
-    assert_eq!(stdout_str(&q_u).matches("fn inc(").count(), 1, "{}", stdout_str(&q_u));
+    assert_eq!(stdout_str(&q_u).matches("inc(n: number)").count(), 1, "{}", stdout_str(&q_u));
 }
