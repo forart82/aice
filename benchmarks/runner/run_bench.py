@@ -19,14 +19,18 @@ from arms import McpStateGuard, provision_arm_workspace
 from bpe_meter import ExactBpeMeter
 from config import (
     ALL_ARMS,
+    BENCH_ROOT,
     PINNED_MODEL,
+    REPO_ROOT,
     RESULTS_DIR,
+    TIER_C_ARMS,
     collect_host_provenance,
     resolve_aice_bin,
+    sha256_file,
     sha256_tree,
 )
 from gemini_driver import run_gemini_session
-from oracle import run_oracle
+from oracle import collect_diff_metrics, run_oracle_with_quality
 from report import generate_report
 from validate import discover_cases, validate_all_cases
 
@@ -40,11 +44,11 @@ def _missing_toolchains(required: list[str]) -> list[str]:
 
 
 def load_resume_state(out_dir: Path, current_prov: dict) -> set[str]:
-    """Validate matching binary/commit provenance and return completed run_ids for --resume."""
+    """Validate matching binary/commit/model provenance and return completed run_ids for --resume."""
     prov_path = out_dir / "provenance.json"
     if prov_path.is_file():
         old_prov = json.loads(prov_path.read_text(encoding="utf-8"))
-        for key in ("aice_binary_sha256", "git_commit"):
+        for key in ("aice_binary_sha256", "git_commit", "model"):
             old_val = old_prov.get(key)
             cur_val = current_prov.get(key)
             if old_val and cur_val and old_val != cur_val:
@@ -67,6 +71,84 @@ def load_resume_state(out_dir: Path, current_prov: dict) -> set[str]:
             except Exception:
                 continue
     return completed
+
+
+def assert_clean_proof_gate(
+    prov: dict,
+    lock_path: Path | None = None,
+) -> None:
+    """Enforce single clean commit (`git_dirty == False`) and untouched HOLDOUT_LOCK.sha256."""
+    if prov.get("git_dirty"):
+        raise ValueError(
+            "Clean proof gate FAILED: working tree has uncommitted changes (git_dirty == True). "
+            "Commit cleanly before running an official proof."
+        )
+    lp = lock_path or (BENCH_ROOT / "HOLDOUT_LOCK.sha256")
+    if lp.is_file():
+        mismatches: list[str] = []
+        for ln in lp.read_text(encoding="utf-8").splitlines():
+            s = ln.strip()
+            if not s or s.startswith("#"):
+                continue
+            parts = s.split(None, 1)
+            if len(parts) != 2:
+                continue
+            expected_hash, rel_path = parts[0].strip(), parts[1].strip()
+            target = REPO_ROOT / rel_path
+            if not target.is_file():
+                mismatches.append(f"MISSING:{rel_path}")
+            else:
+                actual = sha256_file(target)
+                if actual != expected_hash:
+                    mismatches.append(f"MODIFIED:{rel_path}")
+        if mismatches:
+            raise ValueError(
+                f"Clean proof gate FAILED: HOLDOUT_LOCK.sha256 violation ({len(mismatches)} file(s)): "
+                f"{mismatches[:5]}"
+            )
+
+
+def build_run_schedule(
+    cases: list[tuple[Path, dict]],
+    arm_filter: list[str] | None,
+    repeats_override: int | None,
+    all_controls: bool = False,
+    interleave: bool = True,
+) -> list[tuple[Path, dict, str, int, int]]:
+    """Build deterministic execution schedule. When interleave=True, groups by repeat and rotates arm order."""
+    case_specs: list[tuple[int, Path, dict, list[str], int]] = []
+    for idx, (case_dir, manifest) in enumerate(cases):
+        if manifest["tier"] == "A":
+            arms = [a for a in manifest["arms"] if not arm_filter or a in arm_filter]
+            reps = 1
+        else:
+            if arm_filter:
+                arms = [a for a in TIER_C_ARMS if a in arm_filter]
+            elif all_controls:
+                arms = list(TIER_C_ARMS)
+            else:
+                arms = list(manifest["arms"])
+            reps = repeats_override if repeats_override is not None else int(manifest["repeats"])
+        case_specs.append((idx, case_dir, manifest, arms, reps))
+
+    schedule: list[tuple[Path, dict, str, int, int]] = []
+    if not interleave:
+        for _, case_dir, manifest, arms, reps in case_specs:
+            for arm in arms:
+                for rep in range(1, reps + 1):
+                    schedule.append((case_dir, manifest, arm, rep, reps))
+        return schedule
+
+    max_reps = max((s[4] for s in case_specs), default=0)
+    for rep in range(1, max_reps + 1):
+        for idx, case_dir, manifest, arms, reps in case_specs:
+            if rep > reps or not arms:
+                continue
+            shift = (idx + rep - 1) % len(arms)
+            rotated = arms[shift:] + arms[:shift]
+            for arm in rotated:
+                schedule.append((case_dir, manifest, arm, rep, reps))
+    return schedule
 
 
 def _empty_result(
@@ -181,7 +263,7 @@ def execute_case_run(
     if tier == "C":
         if not shutil.which("agy"):
             missing.append("agy")
-        if arm == "gemini_rtk" and not shutil.which("rtk"):
+        if arm in ("gemini_rtk", "gemini_rtk_hook") and not shutil.which("rtk"):
             missing.append("rtk")
     if missing:
         return _empty_result(
@@ -203,7 +285,7 @@ def execute_case_run(
         fixture_hash = _setup_workspace(case_dir, manifest, workspace)
 
         if tier == "A":
-            correctness, oracle_ms = run_oracle(case_dir, manifest, workspace, aice_bin)
+            correctness, quality, oracle_ms = run_oracle_with_quality(case_dir, manifest, workspace, aice_bin)
             rec = _empty_result(
                 provenance_base,
                 case_id,
@@ -215,10 +297,11 @@ def execute_case_run(
             )
             rec["provenance"]["fixture_sha256"] = fixture_hash
             rec["correctness"] = correctness
+            rec["quality"] = quality
             rec["timing"] = {"wall_ms": oracle_ms, "oracle_ms": oracle_ms}
             return rec
 
-        # Tier C live Gemini run
+        # Tier C live session
         arm_prov = provision_arm_workspace(workspace, run_artifacts, arm, bpe, aice_bin=aice_bin)
         if mcp_guard is not None:
             mcp_guard.set_aice_mcp(arm_prov.aice_mcp_enabled)
@@ -235,13 +318,18 @@ def execute_case_run(
             model=model,
         )
 
-        # Save git diff artifact for forensic inspection
-        diff_res = subprocess.run(
-            ["git", "diff"], cwd=workspace, capture_output=True, text=True, timeout=15
-        )
-        (run_artifacts / "final.diff").write_text(diff_res.stdout, encoding="utf-8")
+        # Save complete git diff (including newly created untracked files) + churn stats
+        full_diff, diff_stats = collect_diff_metrics(workspace)
+        (run_artifacts / "final.diff").write_text(full_diff, encoding="utf-8")
 
-        correctness, oracle_ms = run_oracle(case_dir, manifest, workspace, aice_bin)
+        correctness, quality, oracle_ms = run_oracle_with_quality(
+            case_dir,
+            manifest,
+            workspace,
+            aice_bin,
+            diff_stats=diff_stats,
+            quality_trace=parsed.get("quality_trace"),
+        )
 
         if timed_out:
             final_status = "TIMEOUT"
@@ -272,6 +360,7 @@ def execute_case_run(
                 "conversation_id": parsed["conversation_id"],
             },
             "correctness": correctness,
+            "quality": quality,
             "turns_and_tools": parsed["turns_and_tools"],
             "surface_usage": parsed["surface_usage"],
             "provider_usage": parsed["provider_usage"],
@@ -288,8 +377,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repeats", type=int, default=None, help="Override repeat count per case/arm")
     ap.add_argument("--bin", dest="aice_bin", default=None, help="Path to compiled aice release binary")
     ap.add_argument("--out", default=None, help="Output directory for results")
-    ap.add_argument("--resume", action="store_true", help="Resume an interrupted run in --out (verifies binary/commit match)")
+    ap.add_argument("--resume", action="store_true", help="Resume an interrupted run in --out (verifies binary/commit/model match)")
     ap.add_argument("--model", default=PINNED_MODEL, help=f"Model ID for Tier C runs (default: {PINNED_MODEL})")
+    ap.add_argument("--all-controls", action="store_true", help="Run all 7 Tier C arms (incl. gemini_native_coached & gemini_rtk_hook)")
+    ap.add_argument("--no-interleave", action="store_true", help="Disable repeat-interleaved rotated arm scheduling")
+    ap.add_argument("--require-clean-proof", action="store_true", help="Fail fast if git_dirty or HOLDOUT_LOCK.sha256 fails")
     ap.add_argument("--report-only", default=None, help="Regenerate REPORT.md from existing raw_runs.jsonl")
     args = ap.parse_args(argv)
 
@@ -316,6 +408,12 @@ def main(argv: list[str] | None = None) -> int:
     bpe = ExactBpeMeter(aice_bin)
     prov = collect_host_provenance(aice_bin)
     prov["model"] = args.model
+    if args.require_clean_proof:
+        try:
+            assert_clean_proof_gate(prov)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
 
     cases = discover_cases(tier=args.tier, case_filter=args.case or None)
     if not cases:
@@ -346,47 +444,50 @@ def main(argv: list[str] | None = None) -> int:
 
     def _run_all(mcp_guard: McpStateGuard | None) -> None:
         nonlocal any_failed
-        for case_dir, manifest in cases:
+        schedule = build_run_schedule(
+            cases,
+            arm_filter=args.arm or None,
+            repeats_override=args.repeats,
+            all_controls=args.all_controls,
+            interleave=not args.no_interleave,
+        )
+        for case_dir, manifest, arm, rep, repeats in schedule:
             cid = manifest["id"]
-            arms = [a for a in manifest["arms"] if not args.arm or a in args.arm]
-            repeats = args.repeats if args.repeats is not None else int(manifest["repeats"])
-            if manifest["tier"] == "A":
-                repeats = 1
-            for arm in arms:
-                for rep in range(1, repeats + 1):
-                    run_id = f"{cid}__{arm}__r{rep}"
-                    if run_id in completed_ids:
-                        print(f"[SKIP-RESUME] {run_id}", flush=True)
-                        continue
-                    print(f"[RUN] {cid} | arm={arm} | repeat={rep}/{repeats}", flush=True)
-                    rec = execute_case_run(
-                        case_dir=case_dir,
-                        manifest=manifest,
-                        arm=arm,
-                        repeat_idx=rep,
-                        aice_bin=aice_bin,
-                        bpe=bpe,
-                        provenance_base=prov,
-                        out_dir=out_dir,
-                        mcp_guard=mcp_guard,
-                        model=args.model,
-                    )
-                    with raw_jsonl.open("a", encoding="utf-8") as f:
-                        f.write(json.dumps(rec) + "\n")
-                    q = rec["provider_usage"]["billable_quota_Q"]
-                    think = rec["provider_usage"].get("thinking_tokens", 0)
-                    tt = rec["turns_and_tools"]
-                    t = tt["llm_turns"]
-                    su = rec["surface_usage"]
-                    print(
-                        f"  -> {rec['status']} | turns={t} | Q={q:.1f} | think={think} | "
-                        f"aice_err={tt.get('aice_tool_failed', 0)}(spl={tt.get('aice_splice_failed', 0)}) | "
-                        f"mcp={su['aice_mcp_calls']} cli={su['aice_cli_calls']} rtk={su['rtk_shell_calls']} "
-                        f"nat_f={su['native_file_calls']} | wall={rec['timing']['wall_ms']:.0f}ms",
-                        flush=True,
-                    )
-                    if rec["status"] != "PASS" and rec["status"] != "SKIPPED_NO_TOOLCHAIN":
-                        any_failed = True
+            run_id = f"{cid}__{arm}__r{rep}"
+            if run_id in completed_ids:
+                print(f"[SKIP-RESUME] {run_id}", flush=True)
+                continue
+            print(f"[RUN] {cid} | arm={arm} | repeat={rep}/{repeats}", flush=True)
+            rec = execute_case_run(
+                case_dir=case_dir,
+                manifest=manifest,
+                arm=arm,
+                repeat_idx=rep,
+                aice_bin=aice_bin,
+                bpe=bpe,
+                provenance_base=prov,
+                out_dir=out_dir,
+                mcp_guard=mcp_guard,
+                model=args.model,
+            )
+            with raw_jsonl.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
+            q = rec["provider_usage"]["billable_quota_Q"]
+            think = rec["provider_usage"].get("thinking_tokens", 0)
+            tt = rec["turns_and_tools"]
+            t = tt["llm_turns"]
+            su = rec["surface_usage"]
+            ql = rec.get("quality") or {}
+            print(
+                f"  -> {rec['status']} | turns={t} | Q={q:.1f} | think={think} | "
+                f"aice_err={tt.get('aice_tool_failed', 0)}(spl={tt.get('aice_splice_failed', 0)}) | "
+                f"lint={ql.get('lint_ok')} 1st={ql.get('first_try_verify_ok')} | "
+                f"mcp={su['aice_mcp_calls']} cli={su['aice_cli_calls']} rtk={su['rtk_shell_calls']} "
+                f"nat_f={su['native_file_calls']} | wall={rec['timing']['wall_ms']:.0f}ms",
+                flush=True,
+            )
+            if rec["status"] != "PASS" and rec["status"] != "SKIPPED_NO_TOOLCHAIN":
+                any_failed = True
 
     if needs_mcp_guard:
         with McpStateGuard() as guard:

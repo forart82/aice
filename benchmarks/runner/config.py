@@ -18,9 +18,22 @@ PINNED_MODEL = "gemini-4-hydrogen-medium"
 DEFAULT_REPEATS = 3
 
 TIER_A_ARMS = ("aice_integrity",)
-TIER_C_ARMS = (
+CORE_TIER_C_ARMS = (
     "gemini_native",
     "gemini_rtk",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both",
+)
+FAIR_CONTROL_ARMS = (
+    "gemini_native_coached",
+    "gemini_rtk_hook",
+)
+TIER_C_ARMS = (
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
     "gemini_aice_mcp",
     "gemini_aice_cli",
     "gemini_aice_both",

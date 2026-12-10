@@ -65,7 +65,9 @@
         "enum": [
           "aice_integrity",
           "gemini_native",
+          "gemini_native_coached",
           "gemini_rtk",
+          "gemini_rtk_hook",
           "gemini_aice_mcp",
           "gemini_aice_cli",
           "gemini_aice_both"
@@ -92,6 +94,15 @@
       "properties": {
         "min_oracle_pass_rate": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
         "max_silent_corruptions": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "split": { "type": "string", "enum": ["dev", "holdout", "sealed"] },
+    "quality_gates": {
+      "type": "object",
+      "properties": {
+        "require_hidden_tests": { "type": "boolean" },
+        "require_zero_lint_warnings": { "type": "boolean" },
+        "min_new_tests": { "type": "integer", "minimum": 0 }
       }
     }
   }

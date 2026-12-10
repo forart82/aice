@@ -1,73 +1,76 @@
-# AICE Honest Benchmark Protocol (v1.0)
+# AICE Honest Benchmark Protocol (v2.0)
 
-Normative specification for proving—without selection bias, synthetic baselines, or hidden overhead—that AICE:
-1. **Produces zero errors / zero silent code corruption** on real-world repositories (Tier A).
-2. **Reduces real billable tokens and LLM turns** in real-world engineering workflows compared fairly against native Gemini and Gemini + RTK (Tier C).
+Normative specification for proving—without selection bias, prompt coaching confounds, synthetic baselines, or hidden overhead—how AICE performs across 7 falsifiable claims:
+1. **Works / Zero Corruptions** (`pass_rate >= baseline`, `silent_corruptions == 0`, `isolation_violations == 0`).
+2. **No Extra Turns** (`ΔMed Turns <= 0` and per-case worst-case turn tracking).
+3. **Zero AICE-Induced Errors** (`aice_tool_failed == 0`, `aice_retry_turns == 0`).
+4. **Saves Billable Quota** (`ΔMed Q(S) > 0` with exact paired permutation `p`-values and `[Min..Max]` ranges).
+5. **Saves LLM Turns** (`ΔMed Turns < 0` with exact paired permutation `p`-values).
+6. **Code Quality & Reliability** (visible vs hidden contract tests, zero-warning static analysis/linting, first-try build/test pass rate, diff scope & churn, `SyntaxFirewall` protection).
+7. **Single-Commit Clean Reproducibility** (`git_dirty == False`, 1 `git_commit`, 1 `aice_binary_sha256`, verified `HOLDOUT_LOCK.sha256`).
 
 ---
 
 ## 1. Fixed Experimental Controls
 
-- **Model**: All live benchmarks run exclusively on **`gemini-4-hydrogen-medium`** (`Gemini 4 Hydrogen (Medium)`) via `agy --model gemini-4-hydrogen-medium --output-format stream-json --disable-slash-commands --dangerously-skip-permissions`.
-- **Repeats**: Every live case runs **`N = 3`** independent fresh sessions per arm (median + min/max + IQR reported).
-- **Real-World Environments Only**: Every benchmark (Tier A and Tier C) operates on a realistic multi-file `git` repository with real build manifests, real compilers/runtimes, and real executable test suites. Toy 10-line snippets are prohibited.
-- **Zero Cross-Arm Contamination**: Every `(case × arm × repeat)` executes in a brand-new isolated temp git repository initialized at the exact same pinned tree hash. Global `view-file-guard` is disabled uniformly across all arms; `rtk-token-optimizer` is enabled **only** in `gemini_rtk`; `aice` MCP server state is toggled cleanly and restored automatically in a `finally` block.
+- **Primary Model**: `gemini-4-hydrogen-medium` via `agy --model gemini-4-hydrogen-medium --output-format stream-json --disable-slash-commands --dangerously-skip-permissions`.
+- **Cross-Model Generalization**: Same `agy` harness with `--model claude-sonnet-5-5-medium` (strictly separate output directories; `--resume` enforces matching `model`, `git_commit`, and `aice_binary_sha256`).
+- **Repeats & Interleaving**: Official sealed proof suites run **`N = 5`** independent fresh sessions per arm (reporting median, mean, `[min..max]`, `IQR`, `Cost/Pass`, and exact 2-sided paired sign-flip permutation `p`-values). Tier C execution interleaves by repeat (`repeat -> case -> deterministically rotated arms`) to eliminate temporal provider drift.
+- **Real-World Environments Only**: Every benchmark operates on a realistic multi-file `git` repository with real build manifests, real compilers/linters/runtimes, visible tests, and anti-tamper hidden contract tests executed inside an isolated temporary copy.
+- **Zero Cross-Arm Contamination**: Every `(case × arm × repeat)` executes in a brand-new isolated temp git repository initialized at the exact same pinned tree hash. Global `view-file-guard` and host `rtk-token-optimizer` are disabled uniformly; `PreToolUse` isolation hook enforces strict per-arm boundaries; `McpStateGuard` serializes `agy mcp` state under an exclusive cross-process `fcntl.flock`.
 
 ---
 
-## 2. The 5 Benchmark Arms
+## 2. The 7 Benchmark Arms (5 Core + 2 Fair Controls)
 
 | Arm ID | Active Tools | Rules / Overhead Charged Automatically | Isolation Guard (`PreToolUse`) |
 | :--- | :--- | :--- | :--- |
-| **`gemini_native`** | Built-in `agy` file & shell tools only | Zero AICE/RTK rules, `aice` MCP disabled | Denies `aice` CLI, `rtk` CLI, `aice` MCP |
-| **`gemini_rtk`** | Built-in `agy` file tools + `rtk` shell proxy (`rtk-token-optimizer` hook + `.agents/rules/antigravity-rtk-rules.md`) | RTK rule card in context, `aice` MCP disabled | Denies `aice` CLI and `aice` MCP |
-| **`gemini_aice_mcp`** | Built-in `agy` shell + **AICE MCP ONLY** (`aice_read`, `aice_splice`) | MCP-only `AGENTS.md` + 2-tool MCP schema | Denies `aice` shell CLI (`aice_cli_calls == 0`) and `rtk` |
-| **`gemini_aice_cli`** | Built-in `agy` shell + **AICE CLI ONLY** (`aice read/search/find/splice`) | CLI-only `AGENTS.md`, `aice` MCP disabled (`0` MCP schema tokens) | Denies `aice` MCP (`aice_mcp_calls == 0`) and `rtk` |
-| **`gemini_aice_both`** | Built-in `agy` shell + **BOTH AICE MCP and AICE CLI active** | Dual MCP+CLI `AGENTS.md` + 2-tool MCP schema | Denies `rtk`; **tracks exact `aice_mcp_calls` vs `aice_cli_calls` & subcommand split** |
-
-*(In all three AICE arms, the freshly built release binary directory is prepended to `PATH` so both `aice` CLI and `aice mcp` execute the exact SHA-256-pinned binary under test.)*
+| **`gemini_native`** | Built-in `agy` file & shell tools only | Zero rules, `aice` MCP disabled | Denies `aice` CLI/MCP, `rtk` CLI |
+| **`gemini_native_coached`** | Built-in `agy` file & shell tools only | Neutral workflow-hygiene `AGENTS.md` (parallel reads, surgical batching, zero-warning lint), `aice` MCP disabled | Denies `aice` CLI/MCP, `rtk` CLI |
+| **`gemini_rtk`** | Built-in `agy` file tools + `rtk` shell proxy (hook + `antigravity-rtk-rules.md`) | RTK rule card in context, `aice` MCP disabled | Denies `aice` CLI/MCP |
+| **`gemini_rtk_hook`** | Built-in `agy` file tools + **hook-only `rtk rewrite`** | **Zero rule card (`0` BPE)**, `aice` MCP disabled | Denies `aice` CLI/MCP; skips compound `find` flags |
+| **`gemini_aice_mcp`** | Built-in `agy` shell + **AICE MCP ONLY** (`aice_read`, `aice_splice`) | MCP-only `AGENTS.md` + 2-tool MCP schema | Denies `aice` CLI, `rtk`, and workspace native file tools |
+| **`gemini_aice_cli`** | Built-in `agy` shell + **AICE CLI ONLY** (`aice read/search/find/splice`) | CLI-only `AGENTS.md`, `aice` MCP disabled (`0` MCP schema tokens) | Denies `aice` MCP, `rtk`, and workspace native file tools |
+| **`gemini_aice_both`** | Built-in `agy` shell + **BOTH AICE MCP and AICE CLI active** | Dual MCP+CLI `AGENTS.md` + 2-tool MCP schema | Denies `rtk` and workspace native file tools; tracks MCP vs CLI split |
 
 ---
 
-## 3. The 10 Non-Negotiable Honesty Invariants (Runner-Enforced)
+## 3. Non-Negotiable Honesty Invariants (Runner-Enforced)
 
-1. **Correctness-First Disqualifier**: Every arm must pass the identical independent verification oracle (`verify.py`: real compiler/linter + real test suite + git diff boundary checks). Failed runs are **never** averaged into token/turn savings and are published prominently under `pass_rate` and `cost_per_passing_task`.
-2. **Real Provider Metering (Primary Truth)**: Live token and turn metrics come strictly from `agy`'s actual `stream-json` + `transcript.jsonl` logs—never from self-reported `aice gain` or `rtk gain` estimates alone.
-3. **True LLM Turn Counting**: Turns are counted as actual model planner invocations (`agent_response` / `PLANNER_RESPONSE` steps), never `result.num_turns` (which counts user prompts = `1` in headless mode).
-4. **Dual Metric Reporting (Raw + Billable Quota)**: Every report prints raw provider tokens (`input_tokens`, `cache_read_tokens`, `output_tokens`, `thinking_tokens`, `total_tokens`) **and** the Symmetric Billable Quota:
+1. **Correctness-First Disqualifier & Common-Case Pairing**: Every arm must pass the identical independent verification oracle (`verify.py`: compiler + linter + visible tests + hidden anti-tamper tests + git diff boundary checks). Aggregate `ΔMed Q` and `ΔTurns` pair strictly on common-passing cases (`Paired K / Total K`, preventing `0/N`-case drop distortion), while `Cost/Pass` divides total quota across **all** runs (including failures/timeouts) by passing runs.
+2. **Real Provider Metering (Primary Truth)**: Live token and turn metrics come strictly from `agy`'s `stream-json` logs.
+3. **True LLM Turn Counting**: Turns count actual model `agent_response` invocations (`DONE`), never `result.num_turns`.
+4. **Dual Metric Reporting (Raw + Billable Quota)**: Every report prints raw provider tokens and Symmetric Billable Quota:
    $$Q(\mathcal{S}) = 1.0 \cdot T_{\text{uncached\_in}} + 0.1 \cdot T_{\text{cache\_read}} + 4.0 \cdot T_{\text{out}}$$
-5. **Full Overhead Disclosure**: Rule cards (`AGENTS.md`, RTK rules), MCP tool schemas, failed tool calls, retries, and native bypasses are automatically captured inside real provider `input_tokens`/`cache_read_tokens`/`output_tokens`.
-6. **Neutral, Unbiased Prompts**: `prompt.md` is shared verbatim across all 5 arms. `validate.py` mechanically rejects any `prompt.md` mentioning `aice`, `rtk`, `aice_read`, `aice_splice`, or biasing tool selection.
-7. **Signed Deltas, Never Clamped**: Regressions (extra tokens, extra turns, slower latency) are emitted as negative savings (`-14.2%`, `+2 turns`). Clamping to `0` is forbidden.
-8. **Mandatory Control Slices**: The suite MUST include tasks where RTK is strong (noisy compiler/build log triage) and a negative control where Native is strong (tiny 1-line edit testing fixed overhead break-even).
-9. **Cryptographic Provenance**: Every run records `git_commit`, `git_dirty`, `aice_binary_sha256`, `rtk_version`, `agy_version`, `model`, `fixture_sha256`, host OS/CPU, and timestamp. Missing host compilers are marked `SKIPPED_NO_TOOLCHAIN`—never `PASS`.
-10. **Immutable Raw Evidence → Generated Reports**: `REPORT.md` is generated deterministically from `raw_runs.jsonl` by `benchmarks/runner/report.py` and never hand-edited.
+5. **Full Overhead Disclosure**: Rule cards, MCP schemas, failed tool calls, retries, and native bypasses are captured in real provider tokens.
+6. **Neutral, Unbiased Prompts**: `prompt.md` is shared verbatim across all arms; `validate.py` mechanically rejects any prompt mentioning `aice`, `rtk`, `mcp`, or tool names.
+7. **Signed Deltas, Never Clamped**: Regressions emit negative deltas (`-14.2%`, `+2.0T`). Clamping to `0` is forbidden.
+8. **Mandatory Control Slices**: Suites MUST include RTK-favored noisy-build controls and Native-favored small-edit negative controls, plus `gemini_native_coached` and `gemini_rtk_hook` fair controls.
+9. **Cryptographic Provenance & Clean Proof Gate**: Every run records `git_commit`, `git_dirty`, `aice_binary_sha256`, `rtk_version`, `agy_version`, `model`, and `fixture_sha256`. `--require-clean-proof` fails fast if `git_dirty == True` or `benchmarks/HOLDOUT_LOCK.sha256` fails verification.
+10. **Immutable Raw Evidence → Auto-Generated Reports**: `REPORT.md` (including the 7-Claim Honesty Scorecard, paired statistics, and Code Quality table) is generated deterministically from `raw_runs.jsonl` via `benchmarks/runner/report.py` and never hand-edited.
 
 ---
 
-## 4. Authoring a New Benchmark Case
+## 4. Authoring a New Quality-Hardened Benchmark Case
 
 Copy `benchmarks/templates/_BENCH_TEMPLATE/` to `benchmarks/cases/<CASE_ID>/`:
 
 ```text
 benchmarks/cases/<CASE_ID>/
 ├── bench.json   # Manifest validated against schemas/bench_manifest.schema.json
-├── prompt.md    # Neutral task specification (Tier C) or Tier A description
-├── setup.py     # Materializes a clean, self-contained real-world git repo in workspace_dir
-└── verify.py    # Independent oracle returning exit 0 + structured JSON check report
+├── prompt.md    # Neutral task specification (no tool names; requires tests + zero warnings)
+├── setup.py     # Materializes a clean, self-contained real-world git repo (8-20 files, 1,000-3,500 LOC)
+└── verify.py    # Independent isolated-sandbox oracle emitting visible/hidden tests + lint_ok + lint_warnings JSON
 ```
 
-Validate before running:
+Every new `HO*` case MUST:
+1. Run `verify.py` inside a fresh temporary copy (never mutating the agent workspace).
+2. Check **visible baseline tests** (rejecting deleted/weakened baseline tests), **newly added tests** (`new_tests_added >= min_new_tests`), **independent hidden edge/contract tests** (`hidden_tests_total >= 4`), and **zero-warning static analysis** (`cargo clippy --all-targets -- -D warnings`, `go vet` + `go test -race`, `ruff check`, `g++ -Wall -Wextra -Werror`, or `node --check`).
+3. Fail cleanly pre-fix (`verify.py` exits non-zero on `setup.py` output) and pass cleanly post-fix (verified in `/tmp`, never leaking solutions into fixtures).
+4. Pass `python3 benchmarks/runner/run_bench.py --validate` and be SHA-256 locked into `benchmarks/HOLDOUT_LOCK.sha256` BEFORE any live execution.
+
 ```bash
 python3 benchmarks/runner/run_bench.py --validate
-```
-
-Run Tier A (deterministic zero-error gate, zero API quota):
-```bash
-python3 benchmarks/runner/run_bench.py --tier A
-```
-
-Run Tier C (live 5-arm Gemini Hydrogen Medium benchmark, `N = 3` repeats):
-```bash
-python3 benchmarks/runner/run_bench.py --tier C --repeats 3
+python3 benchmarks/runner/run_bench.py --tier A --require-clean-proof
+python3 benchmarks/runner/run_bench.py --tier C --all-controls --repeats 5 --require-clean-proof
 ```

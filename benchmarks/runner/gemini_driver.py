@@ -17,6 +17,18 @@ AICE_CLI_SUBCMD_RE = re.compile(
     r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?aice\s+([a-zA-Z0-9_-]+)"
 )
 RTK_CLI_RE = re.compile(r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?rtk(?:\s|$)")
+VERIFY_CMD_RE = re.compile(
+    r"\b(?:cargo\s+(?:test|check|clippy|build)|go\s+(?:test|vet|build)|"
+    r"pytest|unittest|node\s+--test|npm\s+test|make(?:\s|$)|g\+\+|ruff\s+check|tsc)\b"
+)
+NATIVE_EDIT_TOOLS = frozenset({
+    "edit_file",
+    "write_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "sed_file",
+})
 
 
 def _extract_aice_subcommands(cmd: str) -> list[str]:
@@ -161,6 +173,11 @@ def parse_stream_and_audit(
 
     last_step_failed = False
     last_aice_step_failed = False
+    has_edited = False
+    first_try_verify_ok: bool | None = None
+    verify_cmds_total = 0
+    verify_cmds_failed = 0
+    syntax_firewall_blocks = 0
 
     for line in stream_lines:
         s = line.strip()
@@ -210,6 +227,8 @@ def parse_stream_and_audit(
                 if failed:
                     tool_calls_failed += 1
                     last_step_failed = True
+                if "syntaxfirewall" in (out_txt + "\n" + err_txt).lower():
+                    syntax_firewall_blocks += 1
 
                 # Classify surface usage cleanly
                 if tname in ("aice_read", "aice_splice"):
@@ -219,6 +238,8 @@ def parse_stream_and_audit(
                         aice_splice_calls += 1
                         if failed:
                             aice_splice_failed += 1
+                        else:
+                            has_edited = True
                     elif failed:
                         aice_read_failed += 1
                     if failed:
@@ -232,6 +253,8 @@ def parse_stream_and_audit(
                         aice_splice_calls += 1
                         if failed:
                             aice_splice_failed += 1
+                        else:
+                            has_edited = True
                     elif mcp_tool == "aice_read" and failed:
                         aice_read_failed += 1
                     if failed:
@@ -248,6 +271,8 @@ def parse_stream_and_audit(
                             aice_splice_calls += 1
                             if failed:
                                 aice_splice_failed += 1
+                            else:
+                                has_edited = True
                         elif failed and any(sub in ("read", "search", "find") for sub in aice_subs):
                             aice_read_failed += 1
                         if failed:
@@ -255,7 +280,7 @@ def parse_stream_and_audit(
                             last_aice_step_failed = True
                     else:
                         is_rtk_call = bool(RTK_CLI_RE.search(cmd))
-                        if not is_rtk_call and arm == "gemini_rtk":
+                        if not is_rtk_call and arm in ("gemini_rtk", "gemini_rtk_hook"):
                             if _consume_audit_rtk_rewrite(audit_rtk_cmds, cmd):
                                 is_rtk_call = True
                             elif RTK_HOOK_NOTICE_RE.search(out_txt[:400]):
@@ -266,12 +291,20 @@ def parse_stream_and_audit(
                             native_shell_calls += 1
                         if failed:
                             shell_cmd_failed += 1
+                        if VERIFY_CMD_RE.search(cmd):
+                            verify_cmds_total += 1
+                            if failed:
+                                verify_cmds_failed += 1
+                            if has_edited and first_try_verify_ok is None:
+                                first_try_verify_ok = not failed
                 elif tname in NATIVE_FILE_TOOLS:
                     p_arg = str(params.get("Path") or params.get("AbsolutePath") or "")
                     if "/mcp/" in p_arg and (p_arg.endswith(".json") or p_arg.endswith("instructions.md")):
                         mcp_schema_reads += 1
                     else:
                         native_file_calls += 1
+                        if tname in NATIVE_EDIT_TOOLS and not failed:
+                            has_edited = True
                     if failed:
                         native_tool_failed += 1
 
@@ -298,9 +331,9 @@ def parse_stream_and_audit(
 
     # Check isolation violations from both audit log & observed calls
     isolation_violations = sum(1 for rec in audit_records if rec.get("decision") == "deny")
-    if arm == "gemini_native" and (aice_mcp_calls > 0 or aice_cli_calls > 0 or rtk_shell_calls > 0):
+    if arm in ("gemini_native", "gemini_native_coached") and (aice_mcp_calls > 0 or aice_cli_calls > 0 or rtk_shell_calls > 0):
         isolation_violations += 1
-    elif arm == "gemini_rtk" and (aice_mcp_calls > 0 or aice_cli_calls > 0):
+    elif arm in ("gemini_rtk", "gemini_rtk_hook") and (aice_mcp_calls > 0 or aice_cli_calls > 0):
         isolation_violations += 1
     elif arm == "gemini_aice_mcp" and (aice_cli_calls > 0 or rtk_shell_calls > 0 or native_file_calls > 0):
         isolation_violations += 1
@@ -352,6 +385,12 @@ def parse_stream_and_audit(
             "billable_quota_Q": compute_billable_quota(uncached_in, cache_read, output_tok),
             "rule_card_bpe_cl100k": rule_bpe,
             "mcp_schema_bpe_cl100k": schema_bpe,
+        },
+        "quality_trace": {
+            "first_try_verify_ok": first_try_verify_ok,
+            "verify_cmds_total": verify_cmds_total,
+            "verify_cmds_failed": verify_cmds_failed,
+            "syntax_firewall_blocks": syntax_firewall_blocks,
         },
     }
 

@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from config import ALL_ARMS, CASES_DIR, TIER_A_ARMS, TIER_C_ARMS
+from config import ALL_ARMS, CASES_DIR, CORE_TIER_C_ARMS, TIER_A_ARMS
 
 ID_RE = re.compile(r"^(A|RW|DEV|HO)[0-9]{2}_[a-z0-9_]+$")
 
@@ -99,10 +99,10 @@ def validate_case_dir(case_dir: Path) -> list[str]:
         if tier == "A" and set(arms) != set(TIER_A_ARMS):
             errs.append(f"{case_dir.name}: Tier A must declare arms={list(TIER_A_ARMS)}")
         if tier == "C":
-            missing_arms = [a for a in TIER_C_ARMS if a not in arms]
+            missing_arms = [a for a in CORE_TIER_C_ARMS if a not in arms]
             if missing_arms:
                 errs.append(
-                    f"{case_dir.name}: Tier C must include all 5 Gemini arms; missing {missing_arms}"
+                    f"{case_dir.name}: Tier C must include all 5 core arms; missing {missing_arms}"
                 )
 
     oracle = m.get("oracle", {})

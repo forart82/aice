@@ -65,6 +65,29 @@
         "errors"
       ]
     },
+    "quality": {
+      "type": "object",
+      "description": "Code quality, lint cleanliness, first-try verify pass, and diff churn metrics",
+      "properties": {
+        "visible_tests_passed": { "type": "integer", "minimum": 0 },
+        "visible_tests_total": { "type": "integer", "minimum": 0 },
+        "hidden_tests_passed": { "type": "integer", "minimum": 0 },
+        "hidden_tests_total": { "type": "integer", "minimum": 0 },
+        "new_tests_added": { "type": "integer", "minimum": 0 },
+        "lint_ok": { "type": ["boolean", "null"] },
+        "lint_warnings": { "type": ["integer", "null"] },
+        "lint_source": { "type": "string" },
+        "first_try_verify_ok": { "type": ["boolean", "null"] },
+        "verify_cmds_total": { "type": "integer", "minimum": 0 },
+        "verify_cmds_failed": { "type": "integer", "minimum": 0 },
+        "syntax_firewall_blocks": { "type": "integer", "minimum": 0 },
+        "diff_files_changed": { "type": "integer", "minimum": 0 },
+        "diff_lines_added": { "type": "integer", "minimum": 0 },
+        "diff_lines_deleted": { "type": "integer", "minimum": 0 },
+        "diff_churn_loc": { "type": "integer", "minimum": 0 },
+        "diff_hunks": { "type": "integer", "minimum": 0 }
+      }
+    },
     "turns_and_tools": {
       "type": "object",
       "required": [

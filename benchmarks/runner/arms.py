@@ -61,12 +61,18 @@ AICE_CLI_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 <!-- AICE:END -->
 """
 
+NATIVE_COACHED_RULES_MD = """## Workflow Guidelines
+- Read needed files or targeted line ranges in parallel in one turn before editing; avoid redundant re-reads of the same file.
+- Plan related multi-file edits upfront and apply minimal, surgical patches cleanly before running verification.
+- Keep diffs tightly scoped, preserve all existing tests, add targeted edge-case tests, and ensure compiler and linter checks pass with zero warnings.
+"""
+
 AICE_BOTH_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 ## AICE (v0.9.53)
 - Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.
 - ONLY `aice_read`/`aice_splice` (MCP) or `aice read`/`search`/`find`/`splice` (CLI); no native file tools/`sed`/`grep`/`cat`.
 - Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:["f1"], full:true})`, `aice read --full f1`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).
-- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`; split 5+); minimal `<<<\nold\n===\nnew\n>>>` hunks under `=== f ===`, `:sym`/`:eof`/`:overwrite`/`--delete` for full edits (NEVER wrap full replacements in `<<< >>>`).
+- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`; split 5+); minimal `<<<\nold\n===\nnew\n>>>` hunks under `=== f ===`, or `=== f:sym/:eof/:overwrite ===`/`--delete` (NEVER wrap full replacements in `<<< >>>`).
 <!-- AICE:END -->
 """
 
@@ -182,14 +188,14 @@ def main() -> None:
     )
     is_native_file = (name in NATIVE_FILE_TOOLS) and not is_mcp_schema_read
 
-    if ARM == "gemini_native":
+    if ARM in ("gemini_native", "gemini_native_coached"):
         if is_aice_mcp or is_aice_cli:
-            decision, reason = "deny", "Benchmark isolation (gemini_native): AICE is disabled for this arm."
+            decision, reason = "deny", f"Benchmark isolation ({ARM}): AICE is disabled for this arm."
         elif is_rtk_cli:
-            decision, reason = "deny", "Benchmark isolation (gemini_native): RTK is disabled for this arm."
-    elif ARM == "gemini_rtk":
+            decision, reason = "deny", f"Benchmark isolation ({ARM}): RTK is disabled for this arm."
+    elif ARM in ("gemini_rtk", "gemini_rtk_hook"):
         if is_aice_mcp or is_aice_cli:
-            decision, reason = "deny", "Benchmark isolation (gemini_rtk): AICE is disabled for this arm."
+            decision, reason = "deny", f"Benchmark isolation ({ARM}): AICE is disabled for this arm."
     elif ARM == "gemini_aice_mcp":
         if is_aice_cli:
             decision, reason = "deny", "Benchmark isolation (gemini_aice_mcp): use ONLY aice_read / aice_splice MCP tools, not aice CLI."
@@ -212,7 +218,7 @@ def main() -> None:
 
     rtk_rewritten = False
     rewritten_cmd = ""
-    if decision == "allow" and ARM == "gemini_rtk" and name == "run_command" and cmd and not is_rtk_cli:
+    if decision == "allow" and ARM in ("gemini_rtk", "gemini_rtk_hook") and name == "run_command" and cmd and not is_rtk_cli:
         rewritten_cmd = _rtk_rewrite_cmd(cmd)
         if rewritten_cmd:
             rtk_rewritten = True
@@ -311,7 +317,7 @@ def provision_arm_workspace(
     guard_script.write_text(ARM_GUARD_SCRIPT, encoding="utf-8")
     guard_script.chmod(guard_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    rtk_enabled = arm == "gemini_rtk"
+    rtk_enabled = arm in ("gemini_rtk", "gemini_rtk_hook")
     aice_mcp_enabled = arm in ("gemini_aice_mcp", "gemini_aice_both")
     aice_enabled = arm in ("gemini_aice_mcp", "gemini_aice_cli", "gemini_aice_both")
 
@@ -344,6 +350,12 @@ def provision_arm_workspace(
         rules_dir.mkdir(parents=True, exist_ok=True)
         (rules_dir / "antigravity-rtk-rules.md").write_text(RTK_RULES_MD, encoding="utf-8")
         rule_text = RTK_RULES_MD
+    elif arm == "gemini_rtk_hook":
+        # Fair hook-only RTK control: ZERO rule-card tokens, transparent PreToolUse rewrite only.
+        rule_text = ""
+    elif arm == "gemini_native_coached":
+        rule_text = NATIVE_COACHED_RULES_MD
+        (workspace / "AGENTS.md").write_text(rule_text, encoding="utf-8")
     elif aice_enabled:
         (workspace / "aice.config.json").write_text('{"enabled": true}\n', encoding="utf-8")
         if arm == "gemini_aice_mcp":

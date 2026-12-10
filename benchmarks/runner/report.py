@@ -2,28 +2,33 @@
 from __future__ import annotations
 
 import json
-import statistics
+import math
 from collections import defaultdict
 from pathlib import Path
 
 from config import TIER_C_ARMS
-
-
-def _med(vals: list[float | int]) -> float:
-    return float(statistics.median(vals)) if vals else 0.0
-
-
-def _pct_reduction(baseline: float, candidate: float) -> str:
-    """Positive = candidate saved tokens/turns vs baseline; negative = candidate cost more."""
-    if baseline <= 0:
-        return "n/a"
-    delta = ((baseline - candidate) / baseline) * 100.0
-    return f"{delta:+.1f}%"
+from stats import (
+    evaluate_seven_claims,
+    fmt_p,
+    fmt_pct,
+    iqr,
+    med,
+    paired_comparison,
+    pct_reduction,
+    summarize_arm_standalone,
+)
 
 
 def _turn_delta(baseline: float, candidate: float) -> str:
-    diff = candidate - baseline
-    return f"{diff:+.1f}"
+    return f"{candidate - baseline:+.1f}"
+
+
+def _fmt_cost_per_pass(val: float) -> str:
+    return "∞ (0 pass)" if math.isinf(val) else f"{val:,.1f}"
+
+
+def _fmt_opt_pct(val: float | None) -> str:
+    return "n/a" if val is None else f"{val:.1f}%"
 
 
 def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
@@ -33,16 +38,21 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
             if ln.strip():
                 rows.append(json.loads(ln))
 
+    commits = sorted({str(r["provenance"].get("git_commit", "")) for r in rows if r.get("provenance")})
+    bins = sorted({str(r["provenance"].get("aice_binary_sha256", "")) for r in rows if r.get("provenance")})
+    any_dirty = any(bool(r["provenance"].get("git_dirty", False)) for r in rows if r.get("provenance"))
+    model_name = str(provenance.get("model") or (rows[0]["provenance"].get("model", "unknown") if rows else "unknown"))
+
     lines: list[str] = [
         "# AICE Honest Benchmark Report",
         "",
-        "> Auto-generated strictly from immutable `raw_runs.jsonl`. Signed deltas are never clamped; failed oracle runs are excluded from savings medians and reported in pass rates.",
+        "> Auto-generated strictly from immutable `raw_runs.jsonl`. Signed deltas are never clamped; aggregate comparisons pair strictly on common-passing cases (`K_common / K_total`) while `Cost/Pass` penalizes all failed/timed-out runs.",
         "",
         "## 1. Provenance",
         "",
-        f"- **Model**: `{provenance.get('model', 'unknown')}`",
-        f"- **AICE Git Commit**: `{provenance.get('git_commit', 'unknown')}` (dirty=`{provenance.get('git_dirty')}`)",
-        f"- **AICE Version / Binary SHA-256**: `{provenance.get('aice_version', '')}` / `{provenance.get('aice_binary_sha256', '')[:16]}...`",
+        f"- **Model**: `{model_name}`",
+        f"- **AICE Git Commit**: `{provenance.get('git_commit', 'unknown')}` (dirty=`{provenance.get('git_dirty')}`; rows_commits=`{len(commits)}`, any_row_dirty=`{any_dirty}`)",
+        f"- **AICE Version / Binary SHA-256**: `{provenance.get('aice_version', '')}` / `{provenance.get('aice_binary_sha256', '')[:16]}...` (unique_binaries=`{len(bins)}`)",
         f"- **RTK Version**: `{provenance.get('rtk_version', 'unknown')}`",
         f"- **AGY Version**: `{provenance.get('agy_version', 'unknown')}`",
         f"- **Host OS / Python**: `{provenance.get('os', '')}` / `{provenance.get('python_version', '')}`",
@@ -69,10 +79,16 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
         lines.append("")
 
     if tier_c:
+        present_arms = [a for a in TIER_C_ARMS if any(r["provenance"]["arm"] == a for r in tier_c)]
+        for r in tier_c:
+            a = r["provenance"]["arm"]
+            if a not in present_arms:
+                present_arms.append(a)
+
         lines.extend([
-            "## 3. Tier C — Live Real-World 5-Arm Gemini Comparison (`gemini-4-hydrogen-medium`)",
+            f"## 3. Tier C — Live Real-World Multi-Arm Comparison (`{model_name}`)",
             "",
-            "Quota formula: `Q(S) = 1.0 * uncached_in + 0.1 * cache_read + 4.0 * output` (medians across passing repeats).",
+            "Quota formula: `Q(S) = 1.0 * uncached_in + 0.1 * cache_read + 4.0 * output`.",
             "",
         ])
 
@@ -80,95 +96,153 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
         for r in tier_c:
             by_case[r["provenance"]["case_id"]][r["provenance"]["arm"]].append(r)
 
-        # Aggregate summary across all Tier C cases (sum of per-case medians where passing)
+        has_native = "gemini_native" in present_arms
+        has_coached = "gemini_native_coached" in present_arms
+        has_rtk = "gemini_rtk" in present_arms
+        has_rtk_hook = "gemini_rtk_hook" in present_arms
+
+        # 3.0 Automated 7-Claim Honesty Scorecard
+        if has_native:
+            aice_arms = [a for a in ("gemini_aice_cli", "gemini_aice_mcp", "gemini_aice_both") if a in present_arms]
+            if aice_arms:
+                lines.extend([
+                    "### 3.0 Automated 7-Claim Honesty Scorecard (vs `gemini_native`)",
+                    "",
+                    "| Arm | Claim | Verdict | Observed Evidence |",
+                    "|---|---|---|---|",
+                ])
+                for a in aice_arms:
+                    for claim, verdict, evidence in evaluate_seven_claims(tier_c, by_case, a, "gemini_native"):
+                        lines.append(f"| `{a}` | {claim} | **{verdict}** | {evidence} |")
+                lines.append("")
+
+        # 3.1 Strictly Paired Aggregate Summary (Fixes 0/N-case drop distortion!)
         lines.extend([
-            "### Aggregate Summary Across All Tier C Cases",
+            "### 3.1 Paired Aggregate Summary Across Tier C Cases",
             "",
-            "| Arm | Pass | Sum Med Turns | Sum Med Quota `Q(S)` | ΔQ vs Native | ΔQ vs RTK | ΔTurns vs Native | Sum Med Output | Sum Med Think | AICE Err (Splice) | Retries (AICE) | Sum Med Wall (s) | Violations |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "> Every `ΔMed Q` and `ΔTurns` vs a baseline is computed strictly over the **common-passing cases (`Paired K`)** where BOTH arms passed `>= 1` repeat; `Cost/Pass` divides total quota across **all** runs (including failures/timeouts) by passing runs.",
+            "",
         ])
-        agg_q: dict[str, float] = {}
-        agg_t: dict[str, float] = {}
-        agg_out: dict[str, float] = {}
-        agg_think: dict[str, float] = {}
-        agg_wall: dict[str, float] = {}
-        agg_pass: dict[str, tuple[int, int]] = {}
-        agg_viol: dict[str, int] = {}
-        agg_aice_err: dict[str, int] = {}
-        agg_splice_fail: dict[str, int] = {}
-        agg_retries: dict[str, int] = {}
-        agg_aice_retries: dict[str, int] = {}
-        for arm in TIER_C_ARMS:
-            p_cnt, tot_cnt, v_cnt = 0, 0, 0
-            ae_cnt, sf_cnt, rt_cnt, art_cnt = 0, 0, 0, 0
-            q_sum, t_sum, o_sum, th_sum, w_sum = 0.0, 0.0, 0.0, 0.0, 0.0
-            for case_id in sorted(by_case):
-                runs = by_case[case_id].get(arm, [])
-                tot_cnt += len(runs)
-                v_cnt += sum(x["turns_and_tools"]["isolation_violations"] for x in runs)
-                ae_cnt += sum(x["turns_and_tools"].get("aice_tool_failed", 0) for x in runs)
-                sf_cnt += sum(x["turns_and_tools"].get("aice_splice_failed", 0) for x in runs)
-                rt_cnt += sum(x["turns_and_tools"].get("retry_turns", 0) for x in runs)
-                art_cnt += sum(x["turns_and_tools"].get("aice_retry_turns", 0) for x in runs)
-                passing = [x for x in runs if x["status"] == "PASS"]
-                p_cnt += len(passing)
-                if passing:
-                    q_sum += _med([x["provider_usage"]["billable_quota_Q"] for x in passing])
-                    t_sum += _med([x["turns_and_tools"]["llm_turns"] for x in passing])
-                    o_sum += _med([x["provider_usage"]["output_tokens"] for x in passing])
-                    th_sum += _med([x["provider_usage"].get("thinking_tokens", 0) for x in passing])
-                    w_sum += _med([x["timing"]["wall_ms"] for x in passing]) / 1000.0
-            agg_pass[arm] = (p_cnt, tot_cnt)
-            agg_viol[arm] = v_cnt
-            agg_aice_err[arm] = ae_cnt
-            agg_splice_fail[arm] = sf_cnt
-            agg_retries[arm] = rt_cnt
-            agg_aice_retries[arm] = art_cnt
-            agg_q[arm], agg_t[arm], agg_out[arm], agg_think[arm], agg_wall[arm] = (
-                q_sum, t_sum, o_sum, th_sum, w_sum
+        hdr = [
+            "Arm", "Pass", "Paired K", "Sum Med `Q(S)`", "ΔMed Q vs Nat (p)",
+        ]
+        if has_coached:
+            hdr.append("ΔMed Q vs Coach (p)")
+        if has_rtk:
+            hdr.append("ΔMed Q vs RTK")
+        if has_rtk_hook:
+            hdr.append("ΔMed Q vs RTK-Hook (p)")
+        hdr.extend([
+            "ΔMean Q vs Nat", "`[SumMin..SumMax]`", "Cost/Pass",
+            "Sum Med Turns (ΔT, p)", "AICE Err (Spl)", "Retries (AICE)", "Wall (s)", "Viol",
+        ])
+        lines.append("| " + " | ".join(hdr) + " |")
+        lines.append("|" + "|".join(["---"] + ["---:"] * (len(hdr) - 1)) + "|")
+
+        for arm in present_arms:
+            sa = summarize_arm_standalone(by_case, arm)
+            ref_arm = "gemini_native" if has_native else present_arms[0]
+            p_nat = paired_comparison(by_case, ref_arm, arm)
+            p_self = paired_comparison(by_case, arm, arm)
+            q_disp = p_nat["cand_sum_med_q"] if has_native else p_self["cand_sum_med_q"]
+            q_min = p_nat["cand_sum_min_q"] if has_native else p_self["cand_sum_min_q"]
+            q_max = p_nat["cand_sum_max_q"] if has_native else p_self["cand_sum_max_q"]
+            t_disp = p_nat["cand_sum_med_turns"] if has_native else p_self["cand_sum_med_turns"]
+            w_disp = p_nat["cand_sum_med_wall_s"] if has_native else p_self["cand_sum_med_wall_s"]
+
+            dq_nat_str = (
+                "baseline"
+                if arm == "gemini_native"
+                else f"{fmt_pct(p_nat['delta_med_q_pct'])} (p={fmt_p(p_nat['p_q_med'])})"
+            )
+            dt_nat_str = (
+                f"{t_disp:.1f} (base)"
+                if arm == "gemini_native"
+                else f"{t_disp:.1f} ({p_nat['delta_med_turns']:+.1f}, p={fmt_p(p_nat['p_turns_med'])})"
             )
 
-        nat_agg_q = agg_q.get("gemini_native", 0.0)
-        rtk_agg_q = agg_q.get("gemini_rtk", 0.0)
-        nat_agg_t = agg_t.get("gemini_native", 0.0)
-        for arm in TIER_C_ARMS:
-            p_cnt, tot_cnt = agg_pass[arm]
-            if tot_cnt == 0:
-                continue
-            dq_nat = "baseline" if arm == "gemini_native" else _pct_reduction(nat_agg_q, agg_q[arm])
-            dq_rtk = "baseline" if arm == "gemini_rtk" else _pct_reduction(rtk_agg_q, agg_q[arm])
-            dt_nat = "0.0" if arm == "gemini_native" else _turn_delta(nat_agg_t, agg_t[arm])
+            row_cells = [
+                f"`{arm}`",
+                f"{sa['runs_passed']}/{sa['runs_total']}",
+                f"{p_nat['k_common']}/{p_nat['k_total']}",
+                f"**{q_disp:,.1f}**",
+                dq_nat_str,
+            ]
+            if has_coached:
+                if arm == "gemini_native_coached":
+                    row_cells.append("baseline")
+                else:
+                    pc = paired_comparison(by_case, "gemini_native_coached", arm)
+                    row_cells.append(f"{fmt_pct(pc['delta_med_q_pct'])} (p={fmt_p(pc['p_q_med'])})")
+            if has_rtk:
+                if arm == "gemini_rtk":
+                    row_cells.append("baseline")
+                else:
+                    pr = paired_comparison(by_case, "gemini_rtk", arm)
+                    row_cells.append(fmt_pct(pr["delta_med_q_pct"]))
+            if has_rtk_hook:
+                if arm == "gemini_rtk_hook":
+                    row_cells.append("baseline")
+                else:
+                    ph = paired_comparison(by_case, "gemini_rtk_hook", arm)
+                    row_cells.append(f"{fmt_pct(ph['delta_med_q_pct'])} (p={fmt_p(ph['p_q_med'])})")
+
+            row_cells.extend([
+                "baseline" if arm == "gemini_native" else fmt_pct(p_nat["delta_mean_q_pct"]),
+                f"`[{q_min:,.0f}..{q_max:,.0f}]`",
+                _fmt_cost_per_pass(sa["cost_per_pass"]),
+                dt_nat_str,
+                f"{sa['aice_errors']} ({sa['splice_errors']})",
+                f"{sa['retries']} ({sa['aice_retries']})",
+                f"{w_disp:.1f}",
+                str(sa["violations"]),
+            ])
+            lines.append("| " + " | ".join(row_cells) + " |")
+        lines.append("")
+
+        # 3.2 Code Quality & Reliability Comparison
+        lines.extend([
+            "### 3.2 Code Quality & Reliability Comparison",
+            "",
+            "| Arm | Pass Rate | Hidden Tests | Lint Clean % | Lint Warns | 1st-Try Verify % | Med Diff Churn (LOC) | SyntaxFirewall Blocks | Silent Corruptions |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for arm in present_arms:
+            sa = summarize_arm_standalone(by_case, arm)
+            hid_str = f"{sa['hidden_passed']}/{sa['hidden_total']}" if sa["hidden_total"] > 0 else "n/a"
+            lw_str = "n/a" if sa["lint_warnings_total"] is None else str(sa["lint_warnings_total"])
+            ch_str = "n/a" if sa["med_diff_churn"] is None else f"{sa['med_diff_churn']:.0f}"
             lines.append(
-                f"| `{arm}` | {p_cnt}/{tot_cnt} | {agg_t[arm]:.1f} | **{agg_q[arm]:,.1f}** | "
-                f"{dq_nat} | {dq_rtk} | {dt_nat} | {agg_out[arm]:,.0f} | {agg_think[arm]:,.0f} | "
-                f"{agg_aice_err[arm]} ({agg_splice_fail[arm]}) | {agg_retries[arm]} ({agg_aice_retries[arm]}) | "
-                f"{agg_wall[arm]:.1f} | {agg_viol[arm]} |"
+                f"| `{arm}` | {sa['runs_passed']}/{sa['runs_total']} ({sa['pass_rate']*100:.1f}%) | "
+                f"{hid_str} | {_fmt_opt_pct(sa['lint_clean_pct'])} | {lw_str} | "
+                f"{_fmt_opt_pct(sa['first_try_pct'])} | {ch_str} | "
+                f"{sa['syntax_firewall_blocks']} | {sa['silent_corruptions']} |"
             )
         lines.append("")
 
+        # 3.3 Per-case tables
         for case_id in sorted(by_case):
             arm_map = by_case[case_id]
             lines.extend([
                 f"### Case `{case_id}`",
                 "",
-                "| Arm | Pass | Turns (med) | Tools (Fail) | AICE Err (Splice) | Uncached In | Cache Read | Output | Think | Total Tok | Quota `Q(S)` | ΔQ vs Native | ΔQ vs RTK | ΔTurns | Wall (s) |",
-                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+                "| Arm | Pass | Turns (med) | Tools (Fail) | AICE Err (Spl) | Uncached In | Cache Read | Output | Think | Quota `Q(S)` (IQR) | `[Min..Max]` | ΔQ vs Nat | ΔQ vs RTK | ΔTurns | Lint | 1st-Try | Wall (s) |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|",
             ])
 
             med_q: dict[str, float] = {}
             med_t: dict[str, float] = {}
-            for arm in TIER_C_ARMS:
-                runs = arm_map.get(arm, [])
-                passing = [x for x in runs if x["status"] == "PASS"]
+            for arm in present_arms:
+                passing = [x for x in arm_map.get(arm, []) if x["status"] == "PASS"]
                 if passing:
-                    med_q[arm] = _med([x["provider_usage"]["billable_quota_Q"] for x in passing])
-                    med_t[arm] = _med([x["turns_and_tools"]["llm_turns"] for x in passing])
+                    med_q[arm] = med([x["provider_usage"]["billable_quota_Q"] for x in passing])
+                    med_t[arm] = med([x["turns_and_tools"]["llm_turns"] for x in passing])
 
             nat_q = med_q.get("gemini_native", 0.0)
-            rtk_q = med_q.get("gemini_rtk", 0.0)
+            rtk_q = med_q.get("gemini_rtk_hook", med_q.get("gemini_rtk", 0.0))
             nat_t = med_t.get("gemini_native", 0.0)
 
-            for arm in TIER_C_ARMS:
+            for arm in present_arms:
                 runs = arm_map.get(arm, [])
                 if not runs:
                     continue
@@ -176,43 +250,48 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
                 pass_str = f"{len(passing)}/{len(runs)}"
                 if not passing:
                     lines.append(
-                        f"| `{arm}` | **{pass_str}** | — | — | — | — | — | — | — | — | — | — | — | — | — |"
+                        f"| `{arm}` | **{pass_str}** | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |"
                     )
                     continue
+                qs = [x["provider_usage"]["billable_quota_Q"] for x in passing]
                 t_med = med_t[arm]
-                tc_med = _med([x["turns_and_tools"]["tool_calls_total"] for x in passing])
+                tc_med = med([x["turns_and_tools"]["tool_calls_total"] for x in passing])
                 tf_sum = sum(x["turns_and_tools"]["tool_calls_failed"] for x in passing)
                 ae_sum = sum(x["turns_and_tools"].get("aice_tool_failed", 0) for x in passing)
                 sf_sum = sum(x["turns_and_tools"].get("aice_splice_failed", 0) for x in passing)
-                u_in = _med([x["provider_usage"]["uncached_input_tokens"] for x in passing])
-                c_rd = _med([x["provider_usage"]["cache_read_tokens"] for x in passing])
-                out_t = _med([x["provider_usage"]["output_tokens"] for x in passing])
-                th_t = _med([x["provider_usage"].get("thinking_tokens", 0) for x in passing])
-                tot_t = _med([x["provider_usage"].get("total_tokens", 0) for x in passing])
+                u_in = med([x["provider_usage"]["uncached_input_tokens"] for x in passing])
+                c_rd = med([x["provider_usage"]["cache_read_tokens"] for x in passing])
+                out_t = med([x["provider_usage"]["output_tokens"] for x in passing])
+                th_t = med([x["provider_usage"].get("thinking_tokens", 0) for x in passing])
                 q_val = med_q[arm]
-                wall_s = _med([x["timing"]["wall_ms"] for x in passing]) / 1000.0
-                dq_nat = "baseline" if arm == "gemini_native" else _pct_reduction(nat_q, q_val)
-                dq_rtk = "baseline" if arm == "gemini_rtk" else _pct_reduction(rtk_q, q_val)
+                q_iqr = iqr(qs)
+                wall_s = med([x["timing"]["wall_ms"] for x in passing]) / 1000.0
+                dq_nat = "baseline" if arm == "gemini_native" else fmt_pct(pct_reduction(nat_q, q_val))
+                dq_rtk = "baseline" if arm in ("gemini_rtk_hook", "gemini_rtk") and rtk_q == q_val else fmt_pct(pct_reduction(rtk_q, q_val))
                 dt_nat = "0.0" if arm == "gemini_native" else _turn_delta(nat_t, t_med)
+
+                l_vals = [x.get("quality", {}).get("lint_ok") for x in passing if isinstance(x.get("quality"), dict) and x["quality"].get("lint_ok") is not None]
+                l_str = f"{sum(1 for v in l_vals if v)}/{len(l_vals)}" if l_vals else "n/a"
+                f_vals = [x.get("quality", {}).get("first_try_verify_ok") for x in passing if isinstance(x.get("quality"), dict) and x["quality"].get("first_try_verify_ok") is not None]
+                f_str = f"{sum(1 for v in f_vals if v)}/{len(f_vals)}" if f_vals else "n/a"
+
                 lines.append(
                     f"| `{arm}` | {pass_str} | {t_med:.1f} | {tc_med:.1f} ({tf_sum}) | "
-                    f"{ae_sum} ({sf_sum}) | {u_in:,.0f} | {c_rd:,.0f} | {out_t:,.0f} | "
-                    f"{th_t:,.0f} | {tot_t:,.0f} | **{q_val:,.1f}** | "
-                    f"{dq_nat} | {dq_rtk} | {dt_nat} | {wall_s:.1f} |"
+                    f"{ae_sum} ({sf_sum}) | {u_in:,.0f} | {c_rd:,.0f} | {out_t:,.0f} | {th_t:,.0f} | "
+                    f"**{q_val:,.1f}** ({q_iqr:,.0f}) | `[{min(qs):,.0f}..{max(qs):,.0f}]` | "
+                    f"{dq_nat} | {dq_rtk} | {dt_nat} | {l_str} | {f_str} | {wall_s:.1f} |"
                 )
             lines.append("")
 
-        # Per-arm error, retry & surface summary table
+        # 4. Per-arm error, retry & telemetry summary
         lines.extend([
             "## 4. Per-Arm Error, Retry & Telemetry Summary (All Tier C Runs)",
             "",
             "| Arm | Runs | Tool Calls | Total Fail | Shell Fail | Native Fail | AICE Fail | Splice Calls | Splice Fail | Read Fail | Retry Turns | AICE Retry Turns | Schema Reads | RTK Calls |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
-        for arm in TIER_C_ARMS:
+        for arm in present_arms:
             arm_runs = [r for r in tier_c if r["provenance"]["arm"] == arm]
-            if not arm_runs:
-                continue
             lines.append(
                 f"| `{arm}` | {len(arm_runs)} | "
                 f"{sum(r['turns_and_tools']['tool_calls_total'] for r in arm_runs)} | "
@@ -230,7 +309,7 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
             )
         lines.append("")
 
-        # Dedicated MCP vs CLI usage tracking table (especially for gemini_aice_both!)
+        # 5. Surface split audit
         lines.extend([
             "## 5. AICE Surface Split Audit (MCP vs CLI Usage & Isolation)",
             "",

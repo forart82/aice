@@ -1,20 +1,23 @@
 {
-  "id": "RW99_template_example",
-  "title": "Template real-world multi-file engineering benchmark",
+  "id": "HO99_template_example",
+  "title": "Template quality-hardened multi-file engineering benchmark",
   "tier": "C",
+  "split": "sealed",
   "category": "bugfix_and_test",
-  "hypothesis": "State clearly what mechanism this task tests and which arm is expected to win or break even.",
+  "hypothesis": "State clearly what mechanism and code-quality invariants this task tests and which arm is expected to win or break even.",
   "expected_direction": "aice_favored",
   "languages": ["python"],
   "required_toolchains": ["python3", "git"],
   "arms": [
     "gemini_native",
+    "gemini_native_coached",
     "gemini_rtk",
+    "gemini_rtk_hook",
     "gemini_aice_mcp",
     "gemini_aice_cli",
     "gemini_aice_both"
   ],
-  "repeats": 3,
+  "repeats": 5,
   "timeout_seconds": 300,
   "oracle": {
     "setup_script": "setup.py",
@@ -24,5 +27,10 @@
   "gates": {
     "min_oracle_pass_rate": 1.0,
     "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 2
   }
 }

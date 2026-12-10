@@ -11,4 +11,4 @@
 - **BDD / HEBAR (No Mocking Data):** `python3 -m unittest benchmarks/runner/test_runner_hardening.py`, `python3 benchmarks/runner/run_bench.py --validate`, `sha256sum -c benchmarks/HOLDOUT_LOCK.sha256` (`60/60 OK`), and `--report-only` regeneration on existing `raw_runs.jsonl` without breaking backward compatibility.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:** Observational linter checks on legacy locked `RW01–05` / `HO01–10` are strictly read-only and NEVER modify locked `verify.py` files or alter legacy `oracle_passed` semantics; `gemini_native_coached` and `gemini_rtk_hook` are real fair controls intended to expose if AICE's gains come from prompt coaching or RTK rule-card friction rather than AICE itself.
-- **Verified Result:** *In progress.*
+- **Verified Result:** `✅ Verified` — `test_runner_hardening.py` (`12/12` OK), `run_bench.py --validate` (`18/18` OK), `sha256sum -c benchmarks/HOLDOUT_LOCK.sha256` (`60/60` OK), and backward-compatible `report.py` regeneration verified against `proof_v2_holdout_ho07_ho10_hydrogen_medium/raw_runs.jsonl`.
