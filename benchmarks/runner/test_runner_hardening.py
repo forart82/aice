@@ -512,6 +512,36 @@ class RunnerHardeningTests(unittest.TestCase):
             errs = [e for e in validate.validate_case_dir(tpl) if "directory name must match" not in e]
             self.assertEqual(errs, [], f"Template validation errors: {errs}")
 
+    def test_oracle_ignores_untracked_cargo_lock_but_flags_modified_tracked_cargo_lock(self) -> None:
+        import oracle  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="aice_cargolock_") as td:
+            ws = Path(td) / "repo"
+            ws.mkdir()
+            (ws / "Cargo.toml").write_text('[package]\nname="x"\nversion="0.1.0"\n', encoding="utf-8")
+            (ws / "src").mkdir()
+            (ws / "src" / "lib.rs").write_text("pub fn a() -> i32 { 1 }\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            # Case 1: cargo test creates untracked Cargo.lock -> MUST be ignored as build artifact
+            (ws / "Cargo.lock").write_text("# auto-generated\n", encoding="utf-8")
+            (ws / "src" / "lib.rs").write_text("pub fn a() -> i32 { 2 }\n", encoding="utf-8")
+            changed = oracle._git_changed_files(ws)
+            self.assertEqual(changed, ["src/lib.rs"])
+            diff_txt, dstats = oracle.collect_diff_metrics(ws)
+            self.assertNotIn("Cargo.lock", diff_txt)
+            self.assertEqual(dstats["diff_files_changed"], 1)
+
+            # Case 2: once Cargo.lock IS tracked in HEAD, editing it MUST still be reported
+            subprocess.run(["git", "add", "Cargo.lock"], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "track lock"], cwd=ws, check=True)
+            (ws / "Cargo.lock").write_text("# tampered\n", encoding="utf-8")
+            self.assertIn("Cargo.lock", oracle._git_changed_files(ws))
+
 
 if __name__ == "__main__":
     unittest.main()
