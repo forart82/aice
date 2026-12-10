@@ -1,0 +1,36 @@
+{
+  "id": "HO11_rust_multicrate_concurrency_invariants",
+  "title": "Fix multi-crate Rust concurrency, fencing, quota, and work-stealing invariants",
+  "tier": "C",
+  "split": "sealed",
+  "category": "bugfix_and_test",
+  "hypothesis": "Cross-crate concurrency and accounting invariants spanning 4 Rust workspace crates reward surgical multi-file symbol navigation and targeted edits while enforcing zero-warning clippy and hidden concurrency contracts.",
+  "expected_direction": "aice_favored",
+  "languages": ["rust"],
+  "required_toolchains": ["cargo", "rustc", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 360,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["crates/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 3
+  }
+}

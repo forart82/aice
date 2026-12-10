@@ -1,0 +1,36 @@
+{
+  "id": "HO14_go_protocol_race_and_vet_bugfix",
+  "title": "Go concurrent session broker and lease coordinator race, vet, and protocol bugfix",
+  "tier": "C",
+  "split": "sealed",
+  "category": "bugfix_and_test",
+  "hypothesis": "Fixing interconnected data races, go vet diagnostics, and protocol state-machine bugs across four Go packages requires cross-file symbol inspection and targeted multi-file edits, favoring AST-indexed read/edit workflows while enforcing -race and zero go vet warnings.",
+  "expected_direction": "aice_favored",
+  "languages": ["go"],
+  "required_toolchains": ["go", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 300,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["pkg/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 3
+  }
+}
