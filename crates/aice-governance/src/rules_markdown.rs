@@ -11,7 +11,7 @@ pub const MANDATORY_AGENT_RULES_MARKDOWN: &str = concat!(
     "- Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.\n",
     "- ONLY `aice_read`/`aice_splice` (MCP) or `aice read`/`search`/`find`/`splice` (CLI); no native file tools/`sed`/`grep`/`cat`.\n",
     "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\"], full:true})`, `aice read --full f1`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).\n",
-    "- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`; split 5+); minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks under `=== f ===`, `:sym`/`:eof`/`:overwrite`/`--delete` for full edits (NEVER wrap full replacements in `<<< >>>`).\n",
+    "- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`; split 5+); minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks under `=== f ===`, or `=== f:sym/:eof/:overwrite ===`/`--delete` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->"
 );
 
@@ -31,7 +31,7 @@ pub const ALWAYS_ON_AICE_RULE_FILE: &str = concat!(
     "- Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.\n",
     "- ONLY `aice_read`/`aice_splice` (MCP) or `aice read`/`search`/`find`/`splice` (CLI); no native file tools/`sed`/`grep`/`cat`.\n",
     "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\"], full:true})`, `aice read --full f1`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).\n",
-    "- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`; split 5+); minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks under `=== f ===`, `:sym`/`:eof`/`:overwrite`/`--delete` for full edits (NEVER wrap full replacements in `<<< >>>`).\n",
+    "- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`; split 5+); minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks under `=== f ===`, or `=== f:sym/:eof/:overwrite ===`/`--delete` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->\n"
 );
 

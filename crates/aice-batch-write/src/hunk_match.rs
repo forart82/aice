@@ -108,7 +108,9 @@ fn replace_span(lines: &[String], start: usize, end: usize, repl: Vec<String>) -
 fn format_ambiguous(matches: &[(usize, usize)], lines: &[String], offset: usize) -> String {
     let mut out = format!("Ambiguous hunk matched {} locations:\n", matches.len());
     for (idx, (s, e)) in matches.iter().take(4).enumerate() {
-        let preview = lines[*s..(*e).min(*s + 3)].join("\n");
+        let cs = s.saturating_sub(2);
+        let preview = lines[cs..(*e).min(*s + 3)].iter().enumerate()
+            .map(|(i, l)| format!("{}│ {l}", cs + i + offset)).collect::<Vec<_>>().join("\n");
         out.push_str(&format!("Match #{} [L{}-L{}]:\n{}\n", idx + 1, s + offset, e + offset - 1, preview));
     }
     out

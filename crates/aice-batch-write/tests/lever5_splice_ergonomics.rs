@@ -290,3 +290,90 @@ fn spaced_colon_overwrite_and_trailing_overwrite_never_create_trailing_space_fil
     assert_eq!(bad.exit_code, 1, "broken syntax on spaced :overwrite must fail");
     assert!(!ws.0.join("tests/bad.py").exists() && !ws.0.join("tests/bad.py ").exists());
 }
+
+#[test]
+fn body_line1_colon_overwrite_and_eof_hoist_without_leaking_into_file_and_keep_firewall() {
+    let ws = TempWs::new("body_line1_directive");
+    let big_existing: String = (1..=30).map(|i| format!("def f{i}():\n    return {i}\n")).collect();
+    ws.write("tests/existing.py", &big_existing);
+
+    // Exact HO08 Step 04 repro: LLM puts `:overwrite` alone on body line 1 right after `=== file ===`
+    let stream = concat!(
+        "=== tests/test_conditional_execution.py ===\n",
+        ":overwrite\n",
+        "\"\"\"Unit tests for conditional execution.\"\"\"\n",
+        "def test_ok():\n",
+        "    assert 1 + 1 == 2\n",
+        "=== tests/existing.py ===\n",
+        ":overwrite\n",
+        "def replaced():\n",
+        "    return 42\n",
+    );
+    let rep = ws.splice_stream(stream);
+    assert_eq!(rep.exit_code, 0, "body-line-1 :overwrite failed: {}", rep.emitted_output);
+    let created = ws.read("tests/test_conditional_execution.py");
+    assert!(created.starts_with("\"\"\"Unit tests"), "leaked :overwrite into body: {created}");
+    assert!(!created.contains(":overwrite"));
+    assert_eq!(ws.read("tests/existing.py"), "def replaced():\n    return 42\n");
+
+    // Body-line-1 `:eof` must append cleanly without leaking `:eof`
+    let rep_eof = ws.splice_stream("=== tests/existing.py ===\n:eof\ndef appended():\n    return 99\n");
+    assert_eq!(rep_eof.exit_code, 0, "body-line-1 :eof failed: {}", rep_eof.emitted_output);
+    let after_eof = ws.read("tests/existing.py");
+    assert!(after_eof.contains("def replaced():") && after_eof.contains("def appended():") && !after_eof.contains(":eof"), "after_eof={after_eof}");
+
+    // Adversarial 1: SyntaxFirewall MUST still reject broken code after body-line-1 `:overwrite`
+    let bad = ws.splice_stream("=== tests/broken_dir.py ===\n:overwrite\ndef broken(:\n");
+    assert_eq!(bad.exit_code, 1, "broken syntax after body-line-1 :overwrite must fail");
+    assert!(!ws.0.join("tests/broken_dir.py").exists());
+
+    // Adversarial 2: standalone `:overwrite` with NO following code MUST NOT silently wipe an existing file
+    let empty_dir = ws.splice_stream("=== tests/existing.py ===\n:overwrite\n");
+    assert_eq!(empty_dir.exit_code, 1, "empty body after :overwrite must fail instead of wiping file");
+    assert!(ws.read("tests/existing.py").contains("def replaced():"));
+}
+
+#[test]
+fn ambiguous_hunk_error_includes_preceding_context_to_disambiguate() {
+    let ws = TempWs::new("ambiguous_ctx");
+    ws.write(
+        "src/sink.rs",
+        concat!(
+            "pub trait EventSink { fn deliver(&self, ev: u32) -> u32; }\n",
+            "impl<T: EventSink + ?Sized> EventSink for &T {\n",
+            "    fn deliver(&self, ev: u32) -> u32 {\n",
+            "        (**self).deliver(ev)\n",
+            "    }\n",
+            "}\n",
+            "impl<T: EventSink + ?Sized> EventSink for Box<T> {\n",
+            "    fn deliver(&self, ev: u32) -> u32 {\n",
+            "        (**self).deliver(ev)\n",
+            "    }\n",
+            "}\n",
+        ),
+    );
+    let stream = concat!(
+        "=== src/sink.rs ===\n",
+        "<<<\n",
+        "    fn deliver(&self, ev: u32) -> u32 {\n",
+        "        (**self).deliver(ev)\n",
+        "    }\n",
+        "===\n",
+        "    fn deliver(&self, ev: u32) -> u32 {\n",
+        "        (**self).deliver(ev + 1)\n",
+        "    }\n",
+        ">>>\n",
+    );
+    let rep = ws.splice_stream(stream);
+    assert_eq!(rep.exit_code, 1, "ambiguous hunk must fail");
+    assert!(
+        rep.emitted_output.contains("Ambiguous hunk matched 2 locations"),
+        "expected ambiguity message, got: {}",
+        rep.emitted_output
+    );
+    assert!(
+        rep.emitted_output.contains("EventSink for &T") && rep.emitted_output.contains("EventSink for Box<T>"),
+        "ambiguous preview must include preceding distinguishing impl lines, got:\n{}",
+        rep.emitted_output
+    );
+}

@@ -222,7 +222,24 @@ fn build_items(
                 validate_selector(opt_sel)?;
             }
         }
-        let body = clean_body(&body_lines);
+        let (mut symbol, mut body_slice) = (symbol, body_lines.as_slice());
+        if symbol.is_none()
+            && mods.insert_after.is_none()
+            && mods.insert_before.is_none()
+            && !mods.delete
+            && let Some(first_idx) = body_slice.iter().position(|l| !l.trim().is_empty())
+        {
+            let first_t = body_slice[first_idx].trim();
+            if matches!(first_t.to_ascii_lowercase().as_str(), ":overwrite" | ":create" | ":eof") {
+                let rest = &body_slice[first_idx + 1..];
+                if !rest.iter().any(|l| !l.trim().is_empty()) {
+                    return Err(format!("Empty body after standalone '{first_t}' directive"));
+                }
+                symbol = Some(first_t.to_ascii_lowercase());
+                body_slice = rest;
+            }
+        }
+        let body = clean_body(body_slice);
         if body.trim().eq_ignore_ascii_case("--delete") || body.trim() == "DELETE" {
             mods.delete = true;
         }
