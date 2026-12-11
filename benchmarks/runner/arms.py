@@ -45,16 +45,16 @@ rtk find "*.rs" .
 ```
 """
 
-AICE_MCP_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
-## AICE MCP (v0.9.53)
+AICE_MCP_RULES_MD = r"""<!-- AICE:START v0.9.54 -->
+## AICE MCP (v0.9.54)
 - Use ONLY `aice_read` and `aice_splice` MCP (`call_mcp_tool`, server `aice`); no `aice` CLI or native file tools; do NOT read `aice.config.json`.
 - Read: `aice_read({paths:["f1","f2"], full:true})` for 1-3 small files (`<8KB`), `f:sym`/`f:L1-L50`/`search`/`outline` on large files, `filesOnly:true` only if paths unknown (parallel calls in 1 turn for 5+ targets).
 - Splice: batch 2-4 files/call in `aice_splice({code:"=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n..."})` (split 5+ files across calls). Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits/new files.
 <!-- AICE:END -->
 """
 
-AICE_CLI_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
-## AICE CLI (v0.9.53)
+AICE_CLI_RULES_MD = r"""<!-- AICE:START v0.9.54 -->
+## AICE CLI (v0.9.54)
 - Use ONLY `aice` CLI (`aice read`, `aice search`, `aice find`, `aice splice`, `aice verify`); no native file tools or `sed`/`grep`/`cat`/`find`; do NOT read `aice.config.json`.
 - Read: `aice read --full f1 f2` for 1-3 small files (`<8KB`), `f:sym`/`f:L1-L50`/`--outline`/`aice search <pat>` on large files, `aice find` only if paths unknown (parallel calls in 1 turn for 5+ targets).
 - Splice: batch 2-4 files/call in `aice splice --stdin << 'EOF'` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n...`) (split 5+ files across calls). Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits/new files.
@@ -68,8 +68,8 @@ NATIVE_COACHED_RULES_MD = """## Workflow Guidelines
 - Keep diffs tightly scoped, preserve all existing tests, add targeted edge-case tests, and ensure compiler and linter checks pass with zero warnings.
 """
 
-AICE_BOTH_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
-## AICE (v0.9.53)
+AICE_BOTH_RULES_MD = r"""<!-- AICE:START v0.9.54 -->
+## AICE (v0.9.54)
 - Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.
 - Prefer `aice` CLI (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native file tools/`sed`/`grep`/`cat`.
 - Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:["f1"], full:true})`, `aice read --full f1`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).

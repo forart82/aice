@@ -81,7 +81,7 @@ fn pipeline_enforces_governance_and_seals_output() {
         .expect("execute admin");
     let admin_metered = meter_and_seal(admin_exec);
     assert_eq!(admin_metered.exit_code(), 0);
-    assert_eq!(admin_metered.payload().trim(), "0.9.53");
+    assert_eq!(admin_metered.payload().trim(), env!("CARGO_PKG_VERSION"));
 
     let mut split_brain_read = read_op("/etc/shadow");
     split_brain_read.target_paths.clear();

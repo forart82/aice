@@ -44,7 +44,8 @@ fn workspace_rules_sync_respects_fences_cap_and_purges_legacy_files() {
     let status = sync_project_workspace_rules(&ws, true, false);
     assert!(status.updated);
     let agents_after = std::fs::read_to_string(ws.join("AGENTS.md")).unwrap();
-    assert_eq!(agents_after.matches("<!-- AICE:START v0.9.53 -->").count(), 1);
+    let expected_start = format!("<!-- AICE:START v{} -->", env!("CARGO_PKG_VERSION"));
+    assert_eq!(agents_after.matches(&expected_start).count(), 1);
     assert!(agents_after.contains("```md\n<!-- AICE:START -->\nexample\n<!-- AICE:END -->\n```"));
     assert!(!has_markdown_directive(&ws.join("CLAUDE.md")));
     assert!(!ws.join(".codex/AGENTS.md").exists());

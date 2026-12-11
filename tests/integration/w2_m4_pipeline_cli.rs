@@ -120,7 +120,7 @@ fn version_help_and_retired_commands_b_s2() {
     for flag in ["-V", "--version"] {
         let out = tw.run_isolated(&[flag], true);
         assert_eq!(out.status.code(), Some(0));
-        assert_eq!(stdout_str(&out).trim(), "0.9.53");
+        assert_eq!(stdout_str(&out).trim(), env!("CARGO_PKG_VERSION"));
         assert!(!tw.ws().join("aice.config.json").exists());
         assert!(!tw.telemetry_path.exists());
     }
