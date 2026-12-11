@@ -1,0 +1,40 @@
+{
+  "id": "HO17_rust_enterprise_workspace_refactor",
+  "title": "Enterprise Rust multi-crate ledger contract refactor and policy/FX/reconciliation bugfix",
+  "tier": "C",
+  "split": "sealed",
+  "category": "bugfix_and_test",
+  "hypothesis": "Across a 5-crate, ~11.5k LOC Rust workspace where only 7 of 37 files require coordinated trait refactoring and bugfixes, surgical symbol-level navigation and targeted edits should significantly reduce billable input quota and exploration turns compared to full-file reads while maintaining 100% hidden contract pass rate and zero clippy warnings.",
+  "expected_direction": "aice_favored",
+  "languages": ["rust"],
+  "required_toolchains": ["cargo", "rustc", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 420,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": [
+      "crates/**/*.rs",
+      "Cargo.toml",
+      "crates/**/Cargo.toml"
+    ]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 2
+  }
+}

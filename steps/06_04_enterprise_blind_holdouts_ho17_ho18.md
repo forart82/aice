@@ -1,0 +1,12 @@
+# Step 06_04: Author Enterprise-Scale Blind Holdouts (`HO17–HO18`, ~10k–15k LOC)
+- **Type:** Child (Parent: 06)
+- **SSOT Target:** `benchmarks/HOLDOUT_LOCK.sha256` & `SPEC.md` (Enterprise-Scale Out-of-Sample Proof Suite)
+- **TDD (No Mocking Data):**
+  - 2 independent blind subagents (`blind-holdout-author-v4`) strictly forbidden from reading prior reports, dossiers, `steps/`, `crates/`, or `HO01..HO16` author:
+    - `HO17_rust_enterprise_workspace_refactor`: offline std-only Rust multi-crate workspace (~10k–13k LOC, 30–40 `.rs` files), `cargo clippy --workspace --all-targets --offline -- -D warnings`, visible + `>= 10` hidden contract tests.
+    - `HO18_go_enterprise_service_bugfix`: offline stdlib Go multi-package service (~10k–13k LOC, 25–38 `.go` files), `go vet ./...` + `go test -race ./...`, visible + `>= 10` hidden contract/race tests.
+  - Both validated via `run_bench.py --validate`, pre-fix FAIL verified, independent gold-patch PASS verified in `/tmp` (deleted cleanly), and locked in `benchmarks/HOLDOUT_LOCK.sha256` (`92/92 OK`, keeping all 84 existing hashes untouched!).
+- **BDD / HEBAR (No Mocking Data):** Sealed untouched until Child `06_06` clean-commit OOS live run.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Real domain modules throughout (never synthetic comment padding); zero baseline lint warnings so `lint_ok` enforces clean edits; zero live runs or trace inspection before locking.
+- **Verified Result:** ✅ Verified (`HO17`: 5 Rust crates, 39 `.rs` files, 10,918 LOC, pre-fix 48/67 FAIL -> gold 71/71 PASS 0 clippy warnings; `HO18`: 8 Go packages, 37 `.go` files, 10,807 LOC, pre-fix 32/49 FAIL -> gold 53/53 PASS 0 go vet warnings; `run_bench.py --validate` 26/26 OK; `HOLDOUT_LOCK.sha256` 92/92 OK).

@@ -1,0 +1,36 @@
+{
+  "id": "HO18_go_enterprise_service_bugfix",
+  "title": "Enterprise Go multi-tenant orchestrator fencing, quota, WAL recovery, and race bugfix",
+  "tier": "C",
+  "split": "sealed",
+  "category": "bugfix_and_test",
+  "hypothesis": "Across a ~10.8k LOC multi-package Go service with 37 source files and 8 packages, fixing 4 coupled production defects (rate-limit burst/rollback, WAL numeric replay/compaction fencing, LeaseManager data race + fencing enforcement, and Orchestrator/Gateway HTTP contract evolution) across 6 target files while keeping 31 sibling files untouched rewards surgical multi-file navigation and targeted edits over full-file scanning.",
+  "expected_direction": "aice_favored",
+  "languages": ["go"],
+  "required_toolchains": ["go", "git", "python3"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 420,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["**/*.go", "*.go", "go.mod"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 2
+  }
+}
