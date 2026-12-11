@@ -6,7 +6,10 @@ import json
 import os
 import shutil
 import subprocess
+import tarfile
+import tempfile
 import time
+from io import BytesIO
 from pathlib import Path
 
 IGNORED_DIFF_PREFIXES = (".agents/", ".git/")
@@ -149,16 +152,19 @@ def collect_diff_metrics(workspace: Path) -> tuple[str, dict]:
     }
 
 
-def run_observational_linter(
+def _run_linters_raw(
     workspace: Path,
     languages: list[str],
     changed_files: list[str],
-) -> tuple[bool | None, int | None, str]:
-    """Read-only observational linter pass for legacy cases without oracle lint fields."""
+    extra_env: dict[str, str] | None = None,
+) -> tuple[bool, int, list[str]]:
     langs = {str(x).lower() for x in languages}
     warnings_total = 0
     sources: list[str] = []
     any_failed = False
+    run_env = dict(os.environ)
+    if extra_env:
+        run_env.update(extra_env)
 
     if "python" in langs and shutil.which("ruff"):
         py_files = [f for f in changed_files if f.endswith(".py") and (workspace / f).is_file()]
@@ -167,6 +173,7 @@ def run_observational_linter(
                 proc = subprocess.run(
                     ["ruff", "check", "--output-format", "json", *py_files],
                     cwd=workspace,
+                    env=run_env,
                     capture_output=True,
                     text=True,
                     timeout=30,
@@ -184,6 +191,7 @@ def run_observational_linter(
             proc = subprocess.run(
                 ["go", "vet", "./..."],
                 cwd=workspace,
+                env=run_env,
                 capture_output=True,
                 text=True,
                 timeout=45,
@@ -203,6 +211,7 @@ def run_observational_linter(
             proc = subprocess.run(
                 ["cargo", "clippy", "--workspace", "--all-targets", "--offline", "--message-format=json"],
                 cwd=workspace,
+                env=run_env,
                 capture_output=True,
                 text=True,
                 timeout=90,
@@ -232,7 +241,14 @@ def run_observational_linter(
             js_err = 0
             for jf in js_files:
                 try:
-                    proc = subprocess.run(["node", "--check", jf], cwd=workspace, capture_output=True, text=True, timeout=15)
+                    proc = subprocess.run(
+                        ["node", "--check", jf],
+                        cwd=workspace,
+                        env=run_env,
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
                     if proc.returncode != 0:
                         js_err += 1
                 except Exception:
@@ -242,9 +258,46 @@ def run_observational_linter(
                 any_failed = True
             sources.append("node-check")
 
+    return any_failed, warnings_total, sources
+
+
+def run_observational_linter(
+    workspace: Path,
+    languages: list[str],
+    changed_files: list[str],
+) -> tuple[bool | None, int | None, str]:
+    """Read-only delta-only observational linter pass for legacy cases without oracle lint fields."""
+    any_failed, after_warns, sources = _run_linters_raw(workspace, languages, changed_files)
     if not sources:
         return None, None, "none"
-    return (not any_failed and warnings_total == 0), warnings_total, "observational:" + "+".join(sources)
+    if not any_failed and after_warns == 0:
+        return True, 0, "observational:" + "+".join(sources)
+
+    # Subtract pre-existing baseline warnings from git HEAD so locked fixtures aren't penalized
+    if (workspace / ".git").exists():
+        try:
+            arc = subprocess.run(
+                ["git", "archive", "--format=tar", "HEAD"],
+                cwd=workspace,
+                capture_output=True,
+                timeout=15,
+            )
+            if arc.returncode == 0 and arc.stdout:
+                with tempfile.TemporaryDirectory(prefix="aice_lint_base_") as td:
+                    base_dir = Path(td)
+                    with tarfile.open(fileobj=BytesIO(arc.stdout), mode="r:") as tf:
+                        tf.extractall(base_dir, filter="data")
+                    extra_env = {}
+                    if (workspace / "target").is_dir():
+                        extra_env["CARGO_TARGET_DIR"] = str(workspace / "target")
+                    base_files = [f for f in changed_files if (base_dir / f).is_file()]
+                    _, base_warns, _ = _run_linters_raw(base_dir, languages, base_files, extra_env)
+                    delta_warns = max(0, after_warns - base_warns)
+                    return (delta_warns == 0), delta_warns, "observational:" + "+".join(sources)
+        except Exception:
+            pass
+
+    return (not any_failed and after_warns == 0), after_warns, "observational:" + "+".join(sources)
 
 
 def run_oracle_with_quality(

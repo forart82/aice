@@ -83,6 +83,21 @@ def _extract_error_text(tinfo: dict) -> str:
 
 
 LINE_ERROR_START_RE = re.compile(r"(?i)^\s*(?:❌|error:)")
+AICE_GENUINE_ERR_RE = re.compile(
+    r"(?:❌\s*Error splicing|error:\s*(?:unknown option|unknown subcommand|missing value|"
+    r"verify requires|aice verify failed to spawn|search requires|invalid integer|unexpected argument)|"
+    r"SyntaxFirewall rejected|Hunk search block did not match|Ambiguous hunk matched|"
+    r"Malformed hunk:|Source file not found:|Refusing to truncate|Target file .* already exists|"
+    r"Benchmark isolation|AICE is disabled)"
+)
+
+
+def _has_non_aice_chained_segment(cmd: str) -> bool:
+    first_line = cmd.splitlines()[0] if cmd else ""
+    segs = [s.strip() for s in re.split(r"&&|\|\||;", first_line) if s.strip()]
+    if len(segs) <= 1:
+        return False
+    return any(not AICE_CLI_SUBCMD_RE.match(s) for s in segs)
 
 
 def _output_indicates_failure(tool_name: str, output_text: str, error_text: str = "") -> bool:
@@ -267,17 +282,46 @@ def parse_stream_and_audit(
                         aice_cli_calls += 1
                         for sub in aice_subs:
                             aice_cli_by_subcommand[sub] = aice_cli_by_subcommand.get(sub, 0) + 1
-                        if "splice" in aice_subs:
-                            aice_splice_calls += 1
+                        is_verify_only = all(sub == "verify" for sub in aice_subs)
+                        is_compound_verify = (
+                            not is_verify_only
+                            and _has_non_aice_chained_segment(cmd)
+                            and bool(VERIFY_CMD_RE.search(cmd))
+                        )
+                        combined_err = out_txt + "\n" + err_txt
+                        genuine_aice_err = bool(AICE_GENUINE_ERR_RE.search(combined_err))
+                        if is_verify_only:
+                            verify_cmds_total += 1
+                            if has_edited and first_try_verify_ok is None:
+                                first_try_verify_ok = not failed
                             if failed:
-                                aice_splice_failed += 1
-                            else:
-                                has_edited = True
-                        elif failed and any(sub in ("read", "search", "find") for sub in aice_subs):
-                            aice_read_failed += 1
-                        if failed:
-                            aice_tool_failed += 1
-                            last_aice_step_failed = True
+                                if genuine_aice_err:
+                                    aice_tool_failed += 1
+                                    last_aice_step_failed = True
+                                else:
+                                    verify_cmds_failed += 1
+                                    shell_cmd_failed += 1
+                        else:
+                            if is_compound_verify and not (failed and genuine_aice_err):
+                                verify_cmds_total += 1
+                                if has_edited and first_try_verify_ok is None:
+                                    first_try_verify_ok = not failed
+                            if "splice" in aice_subs:
+                                aice_splice_calls += 1
+                                if failed and (not is_compound_verify or genuine_aice_err):
+                                    aice_splice_failed += 1
+                                elif not failed:
+                                    has_edited = True
+                            elif failed and any(sub in ("read", "search", "find") for sub in aice_subs):
+                                if not is_compound_verify or genuine_aice_err:
+                                    aice_read_failed += 1
+                            if failed:
+                                if is_compound_verify and not genuine_aice_err:
+                                    verify_cmds_failed += 1
+                                    shell_cmd_failed += 1
+                                else:
+                                    aice_tool_failed += 1
+                                    last_aice_step_failed = True
                     else:
                         is_rtk_call = bool(RTK_CLI_RE.search(cmd))
                         if not is_rtk_call and arm in ("gemini_rtk", "gemini_rtk_hook"):
@@ -330,6 +374,7 @@ def parse_stream_and_audit(
         )
 
     # Check isolation violations from both audit log & observed calls
+    shell_file_bypasses = sum(1 for rec in audit_records if rec.get("is_shell_file_bypass") is True)
     isolation_violations = sum(1 for rec in audit_records if rec.get("decision") == "deny")
     if arm in ("gemini_native", "gemini_native_coached") and (aice_mcp_calls > 0 or aice_cli_calls > 0 or rtk_shell_calls > 0):
         isolation_violations += 1
@@ -361,6 +406,7 @@ def parse_stream_and_audit(
             "shell_cmd_failed": shell_cmd_failed,
             "retry_turns": retry_turns,
             "aice_retry_turns": aice_retry_turns,
+            "shell_file_bypasses": shell_file_bypasses,
             "isolation_violations": isolation_violations,
             "by_tool": dict(sorted(by_tool.items())),
         },
@@ -373,6 +419,7 @@ def parse_stream_and_audit(
             "mcp_schema_reads": mcp_schema_reads,
             "native_file_calls": native_file_calls,
             "native_shell_calls": native_shell_calls,
+            "shell_file_bypasses": shell_file_bypasses,
             "aice_mcp_share_pct": mcp_share,
             "aice_cli_share_pct": cli_share,
         },

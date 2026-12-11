@@ -55,9 +55,10 @@ AICE_MCP_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 
 AICE_CLI_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 ## AICE CLI (v0.9.53)
-- Use ONLY `aice` CLI (`aice read`, `aice search`, `aice find`, `aice splice`); no native file tools or `sed`/`grep`/`cat`/`find`; do NOT read `aice.config.json`.
+- Use ONLY `aice` CLI (`aice read`, `aice search`, `aice find`, `aice splice`, `aice verify`); no native file tools or `sed`/`grep`/`cat`/`find`; do NOT read `aice.config.json`.
 - Read: `aice read --full f1 f2` for 1-3 small files (`<8KB`), `f:sym`/`f:L1-L50`/`--outline`/`aice search <pat>` on large files, `aice find` only if paths unknown (parallel calls in 1 turn for 5+ targets).
 - Splice: batch 2-4 files/call in `aice splice --stdin << 'EOF'` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n...`) (split 5+ files across calls). Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits/new files.
+- Verify: wrap builds/tests in `aice verify <cmd>` (e.g. `aice verify cargo test`, `aice verify "go vet ./... && go test -race ./..."`) for compact passing output with lossless failure diagnostics.
 <!-- AICE:END -->
 """
 
@@ -70,7 +71,7 @@ NATIVE_COACHED_RULES_MD = """## Workflow Guidelines
 AICE_BOTH_RULES_MD = r"""<!-- AICE:START v0.9.53 -->
 ## AICE (v0.9.53)
 - Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.
-- ONLY `aice_read`/`aice_splice` (MCP) or `aice read`/`search`/`find`/`splice` (CLI); no native file tools/`sed`/`grep`/`cat`.
+- Prefer `aice` CLI (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native file tools/`sed`/`grep`/`cat`.
 - Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:["f1"], full:true})`, `aice read --full f1`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).
 - Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`; split 5+); minimal `<<<\nold\n===\nnew\n>>>` hunks under `=== f ===`, or `=== f:sym/:eof/:overwrite ===`/`--delete` (NEVER wrap full replacements in `<<< >>>`).
 <!-- AICE:END -->
@@ -102,6 +103,35 @@ AUDIT_LOG = os.environ.get("AICE_BENCH_AUDIT_LOG", "")
 
 AICE_CMD_RE = re.compile(r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?aice(?:\s|$)")
 RTK_CMD_RE = re.compile(r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?rtk(?:\s|$)")
+SHELL_BYPASS_BINS = frozenset({
+    "cat", "head", "tail", "nl", "sed", "awk", "perl", "rg", "grep", "egrep", "fgrep", "find", "tree",
+})
+INLINE_FILE_IO_RE = re.compile(
+    r"\b(?:open\s*\(|read_text|write_text|readFileSync|writeFileSync|Path\s*\()"
+)
+INLINE_SCRIPT_RE = re.compile(r"^\s*(?:python3?|node)\s+(?:-[ce]\b|-\s*<<|<<)")
+ENV_PREFIX_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)+")
+
+
+def _is_shell_file_bypass(cmd: str) -> bool:
+    if not cmd or AICE_CMD_RE.search(cmd):
+        return False
+    first_line = cmd.splitlines()[0] if cmd else ""
+    if INLINE_SCRIPT_RE.match(first_line) and INLINE_FILE_IO_RE.search(cmd):
+        if "unittest" not in first_line and "pytest" not in first_line and "--test" not in first_line:
+            return True
+    # Check each chained segment's leading command (before any `|` pipe filter)
+    for seg in re.split(r"&&|\|\||;|\n", first_line):
+        head_pipe = seg.split("|", 1)[0].strip()
+        head_pipe = ENV_PREFIX_RE.sub("", head_pipe).strip()
+        if not head_pipe:
+            continue
+        tok = head_pipe.split()[0].rsplit("/", 1)[-1]
+        if tok in SHELL_BYPASS_BINS:
+            return True
+    if re.search(r"(?:^|[;&|(\s])(?:sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+)", first_line):
+        return True
+    return False
 COMPOUND_FIND_FLAGS = (" -o ", " -not ", " -exec ", " -prune ", " ! ")
 NATIVE_FILE_TOOLS = frozenset({
     "view_file",
@@ -180,6 +210,11 @@ def main() -> None:
     cmd = str(args.get("CommandLine", "")) if name == "run_command" else ""
     is_aice_cli = bool(cmd and AICE_CMD_RE.search(cmd))
     is_rtk_cli = bool(cmd and RTK_CMD_RE.search(cmd))
+    is_shell_file_bypass = bool(
+        ARM in ("gemini_aice_mcp", "gemini_aice_cli", "gemini_aice_both")
+        and cmd
+        and _is_shell_file_bypass(cmd)
+    )
     p_arg = str(args.get("Path") or args.get("AbsolutePath") or args.get("path") or "")
     is_mcp_schema_read = (
         name in ("read_file", "view_file")
@@ -201,20 +236,20 @@ def main() -> None:
             decision, reason = "deny", "Benchmark isolation (gemini_aice_mcp): use ONLY aice_read / aice_splice MCP tools, not aice CLI."
         elif is_rtk_cli:
             decision, reason = "deny", "Benchmark isolation (gemini_aice_mcp): RTK is disabled for this arm."
-        elif is_native_file:
-            decision, reason = "deny", "Benchmark isolation (gemini_aice_mcp): use aice_read / aice_splice instead of native file tools."
+        elif is_native_file or is_shell_file_bypass:
+            decision, reason = "deny", "Benchmark isolation (gemini_aice_mcp): use aice_read / aice_splice instead of native/shell file tools."
     elif ARM == "gemini_aice_cli":
         if is_aice_mcp:
             decision, reason = "deny", "Benchmark isolation (gemini_aice_cli): use ONLY aice CLI via run_command, not aice MCP."
         elif is_rtk_cli:
             decision, reason = "deny", "Benchmark isolation (gemini_aice_cli): RTK is disabled for this arm."
-        elif is_native_file:
-            decision, reason = "deny", "Benchmark isolation (gemini_aice_cli): use aice CLI instead of native file tools."
+        elif is_native_file or is_shell_file_bypass:
+            decision, reason = "deny", "Benchmark isolation (gemini_aice_cli): use aice CLI (aice read/search/find/splice/verify) instead of native or shell file I/O."
     elif ARM == "gemini_aice_both":
         if is_rtk_cli:
             decision, reason = "deny", "Benchmark isolation (gemini_aice_both): RTK is disabled for this arm."
-        elif is_native_file:
-            decision, reason = "deny", "Benchmark isolation (gemini_aice_both): use AICE MCP or CLI instead of native file tools."
+        elif is_native_file or is_shell_file_bypass:
+            decision, reason = "deny", "Benchmark isolation (gemini_aice_both): use AICE MCP or CLI instead of native or shell file I/O."
 
     rtk_rewritten = False
     rewritten_cmd = ""
@@ -229,6 +264,7 @@ def main() -> None:
         "is_aice_mcp": is_aice_mcp,
         "is_aice_cli": is_aice_cli,
         "is_rtk_cli": is_rtk_cli,
+        "is_shell_file_bypass": is_shell_file_bypass,
         "rtk_rewritten": rtk_rewritten,
         "command": cmd[:400] if cmd else "",
         "rewritten_command": rewritten_cmd[:400] if rewritten_cmd else "",

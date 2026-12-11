@@ -542,6 +542,112 @@ class RunnerHardeningTests(unittest.TestCase):
             (ws / "Cargo.lock").write_text("# tampered\n", encoding="utf-8")
             self.assertIn("Cargo.lock", oracle._git_changed_files(ws))
 
+    def test_step06_shell_bypass_guard_and_telemetry(self) -> None:
+        import os  # noqa: PLC0415
+
+        import arms  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="aice_shell_bypass_") as td:
+            p = Path(td)
+            guard = p / "guard.py"
+            guard.write_text(arms.ARM_GUARD_SCRIPT, encoding="utf-8")
+            guard.chmod(0o755)
+            audit = p / "audit.jsonl"
+
+            def run_g(arm_name: str, cmd: str) -> dict:
+                env = dict(os.environ)
+                env["AICE_BENCH_ARM"] = arm_name
+                env["AICE_BENCH_AUDIT_LOG"] = str(audit)
+                payload = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+                res = subprocess.run(["python3", str(guard)], input=payload, capture_output=True, text=True, env=env, check=True)
+                return json.loads(res.stdout.strip())
+
+            # Shell file-I/O bypasses on aice_cli MUST be denied and logged
+            for bad_cmd in (
+                "cat src/lib.rs",
+                "sed -n '1,50p' src/lib.rs",
+                "rg fn_foo src/",
+                "python3 -c \"print(open('src/a.py').read())\"",
+            ):
+                d = run_g("gemini_aice_cli", bad_cmd)
+                self.assertEqual(d["decision"], "deny", f"Expected deny for bypass: {bad_cmd}")
+
+            # Legitimate build/test commands & piped output filters MUST remain allowed
+            for ok_cmd in (
+                "aice read --full src/lib.rs",
+                "aice verify cargo test --workspace",
+                "cargo test 2>&1 | tail -n 30",
+                "go test ./... | grep FAIL",
+                "git diff --stat",
+            ):
+                d = run_g("gemini_aice_cli", ok_cmd)
+                self.assertEqual(d["decision"], "allow", f"False-positive deny for legitimate cmd: {ok_cmd}")
+
+            # Native arm MUST still allow cat/sed/rg
+            self.assertEqual(run_g("gemini_native", "cat src/lib.rs")["decision"], "allow")
+
+            # Driver must surface shell_file_bypasses and include them in isolation_violations
+            stream = [json.dumps({"event": "result", "result": {"status": "SUCCESS", "usage": {}}})]
+            parsed = gemini_driver.parse_stream_and_audit(stream, "gemini_aice_cli", audit, 0, 0)
+            self.assertEqual(parsed["surface_usage"]["shell_file_bypasses"], 4)
+            self.assertGreaterEqual(parsed["turns_and_tools"]["isolation_violations"], 4)
+
+    def test_step06_compound_shell_and_aice_verify_error_attribution(self) -> None:
+        import gemini_driver  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="aice_attr_") as td:
+            audit = Path(td) / "audit.jsonl"
+            audit.write_text("", encoding="utf-8")
+            stream = [
+                # 1. Compound `aice find && make` failing in `make` -> NOT an AICE tool error!
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice find -d 2 && make"}, "output": "Command exited with code 2.\nMakefile\nsrc/main.cpp\nsrc/main.cpp:12:5: error: expected ';'\nmake: *** [Makefile:4: all] Error 1"}}}),
+                # 2. Successful splice edit
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice splice --stdin << 'EOF'\n=== src/main.cpp ===\n<<<\na\n===\nb\n>>>\nEOF"}, "output": "Command exited with code 0.\nOK 1/1"}}}),
+                # 3. `aice verify make test` failing due to test failure -> verify_cmds_failed=1, first_try_verify_ok=False, aice_tool_failed=0!
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice verify make test"}, "output": "Command exited with code 1.\n[aice verify: exit=1]\nFAIL: test_ring_buffer"}}}),
+                # 4. Genuine AICE CLI error inside compound command -> MUST still increment aice_tool_failed!
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice search --badflag foo && make"}, "output": "Command exited with code 1.\nerror: unknown option '--badflag' for 'search'"}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "usage": {}}}),
+            ]
+            parsed = gemini_driver.parse_stream_and_audit(stream, "gemini_aice_cli", audit, 0, 0)
+            tt = parsed["turns_and_tools"]
+            qt = parsed["quality_trace"]
+            su = parsed["surface_usage"]
+            self.assertEqual(tt["aice_tool_failed"], 1, f"Only genuine AICE error should count: {tt}")
+            self.assertEqual(tt["aice_read_failed"], 1, f"Only genuine AICE search error should count: {tt}")
+            self.assertEqual(su["aice_cli_by_subcommand"].get("verify"), 1)
+            self.assertEqual(qt["verify_cmds_total"], 2)
+            self.assertEqual(qt["verify_cmds_failed"], 2)
+            self.assertFalse(qt["first_try_verify_ok"])
+
+    def test_step06_delta_only_observational_linter_ignores_baseline_warnings(self) -> None:
+        import oracle  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="aice_delta_lint_") as td:
+            ws = Path(td) / "repo"
+            ws.mkdir()
+            # Pre-existing baseline warning in HEAD: unused `import sys`
+            (ws / "legacy.py").write_text("import sys\n\ndef add(a, b):\n    return a - b\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            # Fix bug cleanly without touching pre-existing `import sys` -> 0 NEW warnings -> lint_ok=True!
+            (ws / "legacy.py").write_text("import sys\n\ndef add(a, b):\n    return a + b\n", encoding="utf-8")
+            ok1, w1, src1 = oracle.run_observational_linter(ws, ["python"], ["legacy.py"])
+            self.assertEqual(src1, "observational:ruff")
+            self.assertTrue(ok1, f"Baseline-only warning must NOT fail delta lint: ok={ok1} w={w1}")
+            self.assertEqual(w1, 0)
+
+            # Introduce a NEW unused import -> delta warnings >= 1 -> lint_ok=False!
+            (ws / "legacy.py").write_text("import sys\nimport json\n\ndef add(a, b):\n    return a + b\n", encoding="utf-8")
+            ok2, w2, _ = oracle.run_observational_linter(ws, ["python"], ["legacy.py"])
+            self.assertFalse(ok2, "Newly introduced warning MUST fail delta lint")
+            self.assertGreaterEqual(w2, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
