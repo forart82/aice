@@ -61,6 +61,10 @@ fn flag_takes_separate_value(kind: CmdKind, arg: &str) -> bool {
             arg,
             "-C" | "--context"
                 | "-c"
+                | "-A"
+                | "-B"
+                | "--after-context"
+                | "--before-context"
                 | "--context-lines"
                 | "--contextLines"
                 | "--max-tokens"
@@ -68,6 +72,11 @@ fn flag_takes_separate_value(kind: CmdKind, arg: &str) -> bool {
                 | "-s"
                 | "--symbol"
                 | "--search"
+                | "-e"
+                | "--regexp"
+                | "-f"
+                | "--file"
+                | "--files"
         ),
         CmdKind::Find => matches!(
             arg,

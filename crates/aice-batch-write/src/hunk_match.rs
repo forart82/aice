@@ -1,10 +1,10 @@
-use std::collections::HashSet;
 use std::path::Path;
 
 use aice_ast_engine::DefaultSyntaxFirewall;
 use aice_lang_registry::{FirewallVerdict, LanguageId, SyntaxFirewall};
 
 use crate::hunk::HunkBlock;
+use crate::hunk_diag::{format_ambiguous, format_no_match, try_multiline_inline_match};
 use crate::types::{join_lines_keep, split_lines_keep};
 
 #[derive(Clone, Copy)]
@@ -105,47 +105,6 @@ fn replace_span(lines: &[String], start: usize, end: usize, repl: Vec<String>) -
     out
 }
 
-fn format_ambiguous(matches: &[(usize, usize)], lines: &[String], offset: usize) -> String {
-    let mut out = format!("Ambiguous hunk matched {} locations:\n", matches.len());
-    for (idx, (s, e)) in matches.iter().take(4).enumerate() {
-        let cs = s.saturating_sub(2);
-        let preview = lines[cs..(*e).min(*s + 3)].iter().enumerate()
-            .map(|(i, l)| format!("{}│ {l}", cs + i + offset)).collect::<Vec<_>>().join("\n");
-        out.push_str(&format!("Match #{} [L{}-L{}]:\n{}\n", idx + 1, s + offset, e + offset - 1, preview));
-    }
-    out
-}
-
-fn format_no_match(search: &[String], lines: &[String], offset: usize) -> String {
-    let mut msg = String::from("Hunk search block did not match target scope.\n");
-    if lines.is_empty() { return msg; }
-    let search_trimmed: Vec<&str> = search.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
-    let search_toks: HashSet<String> = search_trimmed.iter().flat_map(|l| {
-        l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| w.len() >= 2).map(str::to_string)
-    }).collect();
-    let mut best: Option<(i32, usize)> = None;
-    for (i, line) in lines.iter().enumerate() {
-        let lt = line.trim();
-        let mut sc = if search_trimmed.contains(&lt) { 25 } else { 0 };
-        if sc == 0 && !lt.is_empty() && search_trimmed.iter().any(|st| lt.contains(st) || st.contains(lt)) { sc += 8; }
-        for tok in lt.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-            if search_toks.contains(tok) { sc += 3; }
-        }
-        if best.is_none_or(|(b, _)| sc > b) { best = Some((sc, i)); }
-    }
-    let center = best.map(|(_, i)| i).unwrap_or(0);
-    let win_s = center.saturating_sub(5);
-    let win_e = (win_s + 16).min(lines.len());
-    msg.push_str(&format!(
-        "Closest disk context [L{}-L{}] (retry splice directly without re-reading):\n",
-        win_s + offset, win_e + offset - 1
-    ));
-    for (idx, line) in lines.iter().enumerate().take(win_e).skip(win_s) {
-        msg.push_str(&format!("{}│ {line}\n", idx + offset));
-    }
-    msg
-}
-
 fn apply_single_hunk(
     scope_lines: Vec<String>,
     trailing_nl: bool,
@@ -166,7 +125,7 @@ fn apply_single_hunk(
         for i in 0..=scope_lines.len() - m {
             if scope_lines[i..i + m] == search[..] { hits.push((i, i + m)); }
         }
-        if hits.len() > 1 { return Err(format_ambiguous(&hits, &scope_lines, offset)); }
+        if hits.len() > 1 { return Err(format_ambiguous(&hits, &scope_lines, offset, path)); }
         if let Some(&(s, e)) = hits.first() {
             let adapted = adapt_repl_indent(&repl, &scope_lines[s..e], &search, true);
             return Ok(replace_span(&scope_lines, s, e, adapted));
@@ -185,7 +144,7 @@ fn apply_single_hunk(
         }
         if inline_hits.len() > 1 {
             let spans: Vec<(usize, usize)> = inline_hits.iter().map(|&(i, _)| (i, i + 1)).collect();
-            return Err(format_ambiguous(&spans, &scope_lines, offset));
+            return Err(format_ambiguous(&spans, &scope_lines, offset, path));
         }
         if let Some(&(i, pos)) = inline_hits.first() {
             let line = &scope_lines[i];
@@ -217,7 +176,7 @@ fn apply_single_hunk(
             });
             if ok { hits.push((i, i + m)); }
         }
-        if hits.len() > 1 { return Err(format_ambiguous(&hits, &scope_lines, offset)); }
+        if hits.len() > 1 { return Err(format_ambiguous(&hits, &scope_lines, offset, path)); }
         if let Some(&(s, e)) = hits.first() {
             let adapted = adapt_repl_indent(&repl, &scope_lines[s..e], &search, false);
             return Ok(replace_span(&scope_lines, s, e, adapted));
@@ -226,7 +185,7 @@ fn apply_single_hunk(
         for i in 0..=scope_lines.len() - m {
             if (0..m).all(|k| scope_lines[i + k].trim() == search[k].trim()) { t4.push((i, i + m)); }
         }
-        if t4.len() > 1 { return Err(format_ambiguous(&t4, &scope_lines, offset)); }
+        if t4.len() > 1 { return Err(format_ambiguous(&t4, &scope_lines, offset, path)); }
         if let Some(&(s, e)) = t4.first() {
             let adapted = adapt_repl_indent(&repl, &scope_lines[s..e], &search, false);
             return Ok(replace_span(&scope_lines, s, e, adapted));
@@ -245,11 +204,14 @@ fn apply_single_hunk(
             }
             if k == s_nb.len() { t5.push((i, j)); }
         }
-        if t5.len() > 1 { return Err(format_ambiguous(&t5, &scope_lines, offset)); }
+        if t5.len() > 1 { return Err(format_ambiguous(&t5, &scope_lines, offset, path)); }
         if let Some(&(s, e)) = t5.first() {
             let adapted = adapt_repl_indent(&repl, &scope_lines[s..e], &search, false);
             return Ok(replace_span(&scope_lines, s, e, adapted));
         }
+    }
+    if let Some(inline_next) = try_multiline_inline_match(&scope_lines, &search, &repl, offset, path)? {
+        return Ok(inline_next);
     }
     if scope_lines.len() >= m {
         let s_col: Vec<String> = search.iter().map(|l| collapse_ws(l)).collect();
@@ -257,7 +219,7 @@ fn apply_single_hunk(
         for i in 0..=scope_lines.len() - m {
             if (0..m).all(|k| collapse_ws(&scope_lines[i + k]) == s_col[k]) { t6.push((i, i + m)); }
         }
-        if t6.len() > 1 { return Err(format_ambiguous(&t6, &scope_lines, offset)); }
+        if t6.len() > 1 { return Err(format_ambiguous(&t6, &scope_lines, offset, path)); }
         if let Some(&(s, e)) = t6.first() {
             let adapted = adapt_repl_indent(&repl, &scope_lines[s..e], &search, false);
             let next_lines = replace_span(&scope_lines, s, e, adapted);
@@ -272,7 +234,7 @@ fn apply_single_hunk(
             }
         }
     }
-    Err(format_no_match(&search, &scope_lines, offset))
+    Err(format_no_match(&search, &scope_lines, offset, path))
 }
 
 pub fn apply_hunk_blocks(

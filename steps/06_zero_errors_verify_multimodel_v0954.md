@@ -1,0 +1,20 @@
+# Step 06: Zero-Error Hardening, Opt-In `aice verify`, Harness Edge Fixes, Multi-Model & Enterprise-Scale Proof (`v0.9.54`)
+- **Type:** Mother
+- **SSOT Target:** `SPEC.md` (Core Invariants — opt-in `aice verify` single-module subprocess amendment; MCP/CLI Zero-Error Ergonomics; Benchmark Harness v2.1 Honesty & Verification Matrix; Release `v0.9.54`)
+- **Children:**
+  - `06_01_zero_error_mcp_cli_hunk_hardening` (Point 1: MCP `lines` nested range arrays & `ranges` fallback path inheritance, MCP stringified JSON `arguments`, `aice search` flag aliases `-f`/`--file`/`-i`/`-e`/`-F`/`-E`/`-H`/`-r`/`-A`/`-B`, safe `hunk.rs`/`hunk_match.rs` fixes — spurious `>>>` before `===`, unique multi-line substring match, per-file error attribution in multi-file batches — and `aice_cli`-first docs/rules)
+  - `06_02_opt_in_aice_verify_runner` (Point 4: Opt-in `aice verify [--raw] [--] <cmd...>` in single audited `crates/aice-cli/src/cmd_verify.rs` + `verify_fmt.rs` `<= 300L`, lossless error/diagnostic/exit-code preservation, noisy pass compaction, updated `anti_bypass_audit.rs` single-file whitelist & `SPEC.md:11` amendment)
+  - `06_03_harness_edge_cases_audit_v3` (Point 3: Shell file-I/O bypass telemetry in `ARM_GUARD_SCRIPT` & `gemini_driver.py`, compound shell error attribution fix for `aice ... && <non-aice>`, `aice verify` subcommand/verify-cmd attribution, delta-only observational lint in `oracle.py`)
+  - `06_04_enterprise_blind_holdouts_ho17_ho18` (Point 2a: Blind subagent authors 2 enterprise-scale `~10k–20k LOC` offline repos `HO17` Rust workspace & `HO18` Go service, locked in `benchmarks/HOLDOUT_LOCK.sha256` `92/92 OK`)
+  - `06_05_release_v0954_deterministic_gates` (Point 5a: Workspace version bump `0.9.53 -> 0.9.54`, clean commit, release build, `check_line_limits.py`, `clippy -D warnings`, `cargo test --workspace`, `tests/e2e/run_e2e.py`, `test_runner_hardening.py`, `92/92` lockfile check, Tier A `A01–A03`)
+  - `06_06_live_multimodel_and_scale_proofs` (Point 2b + Point 5b: Clean-commit live proof sweeps — Sealed Enterprise OOS `HO17–HO18` `N=5`, `HO11–HO16` re-proof with `aice verify` `N=5`, 2nd Gemini model tier `gemini-4-neon-medium`, Claude Sonnet 5.5 re-test with shell-bypass telemetry & MCP fixes, and locked suite verification within weekly quota)
+  - `06_07_red_team_v4_dossier_ssot_push` (Point 5c: Independent Hostile Red-Team Audit v4, `proof_dossier_v4.md` with honest per-benchmark `ΔQ` vs `+15%` & `0`-error targets + `Disproof & Limitations`, `SPEC.md` update, clean commit, tag `v0.9.54`, push to `origin/main`)
+- **TDD (No Mocking Data):** Every child step follows strict Red -> Green -> Refactor with real compilers (`cargo`, `go`, `python3`, `node`, `g++`), real workspace files, real CLI/MCP JSON-RPC binaries, and hostile falsification tests (ambiguity rejection, SyntaxFirewall unbypassability, nonzero exit-code & error-line preservation in `aice verify`, shell bypass detection, compound command attribution, delta-only lint).
+- **BDD / HEBAR (No Mocking Data):** Real `agy` agent sessions across multiple models (`gemini-4-hydrogen-medium`, `gemini-4-neon-medium`, `claude-sonnet-5-5-medium`) and real compiled repos (`HO11–HO18` + locked controls), with PreToolUse isolation + shell-bypass telemetry + independent oracle & observational lint.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Never weaken `SyntaxFirewall`, ambiguity guards, or isolation checks to manufacture `0` errors.
+  - Never edit any of the 84 previously locked fixture files (`RW01–RW05`, `HO01–HO16`); new `HO17–HO18` locked in `HOLDOUT_LOCK.sha256` before any live run.
+  - Explicitly disclose mathematical floors on 4-turn tiny negative controls (`RW05`, `HO06`, `HO10`) if fixed host Turn-1 overhead physically bounds individual `ΔQ < +15%`.
+  - Explicitly report Claude Sonnet 5.5 behavior (including any remaining shell-bypass or MCP-discipline regressions) and mark physical Windows WSL2 9p + standalone Anthropic Claude Code CLI as `UNVERIFIED`.
+- **Verified Result:** *(Pending execution of Children `06_01` through `06_07`)*

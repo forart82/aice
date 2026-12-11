@@ -186,6 +186,11 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
                     "Malformed hunk: missing '===' separator inside <<< ... >>> (use <<<\\nold\\n===\\nnew\\n>>> for partial hunks, or omit <<< and >>> for full symbol replacement)".into(),
                 );
             }
+            // Strip a single spurious `>>>` fence immediately before `===`
+            // (LLM conflating `<<< old >>> === new >>>` with `<<< old === new >>>`).
+            if search_lines.len() >= 2 && is_marker(search_lines.last().unwrap().trim(), b'>') {
+                search_lines.pop();
+            }
             let mut repl_lines = Vec::new();
             let mut found_end = false;
             while i < lines.len() {
@@ -202,8 +207,10 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
                 return Err("Malformed hunk: missing closing '>>>' marker".into());
             }
             let search = strip_numbered_gutter_prefixes(&search_lines.join("\n"));
-            if search.trim().is_empty() {
-                return Err("Malformed hunk: empty search block inside <<< ... ===".into());
+            if search.trim().is_empty()
+                || search.lines().all(|l| l.trim().is_empty() || is_marker(l.trim(), b'>'))
+            {
+                return Err("Malformed hunk: empty search block inside <<< ... === (include >=1 existing context line, or use === file:eof === to append)".into());
             }
             let replace = strip_numbered_gutter_prefixes(&repl_lines.join("\n"));
             blocks.push(HunkBlock { search, replace });

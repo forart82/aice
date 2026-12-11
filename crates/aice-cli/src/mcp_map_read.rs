@@ -3,16 +3,14 @@ use std::path::Path;
 
 use aice_governance::{
     GovernanceError, JsonValue, OutputSurface, PipelineRequest, ReadOp, SearchOp, authorize,
-    parse_json,
 };
 use aice_pipeline::{
     DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, meter_and_seal, record_failure_for_cli,
 };
 use aice_telemetry::TelemetryOpKind;
 
-use crate::mcp_args::{
-    RpcErr, opt_bool, opt_line_range_selector, opt_str, opt_usize, split_read_target_string,
-};
+use crate::mcp_args::{RpcErr, opt_bool, opt_line_range_selectors, opt_str, opt_usize};
+use crate::mcp_read_targets::{collect_read_targets, extract_files_only_filter};
 
 const KNOWN_READ_KEYS: &[&str] = &[
     "path", "paths", "targets", "files", "filesOrDirs", "ranges", "filePath", "fileOrDir", "file",
@@ -34,7 +32,17 @@ pub fn handle_read(
     let (mut targets, full_override) = collect_read_targets(args, cwd)?;
     let mut symbol = opt_str(args, &["symbol", "selector", "sym"])?;
     if symbol.is_none() {
-        symbol = opt_line_range_selector(args)?;
+        let sels = opt_line_range_selectors(args)?;
+        if sels.len() == 1 {
+            symbol = sels.into_iter().next();
+        } else if sels.len() > 1 && !targets.is_empty() {
+            let base = std::mem::take(&mut targets);
+            for t in base {
+                for s in &sels {
+                    targets.push(format!("{t}:{s}"));
+                }
+            }
+        }
     }
     let search = opt_str(args, &["search"])?;
     let files_only = opt_bool(args, &["filesOnly", "files_only"])?.unwrap_or(false);
@@ -185,98 +193,4 @@ fn emit_read_err(
 ) {
     StdoutWriter::emit_mcp_tool_error(id, msg, framed);
     record_failure_for_cli(cwd, op_kind, OutputSurface::Mcp, label, msg, None, is_disabled);
-}
-
-fn collect_read_targets(
-    args: &BTreeMap<String, JsonValue>,
-    cwd: &Path,
-) -> Result<(Vec<String>, bool), RpcErr> {
-    let mut out = Vec::new();
-    let mut full_override = false;
-
-    for key in ["targets", "paths", "files", "filesOrDirs", "ranges"] {
-        let Some(val) = args.get(key) else { continue };
-        if matches!(val, JsonValue::Null) {
-            continue;
-        }
-        let owned_arr;
-        let items: &[JsonValue] = match val {
-            JsonValue::Array(arr) => arr.as_slice(),
-            JsonValue::String(s) => {
-                let trimmed = s.trim_start_matches('\u{FEFF}').trim();
-                if trimmed.starts_with('[') {
-                    owned_arr = parse_json(trimmed)
-                        .ok()
-                        .and_then(|v| v.as_array().map(|a| a.to_vec()))
-                        .ok_or_else(|| (-32602, format!("Invalid JSON array in '{key}'")))?;
-                    &owned_arr
-                } else {
-                    out.extend(split_read_target_string(s, cwd));
-                    continue;
-                }
-            }
-            _ => return Err((-32602, format!("Invalid type for '{key}': expected array or string"))),
-        };
-        for item in items {
-            match item {
-                JsonValue::String(s) => out.extend(split_read_target_string(s, cwd)),
-                JsonValue::Object(obj) => {
-                    let p = opt_str(obj, &["path", "filePath", "target", "file"])?
-                        .filter(|s| !s.trim().is_empty())
-                        .ok_or_else(|| (-32602, format!("Target object in '{key}' must specify 'path'")))?;
-                    if opt_bool(obj, &["full"])? == Some(true) {
-                        full_override = true;
-                    }
-                    if let Some(sym) = opt_str(obj, &["symbol", "selector"])?.filter(|s| !s.trim().is_empty()) {
-                        out.push(format!("{p}:{sym}"));
-                    } else if let Some(lr) = opt_line_range_selector(obj)? {
-                        out.push(format!("{p}:{lr}"));
-                    } else if opt_bool(obj, &["outline"])? == Some(true) {
-                        out.push(format!("{p}:outline"));
-                    } else {
-                        out.push(p);
-                    }
-                }
-                _ => {
-                    return Err((-32602, format!("Invalid null or non-string/object element in '{key}'")));
-                }
-            }
-        }
-    }
-
-    if let Some(scalar) = opt_str(
-        args,
-        &["path", "filePath", "fileOrDir", "file", "dir", "target", "inputPath", "source"],
-    )? {
-        out.extend(split_read_target_string(&scalar, cwd));
-    }
-    Ok((out, full_override))
-}
-
-fn extract_files_only_filter(op: &mut ReadOp, cwd: &Path) {
-    if !op.files_only || op.search.is_some() || op.targets.len() != 1 {
-        return;
-    }
-    let raw = op.targets[0].clone();
-    if raw.contains("..") || Path::new(&raw).is_absolute() || cwd.join(&raw).exists() {
-        return;
-    }
-    if !raw.contains('/') && !raw.contains('\\') {
-        op.targets.clear();
-        op.search = Some(raw);
-    } else if raw.contains('*') || raw.contains('?') || raw.contains('[') {
-        let norm = raw.replace('\\', "/");
-        let parts: Vec<&str> = norm
-            .split('/')
-            .take_while(|s| !s.contains('*') && !s.contains('?') && !s.contains('['))
-            .collect();
-        let prefix = if parts.is_empty() { ".".to_string() } else { parts.join("/") };
-        if cwd.join(&prefix).is_dir() {
-            op.targets.clear();
-            if prefix != "." {
-                op.targets.push(prefix);
-            }
-            op.search = Some(raw);
-        }
-    }
 }

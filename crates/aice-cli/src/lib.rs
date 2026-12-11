@@ -13,6 +13,7 @@ pub mod mcp_framing_drain;
 pub mod mcp_framing_probe;
 pub mod mcp_map_read;
 pub mod mcp_map_write;
+mod mcp_read_targets;
 pub mod mcp_schemas;
 pub mod mcp_server;
 

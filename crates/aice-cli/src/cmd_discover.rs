@@ -27,11 +27,23 @@ fn parse_usize_opt(args: &[String], i: &mut usize, flag: &str) -> Result<usize, 
         .map_err(|_| CliParseError::Message(format!("invalid integer '{raw}' for {flag}")))
 }
 
+fn escape_regex_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        if matches!(ch, '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '/') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
-    let mut positionals = Vec::new();
+    let (mut positionals, mut explicit_targets) = (Vec::new(), Vec::new());
     let (mut context_lines, mut line_numbers, mut symbol) = (None, false, None);
     let (mut search_pat, mut files_with_matches, mut full) = (None, false, false);
     let (mut max_tokens, mut json, mut stats) = (None, false, false);
+    let (mut ignore_case, mut fixed_strings) = (false, false);
     let (mut i, mut past_dd) = (0, false);
 
     while i < args.len() {
@@ -42,34 +54,29 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
             match arg {
                 "-n" | "--line-number" => line_numbers = true,
                 "-l" | "--files-with-matches" => files_with_matches = true,
+                "-i" | "--ignore-case" => ignore_case = true,
+                "-F" | "--fixed-strings" => fixed_strings = true,
+                "-E" | "--extended-regexp" | "-H" | "--with-filename" | "-r" | "-R" | "--recursive" => {}
                 "--full" => full = true,
                 "--json" => json = true,
                 "--stats" => stats = true,
-                "-C" | "--context" => {
-                    context_lines = Some(parse_usize_opt(args, &mut i, "-C/--context")?);
+                "-C" | "--context" | "-A" | "-B" | "--after-context" | "--before-context" => {
+                    let n = parse_usize_opt(args, &mut i, arg)?;
+                    context_lines = Some(context_lines.unwrap_or(0).max(n));
                 }
-                "--max-tokens" => {
-                    max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?);
-                }
+                "--max-tokens" => max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
                 "-s" | "--symbol" => symbol = Some(take_opt_val(args, &mut i, "-s/--symbol")?),
-                "--search" => search_pat = Some(take_opt_val(args, &mut i, "--search")?),
-                _ if arg.starts_with("--context=") => {
-                    context_lines = Some(parse_usize_opt(args, &mut i, "--context")?);
+                "-e" | "--regexp" | "--search" => search_pat = Some(take_opt_val(args, &mut i, arg)?),
+                "-f" | "--file" | "--files" => explicit_targets.push(take_opt_val(args, &mut i, arg)?),
+                _ if arg.starts_with("--context=") || arg.starts_with("--after-context=") || arg.starts_with("--before-context=") => {
+                    let n = parse_usize_opt(args, &mut i, "--context")?;
+                    context_lines = Some(context_lines.unwrap_or(0).max(n));
                 }
-                _ if arg.starts_with("--max-tokens=") => {
-                    max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?);
-                }
-                _ if arg.starts_with("--symbol=") => {
-                    symbol = Some(take_opt_val(args, &mut i, "--symbol")?);
-                }
-                _ if arg.starts_with("--search=") => {
-                    search_pat = Some(take_opt_val(args, &mut i, "--search")?);
-                }
-                _ => {
-                    return Err(CliParseError::Message(format!(
-                        "unknown option '{arg}' for 'search'"
-                    )));
-                }
+                _ if arg.starts_with("--max-tokens=") => max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
+                _ if arg.starts_with("--symbol=") => symbol = Some(take_opt_val(args, &mut i, "--symbol")?),
+                _ if arg.starts_with("--search=") || arg.starts_with("--regexp=") => search_pat = Some(take_opt_val(args, &mut i, "--search")?),
+                _ if arg.starts_with("--file=") || arg.starts_with("--files=") => explicit_targets.push(take_opt_val(args, &mut i, "--file")?),
+                _ => return Err(CliParseError::Message(format!("unknown option '{arg}' for 'search'"))),
             }
         } else {
             positionals.push(arg.to_string());
@@ -77,7 +84,7 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
         i += 1;
     }
 
-    let (pattern, targets) = if let Some(pat) = search_pat {
+    let (mut pattern, mut targets) = if let Some(pat) = search_pat {
         (pat, positionals)
     } else if !positionals.is_empty() {
         let pat = positionals.remove(0);
@@ -85,20 +92,27 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
     } else if let Some(sym) = &symbol {
         (sym.clone(), Vec::new())
     } else {
-        return Err(CliParseError::Message(
-            "search requires <pattern>".to_string(),
-        ));
+        return Err(CliParseError::Message("search requires <pattern>".to_string()));
     };
-
+    explicit_targets.append(&mut targets);
     if pattern.is_empty() {
-        return Err(CliParseError::Message(
-            "search pattern cannot be empty".to_string(),
-        ));
+        return Err(CliParseError::Message("search pattern cannot be empty".to_string()));
+    }
+    if fixed_strings {
+        pattern = format!("/{}/{}", escape_regex_literal(&pattern), if ignore_case { "i" } else { "" });
+    } else if ignore_case {
+        if pattern.starts_with('/') && pattern.len() >= 2 && let Some(end) = pattern.rfind('/') && end > 0 {
+            if !pattern[end + 1..].contains('i') {
+                pattern.push('i');
+            }
+        } else {
+            pattern = format!("/{}/i", pattern.replace('/', "\\/"));
+        }
     }
 
     Ok(SearchOp {
         pattern,
-        targets,
+        targets: explicit_targets,
         target_paths: Vec::new(),
         context_lines,
         line_numbers,

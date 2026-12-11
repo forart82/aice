@@ -100,7 +100,20 @@ fn flag_takes_value(cmd: &str, arg: &str) -> bool {
         ),
         "search" | "grep" => matches!(
             arg,
-            "-C" | "--context" | "--max-tokens" | "-s" | "--symbol" | "--search"
+            "-C" | "--context"
+                | "-A"
+                | "-B"
+                | "--after-context"
+                | "--before-context"
+                | "--max-tokens"
+                | "-s"
+                | "--symbol"
+                | "--search"
+                | "-e"
+                | "--regexp"
+                | "-f"
+                | "--file"
+                | "--files"
         ),
         "find" | "tree" => matches!(arg, "-d" | "--depth" | "-L" | "--max-tokens" | "--search"),
         "splice" | "write" => matches!(

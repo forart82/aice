@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use aice_governance::{AdminAction, AdminOp, JsonValue};
+use aice_governance::{AdminAction, AdminOp, JsonValue, parse_json};
 use aice_pipeline::StdoutWriter;
 
 use crate::cmd_admin::run_admin;
@@ -165,9 +165,27 @@ fn dispatch_tools_call(
     }
 
     let empty_map = BTreeMap::new();
+    let parsed_str_args;
     let args = match pmap.get("arguments") {
         None | Some(JsonValue::Null) => &empty_map,
         Some(JsonValue::Object(m)) => m,
+        Some(JsonValue::String(raw)) => {
+            let trimmed = raw.trim_start_matches('\u{FEFF}').trim();
+            if trimmed.is_empty() {
+                &empty_map
+            } else if let Ok(JsonValue::Object(m)) = parse_json(trimmed) {
+                parsed_str_args = m;
+                &parsed_str_args
+            } else {
+                StdoutWriter::emit_mcp_error(
+                    id,
+                    -32602,
+                    "Invalid params: arguments must be an object",
+                    framed,
+                );
+                return;
+            }
+        }
         Some(_) => {
             StdoutWriter::emit_mcp_error(
                 id,

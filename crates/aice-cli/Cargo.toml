@@ -33,6 +33,10 @@ path = "../../tests/integration/w4_m3_mcp_server.rs"
 name = "golden_parity"
 path = "../../tests/integration/golden_parity.rs"
 
+[[test]]
+name = "step06_zero_errors"
+path = "../../tests/integration/step06_zero_errors.rs"
+
 [dependencies]
 aice-pipeline.workspace = true
 aice-governance.workspace = true
