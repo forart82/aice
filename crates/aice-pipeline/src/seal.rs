@@ -133,6 +133,42 @@ pub fn meter_and_seal_to(
     }
 }
 
+pub fn seal_verify_output(
+    project_root: &Path,
+    cmd_label: &str,
+    raw_combined: &str,
+    emitted_payload: String,
+    stderr_payload: String,
+    exit_code: i32,
+) -> MeteredOutput {
+    let summary = meter_rich_payload(&TelemetryRichInput {
+        project_root,
+        file_label: cmd_label,
+        op_kind: TelemetryOpKind::Context,
+        surface_label: "cli",
+        raw_baseline: raw_combined,
+        emitted_payload: &emitted_payload,
+        realistic_native_payload: Some(raw_combined),
+        multi_files: &[],
+        language: Some("Verify"),
+        agent: None,
+        is_search_mode: false,
+        preserved_trivia_tokens: 0,
+        wasted_input_tokens: None,
+        explicit_telemetry_path: None,
+        record_ledger: true,
+        should_meter_bpe: true,
+    })
+    .summary;
+    MeteredOutput {
+        _sealed: (),
+        stdout_payload: emitted_payload,
+        stderr_payload,
+        exit_code,
+        summary,
+    }
+}
+
 pub fn record_failure_for_cli(
     cwd: &Path,
     op_kind: TelemetryOpKind,

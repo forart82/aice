@@ -138,6 +138,9 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
         if !seen_cmd {
             if !arg.starts_with('-') {
                 seen_cmd = true;
+                if arg == "verify" {
+                    passthrough = true;
+                }
             }
             out.push(arg.clone());
             continue;

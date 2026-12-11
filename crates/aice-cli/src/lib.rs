@@ -3,6 +3,7 @@ pub mod cmd_admin;
 pub mod cmd_admin_parse;
 pub mod cmd_discover;
 pub mod cmd_read;
+pub mod cmd_verify;
 pub mod cmd_write;
 pub mod cmd_write_targets;
 pub mod flags_norm;
@@ -16,6 +17,7 @@ pub mod mcp_map_write;
 mod mcp_read_targets;
 pub mod mcp_schemas;
 pub mod mcp_server;
+pub mod verify_fmt;
 
 use std::path::Path;
 
@@ -114,6 +116,7 @@ pub fn run_cli(args: &[String], cwd: &Path) -> i32 {
         Ok(CliAction::Search(op)) => cmd_discover::run_search(op, cwd),
         Ok(CliAction::Find(op)) => cmd_discover::run_find(op, cwd),
         Ok(CliAction::Write(op)) => cmd_write::run_write(op, cwd),
+        Ok(CliAction::Verify(op)) => cmd_verify::run_verify(op, cwd),
         Ok(CliAction::Mcp(op)) => mcp_server::run_mcp(op, cwd),
         Ok(CliAction::Admin(op)) => cmd_admin::run_admin(op, cwd),
         Err(CliParseError::Message(msg)) => {

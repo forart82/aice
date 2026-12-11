@@ -18,7 +18,9 @@ mod write_guard;
 
 pub use executor::{DefaultPipelineExecutor, PipelineExecutor};
 pub use mcp_schemas::{build_tools_list_result, render_mcp_schema_files};
-pub use seal::{MeteredOutput, meter_and_seal, meter_and_seal_to, record_failure_for_cli};
+pub use seal::{
+    MeteredOutput, meter_and_seal, meter_and_seal_to, record_failure_for_cli, seal_verify_output,
+};
 pub use state::{Executed, PipelineError, PipelineResult};
 pub use write_guard::{
     has_write_targets, is_disallowed_write_selector, validate_raw_write_target,

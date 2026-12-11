@@ -5,6 +5,7 @@ use aice_governance::{AdminAction, AdminOp, FindOp, ReadOp, SearchOp, WriteOp};
 use crate::cmd_admin::parse_admin_subcommand;
 use crate::cmd_discover::{parse_find_args, parse_search_args};
 use crate::cmd_read::parse_read_args;
+use crate::cmd_verify::{VerifyOp, parse_verify_args};
 use crate::cmd_write::parse_write_args;
 use crate::flags_norm::normalize_ingress_flags;
 
@@ -16,6 +17,7 @@ pub enum CliAction {
     Search(SearchOp),
     Find(FindOp),
     Write(WriteOp),
+    Verify(VerifyOp),
     Mcp(AdminOp),
     Admin(AdminOp),
 }
@@ -31,6 +33,7 @@ pub fn canonical_command_name(cmd: &str) -> Option<&'static str> {
         "search" | "grep" => Some("search"),
         "find" | "tree" => Some("find"),
         "splice" | "write" => Some("splice"),
+        "verify" => Some("verify"),
         "enable" => Some("enable"),
         "disable" => Some("disable"),
         "config" | "status" => Some("config"),
@@ -71,6 +74,7 @@ pub fn parse_args(raw_args: &[String], cwd: &Path) -> Result<CliAction, CliParse
         "search" | "grep" => parse_search_args(rest).map(CliAction::Search),
         "find" | "tree" => parse_find_args(rest, cwd).map(CliAction::Find),
         "splice" | "write" => parse_write_args(rest, cwd).map(CliAction::Write),
+        "verify" => parse_verify_args(rest).map(CliAction::Verify),
         "mcp" => parse_mcp_args(rest, cwd),
         "enable" | "disable" | "config" | "status" | "agents" | "gain" | "gains" | "stats"
         | "telemetry" | "analyze" | "benchmark" | "bench" => {
@@ -142,6 +146,16 @@ fn flag_takes_value(cmd: &str, arg: &str) -> bool {
 }
 
 fn has_help_flag(cmd: &str, rest: &[String]) -> bool {
+    if cmd == "verify" {
+        for arg in rest {
+            match arg.as_str() {
+                "-h" | "--help" => return true,
+                "--raw" => continue,
+                _ => return false,
+            }
+        }
+        return false;
+    }
     let mut i = 0;
     while i < rest.len() {
         let arg = rest[i].as_str();

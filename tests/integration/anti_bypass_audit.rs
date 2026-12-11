@@ -517,6 +517,8 @@ fn watch1_comma_selector_symmetry_and_no_process_spawn() {
     for entry in fs::read_dir(root.join("crates")).expect("read crates").flatten() {
         collect_rs_files(&entry.path().join("src"), &mut files);
     }
+    const ALLOWED_SPAWN_MODULE: &str = "crates/aice-cli/src/cmd_verify.rs";
+    let mut spawn_module_seen = false;
     for path in files {
         let rel = path
             .strip_prefix(&root)
@@ -526,11 +528,31 @@ fn watch1_comma_selector_symmetry_and_no_process_spawn() {
         let stripped = normalize_ws(&strip_comments(
             &fs::read_to_string(&path).expect("read source"),
         ));
+        if rel == ALLOWED_SPAWN_MODULE {
+            spawn_module_seen = true;
+            continue;
+        }
         assert!(
             !stripped.contains("process::Command"),
-            "External process spawn (std::process::Command) is forbidden in {rel}"
+            "External process spawn (std::process::Command) is forbidden in {rel} (allowed ONLY in {ALLOWED_SPAWN_MODULE})"
         );
+        if matches!(
+            rel.as_str(),
+            "crates/aice-cli/src/mcp_server.rs"
+                | "crates/aice-cli/src/cmd_read.rs"
+                | "crates/aice-cli/src/cmd_write.rs"
+                | "crates/aice-cli/src/cmd_discover.rs"
+        ) {
+            assert!(
+                !stripped.contains("cmd_verify"),
+                "Opt-in cmd_verify must never be reachable from {rel}"
+            );
+        }
     }
+    assert!(
+        spawn_module_seen,
+        "Expected opt-in spawn boundary {ALLOWED_SPAWN_MODULE} to exist"
+    );
 }
 
 fn extract_struct_body<'a>(src: &'a str, marker: &str) -> &'a str {

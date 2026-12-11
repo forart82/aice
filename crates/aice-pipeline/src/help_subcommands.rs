@@ -4,6 +4,7 @@ pub(crate) fn render_core_subcommand_help(cmd: &str) -> Option<&'static str> {
         "search" => Some(SEARCH_HELP),
         "find" => Some(FIND_HELP),
         "splice" => Some(SPLICE_HELP),
+        "verify" => Some(VERIFY_HELP),
         _ => None,
     }
 }
@@ -161,4 +162,21 @@ EXAMPLES:
     let x = 2;
   >>>
   EOF
+";
+
+const VERIFY_HELP: &str = "\
+aice verify - Opt-in compact build and test runner (lossless on failure)
+
+USAGE:
+  aice verify [--raw] [--] <COMMAND> [ARGS...]
+  aice verify [--raw] -c \"<SHELL_CMD>\"
+
+OPTIONS:
+  --raw                  Pass child output through verbatim without compaction
+  -c, --command <CMD>    Execute compound command via shell
+  -h, --help             Show this help and exit
+
+EXAMPLES:
+  aice verify cargo test --workspace
+  aice verify \"go vet ./... && go test -race ./...\"
 ";

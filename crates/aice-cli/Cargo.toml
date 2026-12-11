@@ -37,6 +37,10 @@ path = "../../tests/integration/golden_parity.rs"
 name = "step06_zero_errors"
 path = "../../tests/integration/step06_zero_errors.rs"
 
+[[test]]
+name = "step06_verify"
+path = "../../tests/integration/step06_verify.rs"
+
 [dependencies]
 aice-pipeline.workspace = true
 aice-governance.workspace = true

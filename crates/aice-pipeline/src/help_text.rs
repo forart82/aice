@@ -1,7 +1,7 @@
 use crate::help_subcommands::render_core_subcommand_help;
 
 const ALL_COMMANDS_FOOTER: &str =
-    "\nALL COMMANDS: read | search | find | splice | enable | disable | config | agents | gain | analyze | mcp | benchmark\n";
+    "\nALL COMMANDS: read | search | find | splice | verify | enable | disable | config | agents | gain | analyze | mcp | benchmark\n";
 
 pub(crate) fn render_help() -> String {
     concat!(
@@ -20,6 +20,7 @@ pub(crate) fn render_help() -> String {
         "  search     (grep)                  4-tier ranked search with AICE transformation\n",
         "  find       (tree)                  Parallel file discovery\n",
         "  splice     (write)                 Atomic AST/hunk/range write & batch splice\n",
+        "  verify                             Opt-in compact build/test runner (lossless on failure)\n",
         "  enable                             Enable AICE in aice.config.json\n",
         "  disable                            Disable AICE in aice.config.json\n",
         "  config     (status)                Inspect or update project configuration\n",
