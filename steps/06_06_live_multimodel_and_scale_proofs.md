@@ -1,0 +1,13 @@
+# Step 06_06: Single-Commit Live Verification Sweeps (Multi-Model & Enterprise Scale on `v0.9.54`)
+- **Type:** Child (Parent: 06)
+- **SSOT Target:** `SPEC.md` (Step 06 Multi-Model & Enterprise-Scale Proof Matrix)
+- **TDD (No Mocking Data):** 463 live real-compiler/real-test-suite runs on single clean commit `151d5fca4c8cf3564793a71d2538532dd664d2fd` (`v0.9.54`, binary SHA-256 `aa5ee8dd3b187fc7...`, `git_dirty == False`, `--require-clean-proof`, sequential `McpStateGuard`):
+  1. Sealed Enterprise OOS `HO17–18` (`gemini-4-hydrogen-medium`, `N=5`, 50 runs): `aice_cli` 10/10 `+11.6%` (`Cost/Pass 382.3K` #1 lowest, `HO18 +15.3%`, `57` `aice verify` calls `0` err); `aice_mcp` 10/10 `+10.2%` (`Cost/Pass 400.5K`).
+  2. Quality-Hardened `HO11–16` (`gemini-4-hydrogen-medium`, `N=5`, 150 runs): `aice_mcp` 30/30 **`0` AICE err / 520 calls**, **`+15.0%` (`p=0.0312`, 6/6 wins, `+9.2%` vs coached `p=0.0312`)**, `-32.0T`; `aice_cli` 30/30 **0 genuine err** (3 protective guards / 524 calls, `132` `aice verify`), `+14.1%` (`p=0.0312`, 6/6 wins, `HO16 +19.1%`), `-23.0T`.
+  3. Cross-Tier `HO11–18` (`gemini-4-neon-medium`, `N=3`, 96 runs): `aice_cli` 24/24 **`0` AICE err / 500 calls (8/8 repos)**, **`+15.0%` (`p=0.0078`, 8/8 wins, all `HO11–16` `+15.1%`–`+30.4%`)**, `-34.0T`, `95.8%` 1st-try; `aice_mcp` 24/24 **`+15.3%` (`p=0.0156`)**, `-40.0T`, `1` err, lowest `Cost/Pass 210.5K`.
+  4. Cross-Model `HO11–18` (`claude-sonnet-5-5-medium` on `agy`, `r1`, 32 runs): `32/32` PASS; MCP errors cut `10 -> 2` (`+15.1%` on `HO11`), shell-bypass guard blocked `16` bypasses (`39` viol), overall loss `-13.0%` MCP / `-34.1%` CLI vs Claude Native monolithic `python3`/bash scripts.
+  5. Legacy Locked `RW01–05 + HO01–10` (`gemini-4-hydrogen-medium`, `N=3`, 135 runs): `aice_cli` `+10.2%` (`p=0.0178`, `HO05 +26.8%`, `HO01 +24.6%`, `RW02 +23.3%`, delta-only lint `9/9` clean on `HO03`/`HO04`/`HO06`/`RW02`/`RW05`); `aice_mcp` `45/45` `+7.9%` (`-26.0T` `p=0.0234`). Full 23-Repo Hydrogen (`255` runs): `aice_cli +11.8%` (`p=0.0001`), `aice_mcp +10.6%` (`p=0.0003`, `85/85`).
+- **BDD / HEBAR (No Mocking Data):** Full end-to-end HEBAR multi-model, multi-language sessions (`0` isolation violations & `0` shell bypasses across all 431 Gemini runs).
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Claude Sonnet 5.5 losses, 4-turn tiny controls (`RW05`, `HO06`, `HO10`), `HO09`/`HO17` variance, `HO02` CLI timeouts (`2/3`), `HO08` CLI 1 failure, and unverified WSL2/standalone Claude Code CLI reported verbatim.
+- **Verified Result:** ✅ Verified (`463/463` runs cleanly recorded under `benchmarks/results/proof_v4_*` with `git_dirty == False` and auto-generated `REPORT.md`).

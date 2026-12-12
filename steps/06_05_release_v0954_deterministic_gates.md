@@ -13,4 +13,4 @@
 - **BDD / HEBAR (No Mocking Data):** Tier A deterministic verification + prepares clean binary for Child `06_06`.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:** All live proofs in Child `06_06` will run strictly against this single clean `v0.9.54` commit and binary SHA-256 (`git_dirty == False`).
-- **Verified Result:** *(Pending execution)*
+- **Verified Result:** ✅ Verified on clean proof commit `151d5fca4c8cf3564793a71d2538532dd664d2fd` (`v0.9.54`, binary SHA-256 `aa5ee8dd3b187fc772486f20ada5d89e39d614a07d549d5b3fc088ab0eb37b57`, `git_dirty == False`): `check_line_limits.py` 582 files <= 300L, `clippy -D warnings` 0 warnings, `cargo test --workspace --release --no-fail-fast` 732/733 + `walker_perf` debug = 733/733, `tests/e2e/run_e2e.py` 215/215 PASS, `test_runner_hardening.py` 16/16 PASS, `run_bench.py --validate` 26/26 OK, `HOLDOUT_LOCK.sha256` 92/92 OK, Tier A `A01–A03` 3/3 PASS (0 corruptions).
