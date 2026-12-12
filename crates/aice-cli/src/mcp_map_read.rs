@@ -16,6 +16,7 @@ const KNOWN_READ_KEYS: &[&str] = &[
     "path", "paths", "targets", "files", "filesOrDirs", "ranges", "filePath", "fileOrDir", "file",
     "dir", "target", "inputPath", "source", "symbol", "selector", "sym", "range", "lines",
     "lineRange", "line_range", "startLine", "start_line", "endLine", "end_line", "search",
+    "mode", "pattern", "query", "regex", "grep", "glob", "ext", "extension",
     "filesOnly", "files_only", "filesWithMatches", "files_with_matches", "contextLines",
     "context_lines", "context", "outline", "outlineTarget", "outline_target", "full", "raw", "ir",
     "depth", "maxTokens", "max_tokens", "compact", "types", "includeTypes",
@@ -44,14 +45,49 @@ pub fn handle_read(
             }
         }
     }
-    let search = opt_str(args, &["search"])?;
-    let files_only = opt_bool(args, &["filesOnly", "files_only"])?.unwrap_or(false);
+    let mode = opt_str(args, &["mode"])?.map(|m| m.trim().to_ascii_lowercase());
+    let pat_alias = opt_str(args, &["pattern", "query", "regex", "grep"])?;
+    let glob_alias = opt_str(args, &["glob"])?;
+    let ext_alias = opt_str(args, &["ext", "extension"])?;
+    let mut search = opt_str(args, &["search"])?;
+    let mut files_only = opt_bool(args, &["filesOnly", "files_only"])?.unwrap_or(false);
     let files_with_matches =
         opt_bool(args, &["filesWithMatches", "files_with_matches"])?.unwrap_or(false);
     let context_lines = opt_usize(args, &["contextLines", "context_lines", "context"])?;
-    let outline = opt_bool(args, &["outline"])?.unwrap_or(false);
+    let mut outline = opt_bool(args, &["outline"])?.unwrap_or(false);
     let outline_target = opt_bool(args, &["outlineTarget", "outline_target"])?.unwrap_or(false);
-    let full = opt_bool(args, &["full"])?.unwrap_or(false) || full_override;
+    let mut full = opt_bool(args, &["full"])?.unwrap_or(false) || full_override;
+    match mode.as_deref() {
+        Some("find" | "files" | "filesonly" | "files_only" | "list") => files_only = true,
+        Some("outline") => outline = true,
+        Some("full") => full = true,
+        Some("search" | "grep") if search.is_none() => search = pat_alias.clone(),
+        _ => {}
+    }
+    if search.is_none() {
+        if files_only {
+            if let Some(g) = glob_alias {
+                search = Some(g);
+            } else if let Some(ext_raw) = ext_alias {
+                let exts: Vec<&str> = ext_raw.split(',').map(|s| s.trim().trim_start_matches('.')).filter(|s| !s.is_empty()).collect();
+                if exts.len() == 1 {
+                    search = Some(format!("*.{}", exts[0]));
+                } else if exts.len() > 1 {
+                    search = Some(format!("/\\.({})$/i", exts.join("|")));
+                }
+            } else if let Some(p) = pat_alias {
+                search = Some(p);
+            }
+        } else if let Some(p) = pat_alias {
+            search = Some(p);
+        } else if let Some(ext_raw) = ext_alias {
+            let exts: Vec<&str> = ext_raw.split(',').map(|s| s.trim().trim_start_matches('.')).filter(|s| !s.is_empty()).collect();
+            if !exts.is_empty() {
+                files_only = true;
+                search = Some(if exts.len() == 1 { format!("*.{}", exts[0]) } else { format!("/\\.({})$/i", exts.join("|")) });
+            }
+        }
+    }
     let raw = opt_bool(args, &["raw"])?.unwrap_or(false);
     let ir = opt_bool(args, &["ir"])?.unwrap_or(false);
     let depth = opt_usize(args, &["depth"])?;

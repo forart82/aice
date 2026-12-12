@@ -9,9 +9,9 @@ pub const MANDATORY_AGENT_RULES_MARKDOWN: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     ")\n",
     "- Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.\n",
-    "- Prefer `aice` CLI (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native file tools/`sed`/`grep`/`cat`.\n",
+    "- HARD RULE: ONLY `aice` CLI (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native/`cat`/`sed`/`grep`/`find`/`python3` I/O.\n",
     "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\"], full:true})`, `aice read --full f1`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).\n",
-    "- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`; split 5+); minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks under `=== f ===`, or `=== f:sym/:eof/:overwrite ===`/`--delete` (NEVER wrap full replacements in `<<< >>>`).\n",
+    "- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'` && `aice verify`); minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks under `=== f ===`, `:overwrite` new only (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->"
 );
 
@@ -29,9 +29,9 @@ pub const ALWAYS_ON_AICE_RULE_FILE: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     ")\n",
     "- Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.\n",
-    "- Prefer `aice` CLI (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native file tools/`sed`/`grep`/`cat`.\n",
+    "- HARD RULE: ONLY `aice` CLI (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native/`cat`/`sed`/`grep`/`find`/`python3` I/O.\n",
     "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\"], full:true})`, `aice read --full f1`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).\n",
-    "- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`; split 5+); minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks under `=== f ===`, or `=== f:sym/:eof/:overwrite ===`/`--delete` (NEVER wrap full replacements in `<<< >>>`).\n",
+    "- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'` && `aice verify`); minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks under `=== f ===`, `:overwrite` new only (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->\n"
 );
 

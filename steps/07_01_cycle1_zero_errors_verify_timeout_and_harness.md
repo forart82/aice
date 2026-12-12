@@ -1,0 +1,20 @@
+# Step 07_01: Cycle 1a — Zero-Error CLI/MCP/Hunk Ergonomics, `aice verify` Timeout Guard & Harness Multi-Line Attribution
+- **Type:** Child (Parent: 07)
+- **SSOT Target:** `SPEC.md` (Core Invariants — Zero-Error CLI/MCP/Splice Ergonomics, Single-Module `cmd_verify.rs` Timeout Guard, Honest Multi-Line Command Attribution)
+- **TDD (No Mocking Data):**
+  - `benchmarks/runner/test_runner_hardening.py`: Red -> Green tests for (1) `HO15`-style multi-line `aice splice << 'EOF' ... EOF\ncargo test` exit-101 attributed to `verify_cmds_failed` (NOT `aice_splice_failed`), (2) `HO13`/`HO12`-style exit-0 chained command after a failed `aice splice` (`SyntaxFirewall` / `Source file not found`) still counted as `aice_tool_failed`, (3) `aice splice ... && aice verify ...` with test failure attributed cleanly to `verify_cmds_failed` (NOT `aice_splice_failed`), and (4) `ARM_GUARD_SCRIPT` blocking shell file bypasses on lines after heredocs without false-positives on heredoc bodies.
+  - Rust unit/integration tests (`crates/aice-cli/tests/`, `crates/aice-batch-write/tests/`, `crates/aice-batch-read/tests/`):
+    - `aice search -p <pat>` and `--pattern <pat>` on real workspace files.
+    - `aice find <dir> --ext rs`, `-e rs,toml`, `-maxdepth 2`, `-type f`.
+    - Multi-target `aice search <pat> missing_dir existing_dir` succeeds with exit 0 + stderr note, while single missing target and all-missing targets still fail with exit 1 (hostile falsification).
+    - MCP `aice_read` with `{"mode":"search","pattern":"..."}`, `{"mode":"find","ext":"rs"}`, `{"mode":"outline","path":"..."}`, while unknown bogus keys still fail with `-32602` (hostile falsification).
+    - Stray trailing `>>>` and `===` stripped cleanly on `:overwrite`, `:create`, `:eof` code payloads (never on Markdown/PlainText; `SyntaxFirewall` still rejects real syntax errors!).
+    - Safe implicit close of unclosed `<<< ... === ...` hunk before next `<<<` or at EOF with non-empty replacement; hostile falsification proves genuinely truncated syntax is STILL rejected by `SyntaxFirewall` and empty replacement at EOF without `>>>` still fails cleanly.
+    - Heredoc `:eof` auto-creates nonexistent file while rejecting empty body and keeping `SyntaxFirewall` unbypassable.
+    - `aice verify --timeout 1` kills a real hung child process (`python3`/`node` sleep/interval), exits `124` in `< 2.5s`, emits actionable timeout banner + partial output through `StdoutWriter::emit`, and preserves `anti_bypass_audit` single-module `Command` isolation (`<= 300L`).
+- **BDD / HEBAR (No Mocking Data):** Verified via `tests/e2e/run_e2e.py`, Tier A `A01–A03`, and Cycle 1 live screening on `agy`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - `SyntaxFirewall`, ambiguity rejection, and binary/path guards remain 100% unbypassable.
+  - Timeout killing in pure Rust `std` without `libc` uses `exec` for simple single-command shell invocations and bounded pipe-drain grace after `child.kill()` for compound shells; deeply nested daemonized background subshells that intentionally double-fork and keep stdout open cannot be process-group killed without `libc`/`killpg` (disclosed honestly).
+- **Verified Result:** ✅ Deterministic Gates Verified (Cycle 1) — `check_line_limits.py` (`583` files `<= 300L`), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `step07_zero_error_and_verify_timeout` (`4/4`), `lever5_splice_ergonomics` (`12/12`), `anti_bypass_audit` (`6/6`), full `--release` workspace tests + `walker_perf` debug (`0` fail), `tests/e2e/run_e2e.py` (`215/215`), `test_runner_hardening.py` (`17/17`), `HOLDOUT_LOCK.sha256` (`92/92`), Tier A `A01–A03` (`3/3`). Ready for Cycle 1 live screening.

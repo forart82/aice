@@ -1,0 +1,18 @@
+# Step 07: Bounded Autonomous Find-and-Fix Optimization Loop (`v0.9.55`)
+- **Type:** Mother
+- **SSOT Target:** `SPEC.md` (Core Invariants — Zero-Error CLI/MCP/Splice Ergonomics, `aice verify` Timeout Guard, Greedy Byte-Exact Inline Budgeting & Zero `0B` MCP Drops, Harness Multi-Line Attribution, Cross-Model Claude Win, Sealed `HO19–HO20` Out-of-Sample Proof)
+- **Children:**
+  - `07_01_cycle1_zero_errors_verify_timeout_and_harness` (Cycle 1a: Fix 2 multi-line chained-command attribution bugs in `gemini_driver.py`, add `aice search -p/--pattern`, `aice find --ext/-e/-maxdepth/-type`, multi-target partial-existence tolerance on `search`/`find`, MCP `mode`/`pattern`/`query`/`glob`/`ext` aliases, stray trailing `>>>`/`===` fence stripping on `:eof`/`:overwrite`/`:create` code sections, safe EOF/next-hunk implicit close for non-empty `<<< ===` hunks, heredoc `:eof` auto-create, and `aice verify` default 60s timeout guard in `cmd_verify.rs`)
+  - `07_02_cycle1_greedy_inline_budget_mcp_cap_and_claude_rules` (Cycle 1b: Greedy byte-exact inline budgeter (`inline_cap.rs`, 9.6KB CLI / 9.4KB MCP) stopping wasteful all-outline downgrades, single-file MCP `full:true`/explicit-slice/search 9.4KB inline cap eliminating `0B` silent drops while preserving `w4_m3_mcp_server.rs:910`, and concise zero-violation/pipelined AICE rules for Gemini & Claude)
+  - `07_03_cycle1_screening_and_iterations` (Cycle 1 clean-commit build + targeted Gemini & Claude screening; subsequent Find-and-Fix cycles up to max 5 until all 3 hard targets or formal mathematical floor are proven)
+  - `07_04_blind_sealed_holdouts_ho19_ho20` (Blind subagent authors 2 brand-new sealed out-of-sample holdouts `HO19–HO20`, locked in `benchmarks/HOLDOUT_LOCK.sha256` before any live run)
+  - `07_05_final_clean_proof_and_red_team_v5` (Single clean-commit `--require-clean-proof` final sweeps across Gemini Hydrogen, Gemini Neon, Claude Sonnet 5.5 `N>=3`, and sealed `HO19–HO20`; Independent Hostile Red-Team Audit v5; Proof Dossier; SSOT update; version bump, tag, and push)
+- **TDD (No Mocking Data):** Every child step follows Red -> Green -> Refactor against real compilers, real workspace files, real compiled `aice` CLI/MCP binaries, real hung child processes (for `aice verify` timeout), and hostile falsification tests (SyntaxFirewall unbypassability, ambiguity rejection, single-missing-target failure, multi-line chained attribution, zero `0B` MCP responses).
+- **BDD / HEBAR (No Mocking Data):** Real headless `agy` sessions across `gemini-4-hydrogen-medium`, `gemini-4-neon-medium`, and `claude-sonnet-5-5-medium` on locked benchmarks + blind sealed `HO19–HO20`, enforcing `PreToolUse` isolation (`0` violations, `0` shell bypasses), independent contract oracles, and zero-warning linters.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Never modify any of the 92 locked fixture files in `benchmarks/HOLDOUT_LOCK.sha256`.
+  - Never weaken `SyntaxFirewall`, ambiguity rejection, or isolation guards; protective `SyntaxFirewall` blocks remain 100% enabled and tracked separately.
+  - Check `agy usage` before every live sweep; pause cleanly if weekly quota drops below 10% (Gemini starts at 21% weekly remaining, Claude at 49%).
+  - Explicitly prove and disclose any mathematical/platform floor (e.g., Turn-1 fixed prompt overhead on 4-turn tiny controls `RW05`/`HO06`/`HO10`, or residual variance/model limitations).
+- **Verified Result:** Pending Cycle 1–5 execution and final clean-commit proof.

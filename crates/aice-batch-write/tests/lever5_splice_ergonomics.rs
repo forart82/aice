@@ -377,3 +377,87 @@ fn ambiguous_hunk_error_includes_preceding_context_to_disambiguate() {
         rep.emitted_output
     );
 }
+
+#[test]
+fn step07_stray_trailing_gt_fence_stripped_on_overwrite_and_eof_with_firewall_intact() {
+    let ws = TempWs::new("s07_stray_gt");
+    ws.write("src/app.js", "export const x = 1;\n");
+
+    // 1. Stray trailing `>>>` on `:overwrite` new file (HO12/HO13 Claude bug)
+    let stream = "=== tests/v2.test.js:overwrite ===\nconst a = 1;\nconsole.log(a);\n>>>\n";
+    let rep = ws.splice_stream(stream);
+    assert_eq!(rep.exit_code, 0, "stray >>> on :overwrite failed: {}", rep.emitted_output);
+    let content = ws.read("tests/v2.test.js");
+    assert!(content.contains("const a = 1;") && !content.contains(">>>"), "content={content}");
+
+    // 2. Stray trailing `>>>` on `:eof` (HO08/HO15 bug)
+    let rep2 = ws.splice_stream("=== src/app.js:eof ===\nexport const y = 2;\n>>>\n");
+    assert_eq!(rep2.exit_code, 0, "stray >>> on :eof failed: {}", rep2.emitted_output);
+    let app = ws.read("src/app.js");
+    assert!(app.contains("export const y = 2;") && !app.contains(">>>"), "app={app}");
+
+    // 3. Hostile falsification: genuine syntax error BEFORE stray `>>>` MUST still be rejected by SyntaxFirewall!
+    let bad = ws.splice_stream("=== tests/bad.js:overwrite ===\nfunction broken( {\n>>>\n");
+    assert_eq!(bad.exit_code, 1, "SyntaxFirewall must still reject broken syntax");
+    assert!(bad.emitted_output.contains("SyntaxFirewall"), "out={}", bad.emitted_output);
+    assert!(!ws.0.join("tests/bad.js").exists());
+}
+
+#[test]
+fn step07_unclosed_hunk_before_next_hunk_recovers_while_eof_unclosed_still_fails() {
+    let ws = TempWs::new("s07_unclosed_hunk");
+    ws.write("src/math.rs", "pub fn a() -> i32 { 1 }\npub fn b() -> i32 { 2 }\n");
+
+    // 1. Missing closing `>>>` before next `<<<` hunk recovers cleanly when final hunk is closed
+    let stream = concat!(
+        "=== src/math.rs ===\n",
+        "<<<\n",
+        "pub fn a() -> i32 { 1 }\n",
+        "===\n",
+        "pub fn a() -> i32 { 10 }\n",
+        "<<<\n",
+        "pub fn b() -> i32 { 2 }\n",
+        "===\n",
+        "pub fn b() -> i32 { 20 }\n",
+        ">>>\n",
+    );
+    let rep = ws.splice_stream(stream);
+    assert_eq!(rep.exit_code, 0, "unclosed hunk before next <<< failed: {}", rep.emitted_output);
+    let body = ws.read("src/math.rs");
+    assert!(body.contains("{ 10 }") && body.contains("{ 20 }"), "body={body}");
+
+    // 2. Hostile falsification: broken syntax before next `<<<` MUST STILL fail SyntaxFirewall!
+    let bad_syn = concat!(
+        "=== src/math.rs ===\n",
+        "<<<\n",
+        "pub fn a() -> i32 { 10 }\n",
+        "===\n",
+        "pub fn a() -> i32 { let x =\n",
+        "<<<\n",
+        "pub fn b() -> i32 { 20 }\n",
+        "===\n",
+        "pub fn b() -> i32 { 30 }\n",
+        ">>>\n",
+    );
+    let bad = ws.splice_stream(bad_syn);
+    assert_eq!(bad.exit_code, 1, "broken syntax before next <<< must fail SyntaxFirewall");
+    assert!(bad.emitted_output.contains("SyntaxFirewall"), "bad={}", bad.emitted_output);
+
+    // 3. Hostile falsification: unclosed final hunk at EOF without `>>>` MUST still fail (truncation guard)
+    let trunc_eof = "=== src/math.rs ===\n<<<\npub fn a() -> i32 { 10 }\n===\npub fn a() -> i32 { 99 }\n";
+    let bad_eof = ws.splice_stream(trunc_eof);
+    assert_eq!(bad_eof.exit_code, 1, "unclosed final hunk at EOF must still fail");
+}
+
+#[test]
+fn step07_heredoc_eof_auto_creates_new_file_with_firewall() {
+    let ws = TempWs::new("s07_eof_create");
+    let rep = ws.splice_stream("=== tests/new_test.py:eof ===\ndef test_ok():\n    assert 1 == 1\n");
+    assert_eq!(rep.exit_code, 0, "heredoc :eof new file failed: {}", rep.emitted_output);
+    assert!(ws.read("tests/new_test.py").contains("def test_ok():"));
+
+    // Hostile falsification: broken syntax on new `:eof` file MUST fail SyntaxFirewall
+    let bad = ws.splice_stream("=== tests/bad_new.py:eof ===\ndef broken(:\n");
+    assert_eq!(bad.exit_code, 1);
+    assert!(!ws.0.join("tests/bad_new.py").exists());
+}

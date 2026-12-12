@@ -66,7 +66,9 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
                 }
                 "--max-tokens" => max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
                 "-s" | "--symbol" => symbol = Some(take_opt_val(args, &mut i, "-s/--symbol")?),
-                "-e" | "--regexp" | "--search" => search_pat = Some(take_opt_val(args, &mut i, arg)?),
+                "-e" | "--regexp" | "-p" | "--pattern" | "--search" => {
+                    search_pat = Some(take_opt_val(args, &mut i, arg)?);
+                }
                 "-f" | "--file" | "--files" => explicit_targets.push(take_opt_val(args, &mut i, arg)?),
                 _ if arg.starts_with("--context=") || arg.starts_with("--after-context=") || arg.starts_with("--before-context=") => {
                     let n = parse_usize_opt(args, &mut i, "--context")?;
@@ -74,7 +76,9 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
                 }
                 _ if arg.starts_with("--max-tokens=") => max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
                 _ if arg.starts_with("--symbol=") => symbol = Some(take_opt_val(args, &mut i, "--symbol")?),
-                _ if arg.starts_with("--search=") || arg.starts_with("--regexp=") => search_pat = Some(take_opt_val(args, &mut i, "--search")?),
+                _ if arg.starts_with("--search=") || arg.starts_with("--regexp=") || arg.starts_with("--pattern=") => {
+                    search_pat = Some(take_opt_val(args, &mut i, "--search")?);
+                }
                 _ if arg.starts_with("--file=") || arg.starts_with("--files=") => explicit_targets.push(take_opt_val(args, &mut i, "--file")?),
                 _ => return Err(CliParseError::Message(format!("unknown option '{arg}' for 'search'"))),
             }
@@ -161,6 +165,7 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
     let mut positionals = Vec::new();
     let (mut depth, mut search, mut opt_pattern, mut full) = (None, None, None, false);
     let (mut max_tokens, mut json, mut i, mut past_dd) = (None, false, 0, false);
+    let mut exts: Vec<String> = Vec::new();
 
     while i < args.len() {
         let arg = args[i].as_str();
@@ -170,39 +175,47 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
             match arg {
                 "--full" => full = true,
                 "--json" => json = true,
-                "-d" | "--depth" | "-L" => depth = Some(parse_usize_opt(args, &mut i, "-d/--depth")?),
-                "--max-tokens" => {
-                    max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?);
+                "-d" | "--depth" | "-L" | "-maxdepth" | "--maxdepth" => {
+                    depth = Some(parse_usize_opt(args, &mut i, "-d/--depth")?);
                 }
+                "--max-tokens" => max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
                 "--search" => search = Some(take_opt_val(args, &mut i, "--search")?),
                 "-p" | "--pattern" | "-name" | "--name" | "--glob" => {
                     opt_pattern = Some(take_opt_val(args, &mut i, "-p/--pattern")?);
                 }
-                _ if arg.starts_with("--depth=") => {
+                "-e" | "--ext" | "--extension" => {
+                    let raw = take_opt_val(args, &mut i, arg)?;
+                    exts.extend(raw.split(',').map(|s| s.trim().trim_start_matches('.').to_string()).filter(|s| !s.is_empty()));
+                }
+                "-type" => {
+                    let _ = take_opt_val(args, &mut i, "-type")?;
+                }
+                _ if arg.starts_with("--depth=") || arg.starts_with("--maxdepth=") => {
                     depth = Some(parse_usize_opt(args, &mut i, "--depth")?);
                 }
-                _ if arg.starts_with("--max-tokens=") => {
-                    max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?);
-                }
-                _ if arg.starts_with("--search=") => {
-                    search = Some(take_opt_val(args, &mut i, "--search")?);
-                }
-                _ if arg.starts_with("--pattern=")
-                    || arg.starts_with("--name=")
-                    || arg.starts_with("--glob=") =>
-                {
+                _ if arg.starts_with("--max-tokens=") => max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
+                _ if arg.starts_with("--search=") => search = Some(take_opt_val(args, &mut i, "--search")?),
+                _ if arg.starts_with("--pattern=") || arg.starts_with("--name=") || arg.starts_with("--glob=") => {
                     opt_pattern = Some(take_opt_val(args, &mut i, "--pattern")?);
                 }
-                _ => {
-                    return Err(CliParseError::Message(format!(
-                        "unknown option '{arg}' for 'find'"
-                    )));
+                _ if arg.starts_with("--ext=") || arg.starts_with("--extension=") => {
+                    let raw = take_opt_val(args, &mut i, "--ext")?;
+                    exts.extend(raw.split(',').map(|s| s.trim().trim_start_matches('.').to_string()).filter(|s| !s.is_empty()));
                 }
+                _ => return Err(CliParseError::Message(format!("unknown option '{arg}' for 'find'"))),
             }
         } else {
             positionals.push(arg.to_string());
         }
         i += 1;
+    }
+    if opt_pattern.is_none() && !exts.is_empty() {
+        opt_pattern = Some(if exts.len() == 1 {
+            format!("*.{}", exts[0])
+        } else {
+            let escaped: Vec<String> = exts.iter().map(|e| escape_regex_literal(e)).collect();
+            format!("/\\.({})$/i", escaped.join("|"))
+        });
     }
 
     let (pattern, targets) = if let Some(pat) = opt_pattern {

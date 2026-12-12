@@ -74,6 +74,8 @@ fn flag_takes_separate_value(kind: CmdKind, arg: &str) -> bool {
                 | "--search"
                 | "-e"
                 | "--regexp"
+                | "-p"
+                | "--pattern"
                 | "-f"
                 | "--file"
                 | "--files"
@@ -82,11 +84,22 @@ fn flag_takes_separate_value(kind: CmdKind, arg: &str) -> bool {
             arg,
             "-d" | "--depth"
                 | "-L"
+                | "-maxdepth"
+                | "--maxdepth"
                 | "--maxDepth"
                 | "--max-depth"
                 | "--max-tokens"
                 | "--maxTokens"
                 | "--search"
+                | "-p"
+                | "--pattern"
+                | "-name"
+                | "--name"
+                | "--glob"
+                | "-e"
+                | "--ext"
+                | "--extension"
+                | "-type"
         ),
         CmdKind::Splice => matches!(
             arg,

@@ -80,10 +80,12 @@ fn looks_like_closed_slash_regex(raw: &str) -> bool {
     true
 }
 
-pub(crate) fn validate_explicit_targets(
+pub(crate) fn partition_explicit_targets(
     governed: &Governed,
     targets: &[String],
-) -> Result<(), String> {
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut existing = Vec::with_capacity(targets.len());
+    let mut missing = Vec::new();
     for raw in targets {
         if raw.is_empty()
             || raw == "."
@@ -91,22 +93,55 @@ pub(crate) fn validate_explicit_targets(
             || raw.contains('?')
             || raw.contains('[')
         {
+            existing.push(raw.clone());
             continue;
         }
         let resolved = resolve_target_path(governed.cwd(), raw);
         if path_entry_exists(&resolved) {
+            existing.push(raw.clone());
             continue;
         }
         if raw.contains('\\') {
             let norm = raw.replace('\\', "/");
             let alt = resolve_target_path(governed.cwd(), &norm);
             if path_entry_exists(&alt) {
+                existing.push(raw.clone());
                 continue;
             }
         }
-        return Err(format!("Target path does not exist: {raw}"));
+        missing.push(raw.clone());
     }
-    Ok(())
+    if missing.is_empty() {
+        return Ok((existing, missing));
+    }
+    if targets.len() <= 1 || existing.is_empty() {
+        return Err(format!("Target path does not exist: {}", missing[0]));
+    }
+    Ok((existing, missing))
+}
+
+pub(crate) fn format_missing_targets_note(missing: &[String]) -> String {
+    if missing.is_empty() {
+        String::new()
+    } else {
+        format!("// note: skipped missing path(s): {}\n", missing.join(", "))
+    }
+}
+
+pub(crate) fn cap_mcp_search_output(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let footer = "\n// ... [search capped at 8.8KB for MCP inline safety; narrow pattern or pass paths]\n";
+    let avail = max_bytes.saturating_sub(footer.len());
+    let mut end = avail.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if let Some(nl) = text[..end].rfind('\n') {
+        end = nl;
+    }
+    format!("{}{footer}", &text[..end])
 }
 
 fn path_entry_exists(p: &Path) -> bool {

@@ -1,0 +1,162 @@
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct TempWs(PathBuf);
+
+impl TempWs {
+    fn new(tag: &str) -> Self {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "aice_s07_{tag}_{}_{}",
+            std::process::id(),
+            id
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("aice.config.json"), "{\"enabled\": true}\n").expect("cfg");
+        Self(dir)
+    }
+    fn write(&self, rel: &str, body: &str) {
+        let p = self.0.join(rel);
+        if let Some(par) = p.parent() {
+            fs::create_dir_all(par).expect("mkdir parent");
+        }
+        fs::write(p, body).expect("write");
+    }
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_aice"))
+            .args(args)
+            .current_dir(&self.0)
+            .env("HOME", &self.0)
+            .output()
+            .expect("run aice")
+    }
+}
+
+impl Drop for TempWs {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn mcp_call(ws: &Path, calls: &[&str]) -> Vec<String> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_aice"))
+        .arg("mcp")
+        .current_dir(ws)
+        .env("HOME", ws)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn aice mcp");
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":0,"method":"initialize","params":{{"protocolVersion":"2024-11-05","capabilities":{{}},"clientInfo":{{"name":"t","version":"1"}}}}}}"#
+        )
+        .unwrap();
+        for c in calls {
+            writeln!(stdin, "{c}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().expect("wait mcp");
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let reader = BufReader::new(out.stdout.as_slice());
+    reader.lines().map(|l| l.unwrap()).skip(1).collect()
+}
+
+#[test]
+fn search_accepts_p_pattern_and_tolerates_partial_missing_multi_targets() {
+    let ws = TempWs::new("search_p_partial");
+    ws.write("crates/a/src/lib.rs", "pub fn list_entries() -> usize { 1 }\n");
+    ws.write("crates/b/src/lib.rs", "pub fn account_balance() -> i64 { 0 }\n");
+
+    // 1. `aice search -p <pattern> <dir>`
+    let out = ws.run(&["search", "-p", "list_entries|account_balance", "crates/"]);
+    assert_eq!(out.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("list_entries") && stdout.contains("account_balance"), "stdout={stdout}");
+
+    // 2. Multi-target with one missing dir + one existing dir -> exit 0 + results + note
+    let out2 = ws.run(&["search", "account_balance", "crates/missing_dir", "crates/b/src"]);
+    assert_eq!(out2.status.code(), Some(0), "partial missing multi-target must succeed, stderr={}", String::from_utf8_lossy(&out2.stderr));
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    let stderr2 = String::from_utf8_lossy(&out2.stderr);
+    assert!(stdout2.contains("account_balance"), "stdout2={stdout2}");
+    assert!(stderr2.contains("missing_dir"), "expected skipped note on stderr, got: {stderr2}");
+
+    // 3. Hostile falsification: single missing target MUST still exit 1
+    let bad1 = ws.run(&["search", "account_balance", "crates/nope"]);
+    assert_eq!(bad1.status.code(), Some(1), "single missing target must still fail");
+
+    // 4. Hostile falsification: ALL targets missing MUST still exit 1
+    let bad2 = ws.run(&["search", "account_balance", "crates/nope1", "crates/nope2"]);
+    assert_eq!(bad2.status.code(), Some(1), "all missing targets must still fail");
+}
+
+#[test]
+fn find_accepts_ext_and_gnu_find_aliases() {
+    let ws = TempWs::new("find_ext");
+    ws.write("crates/a/src/lib.rs", "pub fn a() {}\n");
+    ws.write("crates/a/Cargo.toml", "[package]\nname = \"a\"\n");
+    ws.write("crates/b/notes.txt", "hi\n");
+
+    let out = ws.run(&["find", "crates", "--ext", "rs"]);
+    assert_eq!(out.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("crates/a/src/lib.rs"), "stdout={s}");
+    assert!(!s.contains("Cargo.toml") && !s.contains("notes.txt"), "must filter to .rs only: {s}");
+
+    let out2 = ws.run(&["find", "crates", "-e", ".rs,toml", "-type", "f"]);
+    assert_eq!(out2.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out2.stderr));
+    let s2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(s2.contains("lib.rs") && s2.contains("Cargo.toml") && !s2.contains("notes.txt"), "s2={s2}");
+}
+
+#[test]
+fn mcp_read_accepts_mode_pattern_and_rejects_bogus_keys() {
+    let ws = TempWs::new("mcp_mode_pat");
+    ws.write("src/lib.rs", "pub fn find_by_idempotency_key() -> bool { true }\n");
+    ws.write("src/other.py", "def helper():\n    return 1\n");
+
+    let res = mcp_call(
+        &ws.0,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"mode":"search","pattern":"find_by_idempotency_key"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"mode":"find","ext":"rs"}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"bogus_unknown_xyz":123}}}"#,
+        ],
+    );
+    assert_eq!(res.len(), 3);
+    assert!(res[0].contains("find_by_idempotency_key") && !res[0].contains("-32602"), "res[0]={}", res[0]);
+    assert!(res[1].contains("src/lib.rs") && !res[1].contains("other.py") && !res[1].contains("-32602"), "res[1]={}", res[1]);
+    // Hostile falsification: unknown bogus key must still return -32602
+    assert!(res[2].contains("-32602"), "bogus key must still error -32602: {}", res[2]);
+}
+
+#[test]
+fn verify_timeout_guard_kills_hung_child_and_returns_124() {
+    let ws = TempWs::new("verify_timeout");
+    let t0 = Instant::now();
+    let out = ws.run(&["verify", "--timeout", "1", "python3 -c 'import time, sys; print(\"started\", flush=True); time.sleep(15)'"]);
+    let elapsed = t0.elapsed();
+    assert_eq!(
+        out.status.code(),
+        Some(124),
+        "expected exit 124 on timeout, got {:?}, stdout={}, stderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(elapsed.as_secs_f64() < 4.5, "timeout guard took too long: {elapsed:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("timed out"), "expected timeout banner in stdout: {stdout}");
+    assert!(stdout.contains("started"), "expected partial captured stdout: {stdout}");
+}

@@ -648,6 +648,33 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertFalse(ok2, "Newly introduced warning MUST fail delta lint")
             self.assertGreaterEqual(w2, 1)
 
+    def test_step07_multiline_chained_command_attribution_and_exit0_errors(self) -> None:
+        import gemini_driver  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="aice_s07_attr_") as td:
+            audit = Path(td) / "audit.jsonl"
+            audit.write_text("", encoding="utf-8")
+            stream = [
+                # 1. Exact HO15 Claude bug: heredoc aice splice succeeds, subsequent line `cargo test` fails exit 101!
+                # MUST attribute to verify_cmds_failed=1, aice_tool_failed=0, aice_splice_failed=0!
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice splice --stdin << 'EOF'\n=== src/lib.rs ===\n<<<\nold\n===\nnew\n>>>\nEOF\ncargo test -p missing_pkg"}, "output": "Command exited with code 101.\n\nCommand output:\nOK 1/1 (-10t)\nerror: package ID specification `missing_pkg` did not match any packages"}}}),
+                # 2. Exact HO13 Claude bug: heredoc aice splice fails SyntaxFirewall, chained `aice verify` exits 0!
+                # MUST STILL count aice_tool_failed=1, aice_splice_failed=1, syntax_firewall_blocks=1!
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice splice --stdin << 'EOF'\n=== tests/v2.test.js:overwrite ===\nbroken()\nEOF\naice verify \"node --test\""}, "output": "Command exited with code 0.\n\nCommand output:\n❌ Error splicing <batch-splice>: SyntaxFirewall rejected tests/v2.test.js (javascript): Line 1:1\nPASS (node --test): 0 pkg(s), 13 test(s) ok"}}}),
+                # 3. Pipelined `aice splice --stdin << 'EOF' && aice verify "cargo test"` where splice succeeds & verify fails test exit 101!
+                # MUST attribute to verify_cmds_failed, NOT aice_splice_failed!
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice splice --stdin << 'EOF' && aice verify \"cargo test\"\n=== src/lib.rs ===\n<<<\na\n===\nb\n>>>\nEOF"}, "output": "Command exited with code 101.\n\nCommand output:\nOK 1/1 (-5t)\n[aice verify: exit=101]\ntest foo ... FAILED"}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "usage": {}}}),
+            ]
+            parsed = gemini_driver.parse_stream_and_audit(stream, "gemini_aice_cli", audit, 0, 0)
+            tt = parsed["turns_and_tools"]
+            qt = parsed["quality_trace"]
+            self.assertEqual(tt["aice_tool_failed"], 1, f"Expected exactly 1 genuine AICE error (exit-0 SyntaxFirewall), got: {tt}")
+            self.assertEqual(tt["aice_splice_failed"], 1, f"Expected exactly 1 splice failure (exit-0 SyntaxFirewall), got: {tt}")
+            self.assertEqual(qt["syntax_firewall_blocks"], 1)
+            self.assertEqual(qt["verify_cmds_total"], 3, f"All 3 chained verify runs must count: {qt}")
+            self.assertEqual(qt["verify_cmds_failed"], 2, f"cargo test + aice verify failures must count: {qt}")
+
 
 if __name__ == "__main__":
     unittest.main()

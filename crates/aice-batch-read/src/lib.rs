@@ -13,6 +13,7 @@ pub mod discovery_format;
 pub mod gitignore;
 pub mod glob;
 pub(crate) mod glob_expand;
+pub(crate) mod inline_cap;
 pub mod intra_transpile;
 pub(crate) mod intra_wrap;
 pub mod matcher;

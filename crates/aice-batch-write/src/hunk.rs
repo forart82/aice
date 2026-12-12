@@ -136,19 +136,32 @@ pub struct ParsedHunkPayload {
     pub trailing_append: Option<String>,
 }
 
-pub fn strip_trailing_eof_equals(payload: &str, lang: aice_lang_registry::LanguageId) -> String {
-    if matches!(lang, aice_lang_registry::LanguageId::Markdown | aice_lang_registry::LanguageId::PlainText) {
+pub fn strip_trailing_stray_hunk_fence(
+    payload: &str,
+    lang: aice_lang_registry::LanguageId,
+) -> String {
+    if matches!(
+        lang,
+        aice_lang_registry::LanguageId::Markdown | aice_lang_registry::LanguageId::PlainText
+    ) {
         return payload.to_string();
     }
     let mut lines: Vec<&str> = payload.split('\n').collect();
     while lines.last().is_some_and(|l| l.trim().is_empty()) {
         lines.pop();
     }
-    if lines.last().is_some_and(|l| is_marker(l.trim(), b'=')) {
+    if lines
+        .last()
+        .is_some_and(|l| is_marker(l.trim(), b'=') || is_marker(l.trim(), b'>'))
+    {
         lines.pop();
         return lines.join("\n");
     }
     payload.to_string()
+}
+
+pub fn strip_trailing_eof_equals(payload: &str, lang: aice_lang_registry::LanguageId) -> String {
+    strip_trailing_stray_hunk_fence(payload, lang)
 }
 
 pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayload, String> {
@@ -198,6 +211,10 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
                 if is_marker(t, b'>') {
                     found_end = true;
                     i += 1;
+                    break;
+                }
+                if is_marker(t, b'<') {
+                    found_end = true;
                     break;
                 }
                 repl_lines.push(lines[i]);

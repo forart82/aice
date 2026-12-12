@@ -7,11 +7,11 @@ use aice_governance::{Governed, OutputSurface, ReadOp};
 use aice_lang_registry::LanguageId;
 
 use crate::BatchReadPack;
-use crate::budget::{DEFAULT_MCP_MULTI_BYTE_BUDGET, count_cl100k_exact, effective_read_token_budget};
+use crate::budget::{count_cl100k_exact, effective_read_token_budget};
 use crate::budget_fill::{BudgetCandidate, apply_water_fill_budget};
 use crate::gitignore::{filter_walk_output, to_rel_posix};
+use crate::inline_cap::{greedy_cap_bundle_to_bytes, resolve_inline_cap};
 use crate::matcher::{ResolvedTarget, apply_cli_symbol_flag, resolve_targets_with_governance};
-use crate::outline_fmt::cap_bundle_to_inline_bytes;
 use crate::render_json::{
     ReadJsonInput, append_stats_footer_within_budget, format_read_json, resolve_pack_language,
     resolve_stats_fill_budget,
@@ -74,13 +74,14 @@ pub fn render_pack(
         })
     };
     let has_explicit_selectors = rendered.iter().any(|(t, _)| has_sel(t));
+    let single_mcp_full = governed.surface() == OutputSurface::Mcp && rendered.len() == 1 && op.full;
     let candidates: Vec<BudgetCandidate> = rendered
         .iter()
         .map(|(t, s)| BudgetCandidate {
             rel_path: t.rel_path.clone(),
             header: s.header.clone(),
             emitted: s.emitted.clone(),
-            outline_text: if has_sel(t) { String::new() } else { s.outline_text.clone() },
+            outline_text: if has_sel(t) || single_mcp_full { String::new() } else { s.outline_text.clone() },
             is_expanded: t.is_expanded,
             synthetic_module_line: (s.lang != LanguageId::PlainText && s.lang != LanguageId::Aice)
                 .then(|| format!("module {}", s.lang.canonical_name())),
@@ -106,11 +107,9 @@ pub fn render_pack(
     if reserved_stats && outcome.included_indices.is_empty() {
         outcome = apply_water_fill_budget(&candidates, max_tokens, topo_prio);
     }
-    let cap_inline = !op.raw && !op.json && op.max_tokens.is_none()
-        && ((candidates.len() > 1 && !has_explicit_selectors)
-            || (governed.surface() == OutputSurface::Mcp && (candidates.len() > 1 || (has_explicit_selectors && specs.len() > 1))));
-    if cap_inline {
-        outcome = cap_bundle_to_inline_bytes(&candidates, outcome, fill_budget, DEFAULT_MCP_MULTI_BYTE_BUDGET, topo_prio);
+    let inline_cap = resolve_inline_cap(governed.surface(), op, candidates.len(), has_explicit_selectors);
+    if let Some(cap_bytes) = inline_cap {
+        outcome = greedy_cap_bundle_to_bytes(&candidates, outcome, cap_bytes, topo_prio);
     }
     let bundle = outcome.bundle;
 
@@ -172,6 +171,7 @@ pub fn render_pack(
     }
 
     if governed.surface() == OutputSurface::Mcp
+        && inline_cap.is_none()
         && !op.json
         && !emitted_output.is_empty()
         && emitted_output.len() > MCP_INLINE_SIZE_THRESHOLD_BYTES

@@ -46,19 +46,18 @@ rtk find "*.rs" .
 """
 
 AICE_MCP_RULES_MD = r"""<!-- AICE:START v0.9.54 -->
-## AICE MCP (v0.9.54)
-- Use ONLY `aice_read` and `aice_splice` MCP (`call_mcp_tool`, server `aice`); no `aice` CLI or native file tools; do NOT read `aice.config.json`.
-- Read: `aice_read({paths:["f1","f2"], full:true})` for 1-3 small files (`<8KB`), `f:sym`/`f:L1-L50`/`search`/`outline` on large files, `filesOnly:true` only if paths unknown (parallel calls in 1 turn for 5+ targets).
-- Splice: batch 2-4 files/call in `aice_splice({code:"=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n..."})` (split 5+ files across calls). Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits/new files.
+## AICE MCP (v0.9.54) — MANDATORY
+- HARD RULE (hook-enforced from Turn 1): Use ONLY MCP `aice_read` and `aice_splice` (`call_mcp_tool`, server `aice`) for ALL file reading, searching, listing, and editing. NEVER call `read_file`/`edit_file`/`write_file`, `aice` CLI, or shell `cat`/`head`/`tail`/`sed`/`awk`/`grep`/`rg`/`find`/`wc`/`python3`/`node` file I/O — they are blocked and waste turns. Do NOT read `aice.config.json` or MCP `.json` schemas.
+- `aice_read` args: `{paths:["f1","f2"], full:true}` (2-4 files `<9KB`), `{paths:["f:L1-L80"]}`, `{outline:true, paths:["f"]}`, `{search:"pat", paths:["dir"]}`, `{filesOnly:true}`. Issue parallel `aice_read` calls in 1 turn for 5+ targets.
+- `aice_splice` args: `{code:"=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:overwrite ===\n..."}` (batch 2-4 files/call). NEVER `:overwrite` existing files — ALWAYS minimal `<<< === >>>` hunks (`:overwrite` ONLY for brand-new files). Pipeline independent `aice_splice` + `aice_read` calls in the same turn.
 <!-- AICE:END -->
 """
 
 AICE_CLI_RULES_MD = r"""<!-- AICE:START v0.9.54 -->
-## AICE CLI (v0.9.54)
-- Use ONLY `aice` CLI (`aice read`, `aice search`, `aice find`, `aice splice`, `aice verify`); no native file tools or `sed`/`grep`/`cat`/`find`; do NOT read `aice.config.json`.
-- Read: `aice read --full f1 f2` for 1-3 small files (`<8KB`), `f:sym`/`f:L1-L50`/`--outline`/`aice search <pat>` on large files, `aice find` only if paths unknown (parallel calls in 1 turn for 5+ targets).
-- Splice: batch 2-4 files/call in `aice splice --stdin << 'EOF'` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n...`) (split 5+ files across calls). Prefer minimal `<<<\nold\n===\nnew\n>>>` hunks for partial edits; `:sym`/`:eof`/`:overwrite` for full edits/new files.
-- Verify: wrap builds/tests in `aice verify <cmd>` (e.g. `aice verify cargo test`, `aice verify "go vet ./... && go test -race ./..."`) for compact passing output with lossless failure diagnostics.
+## AICE CLI (v0.9.54) — MANDATORY
+- HARD RULE (hook-enforced from Turn 1): Use ONLY `aice` CLI (`aice read`, `aice search`, `aice find`, `aice splice`, `aice verify`) for ALL file reading, searching, listing, and editing. NEVER call `read_file`/`edit_file`/`write_file` or shell `cat`/`head`/`tail`/`sed`/`awk`/`grep`/`rg`/`find`/`wc`/`python3`/`node` file I/O — they are blocked and waste turns. Do NOT read `aice.config.json`.
+- Read fast: parallel `aice read --full f1 f2` (2-4 files `<9KB`/call), `f:sym`/`f:L1-L80`/`--outline`/`aice search <pat> [dir]`, `aice find` only if paths unknown.
+- Splice + Verify in 1 turn: batch 2-4 files/call in `aice splice --stdin << 'EOF' && aice verify "<cmd>"` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>`). NEVER `:overwrite` existing files — ALWAYS minimal `<<< === >>>` hunks (`:overwrite` ONLY for brand-new files). Wrap ALL builds/tests in `aice verify "<cmd>"`.
 <!-- AICE:END -->
 """
 

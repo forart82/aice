@@ -270,3 +270,70 @@ fn mcp_multi_slice_explicit_reads_cap_below_inline_limit_without_downgrading_to_
     assert!(same_file.emitted_output.contains("func DecodeBlock1("));
     assert!(!same_file.emitted_output.contains("// [compacted to :outline"));
 }
+
+#[test]
+fn step07_greedy_byte_budget_keeps_smaller_file_full_and_caps_single_mcp_full_without_0b_drop() {
+    let ws = TempWs::new("s07_greedy_mcp");
+    let mut small_rs = String::from("pub struct SmallLedger;\nimpl SmallLedger {\n");
+    for i in 0..85 {
+        small_rs.push_str(&format!("    pub fn compute_{i}(x: i64, y: i64) -> i64 {{ (x + {i}) * y }}\n"));
+    }
+    small_rs.push_str("}\n"); // ~5.6KB (reproduces HO17 reconcile.rs + router.rs)
+
+    let mut big_rs = String::from("pub struct BigRouter;\nimpl BigRouter {\n");
+    for i in 0..35 {
+        big_rs.push_str(&format!(
+            "    pub fn route_handler_{i}(req: &str, tenant: &str) -> String {{\n\
+             \x20       let norm_req = req.trim();\n\
+             \x20       let norm_tenant = tenant.trim();\n\
+             \x20       if norm_req.is_empty() {{ return format!(\"empty:{i}\"); }}\n\
+             \x20       if norm_tenant.is_empty() {{ return format!(\"anon:{{norm_req}}:{i}\"); }}\n\
+             \x20       let mut out = String::with_capacity(norm_req.len() + norm_tenant.len() + 16);\n\
+             \x20       out.push_str(norm_tenant);\n\
+             \x20       out.push(':');\n\
+             \x20       out.push_str(norm_req);\n\
+             \x20       out.push_str(\":{i}\");\n\
+             \x20       out\n\
+             \x20   }}\n"
+        ));
+    }
+    big_rs.push_str("}\n"); // ~18KB realistic multi-line methods (~1.4KB outline)
+    ws.write("src/small.rs", &small_rs);
+    ws.write("src/big.rs", &big_rs);
+
+    // 1. Multi-file --full (small 5.6KB + big 22KB): ONLY big.rs should be compacted; small.rs MUST stay 100% FULL!
+    let pair = ws.run_read(vec!["src/small.rs", "src/big.rs"], OutputSurface::Cli, true);
+    assert_eq!(pair.exit_code, 0);
+    assert!(pair.emitted_output.len() <= 9_600, "CLI bundle exceeded 9.6KB: {}B", pair.emitted_output.len());
+    assert!(
+        pair.emitted_output.contains("pub fn compute_84(x: i64, y: i64) -> i64 { (x + 84) * y }"),
+        "greedy byte budget must keep smaller 5.6KB file 100% FULL instead of collapsing both to outlines:\n{}",
+        pair.emitted_output
+    );
+
+    // 2. Single-file MCP full:true on 22KB code file MUST cap <= DEFAULT_MCP_MULTI_BYTE_BUDGET (zero agy 0B drops!)
+    //    WITHOUT downgrading to :outline, and emit an exact continuation hint!
+    let single_full = ws.run_read(vec!["src/big.rs"], OutputSurface::Mcp, true);
+    assert_eq!(single_full.exit_code, 0);
+    assert!(
+        single_full.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        "single-file MCP full:true exceeded inline safety cap {}: {}B",
+        DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        single_full.emitted_output.len()
+    );
+    assert!(single_full.emitted_output.contains("pub fn route_handler_0("), "must keep leading source lines");
+    assert!(!single_full.emitted_output.contains("// [compacted to :outline"), "must NOT downgrade single full:true to outline");
+    assert!(single_full.emitted_output.contains("src/big.rs:L"), "must include continuation line-range hint");
+
+    // 3. Single-file MCP explicit :L1-L220 slice > 10KB MUST cap <= DEFAULT_MCP_MULTI_BYTE_BUDGET with continuation hint
+    let single_slice = ws.run_read(vec!["src/big.rs:L1-L220"], OutputSurface::Mcp, false);
+    assert_eq!(single_slice.exit_code, 0);
+    assert!(
+        single_slice.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        "single-file MCP :L slice exceeded inline safety cap {}: {}B",
+        DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        single_slice.emitted_output.len()
+    );
+    assert!(single_slice.emitted_output.contains("pub fn route_handler_0("));
+    assert!(!single_slice.emitted_output.contains("// [compacted to :outline"));
+}

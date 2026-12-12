@@ -1,0 +1,18 @@
+# Step 07_02: Cycle 1b — Greedy Byte-Exact Inline Budgeter, Zero `0B` MCP Drops & Zero-Violation Pipelined Rules
+- **Type:** Child (Parent: 07)
+- **SSOT Target:** `SPEC.md` (Read Ergonomics, MCP Inline Safety, Concise Rule Cards <= 900B / <= 300 cl100k)
+- **TDD (No Mocking Data):**
+  - `crates/aice-batch-read/tests/cycle2_read_regressions.rs`:
+    - Multi-file `--full` bundle with one 6KB file + one 16KB file compacts ONLY the 16KB file to `:outline` and preserves the 6KB file 100% FULL (reproducing `HO17` `reconcile.rs + router.rs` and `HO12` `models.py + errors.py + transitions.py`, no longer collapsing both files to ~2–3KB outlines!).
+    - Single-file MCP `full:true` read >10KB (e.g., 16KB Rust/Go file) and single-file MCP explicit `:L1-L500` slice >10KB cap cleanly at `<= 9,400B` (zero `0B` drops on `agy`) with exact continuation line-range hint (`// ... [capped at 9.4KB; read <path>:L<next>-L<end> for rest]`), WITHOUT downgrading to `:outline`, while preserving `w4_m3_mcp_server.rs:910`'s plaintext default-read `>9KB` advisory contract!
+    - Large MCP `search` output (>10KB) caps cleanly at `<= 9,400B` on a line boundary with continuation hint (eliminating `HO17` Claude MCP step 33 `0B` drop).
+    - Hostile falsification: `--raw` and `--json` and explicit `--max-tokens` continue to bypass the inline byte cap cleanly.
+  - `crates/aice-governance/tests/rules_and_agents.rs` & `A03`:
+    - Updated `MANDATORY_AGENT_RULES_MARKDOWN` stays `<= 900B` and `<= 300` cl100k tokens; `MCP_INIT_INSTRUCTIONS <= 160` chars; MCP schema `<= 260` cl100k tokens.
+    - Updated `AICE_CLI_RULES_MD` & `AICE_MCP_RULES_MD` explicitly ban hook-blocked native/shell/script file I/O from Turn 1, forbid `:overwrite` on existing files, inline exact MCP keys, and teach `aice splice --stdin << 'EOF' && aice verify "<cmd>"` single-turn pipelining.
+- **BDD / HEBAR (No Mocking Data):** Verified via Tier A `A01–A03` and Cycle 1 live Gemini & Claude screening on `agy`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Single-file plaintext default reads without `full:true` or `:L` intentionally preserve the existing `w4_m3_mcp_server.rs:910` `>9KB` advisory test contract.
+  - Raising `DEFAULT_MCP_MULTI_BYTE_BUDGET` from `8,800B` to `9,400B` remains `840B` below `agy`'s observed `10,240B` drop ceiling (`9,904B` succeeded live in `v0.9.54`).
+- **Verified Result:** ✅ Deterministic Gates Verified (Cycle 1) — `cycle2_read_regressions` (`6/6`), `lever2_outline_and_cap` (`3/3`), `w4_m3_mcp_server`, `cli_and_mcp_adversarial` (`9/9`), `rules_and_agents` (`3/3`), `check_line_limits.py` (`583/583 <= 300L`), `tests/e2e/run_e2e.py` (`215/215`), Tier A `A01–A03` (`3/3`). Ready for Cycle 1 live screening.

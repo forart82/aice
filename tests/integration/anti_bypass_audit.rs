@@ -319,9 +319,14 @@ fn stdout_and_disk_write_bypass_guard() {
         let norm = normalize_ws(&stripped);
 
         if rel != "crates/aice-pipeline/src/writer.rs" {
+            let stdout_check = if rel == "crates/aice-cli/src/cmd_verify.rs" {
+                norm.replace(".stdout(Stdio::piped())", "")
+            } else {
+                norm.clone()
+            };
             for pat in ["println!", "print!", "io::stdout", "stdout("] {
                 assert!(
-                    !contains_ident_call(&norm, pat),
+                    !contains_ident_call(&stdout_check, pat),
                     "Forbidden stdout reference '{pat}' in {rel}"
                 );
             }

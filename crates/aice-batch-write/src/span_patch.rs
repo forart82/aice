@@ -8,7 +8,7 @@ use crate::ast_splice::{apply_ast_splice, apply_insert_relative, resolve_symbol_
 use crate::diagnostics::format_firewall_diagnostics;
 use crate::hunk::{
     extract_hunk_blocks, extract_hunk_blocks_with_append, has_hunk_markers,
-    strip_trailing_eof_equals,
+    strip_trailing_stray_hunk_fence,
 };
 use crate::hunk_match::{EnclosingContext, apply_hunk_blocks};
 use crate::imports_splice::apply_imports_splice;
@@ -201,8 +201,8 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
     }
 
     if is_eof_sel(sym_str) {
-        if !vf.existed_on_disk { return Err(format!("Source file not found: {}", item.requested_display)); }
-        let cleaned_eof = strip_trailing_eof_equals(&item.payload, lang);
+        if !vf.existed_on_disk && !item.create { return Err(format!("Source file not found: {}", item.requested_display)); }
+        let cleaned_eof = strip_trailing_stray_hunk_fence(&item.payload, lang);
         if cleaned_eof.trim().is_empty() { return Err("Cannot append empty payload to :eof".into()); }
         let (next_src, body) = lower_for_splice(
             &cleaned_eof, lang, item.force_aice_ir, false, false, vf.original_disk.as_deref(), &fw, &vf.canonical,
@@ -221,6 +221,7 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
             },
         )?;
         vf.current = next_src;
+        vf.existed_on_disk = true;
         let lc = vf.current.lines().count().max(1);
         return Ok(mk_summary(vf, "eof".into(), "Spliced", lc, lc, String::new(), body));
     }
@@ -266,7 +267,8 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
                 item.requested_display, item.requested_display, item.requested_display
             ));
         }
-        let lowered = lower_snippet(&item.payload, lang, item.force_aice_ir, false, None, &fw, &vf.canonical)?;
+        let cleaned_payload = strip_trailing_stray_hunk_fence(&item.payload, lang);
+        let lowered = lower_snippet(&cleaned_payload, lang, item.force_aice_ir, false, None, &fw, &vf.canonical)?;
         let orig = vf.original_disk.clone().unwrap_or_default();
         let was_new = !vf.existed_on_disk;
         vf.current = lowered.clone();

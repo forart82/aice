@@ -16,10 +16,19 @@ from config import NATIVE_FILE_TOOLS, PINNED_MODEL, compute_billable_quota
 AICE_CLI_SUBCMD_RE = re.compile(
     r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?aice\s+([a-zA-Z0-9_-]+)"
 )
+HEREDOC_OPEN_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 RTK_CLI_RE = re.compile(r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?rtk(?:\s|$)")
 VERIFY_CMD_RE = re.compile(
     r"\b(?:cargo\s+(?:test|check|clippy|build)|go\s+(?:test|vet|build)|"
     r"pytest|unittest|node\s+--test|npm\s+test|make(?:\s|$)|g\+\+|ruff\s+check|tsc)\b"
+)
+VERIFY_OUTPUT_RE = re.compile(
+    r"(?:\[aice verify:|PASS \(|test result:|Ran \d+ tests?|--- PASS:|--- FAIL:|ok\s+\S+\s+[\d.]+s)"
+)
+AICE_SPLICE_ERR_RE = re.compile(
+    r"(?:❌\s*Error splicing|SyntaxFirewall rejected|Hunk search block did not match|"
+    r"Ambiguous hunk matched|Malformed hunk:|Source file not found:|"
+    r"Refusing to truncate|Target file .* already exists)"
 )
 NATIVE_EDIT_TOOLS = frozenset({
     "edit_file",
@@ -31,9 +40,26 @@ NATIVE_EDIT_TOOLS = frozenset({
 })
 
 
+def _strip_heredocs(cmd: str) -> str:
+    """Return shell command text with heredoc body lines removed for accurate command parsing."""
+    if "<<" not in cmd:
+        return cmd
+    kept: list[str] = []
+    pending_delims: list[str] = []
+    for line in cmd.splitlines():
+        if pending_delims:
+            if line.strip() == pending_delims[0]:
+                pending_delims.pop(0)
+            continue
+        kept.append(line)
+        for m in HEREDOC_OPEN_RE.finditer(line):
+            pending_delims.append(m.group(1))
+    return "\n".join(kept)
+
+
 def _extract_aice_subcommands(cmd: str) -> list[str]:
     found: list[str] = []
-    for m in AICE_CLI_SUBCMD_RE.finditer(cmd):
+    for m in AICE_CLI_SUBCMD_RE.finditer(_strip_heredocs(cmd)):
         sub = m.group(1).lower()
         if sub in ("context", "ctx"):
             sub = "read"
@@ -93,8 +119,8 @@ AICE_GENUINE_ERR_RE = re.compile(
 
 
 def _has_non_aice_chained_segment(cmd: str) -> bool:
-    first_line = cmd.splitlines()[0] if cmd else ""
-    segs = [s.strip() for s in re.split(r"&&|\|\||;", first_line) if s.strip()]
+    stripped = _strip_heredocs(cmd)
+    segs = [s.strip() for s in re.split(r"&&|\|\||;|\n", stripped) if s.strip()]
     if len(segs) <= 1:
         return False
     return any(not AICE_CLI_SUBCMD_RE.match(s) for s in segs)
@@ -283,10 +309,17 @@ def parse_stream_and_audit(
                         for sub in aice_subs:
                             aice_cli_by_subcommand[sub] = aice_cli_by_subcommand.get(sub, 0) + 1
                         is_verify_only = all(sub == "verify" for sub in aice_subs)
+                        non_hd = _strip_heredocs(cmd)
+                        has_aice_verify = "verify" in aice_subs
                         is_compound_verify = (
                             not is_verify_only
-                            and _has_non_aice_chained_segment(cmd)
-                            and bool(VERIFY_CMD_RE.search(cmd))
+                            and (
+                                has_aice_verify
+                                or (
+                                    _has_non_aice_chained_segment(cmd)
+                                    and bool(VERIFY_CMD_RE.search(non_hd))
+                                )
+                            )
                         )
                         combined_err = out_txt + "\n" + err_txt
                         genuine_aice_err = bool(AICE_GENUINE_ERR_RE.search(combined_err))
@@ -302,21 +335,29 @@ def parse_stream_and_audit(
                                     verify_cmds_failed += 1
                                     shell_cmd_failed += 1
                         else:
-                            if is_compound_verify and not (failed and genuine_aice_err):
+                            splice_errored = genuine_aice_err and bool(AICE_SPLICE_ERR_RE.search(combined_err))
+                            if "splice" in aice_subs:
+                                aice_splice_calls += 1
+                                if splice_errored or (failed and not is_compound_verify):
+                                    aice_splice_failed += 1
+                                elif not failed or (is_compound_verify and not genuine_aice_err):
+                                    has_edited = True
+                            elif (failed or genuine_aice_err) and any(sub in ("read", "search", "find") for sub in aice_subs):
+                                if genuine_aice_err or not is_compound_verify:
+                                    aice_read_failed += 1
+                            verify_ran = is_compound_verify and (
+                                not (failed and genuine_aice_err)
+                                or bool(VERIFY_OUTPUT_RE.search(combined_err))
+                            )
+                            if verify_ran:
                                 verify_cmds_total += 1
                                 if has_edited and first_try_verify_ok is None:
                                     first_try_verify_ok = not failed
-                            if "splice" in aice_subs:
-                                aice_splice_calls += 1
-                                if failed and (not is_compound_verify or genuine_aice_err):
-                                    aice_splice_failed += 1
-                                elif not failed:
-                                    has_edited = True
-                            elif failed and any(sub in ("read", "search", "find") for sub in aice_subs):
-                                if not is_compound_verify or genuine_aice_err:
-                                    aice_read_failed += 1
-                            if failed:
-                                if is_compound_verify and not genuine_aice_err:
+                            if genuine_aice_err:
+                                aice_tool_failed += 1
+                                last_aice_step_failed = True
+                            elif failed:
+                                if is_compound_verify:
                                     verify_cmds_failed += 1
                                     shell_cmd_failed += 1
                                 else:

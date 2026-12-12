@@ -1,7 +1,5 @@
 use aice_lang_registry::{LanguageId, OutlineEntry, SymbolKind};
 
-use crate::budget::count_cl100k_exact;
-use crate::budget_fill::{BudgetCandidate, BudgetFillOutcome, apply_water_fill_budget};
 use crate::transpile_helpers::js_ts_const_tag;
 
 const MAX_SIG_CHARS: usize = 72;
@@ -141,33 +139,6 @@ pub(crate) fn compact_outline_sig(e: &OutlineEntry) -> String {
     } else {
         format!(" : {compact}")
     }
-}
-
-pub(crate) fn cap_bundle_to_inline_bytes(
-    items: &[BudgetCandidate],
-    mut outcome: BudgetFillOutcome,
-    initial_budget: usize,
-    max_bytes: usize,
-    topo_prio: bool,
-) -> BudgetFillOutcome {
-    if outcome.bundle.len() <= max_bytes {
-        return outcome;
-    }
-    let mut cur_tok_budget = count_cl100k_exact(&outcome.bundle).min(initial_budget);
-    for _ in 0..6 {
-        if outcome.bundle.len() <= max_bytes || cur_tok_budget <= 16 {
-            break;
-        }
-        let target_bytes = max_bytes.saturating_mul(97) / 100;
-        let scaled = cur_tok_budget
-            .saturating_mul(target_bytes)
-            .checked_div(outcome.bundle.len())
-            .unwrap_or(16);
-        let next_budget = scaled.min(cur_tok_budget.saturating_sub(1)).max(16);
-        outcome = apply_water_fill_budget(items, next_budget, topo_prio);
-        cur_tok_budget = next_budget;
-    }
-    outcome
 }
 
 fn outline_kind_tag(kind: SymbolKind) -> &'static str {

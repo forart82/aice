@@ -4,15 +4,18 @@ use aice_aice_ir::DefaultAiceTranspiler;
 use aice_ast_engine::EngineRegistry;
 use aice_find_engine::{FindWalkOpts, walk_governed_with_opts};
 use aice_governance::binary_probe::DEFAULT_MAX_TEXT_FILE_BYTES;
-use aice_governance::{Governed, OperationKind, OperationTargets, ReadOp, SearchOp};
+use aice_governance::{Governed, OperationKind, OperationTargets, OutputSurface, ReadOp, SearchOp};
 use aice_lang_registry::{AdapterLookup, LanguageId, detect_language};
 
-use crate::budget::effective_token_budget;
+use crate::budget::{DEFAULT_MCP_MULTI_BYTE_BUDGET, effective_token_budget};
 use crate::gitignore::{filter_walk_output, to_rel_posix};
 use crate::render_json::{append_stats_footer_within_budget, resolve_stats_fill_budget};
 use crate::search_json::{budget_files_with_matches, build_budgeted_bundle, format_search_json};
 use crate::search_rank::{SearchHit, build_rg_baseline, build_windows, score_file_matches};
-use crate::search_validate::{compile_search_query, error_pack_with_mode, validate_explicit_targets};
+use crate::search_validate::{
+    cap_mcp_search_output, compile_search_query, error_pack_with_mode, format_missing_targets_note,
+    partition_explicit_targets,
+};
 use crate::{BatchReadPack, verify_authorized_targets};
 
 pub struct SearchParams<'a> {
@@ -72,26 +75,28 @@ fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadP
         Ok(v) => v,
         Err(msg) => return error_pack_with_mode("<directory>", msg, true, false),
     };
-    if let Err(msg) = validate_explicit_targets(governed, params.targets) {
-        return error_pack_with_mode("<directory>", msg, true, false);
-    }
+    let (eff_targets, missing_targets) = match partition_explicit_targets(governed, params.targets) {
+        Ok(pair) => pair,
+        Err(msg) => return error_pack_with_mode("<directory>", msg, true, false),
+    };
     let walk_opts = FindWalkOpts {
         include_hidden: params.full,
         include_binary: false,
         measure_lines: false,
-        explicit_targets: params.targets.to_vec(),
-        walk_project_root_if_untargeted: params.targets.is_empty(),
+        explicit_targets: eff_targets.clone(),
+        walk_project_root_if_untargeted: eff_targets.is_empty(),
         ..FindWalkOpts::default()
     };
     let mut walk = match walk_governed_with_opts(governed, &walk_opts) {
         Ok(w) => w,
         Err(e) => return error_pack_with_mode("<directory>", e.to_string(), true, false),
     };
-    filter_walk_output(governed, &mut walk, params.targets);
+    filter_walk_output(governed, &mut walk, &eff_targets);
 
     let root = governed.project_root();
     let compiled = validated.compiled;
-    let stderr_output = validated.hint;
+    let mut stderr_output = validated.hint;
+    stderr_output.push_str(&format_missing_targets_note(&missing_targets));
     let ctx = params.context_lines.unwrap_or(0);
     let registry = EngineRegistry::new();
     let transpiler = DefaultAiceTranspiler;
@@ -207,6 +212,13 @@ fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadP
         append_stats_footer_within_budget(
             &mut emitted_output, 0, 0, included_chars, params.max_tokens,
         );
+    }
+    if governed.surface() == OutputSurface::Mcp
+        && !params.json
+        && params.max_tokens.is_none()
+        && emitted_output.len() > DEFAULT_MCP_MULTI_BYTE_BUDGET
+    {
+        emitted_output = cap_mcp_search_output(&emitted_output, DEFAULT_MCP_MULTI_BYTE_BUDGET);
     }
 
     BatchReadPack {

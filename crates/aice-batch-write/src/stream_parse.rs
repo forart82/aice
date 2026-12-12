@@ -261,6 +261,10 @@ fn build_items(
         let explicit_create_sel = final_sym
             .as_deref()
             .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "create" | ":create"));
+        let explicit_eof_create = op.path.is_none()
+            && final_sym.as_deref().is_some_and(|s| {
+                matches!(s.trim().trim_start_matches(':').to_ascii_lowercase().as_str(), "eof" | "end" | "append")
+            });
         items.push(BatchSpliceItem {
             requested_display: file_path.display().to_string(),
             file_path,
@@ -271,7 +275,7 @@ fn build_items(
             insert_after: mods.insert_after,
             insert_before: mods.insert_before,
             clone_from: mods.clone_from,
-            create: op.create || is_bare_file || explicit_create_sel || explicit_overwrite || mods.create,
+            create: op.create || is_bare_file || explicit_create_sel || explicit_overwrite || explicit_eof_create || mods.create,
             explicit_create_flag: op.create || mods.create,
             overwrite: op.overwrite || explicit_overwrite || mods.overwrite,
             force: op.force || mods.force,
