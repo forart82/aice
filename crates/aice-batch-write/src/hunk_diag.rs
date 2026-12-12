@@ -153,3 +153,94 @@ pub fn try_multiline_inline_match(
     let (new_lines, _) = split_lines_keep(&next);
     Ok(Some(new_lines))
 }
+
+pub fn disambiguate_by_hint(
+    hits: &[(usize, usize)],
+    hint_line: Option<usize>,
+    orig_lines: &[Option<usize>],
+) -> Option<(usize, usize)> {
+    if hits.len() == 1 {
+        return Some(hits[0]);
+    }
+    let hl = hint_line?;
+    let mut matched = hits
+        .iter()
+        .copied()
+        .filter(|&(s, _)| orig_lines.get(s).copied().flatten() == Some(hl));
+    let first = matched.next()?;
+    matched.next().is_none().then_some(first)
+}
+
+pub fn leading_ws(line: &str) -> &str {
+    let idx = line.bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
+    &line[..idx]
+}
+
+pub fn splice_inline_span(line: &str, start: usize, end: usize, repl: &[String], eol: &str) -> Vec<String> {
+    let indent = leading_ws(line);
+    let mut joined = repl.join(eol);
+    if repl.len() > 1 {
+        joined = repl
+            .iter()
+            .enumerate()
+            .map(|(k, l)| if k == 0 || l.trim().is_empty() { l.clone() } else { format!("{indent}{l}") })
+            .collect::<Vec<_>>()
+            .join(eol);
+    }
+    let new_line = format!("{}{}{}", &line[..start], joined, &line[end..]);
+    split_lines_keep(&new_line).0
+}
+
+fn collapse_ws_with_spans(line: &str) -> (String, Vec<(usize, usize)>) {
+    let mut norm = String::with_capacity(line.len());
+    let mut spans = Vec::with_capacity(line.len());
+    let mut chars = line.char_indices().peekable();
+    while chars.peek().is_some_and(|&(_, ch)| ch.is_whitespace()) {
+        chars.next();
+    }
+    while let Some((byte_idx, ch)) = chars.next() {
+        if ch.is_whitespace() {
+            let ws_start = byte_idx;
+            let mut ws_end = byte_idx + ch.len_utf8();
+            while let Some(&(next_idx, next_ch)) = chars.peek() {
+                if !next_ch.is_whitespace() {
+                    break;
+                }
+                ws_end = next_idx + next_ch.len_utf8();
+                chars.next();
+            }
+            if chars.peek().is_some() {
+                norm.push(' ');
+                spans.push((ws_start, ws_end));
+            }
+        } else {
+            let len = ch.len_utf8();
+            norm.push(ch);
+            for k in 0..len {
+                spans.push((byte_idx + k, byte_idx + k + 1));
+            }
+        }
+    }
+    (norm, spans)
+}
+
+pub fn find_inline_collapse_ws_hits(
+    scope_lines: &[String],
+    needle_col: &str,
+) -> Vec<(usize, usize, usize)> {
+    let mut hits = Vec::new();
+    if needle_col.is_empty() {
+        return hits;
+    }
+    for (i, line) in scope_lines.iter().enumerate() {
+        let (norm, spans) = collapse_ws_with_spans(line);
+        let mut pos = 0;
+        while let Some(rel) = norm[pos..].find(needle_col) {
+            let ns = pos + rel;
+            let ne = ns + needle_col.len();
+            hits.push((i, spans[ns].0, spans[ne - 1].1));
+            pos = ne;
+        }
+    }
+    hits
+}

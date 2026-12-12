@@ -7,6 +7,7 @@ pub mod ast_splice;
 pub mod diagnostics;
 pub mod diff;
 pub mod hunk;
+mod hunk_clean;
 mod hunk_diag;
 pub mod hunk_match;
 pub mod imports_splice;

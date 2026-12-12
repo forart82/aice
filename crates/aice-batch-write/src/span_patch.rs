@@ -8,7 +8,8 @@ use crate::ast_splice::{apply_ast_splice, apply_insert_relative, resolve_symbol_
 use crate::diagnostics::format_firewall_diagnostics;
 use crate::hunk::{
     extract_empty_search_hunk_create, extract_hunk_blocks, extract_hunk_blocks_with_append,
-    has_hunk_markers, strip_trailing_stray_hunk_fence,
+    extract_new_file_hunk_create_body, has_hunk_markers, is_only_hunk_fences_or_blank,
+    strip_stray_overwrite_hunk_fences, strip_trailing_stray_hunk_fence,
 };
 use crate::hunk_match::{EnclosingContext, apply_hunk_blocks};
 use crate::imports_splice::apply_imports_splice;
@@ -164,15 +165,14 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
     }
 
     let sym_str = item.symbol.as_deref().unwrap_or("");
-    let eof_empty_body = is_eof_sel(sym_str)
-        .then(|| extract_empty_search_hunk_create(&item.payload))
-        .flatten();
+    let eof_empty_body = is_eof_sel(sym_str).then(|| extract_empty_search_hunk_create(&item.payload)).flatten();
+    let eof_fences_only = is_eof_sel(sym_str) && is_only_hunk_fences_or_blank(&item.payload);
     let is_hunk = eof_empty_body.is_none()
-        && (is_hunk_sel(sym_str)
-            || ((sym_str.is_empty() || is_eof_sel(sym_str)) && has_hunk_markers(&item.payload)));
+        && !eof_fences_only
+        && (is_hunk_sel(sym_str) || ((sym_str.is_empty() || is_eof_sel(sym_str)) && has_hunk_markers(&item.payload)));
     if is_hunk {
         if !vf.existed_on_disk {
-            if item.create && let Some(body) = extract_empty_search_hunk_create(&item.payload) {
+            if item.create && let Some(body) = extract_new_file_hunk_create_body(&item.payload, lang) {
                 let lowered = lower_snippet(&body, lang, item.force_aice_ir, false, None, &fw, &vf.canonical)?;
                 vf.current = lowered.clone();
                 vf.eol = crate::types::detect_eol(&vf.current);
@@ -201,7 +201,9 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
         if !vf.existed_on_disk && !item.create { return Err(format!("Source file not found: {}", item.requested_display)); }
         let raw_eof = eof_empty_body.as_deref().unwrap_or(&item.payload);
         let cleaned_eof = strip_trailing_stray_hunk_fence(raw_eof, lang);
-        if cleaned_eof.trim().is_empty() { return Err("Cannot append empty payload to :eof".into()); }
+        if cleaned_eof.trim().is_empty() || is_only_hunk_fences_or_blank(raw_eof) {
+            return Err("Cannot append empty payload to :eof (provide non-empty lines directly after '=== <file>:eof ===' without empty <<< / === / >>> fences)".into());
+        }
         let (next_src, body) = lower_for_splice(
             &cleaned_eof, lang, item.force_aice_ir, false, false, vf.original_disk.as_deref(), &fw, &vf.canonical,
             |txt| {
@@ -265,7 +267,7 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
                 item.requested_display, item.requested_display, item.requested_display
             ));
         }
-        let cleaned_payload = strip_trailing_stray_hunk_fence(&item.payload, lang);
+        let cleaned_payload = strip_stray_overwrite_hunk_fences(&item.payload, lang);
         let lowered = lower_snippet(&cleaned_payload, lang, item.force_aice_ir, false, None, &fw, &vf.canonical)?;
         let orig = vf.original_disk.clone().unwrap_or_default();
         let was_new = !vf.existed_on_disk;

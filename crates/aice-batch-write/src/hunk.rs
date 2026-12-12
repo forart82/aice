@@ -1,9 +1,18 @@
 use aice_governance::heredoc_targets::is_hunk_fence_line;
 
+pub use crate::hunk_clean::{
+    is_only_hunk_fences_or_blank, strip_gutter_prefix, strip_leading_empty_hunk_fence,
+    strip_numbered_gutter_prefixes, strip_numbered_gutter_prefixes_with_hint,
+    strip_stray_overwrite_hunk_fences, strip_trailing_eof_equals, strip_trailing_stray_hunk_fence,
+};
+
+const MISSING_EQ_ERR: &str = "Malformed hunk: missing '===' separator inside <<< ... >>> (use <<<\\nold\\n===\\nnew\\n>>> for partial hunks, or omit <<< and >>> for full symbol replacement)";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HunkBlock {
     pub search: String,
     pub replace: String,
+    pub hint_line: Option<usize>,
 }
 
 pub fn has_hunk_markers(payload: &str) -> bool {
@@ -35,93 +44,6 @@ pub fn has_hunk_markers(payload: &str) -> bool {
     false
 }
 
-pub fn strip_gutter_prefix(line: &str) -> &str {
-    if let Some(pos) = line.find('│') {
-        let prefix = line[..pos].trim();
-        if !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_digit()) {
-            let rest = &line[pos + '│'.len_utf8()..];
-            return rest.strip_prefix(' ').unwrap_or(rest);
-        }
-    }
-    line
-}
-
-fn is_clamped_banner(line: &str) -> bool {
-    let t = line.trim();
-    t.starts_with("[Clamped L") && t.ends_with(']')
-}
-
-fn parse_line_colon_prefix(line: &str) -> Option<(&str, bool)> {
-    let trimmed = line.trim_start();
-    let after_l = trimmed.strip_prefix('L').unwrap_or(trimmed);
-    let digit_len = after_l.bytes().take_while(|b| b.is_ascii_digit()).count();
-    if digit_len == 0 {
-        return None;
-    }
-    let after_num = &after_l[digit_len..];
-    let after_colon = after_num.strip_prefix(':')?;
-    if !after_colon.is_empty() && !after_colon.starts_with(' ') && !after_colon.starts_with('\t') {
-        return None;
-    }
-    let body = after_colon.strip_prefix(' ').unwrap_or(after_colon);
-    let val_trim = body.trim_start();
-    let vt = val_trim.trim_end();
-    let core = vt.trim_end_matches([',', '}', ']']).trim_end();
-    let num = core.strip_prefix('-').unwrap_or(core);
-    let looks_num_val = !core.is_empty()
-        && num.bytes().any(|b| b.is_ascii_digit())
-        && num.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b'_');
-    let looks_json = !trimmed.starts_with('L')
-        && (val_trim.starts_with('"')
-            || val_trim.starts_with('\'')
-            || val_trim.starts_with('[')
-            || val_trim.starts_with('{')
-            || val_trim.starts_with("true")
-            || val_trim.starts_with("false")
-            || val_trim.starts_with("null")
-            || looks_num_val
-            || (vt.bytes().next().is_some_and(|b| b.is_ascii_digit())
-                && vt.ends_with([',', '}'])));
-    Some((body, looks_json))
-}
-
-pub fn strip_numbered_gutter_prefixes(text: &str) -> String {
-    let raw_lines: Vec<&str> = text
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .filter(|l| !is_clamped_banner(l))
-        .collect();
-    let has_pipe_gutter = raw_lines.iter().any(|l| {
-        !l.trim().is_empty() && strip_gutter_prefix(l) != *l
-    });
-    if has_pipe_gutter {
-        return raw_lines
-            .into_iter()
-            .map(strip_gutter_prefix)
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    let non_empty: Vec<&str> = raw_lines.iter().copied().filter(|l| !l.trim().is_empty()).collect();
-    let all_colon_gutter = !non_empty.is_empty()
-        && non_empty
-            .iter()
-            .all(|l| matches!(parse_line_colon_prefix(l), Some((_, false))));
-    if all_colon_gutter {
-        return raw_lines
-            .into_iter()
-            .map(|l| {
-                if l.trim().is_empty() {
-                    ""
-                } else {
-                    parse_line_colon_prefix(l).map(|(b, _)| b).unwrap_or(l)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    raw_lines.join("\n")
-}
-
 fn is_marker(trimmed: &str, ch: u8) -> bool {
     is_hunk_fence_line(trimmed, ch)
 }
@@ -134,34 +56,6 @@ fn is_ignorable_outside_line(trimmed: &str) -> bool {
 pub struct ParsedHunkPayload {
     pub blocks: Vec<HunkBlock>,
     pub trailing_append: Option<String>,
-}
-
-pub fn strip_trailing_stray_hunk_fence(
-    payload: &str,
-    lang: aice_lang_registry::LanguageId,
-) -> String {
-    if matches!(
-        lang,
-        aice_lang_registry::LanguageId::Markdown | aice_lang_registry::LanguageId::PlainText
-    ) {
-        return payload.to_string();
-    }
-    let mut lines: Vec<&str> = payload.split('\n').collect();
-    while lines.last().is_some_and(|l| l.trim().is_empty()) {
-        lines.pop();
-    }
-    if lines
-        .last()
-        .is_some_and(|l| is_marker(l.trim(), b'=') || is_marker(l.trim(), b'>'))
-    {
-        lines.pop();
-        return lines.join("\n");
-    }
-    payload.to_string()
-}
-
-pub fn strip_trailing_eof_equals(payload: &str, lang: aice_lang_registry::LanguageId) -> String {
-    strip_trailing_stray_hunk_fence(payload, lang)
 }
 
 pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayload, String> {
@@ -183,7 +77,9 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
         if is_marker(trimmed, b'<') {
             i += 1;
             let mut search_lines = Vec::new();
+            let mut repl_lines = Vec::new();
             let mut found_sep = false;
+            let mut three_fence_done = false;
             while i < lines.len() {
                 let t = lines[i].trim();
                 if is_marker(t, b'=') {
@@ -191,54 +87,82 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
                     i += 1;
                     break;
                 }
+                if is_marker(t, b'>') {
+                    let next_sig = (i + 1..lines.len()).find(|&k| !lines[k].trim().is_empty());
+                    match next_sig {
+                        Some(k) if is_marker(lines[k].trim(), b'=') => {
+                            found_sep = true;
+                            i = k + 1;
+                            break;
+                        }
+                        Some(k)
+                            if !is_marker(lines[k].trim(), b'<')
+                                && !is_marker(lines[k].trim(), b'>') =>
+                        {
+                            let first_marker = (k + 1..lines.len()).find(|&m| {
+                                let mt = lines[m].trim();
+                                is_marker(mt, b'<') || is_marker(mt, b'=') || is_marker(mt, b'>')
+                            });
+                            if let Some(end_gt) = first_marker
+                                && is_marker(lines[end_gt].trim(), b'>')
+                            {
+                                repl_lines.extend_from_slice(&lines[i + 1..end_gt]);
+                                three_fence_done = true;
+                                i = end_gt + 1;
+                                break;
+                            }
+                            return Err(MISSING_EQ_ERR.into());
+                        }
+                        _ => return Err(MISSING_EQ_ERR.into()),
+                    }
+                }
                 search_lines.push(lines[i]);
                 i += 1;
             }
-            if !found_sep {
-                return Err(
-                    "Malformed hunk: missing '===' separator inside <<< ... >>> (use <<<\\nold\\n===\\nnew\\n>>> for partial hunks, or omit <<< and >>> for full symbol replacement)".into(),
-                );
-            }
-            // Strip a single spurious `>>>` fence immediately before `===`
-            // (LLM conflating `<<< old >>> === new >>>` with `<<< old === new >>>`).
-            if search_lines.len() >= 2 && is_marker(search_lines.last().unwrap().trim(), b'>') {
-                search_lines.pop();
-            }
-            let mut repl_lines = Vec::new();
-            let mut found_end = false;
-            while i < lines.len() {
-                let t = lines[i].trim();
-                if is_marker(t, b'>') {
-                    found_end = true;
-                    i += 1;
-                    break;
+            if !three_fence_done {
+                if !found_sep {
+                    return Err(MISSING_EQ_ERR.into());
                 }
-                if is_marker(t, b'=') {
-                    let next_sig = lines[i + 1..].iter().find(|l| !is_ignorable_outside_line(l.trim()));
-                    if next_sig.is_none_or(|l| is_marker(l.trim(), b'<')) {
+                let mut found_end = false;
+                while i < lines.len() {
+                    let t = lines[i].trim();
+                    if is_marker(t, b'>') {
                         found_end = true;
                         i += 1;
                         break;
                     }
+                    if is_marker(t, b'=') {
+                        let next_sig = lines[i + 1..]
+                            .iter()
+                            .find(|l| !is_ignorable_outside_line(l.trim()));
+                        if next_sig.is_none_or(|l| is_marker(l.trim(), b'<')) {
+                            found_end = true;
+                            i += 1;
+                            break;
+                        }
+                    }
+                    if is_marker(t, b'<') {
+                        found_end = true;
+                        break;
+                    }
+                    repl_lines.push(lines[i]);
+                    i += 1;
                 }
-                if is_marker(t, b'<') {
-                    found_end = true;
-                    break;
+                if !found_end {
+                    return Err("Malformed hunk: missing closing '>>>' marker".into());
                 }
-                repl_lines.push(lines[i]);
-                i += 1;
             }
-            if !found_end {
-                return Err("Malformed hunk: missing closing '>>>' marker".into());
-            }
-            let search = strip_numbered_gutter_prefixes(&search_lines.join("\n"));
+            let (search, hint_line) =
+                strip_numbered_gutter_prefixes_with_hint(&search_lines.join("\n"));
             if search.trim().is_empty()
-                || search.lines().all(|l| l.trim().is_empty() || is_marker(l.trim(), b'>'))
+                || search
+                    .lines()
+                    .all(|l| l.trim().is_empty() || is_marker(l.trim(), b'>'))
             {
                 return Err("Malformed hunk: empty search block inside <<< ... === (include >=1 existing context line, or use === file:eof === to append)".into());
             }
             let replace = strip_numbered_gutter_prefixes(&repl_lines.join("\n"));
-            blocks.push(HunkBlock { search, replace });
+            blocks.push(HunkBlock { search, replace, hint_line });
         } else if is_marker(trimmed, b'=') || is_marker(trimmed, b'>') {
             return Err(format!("Unexpected hunk marker '{trimmed}' outside <<< ... >>> block"));
         } else if !blocks.is_empty() {
@@ -292,4 +216,15 @@ pub fn extract_empty_search_hunk_create(payload: &str) -> Option<String> {
     }
     let body = strip_numbered_gutter_prefixes(&lines[sep + 1..end].join("\n"));
     (!body.trim().is_empty()).then_some(body)
+}
+
+pub fn extract_new_file_hunk_create_body(
+    payload: &str,
+    lang: aice_lang_registry::LanguageId,
+) -> Option<String> {
+    extract_empty_search_hunk_create(payload).or_else(|| {
+        strip_leading_empty_hunk_fence(payload, lang)
+            .map(|s| strip_trailing_stray_hunk_fence(&s, lang))
+            .filter(|s| !s.trim().is_empty())
+    })
 }
