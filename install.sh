@@ -512,10 +512,10 @@ inject_zsh_cheatsheet() {
 
   local ver="${LOCAL_VER}"
   if [[ -z "$ver" || "$ver" == "unknown" ]]; then
-    ver="$("$AICE_BIN" --version 2>/dev/null | head -n1 | tr -d '[:space:]' || echo "0.9.54")"
+    ver="$("$AICE_BIN" --version 2>/dev/null | head -n1 | tr -d '[:space:]' || echo "0.9.55")"
   fi
   ver="${ver#v}"
-  [[ -z "$ver" ]] && ver="0.9.54"
+  [[ -z "$ver" ]] && ver="0.9.55"
 
   local title_pad_len=$(( 77 - 66 - ${#ver} ))
   (( title_pad_len < 1 )) && title_pad_len=1

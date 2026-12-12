@@ -1,7 +1,7 @@
 # Agent Rules: AICE
 
-<!-- AICE:START v0.9.54 -->
-## AICE (v0.9.54)
+<!-- AICE:START v0.9.55 -->
+## AICE (v0.9.55)
 - Gate: ONLY if `aice.config.json` has `"enabled": true`; blocker: `aice disable` / `aice enable`.
 ### Batch Read & Splice
 - ONLY aice read/search/find (aice_read) & aice splice/aice write (aice_splice); no shell writes or `sed`/`grep`/`cat`/`find`.
