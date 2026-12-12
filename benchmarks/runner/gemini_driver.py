@@ -25,6 +25,7 @@ VERIFY_CMD_RE = re.compile(
 VERIFY_OUTPUT_RE = re.compile(
     r"(?:\[aice verify:|PASS \(|test result:|Ran \d+ tests?|--- PASS:|--- FAIL:|ok\s+\S+\s+[\d.]+s)"
 )
+SPLICE_OK_RE = re.compile(r"(?:^|\n)OK\s+(?:\d+/\d+|\S+)\s*\(", re.M)
 AICE_SPLICE_ERR_RE = re.compile(
     r"(?:❌\s*Error splicing|SyntaxFirewall rejected|Hunk search block did not match|"
     r"Ambiguous hunk matched|Malformed hunk:|Source file not found:|"
@@ -311,6 +312,8 @@ def parse_stream_and_audit(
                         is_verify_only = all(sub == "verify" for sub in aice_subs)
                         non_hd = _strip_heredocs(cmd)
                         has_aice_verify = "verify" in aice_subs
+                        combined_err = out_txt + "\n" + err_txt
+                        genuine_aice_err = bool(AICE_GENUINE_ERR_RE.search(combined_err))
                         is_compound_verify = (
                             not is_verify_only
                             and (
@@ -319,10 +322,14 @@ def parse_stream_and_audit(
                                     _has_non_aice_chained_segment(cmd)
                                     and bool(VERIFY_CMD_RE.search(non_hd))
                                 )
+                                or (
+                                    "splice" in aice_subs
+                                    and not genuine_aice_err
+                                    and bool(SPLICE_OK_RE.search(combined_err))
+                                    and bool(VERIFY_OUTPUT_RE.search(combined_err))
+                                )
                             )
                         )
-                        combined_err = out_txt + "\n" + err_txt
-                        genuine_aice_err = bool(AICE_GENUINE_ERR_RE.search(combined_err))
                         if is_verify_only:
                             verify_cmds_total += 1
                             if has_edited and first_try_verify_ok is None:

@@ -675,6 +675,37 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(qt["verify_cmds_total"], 3, f"All 3 chained verify runs must count: {qt}")
             self.assertEqual(qt["verify_cmds_failed"], 2, f"cargo test + aice verify failures must count: {qt}")
 
+    def test_step07_c3_truncated_heredoc_splice_then_lint_failure_is_not_splice_error(self) -> None:
+        import gemini_driver  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="aice_s07_c3_trunc_") as td:
+            audit = Path(td) / "audit.jsonl"
+            audit.write_text("", encoding="utf-8")
+            # Exact HO12 Claude CLI step 22 repro: agy truncates CommandLine at 513 chars before `EOF && unittest && ruff`
+            trunc_cmd = "aice splice --stdin << 'EOF'\n=== tests/test_rollback.py ===\n" + ("x = 1\n" * 80) + "\u2026"
+            stream = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": trunc_cmd},
+                            "output": "Command exited with code 1.\n\nCommand output:\nOK tests/test_rollback.py (-18t)\n................\nRan 16 tests in 0.001s\nOK\nE501 Line too long (104 > 100)\n",
+                        },
+                    },
+                }),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "usage": {}}}),
+            ]
+            parsed = gemini_driver.parse_stream_and_audit(stream, "gemini_aice_cli", audit, 0, 0)
+            tt = parsed["turns_and_tools"]
+            qt = parsed["quality_trace"]
+            self.assertEqual(tt["aice_tool_failed"], 0, f"Truncated heredoc splice succeeded (OK ...), must not count as aice error: {tt}")
+            self.assertEqual(tt["aice_splice_failed"], 0, f"Splice succeeded before lint failure: {tt}")
+            self.assertEqual(qt["verify_cmds_failed"], 1, f"Lint/test failure after splice must count as verify failure: {qt}")
+
 
 if __name__ == "__main__":
     unittest.main()

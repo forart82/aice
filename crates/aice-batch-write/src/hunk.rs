@@ -213,6 +213,14 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
                     i += 1;
                     break;
                 }
+                if is_marker(t, b'=') {
+                    let next_sig = lines[i + 1..].iter().find(|l| !is_ignorable_outside_line(l.trim()));
+                    if next_sig.is_none_or(|l| is_marker(l.trim(), b'<')) {
+                        found_end = true;
+                        i += 1;
+                        break;
+                    }
+                }
                 if is_marker(t, b'<') {
                     found_end = true;
                     break;

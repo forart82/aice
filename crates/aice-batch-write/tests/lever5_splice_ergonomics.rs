@@ -493,3 +493,57 @@ fn step07_c2_empty_search_hunk_creates_new_file_with_firewall() {
     assert!(rej_missing.emitted_output.contains("Source file not found"), "out={}", rej_missing.emitted_output);
     assert!(!ws.0.join("tests/does_not_exist.py").exists());
 }
+
+#[test]
+fn step07_c3_eof_empty_search_hunk_and_equals_closed_hunk_with_firewall() {
+    let ws = TempWs::new("s07_c3_eof_and_eq");
+    ws.write("src/app.go", "package app\n\nfunc A() int {\n\treturn 1\n}\n");
+
+    // 1. Exact HO07/HO09 Cycle 2 repro: explicit `:eof` with empty-search hunk `<<<\n===\n<body>\n>>>`
+    let eof_hunk = "=== src/app.go:eof ===\n<<<\n===\nfunc B() int {\n\treturn 2\n}\n>>>\n";
+    let ok_eof = ws.splice_stream(eof_hunk);
+    assert_eq!(ok_eof.exit_code, 0, "eof empty-search hunk failed: {}", ok_eof.emitted_output);
+    let body = ws.read("src/app.go");
+    assert!(body.contains("func B() int") && !body.contains(">>>"), "body={body}");
+
+    // 2. Hostile falsification: broken syntax on `:eof` empty-search hunk MUST fail SyntaxFirewall!
+    let bad_eof = "=== src/app.go:eof ===\n<<<\n===\nfunc Broken( {\n>>>\n";
+    let rej_eof = ws.splice_stream(bad_eof);
+    assert_eq!(rej_eof.exit_code, 1, "broken syntax on :eof empty-search hunk must fail");
+    assert!(rej_eof.emitted_output.contains("SyntaxFirewall"), "out={}", rej_eof.emitted_output);
+
+    // 3. Hostile falsification: empty-search hunk WITHOUT `:eof` on existing file MUST STILL fail!
+    let bare_empty = "=== src/app.go ===\n<<<\n===\nfunc C() int { return 3 }\n>>>\n";
+    let rej_bare = ws.splice_stream(bare_empty);
+    assert_eq!(rej_bare.exit_code, 1, "bare empty-search hunk on existing file must still fail");
+    assert!(rej_bare.emitted_output.contains("empty search block"), "out={}", rej_bare.emitted_output);
+
+    // 4. Exact RW04 Cycle 2 MCP repro: LLM closes replacement block with `===` instead of `>>>`
+    let eq_closed = concat!(
+        "=== src/app.go ===\n",
+        "<<<\n",
+        "func A() int {\n",
+        "\treturn 1\n",
+        "}\n",
+        ">>>\n",
+        "===\n",
+        "func A() int {\n",
+        "\treturn 10\n",
+        "}\n",
+        "===\n",
+        "<<<\n",
+        "func B() int {\n",
+        "\treturn 2\n",
+        "}\n",
+        ">>>\n",
+        "===\n",
+        "func B() int {\n",
+        "\treturn 20\n",
+        "}\n",
+        "===\n",
+    );
+    let ok_eq = ws.splice_stream(eq_closed);
+    assert_eq!(ok_eq.exit_code, 0, "=== closed hunk failed: {}", ok_eq.emitted_output);
+    let body2 = ws.read("src/app.go");
+    assert!(body2.contains("return 10") && body2.contains("return 20") && !body2.contains("==="), "body2={body2}");
+}

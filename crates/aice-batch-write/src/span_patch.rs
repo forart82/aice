@@ -164,8 +164,12 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
     }
 
     let sym_str = item.symbol.as_deref().unwrap_or("");
-    let is_hunk = is_hunk_sel(sym_str)
-        || ((sym_str.is_empty() || is_eof_sel(sym_str)) && has_hunk_markers(&item.payload));
+    let eof_empty_body = is_eof_sel(sym_str)
+        .then(|| extract_empty_search_hunk_create(&item.payload))
+        .flatten();
+    let is_hunk = eof_empty_body.is_none()
+        && (is_hunk_sel(sym_str)
+            || ((sym_str.is_empty() || is_eof_sel(sym_str)) && has_hunk_markers(&item.payload)));
     if is_hunk {
         if !vf.existed_on_disk {
             if item.create && let Some(body) = extract_empty_search_hunk_create(&item.payload) {
@@ -195,7 +199,8 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
 
     if is_eof_sel(sym_str) {
         if !vf.existed_on_disk && !item.create { return Err(format!("Source file not found: {}", item.requested_display)); }
-        let cleaned_eof = strip_trailing_stray_hunk_fence(&item.payload, lang);
+        let raw_eof = eof_empty_body.as_deref().unwrap_or(&item.payload);
+        let cleaned_eof = strip_trailing_stray_hunk_fence(raw_eof, lang);
         if cleaned_eof.trim().is_empty() { return Err("Cannot append empty payload to :eof".into()); }
         let (next_src, body) = lower_for_splice(
             &cleaned_eof, lang, item.force_aice_ir, false, false, vf.original_disk.as_deref(), &fw, &vf.canonical,
