@@ -11,4 +11,4 @@
 - **BDD / HEBAR (No Mocking Data):** Verified in final `v0.9.55` clean-commit proof sweep including blind sealed `HO19–HO20`.
 - **Visual Proof (No Mocking Data):** N/A — non-visual / CLI / headless.
 - **Adversarial Honesty / Disproof & Limitations:** `SyntaxFirewall`, ambiguity rejection, unclosed EOF truncation guard, and non-`:eof` empty-search hunk rejection remain 100% enabled.
-- **Verified Result:** Pending RED -> GREEN -> Deterministic Gates.
+- **Verified Result:** ✅ Verified on commit `892856c` (`583/583 <= 300L`, `14/14` `lever5_splice_ergonomics`, `0` clippy warnings, `18/18` `test_runner_hardening.py`).

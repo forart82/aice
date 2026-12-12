@@ -1,0 +1,8 @@
+# Step 07_07: Hostile Red-Team Audit v5, Proof Dossier v5, SSOT Sync, Tag `v0.9.55`, Commit & Push
+- **Type:** Child (Parent: 07)
+- **SSOT Target:** `SPEC.md`, `steps/07_*.md`, `proof_dossier_v5.md`, git tag `v0.9.55`, `origin/main`
+- **TDD (No Mocking Data):** Independent read-only Hostile Red-Team Auditor v5 (`3b28d011-ccf6-4a5e-8b00-3a6177ee0142`) independently verified `0` arithmetic discrepancies across all `99` `v0.9.55` rows (`max float diff = 5.82e-11`), `100/100` SHA-256 lockfile hashes (`92` pre-existing untouched + `8` blind `HO19–20` locked prior to live runs), `583/583` source files `<= 300L`, `6/6` `anti_bypass_audit` with sole `cmd_verify.rs` subprocess boundary, strict 2-tool MCP, unweakened `SyntaxFirewall`/ambiguity/EOF guards, exact `10` protective vs `21` genuine error split, and `33%–63%` Turn-1 fixed-prompt floor on tiny/small repos.
+- **BDD / HEBAR (No Mocking Data):** Audit v5 verdict **`PASS WITH LIMITATIONS`** (`Target 1 PARTIALLY PROVEN`, `Target 2 PARTIALLY PROVEN`, `Target 3 NOT PROVEN`) incorporated verbatim into `proof_dossier_v5.md` and `SPEC.md`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** All 7 Audit v5 disproofs (`21` remaining genuine splice errors, `aice_mcp` `-9.2%` loss on `HO19`, `10%` Gemini / `0%` Claude quota pause leaving `17` cases + `coached`/`rtk_hook`/Neon/Claude unverified on `c63919f`, Claude Cycle 1 `-13.9%`/`-22.6%` loss, Turn-1 floor on `RW01/03/04/05` & `HO06/10`, unverified WSL2/Claude Code CLI) recorded verbatim without omission.
+- **Verified Result:** ✅ Verified (`proof_dossier_v5.md` authored, `SPEC.md` and `steps/07_*.md` synced, clean diff audited, committed, tagged `v0.9.55`, and pushed to `origin/main`).
