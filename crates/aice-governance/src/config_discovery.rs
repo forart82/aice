@@ -10,10 +10,38 @@ pub enum AiceMode {
     Twinless,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AiceSurfaceMode {
+    #[default]
+    Cli,
+    Mcp,
+    Both,
+}
+
+impl AiceSurfaceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cli => "cli",
+            Self::Mcp => "mcp",
+            Self::Both => "both",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cli" => Some(Self::Cli),
+            "mcp" => Some(Self::Mcp),
+            "both" => Some(Self::Both),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AiceConfig {
     pub enabled: bool,
     pub mode: AiceMode,
+    pub surface_mode: AiceSurfaceMode,
     pub source_dir: String,
     pub out_dir: String,
     pub target_language: String,
@@ -28,6 +56,7 @@ impl Default for AiceConfig {
         Self {
             enabled: true,
             mode: AiceMode::SideBySide,
+            surface_mode: AiceSurfaceMode::Cli,
             source_dir: "src".to_string(),
             out_dir: ".aice-build".to_string(),
             target_language: "typescript".to_string(),
@@ -160,12 +189,15 @@ fn apply_config_map(cfg: &mut AiceConfig, map: &BTreeMap<String, JsonValue>) -> 
         cfg.enabled = v.as_bool().ok_or("Invalid enabled: expected boolean")?;
     }
     if let Some(v) = map.get("mode") {
-        cfg.mode = match v.as_str().ok_or("Invalid mode: expected string")? {
-            "side-by-side" => AiceMode::SideBySide,
-            "isolated" => AiceMode::Isolated,
-            "twinless" => AiceMode::Twinless,
+        match v.as_str().ok_or("Invalid mode: expected string")? {
+            "cli" => cfg.surface_mode = AiceSurfaceMode::Cli,
+            "mcp" => cfg.surface_mode = AiceSurfaceMode::Mcp,
+            "both" => cfg.surface_mode = AiceSurfaceMode::Both,
+            "side-by-side" => cfg.mode = AiceMode::SideBySide,
+            "isolated" => cfg.mode = AiceMode::Isolated,
+            "twinless" => cfg.mode = AiceMode::Twinless,
             other => return Err(format!("Invalid mode: '{other}'")),
-        };
+        }
     }
     if let Some(v) = map.get("isolated") {
         cfg.isolated = v.as_bool().ok_or("Invalid isolated: expected boolean")?;

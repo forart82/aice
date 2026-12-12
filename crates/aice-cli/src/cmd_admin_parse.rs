@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use aice_governance::{AdminAction, AdminOp, SupportedAgentId};
+use aice_governance::{AdminAction, AdminOp, HookMode, SupportedAgentId};
 
 use crate::cli::CliParseError;
 
@@ -28,8 +28,8 @@ pub(crate) fn take_opt_val(
 }
 
 pub fn parse_agents(args: &[String]) -> Result<AdminOp, CliParseError> {
-    let (mut action, mut agent, mut all, mut global_rules, mut json) =
-        (None, None, false, false, false);
+    let (mut action, mut agent, mut all, mut global_rules, mut hook, mut json) =
+        (None, None, false, false, None, false);
     let (mut i, mut past_dd) = (0, false);
     while i < args.len() {
         let arg = args[i].as_str();
@@ -41,6 +41,14 @@ pub fn parse_agents(args: &[String]) -> Result<AdminOp, CliParseError> {
                 return Err(CliParseError::Message(format!("unknown agent '{val}'")));
             }
             agent = Some(val);
+        } else if !past_dd && (arg == "--hook" || arg.starts_with("--hook=")) {
+            let val = take_opt_val(args, &mut i, "--hook")?;
+            let parsed = HookMode::parse(&val).ok_or_else(|| {
+                CliParseError::Message(format!(
+                    "invalid hook mode '{val}' for 'agents' (expected: off, nudge, strict)"
+                ))
+            })?;
+            hook = Some(parsed);
         } else if !past_dd && arg.starts_with('-') {
             match arg {
                 "--all" => all = true,
@@ -72,6 +80,7 @@ pub fn parse_agents(args: &[String]) -> Result<AdminOp, CliParseError> {
             agent,
             all,
             global_rules,
+            hook,
             json,
         },
     })

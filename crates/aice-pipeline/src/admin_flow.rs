@@ -1,7 +1,8 @@
 use aice_governance::{
-    AdminAction, AdminGoverned, AdminOp, AgentSetupOptions, SupportedAgentId,
+    AdminAction, AdminGoverned, AdminOp, AgentSetupOptions, HookMode, SupportedAgentId,
     format_agents_status_table, get_agents_status, project_status, remove_agents,
-    set_project_enabled, setup_agents, write_mcp_schema_files,
+    set_project_enabled, set_project_enabled_with_mode, setup_agents_with_hook,
+    write_mcp_schema_files,
 };
 use aice_telemetry::TelemetryOpKind;
 
@@ -31,13 +32,21 @@ pub(crate) fn run(
             String::new(),
             0,
         )),
-        AdminAction::Enable { dir, force, json } => {
-            let (report, sync) =
-                set_project_enabled(dir, true, *force).map_err(PipelineError::Execution)?;
+        AdminAction::Enable {
+            dir,
+            mode,
+            force,
+            json,
+        } => {
+            let (report, sync) = set_project_enabled_with_mode(dir, true, *mode, *force)
+                .map_err(PipelineError::Execution)?;
             let out = if *json {
                 report.to_json_string()
             } else {
-                "✔ AICE ENABLED (\"enabled\": true) in aice.config.json\n".to_string()
+                format!(
+                    "✔ AICE ENABLED (\"enabled\": true, \"mode\": \"{}\") in aice.config.json\n",
+                    report.mode.as_str()
+                )
             };
             let err = sync
                 .skipped_reason
@@ -67,8 +76,17 @@ pub(crate) fn run(
             agent,
             all,
             global_rules,
+            hook,
             json,
-        } => run_agents(governed, action, agent.as_deref(), *all, *global_rules, *json),
+        } => run_agents(
+            governed,
+            action,
+            agent.as_deref(),
+            *all,
+            *global_rules,
+            *hook,
+            *json,
+        ),
         AdminAction::Gain { .. } | AdminAction::Analyze { .. } => {
             admin_telemetry::run_telemetry_admin(governed, op)
         }
@@ -139,6 +157,7 @@ fn run_agents(
     agent: Option<&str>,
     all: bool,
     global_rules: bool,
+    hook: Option<HookMode>,
     json: bool,
 ) -> Result<PipelineResult<Executed>, PipelineError> {
     if let Some(name) = agent
@@ -156,7 +175,7 @@ fn run_agents(
     };
     let res = match action.trim().to_ascii_lowercase().as_str() {
         "status" | "list" => get_agents_status(&opts),
-        "setup" | "install" => setup_agents(&opts),
+        "setup" | "install" => setup_agents_with_hook(&opts, hook),
         "remove" | "uninstall" => remove_agents(&opts),
         other => {
             return Err(PipelineError::Execution(format!(

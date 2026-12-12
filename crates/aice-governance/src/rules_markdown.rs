@@ -1,5 +1,43 @@
+use crate::config_discovery::AiceSurfaceMode;
+
 pub const MAX_AGENTS_MD_BYTES: usize = 22_000;
 pub const AICE_VERSION_STR: &str = env!("CARGO_PKG_VERSION");
+
+pub const MANDATORY_AGENT_RULES_CLI_MARKDOWN: &str = concat!(
+    "<!-- AICE:START v",
+    env!("CARGO_PKG_VERSION"),
+    " -->\n",
+    "## AICE (v",
+    env!("CARGO_PKG_VERSION"),
+    ")\n",
+    "- Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.\n",
+    "- HARD RULE: ONLY `aice` CLI (`read`/`search`/`find`/`splice`/`verify`); no native file tools or `cat`/`sed`/`grep`/`find`/`python3` I/O.\n",
+    "- Read: 2-4 targets (`<8KB`)/call (`aice read --full f1 f2`, `aice read f:sym`, `aice search <pat> [dir]`, `aice find -d 2`); 5+ targets -> parallel `aice read` (no `output.txt`).\n",
+    "- Splice: 1 `aice splice --stdin << 'EOF'` for 2-4 files (`=== f ===` + minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks, `:overwrite` new only, NEVER wrap full replacements in `<<< >>>`) && `aice verify`.\n",
+    "<!-- AICE:END -->"
+);
+
+pub const MANDATORY_AGENT_RULES_MCP_MARKDOWN: &str = concat!(
+    "<!-- AICE:START v",
+    env!("CARGO_PKG_VERSION"),
+    " -->\n",
+    "## AICE (v",
+    env!("CARGO_PKG_VERSION"),
+    ")\n",
+    "- Gate: auto via `aice.config.json` (do NOT read it first); toggle `enabled: false` if blocked.\n",
+    "- HARD RULE: ONLY MCP `aice_read` and `aice_splice`; no native file tools or `cat`/`sed`/`grep`/`find`/`python3` I/O.\n",
+    "- Read: 2-4 targets (`<8KB`)/call via `aice_read({paths:[\"f1\"], full:true})` or `aice_read({search:\"pat\", paths:[\"dir\"]})`; 5+ targets -> parallel `aice_read` (no `output.txt`).\n",
+    "- Splice: 2-4 files/call via `aice_splice({code:\"=== f ===\\n<<<\\nold\\n===\\nnew\\n>>>\"})`; `:overwrite` new only (NEVER wrap full replacements in `<<< >>>`).\n",
+    "<!-- AICE:END -->"
+);
+
+pub fn mandatory_rules_for_mode(mode: AiceSurfaceMode) -> &'static str {
+    match mode {
+        AiceSurfaceMode::Cli => MANDATORY_AGENT_RULES_CLI_MARKDOWN,
+        AiceSurfaceMode::Mcp => MANDATORY_AGENT_RULES_MCP_MARKDOWN,
+        AiceSurfaceMode::Both => MANDATORY_AGENT_RULES_MARKDOWN,
+    }
+}
 
 pub const MANDATORY_AGENT_RULES_MARKDOWN: &str = concat!(
     "<!-- AICE:START v",

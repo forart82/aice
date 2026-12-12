@@ -1,11 +1,13 @@
 use std::path::Path;
 
-use aice_governance::{AdminAction, AdminOp, OutputSurface, PipelineRequest, authorize_admin};
+use aice_governance::{
+    AdminAction, AdminOp, AiceSurfaceMode, OutputSurface, PipelineRequest, authorize_admin,
+};
 use aice_pipeline::{DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, meter_and_seal};
 
 use crate::cli::CliParseError;
 use crate::cmd_admin_parse::{
-    parse_agents, parse_analyze, parse_benchmark, parse_gain, resolve_arg_path,
+    parse_agents, parse_analyze, parse_benchmark, parse_gain, resolve_arg_path, take_opt_val,
 };
 
 pub fn parse_admin_subcommand(
@@ -25,12 +27,22 @@ pub fn parse_admin_subcommand(
 }
 
 fn parse_enable(args: &[String], cwd: &Path) -> Result<AdminOp, CliParseError> {
-    let (mut dir, mut force, mut json, mut past_dd) = (None, false, false, false);
-    for arg in args {
+    let (mut dir, mut mode, mut force, mut json) = (None, None, false, false);
+    let (mut i, mut past_dd) = (0, false);
+    while i < args.len() {
+        let arg = args[i].as_str();
         if !past_dd && arg == "--" {
             past_dd = true;
+        } else if !past_dd && (arg == "--mode" || arg.starts_with("--mode=")) {
+            let val = take_opt_val(args, &mut i, "--mode")?;
+            let parsed = AiceSurfaceMode::parse(&val).ok_or_else(|| {
+                CliParseError::Message(format!(
+                    "invalid mode '{val}' for 'enable' (expected: cli, mcp, both)"
+                ))
+            })?;
+            mode = Some(parsed);
         } else if !past_dd && arg.starts_with('-') {
-            match arg.as_str() {
+            match arg {
                 "-f" | "--force" => force = true,
                 "--json" => json = true,
                 _ => {
@@ -46,10 +58,12 @@ fn parse_enable(args: &[String], cwd: &Path) -> Result<AdminOp, CliParseError> {
                 "unexpected argument '{arg}' for 'enable'"
             )));
         }
+        i += 1;
     }
     Ok(AdminOp {
         action: AdminAction::Enable {
             dir: dir.unwrap_or_else(|| cwd.to_path_buf()),
+            mode,
             force,
             json,
         },

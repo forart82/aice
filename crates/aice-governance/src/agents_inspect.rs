@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::agents_formats::{
     has_aider_yaml_str, has_codex_toml_str, has_goose_yaml_str, has_json_mcp_str,
 };
+use crate::agents_hooks::{HookMode, detect_json_pre_tool_use_hook_mode, hook_script_path};
 use crate::agents_render::{
     AgentActionResult, AgentSetupOptions, AgentStatusEntry, SupportedAgentId,
 };
@@ -169,12 +170,21 @@ pub fn get_agents_status(opts: &AgentSetupOptions) -> AgentActionResult {
 }
 
 fn inspect_single_agent(home: &Path, override_home: Option<&Path>, id: SupportedAgentId) -> AgentStatusEntry {
-    let (bins, mcp_path, prompt_path, mcp_ok, prompt_ok) = match id {
+    let script_exists = hook_script_path(home).is_file();
+    let detect_hook = |settings_path: &Path| -> HookMode {
+        if !script_exists {
+            return HookMode::Off;
+        }
+        read_if_file(settings_path)
+            .and_then(|s| detect_json_pre_tool_use_hook_mode(&s))
+            .unwrap_or(HookMode::Off)
+    };
+    let (bins, mcp_path, prompt_path, mcp_ok, prompt_ok, hook_mode) = match id {
         SupportedAgentId::Claude => {
-            let (mcp, _settings, prompt) = resolve_claude_paths(home, override_home);
+            let (mcp, settings, prompt) = resolve_claude_paths(home, override_home);
             let ok = read_if_file(&mcp).is_some_and(|s| has_json_mcp_str(&s));
             let pok = has_markdown_directive(&prompt);
-            (&["claude"][..], mcp, Some(prompt), ok, pok)
+            (&["claude"][..], mcp, Some(prompt), ok, pok, Some(detect_hook(&settings)))
         }
         SupportedAgentId::Agy => {
             let s1 = home.join(".gemini/settings.json");
@@ -184,21 +194,21 @@ fn inspect_single_agent(home: &Path, override_home: Option<&Path>, id: Supported
             let ok = read_if_file(&s1).is_some_and(|s| has_json_mcp_str(&s))
                 && read_if_file(&s2).is_some_and(|s| has_json_mcp_str(&s));
             let pok = has_markdown_directive(&prompt) && has_markdown_directive(&r);
-            (&["agy", "gemini"][..], s2, Some(prompt), ok, pok)
+            (&["agy", "gemini"][..], s2, Some(prompt), ok, pok, Some(detect_hook(&s1)))
         }
         SupportedAgentId::Codex => {
             let mcp = home.join(".codex/config.toml");
             let prompt = home.join(".codex/AGENTS.md");
             let ok = read_if_file(&mcp).is_some_and(|s| has_codex_toml_str(&s));
             let pok = has_markdown_directive(&prompt);
-            (&["codex"][..], mcp, Some(prompt), ok, pok)
+            (&["codex"][..], mcp, Some(prompt), ok, pok, None)
         }
         SupportedAgentId::Opencode => {
             let mcp = home.join(".config/opencode/opencode.json");
             let prompt = home.join(".config/opencode/AGENTS.md");
             let ok = read_if_file(&mcp).is_some_and(|s| has_json_mcp_str(&s));
             let pok = has_markdown_directive(&prompt);
-            (&["opencode"][..], mcp, Some(prompt), ok, pok)
+            (&["opencode"][..], mcp, Some(prompt), ok, pok, None)
         }
         SupportedAgentId::Aider => {
             let mcp = home.join(".aider.conf.yml");
@@ -206,17 +216,17 @@ fn inspect_single_agent(home: &Path, override_home: Option<&Path>, id: Supported
             let conv = prompt.display().to_string();
             let ok = read_if_file(&mcp).is_some_and(|s| has_aider_yaml_str(&s, &conv));
             let pok = has_markdown_directive(&prompt);
-            (&["aider"][..], mcp, Some(prompt), ok, pok)
+            (&["aider"][..], mcp, Some(prompt), ok, pok, None)
         }
         SupportedAgentId::Goose => {
             let mcp = home.join(".config/goose/config.yaml");
             let ok = read_if_file(&mcp).is_some_and(|s| has_goose_yaml_str(&s));
-            (&["goose"][..], mcp, None, ok, false)
+            (&["goose"][..], mcp, None, ok, false, None)
         }
         SupportedAgentId::Cursor => {
             let mcp = home.join(".cursor/mcp.json");
             let ok = read_if_file(&mcp).is_some_and(|s| has_json_mcp_str(&s));
-            (&["cursor"][..], mcp, None, ok, false)
+            (&["cursor"][..], mcp, None, ok, false, None)
         }
     };
     let bin_path = detect_binary_in_path(bins);
@@ -238,6 +248,7 @@ fn inspect_single_agent(home: &Path, override_home: Option<&Path>, id: Supported
         prompt_path,
         rules_version,
         rules_up_to_date,
+        hook_mode,
         error: None,
     }
 }

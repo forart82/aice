@@ -2,47 +2,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub use crate::config_discovery::{
-    AiceConfig, AiceMode, find_project_root, strip_jsonc_comments, strip_jsonc_comments_checked,
+    AiceConfig, AiceMode, AiceSurfaceMode, find_project_root, strip_jsonc_comments,
+    strip_jsonc_comments_checked,
 };
 use crate::config_discovery::{discover_config_checked, parse_jsonc_object_file};
-use crate::json::{JsonValue, escape_json_str};
-use crate::rules_sync::{RulesSyncStatus, sync_project_workspace_rules};
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ConfigPatch {
-    pub enabled: Option<bool>,
-    pub strip_legacy_keys: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectStatusReport {
-    pub project_root: PathBuf,
-    pub enabled: bool,
-}
-
-impl ProjectStatusReport {
-    pub fn from_config(project_root: &Path, cfg: &AiceConfig) -> Self {
-        Self {
-            project_root: project_root.to_path_buf(),
-            enabled: cfg.enabled,
-        }
-    }
-
-    pub fn to_json_string(&self) -> String {
-        let mut out = String::from("{\n  \"projectRoot\": ");
-        escape_json_str(&self.project_root.display().to_string(), &mut out);
-        out.push_str(&format!(",\n  \"enabled\": {}\n}}\n", self.enabled));
-        out
-    }
-
-    pub fn format_status_text(&self) -> String {
-        format!(
-            "\n=== AICE Project Config: {} ===\n  AICE Status:    {}\n",
-            self.project_root.display(),
-            if self.enabled { "ENABLED" } else { "DISABLED (opt-out)" }
-        )
-    }
-}
+pub use crate::config_report::{ConfigPatch, ProjectStatusReport};
+use crate::json::JsonValue;
+use crate::rules_sync::{RulesSyncStatus, sync_project_workspace_rules_for_mode};
 
 pub fn load_config(project_root: &Path) -> AiceConfig {
     discover_config_checked(project_root).unwrap_or_default()
@@ -62,6 +28,14 @@ pub(crate) fn read_link_target(path: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn write_file_atomic(file_path: &Path, content: &str) -> std::io::Result<()> {
+    write_file_atomic_mode(file_path, content, None)
+}
+
+pub(crate) fn write_file_atomic_mode(
+    file_path: &Path,
+    content: &str,
+    unix_mode: Option<u32>,
+) -> std::io::Result<()> {
     use std::io::{ErrorKind, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -84,9 +58,13 @@ pub(crate) fn write_file_atomic(file_path: &Path, content: &str) -> std::io::Res
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
-        if let Some(ref perms) = orig_perms {
+        {
             use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            opts.mode((perms.mode() & 0o777) | 0o200);
+            if let Some(m) = unix_mode {
+                opts.mode((m & 0o777) | 0o200);
+            } else if let Some(ref perms) = orig_perms {
+                opts.mode((perms.mode() & 0o777) | 0o200);
+            }
         }
         match opts.open(&cand) {
             Ok(f) => { tmp_path = cand; file = Some(f); break; }
@@ -108,6 +86,13 @@ pub(crate) fn write_file_atomic(file_path: &Path, content: &str) -> std::io::Res
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err);
     }
+    #[cfg(unix)]
+    if let Some(m) = unix_mode {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(m & 0o777))?;
+    }
+    #[cfg(not(unix))]
+    let _ = unix_mode;
     let (delays_ms, mut attempt, mut relaxed_ro) = ([10u64, 20, 40, 80, 160], 0usize, false);
     loop {
         match std::fs::rename(&tmp_path, &target) {
@@ -133,7 +118,11 @@ pub(crate) fn write_file_atomic(file_path: &Path, content: &str) -> std::io::Res
             }
         }
     }
-    if let Some(perms) = orig_perms { let _ = std::fs::set_permissions(&target, perms); }
+    if unix_mode.is_none()
+        && let Some(perms) = orig_perms
+    {
+        let _ = std::fs::set_permissions(&target, perms);
+    }
     Ok(())
 }
 
@@ -184,6 +173,9 @@ pub fn save_config(project_root: &Path, patch: &ConfigPatch) -> Result<AiceConfi
     if let Some(enabled) = patch.enabled {
         existing.insert("enabled".to_string(), JsonValue::Bool(enabled));
     }
+    if let Some(surface_mode) = patch.surface_mode {
+        existing.insert("mode".to_string(), JsonValue::String(surface_mode.as_str().into()));
+    }
 
     if patch.strip_legacy_keys {
         for (k, def) in [
@@ -232,17 +224,28 @@ pub fn set_project_enabled(
     enabled: bool,
     force: bool,
 ) -> Result<(ProjectStatusReport, RulesSyncStatus), String> {
+    set_project_enabled_with_mode(dir, enabled, None, force)
+}
+
+pub fn set_project_enabled_with_mode(
+    dir: &Path,
+    enabled: bool,
+    mode: Option<AiceSurfaceMode>,
+    force: bool,
+) -> Result<(ProjectStatusReport, RulesSyncStatus), String> {
     let valid_dir = validate_target_dir(dir)?;
     let root = find_project_root(&valid_dir);
-    let _ = load_config_checked(&root)?;
+    let existing = load_config_checked(&root)?;
+    let chosen_mode = mode.unwrap_or(existing.surface_mode);
     let cfg = save_config(
         &root,
         &ConfigPatch {
             enabled: Some(enabled),
+            surface_mode: enabled.then_some(chosen_mode),
             strip_legacy_keys: true,
         },
     )?;
-    let sync = sync_project_workspace_rules(&root, enabled, force);
+    let sync = sync_project_workspace_rules_for_mode(&root, enabled, cfg.surface_mode, force);
     Ok((ProjectStatusReport::from_config(&root, &cfg), sync))
 }
 

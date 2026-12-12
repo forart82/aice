@@ -1,11 +1,15 @@
 pub mod agents;
 pub mod agents_formats;
+pub mod agents_hooks;
+pub mod agents_hooks_script;
+mod agents_hooks_shell;
 pub mod agents_inspect;
 pub mod agents_render;
 pub mod agents_yaml;
 pub mod binary_probe;
 pub mod config;
 pub mod config_discovery;
+pub mod config_report;
 pub mod heredoc_targets;
 pub mod hunk_scan;
 pub mod json;
@@ -19,8 +23,9 @@ pub mod typestate;
 mod typestate_targets;
 
 pub use agents::{
-    AgentActionResult, AgentSetupOptions, AgentStatusEntry, SupportedAgentId,
-    format_agents_status_table, get_agents_status, remove_agents, setup_agents,
+    AgentActionResult, AgentSetupOptions, AgentStatusEntry, HookMode, SupportedAgentId,
+    format_agents_status_table, get_agents_status, hook_script_path, remove_agents, setup_agents,
+    setup_agents_with_hook,
 };
 pub use binary_probe::{
     BinaryProbeResult, is_binary_extension, probe_binary, probe_bytes, probe_bytes_with_partial,
@@ -28,10 +33,11 @@ pub use binary_probe::{
 };
 pub use config::{
     ConfigPatch, ProjectStatusReport, load_config, load_config_checked, project_status,
-    save_config, set_project_enabled, write_mcp_schema_files,
+    save_config, set_project_enabled, set_project_enabled_with_mode, write_mcp_schema_files,
 };
 pub use config_discovery::{
-    AiceConfig, AiceMode, find_project_root, strip_jsonc_comments, strip_jsonc_comments_checked,
+    AiceConfig, AiceMode, AiceSurfaceMode, find_project_root, strip_jsonc_comments,
+    strip_jsonc_comments_checked,
 };
 pub use json::{JsonError, JsonValue, escape_json_str, parse_json};
 pub use ops::{
@@ -40,8 +46,10 @@ pub use ops::{
 };
 pub use path_guard::{AuthorizedPath, OutputSurface};
 pub use rules_sync::{
-    ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_MARKDOWN, MAX_AGENTS_MD_BYTES,
-    RulesSyncStatus, sync_agents_rules, sync_project_workspace_rules,
+    ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN,
+    MANDATORY_AGENT_RULES_MCP_MARKDOWN, MAX_AGENTS_MD_BYTES, RulesSyncStatus,
+    mandatory_rules_for_mode, sync_agents_rules, sync_project_workspace_rules,
+    sync_project_workspace_rules_for_mode,
 };
 pub use target_spec::{
     has_non_drive_colon_slash, has_non_drive_colon_slash_str, has_regex_selector_part,

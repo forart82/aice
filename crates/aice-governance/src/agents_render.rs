@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::agents_hooks::HookMode;
 use crate::json::escape_json_str;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -76,6 +77,7 @@ pub struct AgentStatusEntry {
     pub prompt_path: Option<PathBuf>,
     pub rules_version: Option<String>,
     pub rules_up_to_date: Option<bool>,
+    pub hook_mode: Option<HookMode>,
     pub error: Option<String>,
 }
 
@@ -144,6 +146,11 @@ fn append_agent_json(a: &AgentStatusEntry, out: &mut String) {
     if let Some(upto) = a.rules_up_to_date {
         out.push_str(&format!(",\n      \"rulesUpToDate\": {upto}"));
     }
+    if let Some(hm) = a.hook_mode {
+        let configured = !matches!(hm, HookMode::Off);
+        out.push_str(&format!(",\n      \"hookConfigured\": {configured},\n      \"hookMode\": "));
+        escape_json_str(hm.as_str(), out);
+    }
     if let Some(err) = &a.error {
         out.push_str(",\n      \"error\": ");
         escape_json_str(err, out);
@@ -156,12 +163,13 @@ pub fn format_agents_status_table(res: &AgentActionResult) -> String {
         "================================================================================".to_string(),
         format!("AICE v{} GLOBAL CLI AGENT INTEGRATION STATUS (Home: {})", res.version, res.home_dir.display()),
         "================================================================================".to_string(),
-        format!("  {:<36} {:<10} {:<14} System Prompt", "Agent", "Binary", "MCP Config"),
+        format!("  {:<36} {:<10} {:<14} {:<8} System Prompt", "Agent", "Binary", "MCP Config", "Hook"),
         "--------------------------------------------------------------------------------".to_string(),
     ];
     for a in &res.agents {
         let bin = if a.binary_detected { "FOUND" } else { "not in PATH" };
         let mcp = if a.mcp_configured { "CONFIGURED" } else { "not set" };
+        let hook = a.hook_mode.map(HookMode::as_str).unwrap_or("N/A");
         let prompt = if a.prompt_path.is_some() {
             if a.prompt_configured {
                 if a.rules_up_to_date == Some(false) {
@@ -175,7 +183,7 @@ pub fn format_agents_status_table(res: &AgentActionResult) -> String {
         } else {
             "N/A (MCP)".to_string()
         };
-        lines.push(format!("  {:<36} {:<10} {:<14} {prompt}", a.display_name, bin, mcp));
+        lines.push(format!("  {:<36} {:<10} {:<14} {:<8} {prompt}", a.display_name, bin, mcp, hook));
         if let Some(err) = &a.error {
             lines.push(format!("    ! Warning: {err}"));
         }

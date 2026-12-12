@@ -676,4 +676,8 @@ else
   "$AICE_BIN" agents status
 fi
 
+log_info "Next steps:"
+log_info "  1. Enable single-surface AICE in a repo:  aice enable --mode=cli"
+log_info "  2. Enable opt-in PreToolUse nudge hook:   aice agents setup --hook=nudge"
+log_info "  3. Run pre-flight health diagnostics:     aice doctor"
 log_ok "AICE installation complete! (v${LOCAL_VER}) Created by @forart82 (https://github.com/forart82/aice)"

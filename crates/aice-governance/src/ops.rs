@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use crate::agents_hooks::HookMode;
+use crate::config_discovery::AiceSurfaceMode;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationKind {
     Read,
@@ -249,10 +252,10 @@ pub enum AdminAction {
     Version,
     Help,
     HelpTopic(String),
-    Enable { dir: PathBuf, force: bool, json: bool },
+    Enable { dir: PathBuf, mode: Option<AiceSurfaceMode>, force: bool, json: bool },
     Disable { dir: PathBuf, json: bool },
     Config { dir: PathBuf, enable: bool, disable: bool, force: bool, json: bool },
-    Agents { action: String, agent: Option<String>, all: bool, global_rules: bool, json: bool },
+    Agents { action: String, agent: Option<String>, all: bool, global_rules: bool, hook: Option<HookMode>, json: bool },
     Gain { project: Option<String>, unique: bool, all: bool, interactive: bool, json: bool, reset: bool, yes: bool },
     Analyze { project: Option<String>, transcripts_dir: Option<PathBuf>, json: bool },
     Mcp { generate_schemas: Option<PathBuf> },

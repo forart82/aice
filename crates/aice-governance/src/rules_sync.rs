@@ -1,10 +1,13 @@
 use std::path::Path;
 
 use crate::config::{remove_dir_if_empty, remove_file_if_exists, write_file_atomic};
+use crate::config_discovery::AiceSurfaceMode;
 pub use crate::rules_markdown::{
-    AICE_VERSION_STR, ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_MARKDOWN,
-    MAX_AGENTS_MD_BYTES, extract_version_from_markdown, find_all_directive_spans_outside_fences,
-    has_agents_md_include, strip_all_markdown_directives, strip_orphan_markers_outside_fences,
+    AICE_VERSION_STR, ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_CLI_MARKDOWN,
+    MANDATORY_AGENT_RULES_MARKDOWN, MANDATORY_AGENT_RULES_MCP_MARKDOWN, MAX_AGENTS_MD_BYTES,
+    extract_version_from_markdown, find_all_directive_spans_outside_fences,
+    has_agents_md_include, mandatory_rules_for_mode, strip_all_markdown_directives,
+    strip_orphan_markers_outside_fences,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +159,15 @@ pub fn sync_project_workspace_rules(
     enabled: bool,
     force: bool,
 ) -> RulesSyncStatus {
+    sync_project_workspace_rules_for_mode(project_root, enabled, AiceSurfaceMode::Cli, force)
+}
+
+pub fn sync_project_workspace_rules_for_mode(
+    project_root: &Path,
+    enabled: bool,
+    mode: AiceSurfaceMode,
+    force: bool,
+) -> RulesSyncStatus {
     for rel in [
         "GEMINI.md", ".GEMINI.md", "CODEX.md", ".CODEX.md",
         ".codex/AGENTS.md", ".codex/CODEX.md", ".codex/instructions.md",
@@ -179,14 +191,15 @@ pub fn sync_project_workspace_rules(
         return RulesSyncStatus { updated: true, skipped_reason: None };
     }
 
-    let res = upsert_markdown_directive(&agents_md, None, true, force)
+    let block = mandatory_rules_for_mode(mode);
+    let res = upsert_markdown_directive(&agents_md, Some(block), true, force)
         .unwrap_or(RulesSyncStatus { updated: false, skipped_reason: Some("write error".into()) });
     for candidate in [&claude_md, &dot_claude_md] {
         if candidate.is_file() {
             if std::fs::read_to_string(candidate).is_ok_and(|c| has_agents_md_include(&c)) {
                 let _ = remove_markdown_directive(candidate, true);
             } else {
-                let _ = upsert_markdown_directive(candidate, None, false, force);
+                let _ = upsert_markdown_directive(candidate, Some(block), false, force);
             }
         }
     }

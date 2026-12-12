@@ -120,7 +120,7 @@ pub fn has_json_mcp_str(existing: &str) -> bool {
     in_servers || in_mcp
 }
 
-fn parse_json_lenient_surrogates(input: &str) -> Result<JsonValue, crate::json::JsonError> {
+pub(crate) fn parse_json_lenient_surrogates(input: &str) -> Result<JsonValue, crate::json::JsonError> {
     match parse_json(input) {
         Ok(v) => Ok(v),
         Err(err) if err.message.contains("surrogate") => parse_json(&sanitize_lone_surrogates(input)),
@@ -170,7 +170,7 @@ fn sanitize_lone_surrogates(input: &str) -> String {
     out
 }
 
-fn parse_json_object_or_empty(
+pub(crate) fn parse_json_object_or_empty(
     existing: Option<&str>,
     path_label: &str,
 ) -> Result<BTreeMap<String, JsonValue>, String> {
