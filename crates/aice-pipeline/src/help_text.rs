@@ -69,6 +69,7 @@ ARGS:
   [DIR]                  Target project directory (default: .)
 
 OPTIONS:
+  --mode <MODE>          Single-surface rule mode: cli, mcp, both (default: cli)
   -f, --force            Overwrite AGENTS.md even if > 22 KB cap
   --json                 Emit JSON status report
   -h, --help             Show this help and exit
@@ -121,6 +122,7 @@ OPTIONS:
   -a, --agent <NAME>     Target one agent (claude, agy, gemini, codex, opencode, aider, goose, cursor)
   --all                  Apply to all supported agents
   --global-rules         Include global agent markdown rules
+  --hook <MODE>          Opt-in PreToolUse hook mode: off, nudge, strict (default: off)
   --json                 Emit JSON status report
   -h, --help             Show this help and exit
 ";

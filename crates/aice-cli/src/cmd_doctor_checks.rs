@@ -283,7 +283,7 @@ pub(crate) fn check_workspace_config(cwd: &Path, root: &Path) -> DoctorCheck {
             if !warns.is_empty() {
                 make_check(id, name, CheckStatus::Warn, warns.join("; "), details, fix)
             } else {
-                make_check(id, name, CheckStatus::Pass, format!("aice.config.json enabled: true (root: {})", root.display()), details, None)
+                make_check(id, name, CheckStatus::Pass, format!("aice.config.json enabled: true, mode: {} (root: {})", cfg.surface_mode.as_str(), root.display()), details, None)
             }
         }
     }

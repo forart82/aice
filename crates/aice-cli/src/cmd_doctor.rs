@@ -139,15 +139,17 @@ fn check_agent_setup() -> DoctorCheck {
     let res = get_agents_status(&AgentSetupOptions::default());
     let detected: Vec<&str> = res.agents.iter().filter(|a| a.binary_detected).map(|a| a.id.as_str()).collect();
     let configured = res.agents.iter().filter(|a| a.mcp_configured).count();
+    let hooks: Vec<String> = res.agents.iter().filter_map(|a| a.hook_mode.map(|m| format!("{}={}", a.id.as_str(), m.as_str()))).collect();
+    let hook_note = if hooks.is_empty() { "hooks: off".to_string() } else { format!("hooks: {}", hooks.join(", ")) };
     let unconf: Vec<&str> = res.agents.iter().filter(|a| a.binary_detected && !a.mcp_configured).map(|a| a.id.as_str()).collect();
     let stale: Vec<&str> = res.agents.iter().filter(|a| a.prompt_configured && a.rules_up_to_date == Some(false)).map(|a| a.id.as_str()).collect();
     if !unconf.is_empty() {
-        return make_check(id, name, CheckStatus::Warn, format!("detected {} agent(s), configured {configured}; unconfigured FOUND: {}", detected.len(), unconf.join(", ")), unconf.into_iter().map(str::to_string).collect(), Some("aice agents setup"));
+        return make_check(id, name, CheckStatus::Warn, format!("detected {} agent(s), configured {configured}, {hook_note}; unconfigured FOUND: {}", detected.len(), unconf.join(", ")), unconf.into_iter().map(str::to_string).collect(), Some("aice agents setup"));
     }
     if !stale.is_empty() {
-        return make_check(id, name, CheckStatus::Warn, format!("detected {} agent(s), configured {configured}; outdated rules: {}", detected.len(), stale.join(", ")), stale.into_iter().map(str::to_string).collect(), Some("aice agents setup"));
+        return make_check(id, name, CheckStatus::Warn, format!("detected {} agent(s), configured {configured}, {hook_note}; outdated rules: {}", detected.len(), stale.join(", ")), stale.into_iter().map(str::to_string).collect(), Some("aice agents setup"));
     }
-    make_check(id, name, CheckStatus::Pass, format!("detected {} agent(s), configured {configured} (all detected agents ready)", detected.len()), detected.into_iter().map(str::to_string).collect(), None)
+    make_check(id, name, CheckStatus::Pass, format!("detected {} agent(s), configured {configured}, {hook_note} (all detected agents ready)", detected.len()), detected.into_iter().map(str::to_string).collect(), None)
 }
 
 fn count_telemetry_ops(path: &Path) -> Option<usize> {

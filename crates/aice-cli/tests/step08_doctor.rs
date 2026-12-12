@@ -376,14 +376,18 @@ fn doctor_detects_unconfigured_agent_and_clears_after_setup() {
     assert!(str_field(ag1, "summary").contains("claude"));
     assert!(str_field(ag1, "fix").contains("aice agents setup"));
 
-    // Configure claude via real `aice agents setup -a claude`
-    let setup = env.run_in(&env.ws, &["agents", "setup", "-a", "claude"], &path_env);
+    // Configure claude via real `aice agents setup -a claude --hook=nudge`
+    let setup = env.run_in(&env.ws, &["agents", "setup", "-a", "claude", "--hook=nudge"], &path_env);
     assert_eq!(setup.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&setup.stderr));
 
     let out2 = env.run_in(&env.ws, &["doctor", "--json"], &path_env);
     assert_eq!(out2.status.code(), Some(0));
     let doc2 = parse_json(&String::from_utf8_lossy(&out2.stdout)).expect("json");
-    assert_eq!(str_field(check_by_id(&doc2, "agent_setup"), "status"), "PASS");
+    let ag2 = check_by_id(&doc2, "agent_setup");
+    assert_eq!(str_field(ag2, "status"), "PASS");
+    assert!(str_field(ag2, "summary").contains("claude=nudge"), "expected hook status in doctor summary: {ag2:?}");
+    let ws2 = check_by_id(&doc2, "workspace_config");
+    assert!(str_field(ws2, "summary").contains("mode: cli"), "expected surface mode in doctor summary: {ws2:?}");
 }
 
 #[test]
