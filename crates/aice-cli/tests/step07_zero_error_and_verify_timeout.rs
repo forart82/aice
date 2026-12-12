@@ -230,3 +230,25 @@ fn verify_idle_watchdog_allows_active_output_and_kills_silent_sleep() {
         "expected timeout banner in stdout"
     );
 }
+
+#[test]
+fn verify_executes_env_prefixed_single_string_command_cleanly() {
+    let ws = TempWs::new("verify_env_prefix");
+    let out = ws.run(&[
+        "verify",
+        "--raw",
+        "AICE_TEST_ENV=hello_env_ok python3 -c 'import os; print(os.environ[\"AICE_TEST_ENV\"])'",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "env-prefixed single-string verify command failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("hello_env_ok"),
+        "stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}

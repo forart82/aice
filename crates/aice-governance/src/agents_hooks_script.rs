@@ -24,10 +24,12 @@ import json, os, re, shlex, sys
 DEFAULT_LEVEL = "__DEFAULT_LEVEL__"
 FILE_TOOLS = {
     "read_file", "view_file", "edit_file", "write_file", "write_to_file",
-    "replace_file_content", "multi_replace_file_content",
-    "read", "edit", "write", "multiedit",
+    "replace_file_content", "multi_replace_file_content", "sed_file",
+    "read", "edit", "write", "multiedit", "notebookedit",
 }
+SEARCH_LIST_TOOLS = {"grep_search", "find_by_name", "list_dir", "grep", "glob"}
 SHELL_TOOLS = {"bash", "run_command", "run_shell_command", "shell", "execute_command", "terminal"}
+IS_AGY_PROTOCOL = False
 BLOCKED_SHELL_CMDS = {"cat", "head", "tail", "sed", "awk", "grep", "rg", "find"}
 WRAPPER_CMDS = {"env", "command", "time", "nice", "nohup"}
 HEREDOC_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
@@ -45,15 +47,13 @@ def deny(mode, tool_label):
         hint = f"AICE enabled (mode=both): Use aice read/splice or aice_read/aice_splice instead of {tool_label}."
     else:
         hint = f"AICE enabled (mode=cli): Use aice read/splice instead of {tool_label}."
-    out = {
-        "decision": "deny",
-        "reason": hint,
-        "hookSpecificOutput": {
+    out = {"decision": "deny", "reason": hint}
+    if not IS_AGY_PROTOCOL:
+        out["hookSpecificOutput"] = {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": hint,
-        },
-    }
+        }
     sys.stdout.write(json.dumps(out) + "\n")
     sys.exit(0)
 
@@ -164,18 +164,37 @@ def main():
             allow()
     except Exception:
         allow()
-    tool = str(payload.get("tool_name") or payload.get("toolName") or payload.get("name") or "").strip()
+    global IS_AGY_PROTOCOL
+    tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else None
+    if tc is not None:
+        IS_AGY_PROTOCOL = True
+        tool = str(tc.get("name") or "").strip()
+        inp = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+    else:
+        IS_AGY_PROTOCOL = False
+        tool = str(payload.get("tool_name") or payload.get("toolName") or payload.get("name") or "").strip()
+        inp = payload.get("tool_input") or payload.get("toolInput") or payload.get("input") or payload.get("arguments") or {}
     low_tool = tool.lower()
     if not low_tool or "aice" in low_tool:
         allow()
-    inp = payload.get("tool_input") or payload.get("toolInput") or payload.get("input") or payload.get("arguments") or {}
     if not isinstance(inp, dict):
         inp = {}
+    if low_tool == "call_mcp_tool" and str(inp.get("ServerName") or inp.get("serverName") or "").lower() == "aice":
+        allow()
     cwd = str(payload.get("cwd") or payload.get("workspace") or os.getcwd())
-    if low_tool in FILE_TOOLS:
-        raw_target = first_str(inp, {"path", "filepath", "targetfile", "absolutepath", "file", "notebookpath"})
+    if low_tool in FILE_TOOLS or low_tool in SEARCH_LIST_TOOLS:
+        raw_target = first_str(
+            inp,
+            {
+                "path", "filepath", "targetfile", "absolutepath", "file", "notebookpath",
+                "searchpath", "searchdirectory", "directorypath", "directory", "dir", "root", "folder",
+            },
+        )
         if not raw_target:
-            allow()
+            if low_tool in SEARCH_LIST_TOOLS:
+                raw_target = cwd
+            else:
+                allow()
         abs_target = os.path.normpath(os.path.join(cwd, raw_target))
         if is_exempt_path(abs_target):
             allow()

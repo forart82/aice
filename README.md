@@ -2,7 +2,7 @@
 
 # AICE: 100% Rust AI Co-Engine & Atomic Multi-Language AST Splicer
 
-[![Version: 0.9.56](https://img.shields.io/badge/Version-0.9.56-00bcd4.svg)](https://github.com/forart82/aice/releases)
+[![Version: 0.9.57](https://img.shields.io/badge/Version-0.9.57-00bcd4.svg)](https://github.com/forart82/aice/releases)
 [![Author: @forart82](https://img.shields.io/badge/Author-%40forart82-181717.svg?logo=github)](https://github.com/forart82)
 [![GitHub Stars](https://img.shields.io/github/stars/forart82/aice?style=social)](https://github.com/forart82/aice/stargazers)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
@@ -92,7 +92,7 @@ aice --version && aice agents status
 
 ### 2. Turn AICE On or Off Per Project
 
-AICE is configurable per workspace via `aice.config.json` (enabled by default; opt out via `"enabled": false` / `aice disable`) and maintains a single compact **`AGENTS.md`** (`v0.9.56`) instruction card with explicit anti-pagination guardrails (automatically stripping legacy duplicate `GEMINI.md` / `.agents/rules/aice.md` blocks):
+AICE is configurable per workspace via `aice.config.json` (enabled by default; opt out via `"enabled": false` / `aice disable`) and maintains a single compact **`AGENTS.md`** (`v0.9.57`) instruction card with explicit anti-pagination guardrails (automatically stripping legacy duplicate `GEMINI.md` / `.agents/rules/aice.md` blocks):
 
 ```bash
 aice enable ~/dev/my-project    # Writes "enabled": true in aice.config.json + <=300-tok AGENTS.md
@@ -150,7 +150,7 @@ EOF
 - **Anti-Pagination & 1-Turn Batch Packing**: Oversized or budget-capped files emit `batch symbols: aice read <file>:<sym1> <file>:<sym2> or aice search <pat> <file>` hints (preserving nested-subproject `cwd`-relative paths) instead of linear `:L1-L140` breadcrumbs; `aice read f1:sym f2 f3` packs explicit selectors and small files first while auto-outlining oversized bare files in **1 turn**; and the `<= 300`-token `AGENTS.md` rule forbids sequential `:L1-L150` -> `:L151-L300` paging across turns.
 - **Pre-Write `SyntaxFirewall` & Atomic Rollback**: Every write target is verified in memory against native `tree-sitter` or strict Rust RD parsers before any disk write (`--force` authorizes `> 25L` overwrites or empty truncation only, NEVER bypassing `SyntaxFirewall`). Includes half-open `:Lstart-Lend` off-by-one protection, 5-tier contextual `<<< === >>>` hunk recovery, `Line:Col` ±5-line diagnostics, and `.tmp -> rename` atomic commits with full multi-file rollback.
 - **Smart Fuzzy Target Guessing & Flag Normalization**: Approximate paths, partial symbols, and minor misspellings auto-resolve unambiguously or return compact ranked selectors; MCP-style flags (`--files-only=true`, `--context-lines=5`, `--max-depth=2`) normalize automatically at ingress.
-- **100% Honest `bpe-openai` Telemetry (`v0.9.56`)**: Computes exact `cl100k_base` & `o200k_base` token counts comparing actual raw inputs against **100% of emitted stdout** (negative deltas preserved verbatim) into `~/.aice/telemetry/gains.jsonl` (overrideable via `AICE_TELEMETRY_DIR` / `AICE_TELEMETRY_PATH` / `AICE_HOME`).
+- **100% Honest `bpe-openai` Telemetry (`v0.9.57`)**: Computes exact `cl100k_base` & `o200k_base` token counts comparing actual raw inputs against **100% of emitted stdout** (negative deltas preserved verbatim) into `~/.aice/telemetry/gains.jsonl` (overrideable via `AICE_TELEMETRY_DIR` / `AICE_TELEMETRY_PATH` / `AICE_HOME`).
 
 ```bash
 aice gain                  # Global dashboard, Rule Break-Even & repeat-read audit (aliases: gains, stats, telemetry)
@@ -232,7 +232,7 @@ aice/
   author       = {forart82},
   title        = {{AICE: 100\% Rust AI Co-Engine \& Atomic Multi-Language AST Splicer}},
   year         = {2026},
-  version      = {0.9.56},
+  version      = {0.9.57},
   publisher    = {GitHub},
   url          = {https://github.com/forart82/aice},
   license      = {Apache-2.0}

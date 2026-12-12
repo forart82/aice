@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "aice-aice-ir"
-version = "0.9.56"
+version = "0.9.57"
 dependencies = [
  "aice-ast-engine",
  "aice-lang-registry",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "aice-ast-engine"
-version = "0.9.56"
+version = "0.9.57"
 dependencies = [
  "aice-lang-registry",
  "tree-sitter",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "aice-batch-read"
-version = "0.9.56"
+version = "0.9.57"
 dependencies = [
  "aice-aice-ir",
  "aice-ast-engine",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "aice-batch-write"
-version = "0.9.56"
+version = "0.9.57"
 dependencies = [
  "aice-aice-ir",
  "aice-ast-engine",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "aice-cli"
-version = "0.9.56"
+version = "0.9.57"
 dependencies = [
  "aice-ast-engine",
  "aice-governance",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "aice-find-engine"
-version = "0.9.56"
+version = "0.9.57"
 dependencies = [
  "aice-governance",
  "aice-lang-registry",
@@ -103,18 +103,18 @@ dependencies = [
 
 [[package]]
 name = "aice-governance"
-version = "0.9.56"
+version = "0.9.57"
 
 [[package]]
 name = "aice-lang-registry"
-version = "0.9.56"
+version = "0.9.57"
 dependencies = [
  "tree-sitter",
 ]
 
 [[package]]
 name = "aice-pipeline"
-version = "0.9.56"
+version = "0.9.57"
 dependencies = [
  "aice-aice-ir",
  "aice-ast-engine",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "aice-telemetry"
-version = "0.9.56"
+version = "0.9.57"
 dependencies = [
  "aice-governance",
  "bpe-openai",

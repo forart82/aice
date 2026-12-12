@@ -92,9 +92,17 @@ fn needs_shell_single_arg(arg: &str) -> bool {
     arg.contains([' ', '\t', ';', '|', '>', '<', '$']) || arg.contains("&&") || arg.contains("||")
 }
 
+fn starts_with_env_assignment(cmd: &str) -> bool {
+    let Some(tok) = cmd.split_whitespace().next() else { return false };
+    let Some((name, _)) = tok.split_once('=') else { return false };
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 fn is_simple_shell_command(cmd: &str) -> bool {
     let t = cmd.trim();
-    if t.is_empty() || t.starts_with("exec ") { return false; }
+    if t.is_empty() || t.starts_with("exec ") || starts_with_env_assignment(t) { return false; }
     let (bytes, mut i, mut in_sq, mut in_dq) = (t.as_bytes(), 0usize, false, false);
     while i < bytes.len() {
         let b = bytes[i];

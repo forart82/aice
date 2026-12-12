@@ -147,14 +147,19 @@ fn agents_setup_hook_install_status_and_clean_removal() {
     let root = fresh_dir("agents_hook_lifecycle");
     let home = root.join("home");
     let ws = root.join("repo");
-    fs::create_dir_all(home.join(".gemini")).unwrap();
+    fs::create_dir_all(home.join(".gemini/config")).unwrap();
     fs::create_dir_all(home.join(".claude")).unwrap();
     fs::create_dir_all(&ws).unwrap();
 
-    // Seed pre-existing user settings & custom hooks that MUST be preserved
+    // Seed pre-existing user settings & custom hooks that MUST be preserved (including real agy hooks.json group!)
     fs::write(
         home.join(".gemini/settings.json"),
         "{\n  \"theme\": \"dark\",\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo user-gemini\"}]}\n    ]\n  }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".gemini/config/hooks.json"),
+        "{\n  \"rtk-token-optimizer\": {\n    \"PreToolUse\": [\n      {\"matcher\": \"run_command\", \"hooks\": [{\"type\": \"command\", \"command\": \"rtk-agy-hook\", \"timeout\": 5}]}\n    ]\n  }\n}\n",
     )
     .unwrap();
     fs::write(
@@ -188,12 +193,15 @@ fn agents_setup_hook_install_status_and_clean_removal() {
     assert_eq!(s1_again.status.code(), Some(0));
 
     let gem_raw = fs::read_to_string(home.join(".gemini/settings.json")).unwrap();
+    let agy_hooks_raw = fs::read_to_string(home.join(".gemini/config/hooks.json")).unwrap();
     let claude_set_raw = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
     let claude_json_raw = fs::read_to_string(home.join(".claude.json")).unwrap();
 
     assert!(gem_raw.contains("echo user-gemini") && gem_raw.contains("\"theme\": \"dark\""));
-    assert_eq!(gem_raw.matches("pre_tool_use.py").count(), 1, "gemini hook must be idempotent: {gem_raw}");
-    assert!(gem_raw.contains("--hook=nudge"));
+    assert!(!gem_raw.contains("pre_tool_use.py"), "agy hook must live in ~/.gemini/config/hooks.json, not settings.json: {gem_raw}");
+    assert!(agy_hooks_raw.contains("rtk-token-optimizer") && agy_hooks_raw.contains("\"aice-guard\""));
+    assert_eq!(agy_hooks_raw.matches("pre_tool_use.py").count(), 1, "agy hooks.json must be idempotent: {agy_hooks_raw}");
+    assert!(agy_hooks_raw.contains("--hook=nudge") && agy_hooks_raw.contains("\"timeout\": 5"));
 
     assert!(claude_set_raw.contains("echo user-claude") && claude_set_raw.contains("permissions"));
     assert!(!claude_set_raw.contains("mcpServers"), "CRITICAL: ~/.claude/settings.json must NEVER have mcpServers!");
@@ -223,14 +231,16 @@ fn agents_setup_hook_install_status_and_clean_removal() {
     // 4. Single-agent `--hook=off` removes ONLY claude's hook and keeps script alive for agy
     assert_eq!(run_aice(&ws, &home, &["agents", "setup", "-a", "claude", "--hook=off"]).status.code(), Some(0));
     assert!(!fs::read_to_string(home.join(".claude/settings.json")).unwrap().contains("pre_tool_use.py"));
-    assert!(fs::read_to_string(home.join(".gemini/settings.json")).unwrap().contains("pre_tool_use.py"));
+    assert!(fs::read_to_string(home.join(".gemini/config/hooks.json")).unwrap().contains("pre_tool_use.py"));
     assert!(script_path.is_file(), "script must remain while agy still uses it");
 
     // 5. Full `--hook=off` removes remaining hook and deletes script while keeping user hooks + MCP
     assert_eq!(run_aice(&ws, &home, &["agents", "setup", "--hook=off"]).status.code(), Some(0));
     assert!(!script_path.exists(), "script must be removed once no agent uses it");
     let gem_off = fs::read_to_string(home.join(".gemini/settings.json")).unwrap();
+    let agy_off = fs::read_to_string(home.join(".gemini/config/hooks.json")).unwrap();
     assert!(gem_off.contains("echo user-gemini") && gem_off.contains("mcpServers") && !gem_off.contains("pre_tool_use.py"));
+    assert!(agy_off.contains("rtk-token-optimizer") && !agy_off.contains("aice-guard") && !agy_off.contains("pre_tool_use.py"));
 
     // 6. Re-install strict then `aice agents remove` removes hooks + script + MCP cleanly
     assert_eq!(run_aice(&ws, &home, &["agents", "setup", "--hook=strict"]).status.code(), Some(0));
@@ -449,6 +459,53 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
     // Corrupt stdin fails open safely
     let corrupt_res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, "{not valid json");
     assert_eq!(field(&corrupt_res, "decision").and_then(JsonValue::as_str), Some("allow"));
+
+    // 7. REAL agy `toolCall` stdin/stdout protocol + search/find/list tools + Claude Grep/Glob
+    fs::write(ws_enabled.join("aice.config.json"), "{\"enabled\": true, \"mode\": \"cli\"}\n").unwrap();
+    for (tool, args_json) in [
+        ("view_file", format!("{{\"AbsolutePath\":\"{}\"}}", app_ts.display())),
+        ("read_file", format!("{{\"Path\":\"{}\"}}", app_ts.display())),
+        ("edit_file", format!("{{\"Path\":\"{}\"}}", app_ts.display())),
+        ("grep_search", format!("{{\"SearchPath\":\"{}\",\"Query\":\"export\"}}", ws_enabled.display())),
+        ("find_by_name", format!("{{\"SearchDirectory\":\"{}\",\"Pattern\":\"*.ts\"}}", ws_enabled.display())),
+        ("list_dir", format!("{{\"DirectoryPath\":\"{}\"}}", ws_enabled.display())),
+    ] {
+        let agy_payload = format!("{{\"toolCall\":{{\"name\":\"{tool}\",\"args\":{args_json}}}}}");
+        let res = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, &agy_payload);
+        assert_eq!(
+            field(&res, "decision").and_then(JsonValue::as_str),
+            Some("deny"),
+            "real agy toolCall `{tool}` MUST deny in nudge mode: {res:?}"
+        );
+        assert!(
+            field(&res, "hookSpecificOutput").is_none(),
+            "agy toolCall response must stay clean agy JSON without Claude hookSpecificOutput: {res:?}"
+        );
+    }
+    // agy call_mcp_tool for ServerName=aice MUST always allow
+    let agy_mcp = "{\"toolCall\":{\"name\":\"call_mcp_tool\",\"args\":{\"ServerName\":\"aice\",\"ToolName\":\"aice_read\",\"Arguments\":{\"paths\":[\"src/app.ts\"]}}}}";
+    let agy_mcp_res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, agy_mcp);
+    assert_eq!(field(&agy_mcp_res, "decision").and_then(JsonValue::as_str), Some("allow"), "agy aice MCP must allow: {agy_mcp_res:?}");
+
+    // agy strict mode denies `run_command` `cat src/app.ts` (no `cwd` key in payload -> uses process cwd!)
+    let agy_shell = "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"cat src/app.ts\"}}}";
+    let agy_sh_res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, agy_shell);
+    assert_eq!(field(&agy_sh_res, "decision").and_then(JsonValue::as_str), Some("deny"), "agy strict run_command cat must deny: {agy_sh_res:?}");
+    let agy_sh_nudge = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, agy_shell);
+    assert_eq!(field(&agy_sh_nudge, "decision").and_then(JsonValue::as_str), Some("allow"), "agy nudge run_command must allow: {agy_sh_nudge:?}");
+
+    // Claude Grep & Glob (even with omitted path defaulting to cwd!) MUST deny in enabled workspace, allow in disabled!
+    for (tool, inp) in [
+        ("Grep", "{\"pattern\":\"export\"}"),
+        ("Glob", "{\"pattern\":\"**/*.ts\"}"),
+    ] {
+        let p_en = format!("{{\"tool_name\":\"{tool}\",\"tool_input\":{inp},\"cwd\":\"{}\"}}", ws_enabled.display());
+        let r_en = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, &p_en);
+        assert_eq!(field(&r_en, "decision").and_then(JsonValue::as_str), Some("deny"), "Claude {tool} in enabled ws must deny: {r_en:?}");
+        let p_dis = format!("{{\"tool_name\":\"{tool}\",\"tool_input\":{inp},\"cwd\":\"{}\"}}", ws_disabled.display());
+        let r_dis = run_py_hook(&script, &["--hook=strict"], &ws_disabled, &p_dis);
+        assert_eq!(field(&r_dis, "decision").and_then(JsonValue::as_str), Some("allow"), "Claude {tool} in disabled ws must allow: {r_dis:?}");
+    }
 
     let _ = fs::remove_dir_all(&root);
 }

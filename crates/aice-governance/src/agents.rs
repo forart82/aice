@@ -8,7 +8,8 @@ use crate::agents_formats::{
 };
 pub use crate::agents_hooks::{HookMode, hook_script_path};
 use crate::agents_hooks::{
-    detect_json_pre_tool_use_hook_mode, remove_json_pre_tool_use_hook_str,
+    detect_agy_hooks_json_mode, detect_json_pre_tool_use_hook_mode, remove_agy_hooks_json_str,
+    remove_json_pre_tool_use_hook_str, upsert_agy_hooks_json_str,
     upsert_json_pre_tool_use_hook_str,
 };
 use crate::agents_hooks_script::render_pre_tool_use_script;
@@ -52,6 +53,7 @@ pub fn setup_agents_with_hook(opts: &AgentSetupOptions, hook: Option<HookMode>) 
     let (claude_json, claude_settings, claude_md) =
         resolve_claude_paths(&home, opts.home_dir.as_deref());
     let gemini_settings = home.join(".gemini/settings.json");
+    let agy_hooks = home.join(".gemini/config/hooks.json");
     let script_path = hook_script_path(&home);
     let do_claude = should(SupportedAgentId::Claude, &[claude_settings.clone(), claude_json.clone()], &["claude"]);
     let do_agy = should(SupportedAgentId::Agy, &[home.join(".gemini")], &["agy", "gemini"]);
@@ -73,13 +75,16 @@ pub fn setup_agents_with_hook(opts: &AgentSetupOptions, hook: Option<HookMode>) 
         // Auto-heal any legacy mcpServers.aice written into ~/.claude/settings.json
         // (Claude Code's settings.json schema rejects top-level mcpServers).
         record_err(&mut errors, SupportedAgentId::Claude, strip_json_mcp_pruning_empty(&claude_settings));
-        sync_agent_hook(&mut errors, SupportedAgentId::Claude, &claude_settings, &script_path, hook);
+        sync_agent_hook(&mut errors, SupportedAgentId::Claude, &claude_settings, &script_path, hook, false);
         sync_prompt(&mut errors, SupportedAgentId::Claude, &claude_md, opts.global_rules);
     }
     if do_agy {
         record_err(&mut errors, SupportedAgentId::Agy, write_json_mcp(&gemini_settings, false, &aice_cmd));
         record_err(&mut errors, SupportedAgentId::Agy, write_json_mcp(&home.join(".gemini/config/mcp_config.json"), false, &aice_cmd));
-        sync_agent_hook(&mut errors, SupportedAgentId::Agy, &gemini_settings, &script_path, hook);
+        if hook.is_some() {
+            record_err(&mut errors, SupportedAgentId::Agy, strip_json_hook(&gemini_settings));
+            sync_agent_hook(&mut errors, SupportedAgentId::Agy, &agy_hooks, &script_path, hook, true);
+        }
         let rule = home.join(".gemini/config/rules/aice.md");
         sync_prompt(&mut errors, SupportedAgentId::Agy, &home.join(".gemini/GEMINI.md"), opts.global_rules);
         if opts.global_rules {
@@ -89,7 +94,7 @@ pub fn setup_agents_with_hook(opts: &AgentSetupOptions, hook: Option<HookMode>) 
         }
     }
     if hook == Some(HookMode::Off) {
-        cleanup_unused_hook_script(&script_path, &[&claude_settings, &gemini_settings]);
+        cleanup_unused_hook_script(&script_path, &[(&claude_settings, false), (&gemini_settings, false), (&agy_hooks, true)]);
     }
     if should(SupportedAgentId::Codex, &[home.join(".codex")], &["codex"]) {
         let toml_p = home.join(".codex/config.toml");
@@ -141,6 +146,7 @@ pub fn remove_agents(opts: &AgentSetupOptions) -> AgentActionResult {
     let (claude_json, claude_settings, claude_md) =
         resolve_claude_paths(&home, opts.home_dir.as_deref());
     let gemini_settings = home.join(".gemini/settings.json");
+    let agy_hooks = home.join(".gemini/config/hooks.json");
 
     if matches(SupportedAgentId::Claude) {
         record_err(&mut errors, SupportedAgentId::Claude, strip_json_mcp(&claude_json));
@@ -151,12 +157,13 @@ pub fn remove_agents(opts: &AgentSetupOptions) -> AgentActionResult {
     if matches(SupportedAgentId::Agy) {
         record_err(&mut errors, SupportedAgentId::Agy, strip_json_mcp(&gemini_settings));
         record_err(&mut errors, SupportedAgentId::Agy, strip_json_hook(&gemini_settings));
+        record_err(&mut errors, SupportedAgentId::Agy, strip_agy_hook(&agy_hooks));
         record_err(&mut errors, SupportedAgentId::Agy, strip_json_mcp(&home.join(".gemini/config/mcp_config.json")));
         let _ = remove_markdown_directive(&home.join(".gemini/GEMINI.md"), true);
         remove_always_on_rule_file(&home.join(".gemini/config/rules/aice.md"), true);
     }
     if matches(SupportedAgentId::Claude) || matches(SupportedAgentId::Agy) {
-        cleanup_unused_hook_script(&hook_script_path(&home), &[&claude_settings, &gemini_settings]);
+        cleanup_unused_hook_script(&hook_script_path(&home), &[(&claude_settings, false), (&gemini_settings, false), (&agy_hooks, true)]);
     }
     if matches(SupportedAgentId::Codex) {
         let p = home.join(".codex/config.toml");
@@ -237,51 +244,44 @@ fn sync_prompt(errors: &mut BTreeMap<SupportedAgentId, String>, id: SupportedAge
     record_err(errors, id, res);
 }
 
-fn sync_agent_hook(
-    errors: &mut BTreeMap<SupportedAgentId, String>,
-    id: SupportedAgentId,
-    settings_path: &Path,
-    script_path: &Path,
-    hook: Option<HookMode>,
-) {
+fn sync_agent_hook(errors: &mut BTreeMap<SupportedAgentId, String>, id: SupportedAgentId, p: &Path, script_path: &Path, hook: Option<HookMode>, agy_fmt: bool) {
     let res = match hook {
         None => Ok(()),
-        Some(HookMode::Off) => strip_json_hook(settings_path),
-        Some(mode @ (HookMode::Nudge | HookMode::Strict)) => {
-            read_file_strict(settings_path).and_then(|existing| {
-                let next = upsert_json_pre_tool_use_hook_str(
-                    existing.as_deref(),
-                    script_path,
-                    mode,
-                    &settings_path.display().to_string(),
-                )?;
-                write_atomic_err(settings_path, &next)
-            })
-        }
+        Some(HookMode::Off) => if agy_fmt { strip_agy_hook(p) } else { strip_json_hook(p) },
+        Some(mode @ (HookMode::Nudge | HookMode::Strict)) => read_file_strict(p).and_then(|existing| {
+            let lbl = p.display().to_string();
+            let next = if agy_fmt {
+                upsert_agy_hooks_json_str(existing.as_deref(), script_path, mode, &lbl)?
+            } else {
+                upsert_json_pre_tool_use_hook_str(existing.as_deref(), script_path, mode, &lbl)?
+            };
+            write_atomic_err(p, &next)
+        }),
     };
     record_err(errors, id, res);
 }
 
 fn strip_json_hook(p: &Path) -> Result<(), String> {
     let Some(raw) = read_file_strict(p)? else { return Ok(()) };
-    if let Some(next) = remove_json_pre_tool_use_hook_str(&raw) {
-        write_atomic_err(p, &next)?;
-    }
+    if let Some(next) = remove_json_pre_tool_use_hook_str(&raw) { write_atomic_err(p, &next)?; }
     Ok(())
 }
 
-fn cleanup_unused_hook_script(script_path: &Path, settings_paths: &[&Path]) {
-    let still_used = settings_paths.iter().any(|p| {
-        read_if_file(p).is_some_and(|raw| detect_json_pre_tool_use_hook_mode(&raw).is_some())
+fn strip_agy_hook(p: &Path) -> Result<(), String> {
+    let Some(raw) = read_file_strict(p)? else { return Ok(()) };
+    if let Some(next) = remove_agy_hooks_json_str(&raw) { write_atomic_err(p, &next)?; }
+    Ok(())
+}
+
+fn cleanup_unused_hook_script(script_path: &Path, paths: &[(&Path, bool)]) {
+    let still_used = paths.iter().any(|&(p, agy_fmt)| {
+        read_if_file(p).is_some_and(|raw| {
+            if agy_fmt { detect_agy_hooks_json_mode(&raw).is_some() } else { detect_json_pre_tool_use_hook_mode(&raw).is_some() }
+        })
     });
-    if !still_used
-        && remove_file_if_exists(script_path).unwrap_or(false)
-        && let Some(hooks_dir) = script_path.parent()
-    {
+    if !still_used && remove_file_if_exists(script_path).unwrap_or(false) && let Some(hooks_dir) = script_path.parent() {
         let _ = remove_dir_if_empty(hooks_dir);
-        if let Some(aice_dir) = hooks_dir.parent() {
-            let _ = remove_dir_if_empty(aice_dir);
-        }
+        if let Some(aice_dir) = hooks_dir.parent() { let _ = remove_dir_if_empty(aice_dir); }
     }
 }
 
