@@ -1,0 +1,12 @@
+# Step 07_05: Blind Sealed Holdouts `HO19–HO20` & SHA-256 Lock
+- **Type:** Child (Parent: 07)
+- **SSOT Target:** `SPEC.md` §1 & `benchmarks/PROTOCOL.md` (Zero-contamination out-of-sample sealed holdout evaluation)
+- **TDD (No Mocking Data):**
+  - Independent blind subagent authors `HO19_py_distributed_cache_consistency` (Python + `unittest` + `ruff`) and `HO20_js_streaming_query_engine` (Node.js ESM + `node --test`), strictly isolated from AICE internals and `HO01–HO18` solutions.
+  - Real `/tmp` negative + positive proof for both cases: pre-fix fails `verify.py`, reference post-fix in `/tmp` passes 100% visible + `>= 6` hidden adversarial tests + zero-warning linter.
+  - `python3 benchmarks/runner/run_bench.py --validate` reports 28 valid cases.
+  - Append 8 new SHA-256 lines (`bench.json`, `prompt.md`, `setup.py`, `verify.py` x2) to `benchmarks/HOLDOUT_LOCK.sha256` preserving all 92 existing hashes untouched -> `100/100 OK` BEFORE any live LLM run on `HO19–HO20`.
+- **BDD / HEBAR (No Mocking Data):** Clean-commit live proof runs on `HO19–HO20` in Step 07_06 (`--require-clean-proof`).
+- **Visual Proof (No Mocking Data):** N/A — non-visual / CLI / headless.
+- **Adversarial Honesty / Disproof & Limitations:** Neither the author subagent nor any AICE optimization cycle ever saw `HO19–HO20` before locking their SHA-256 hashes; any failures or sub-15% results on `HO19–HO20` are reported verbatim.
+- **Verified Result:** ✅ Verified — Blind subagent authored `HO19_py_distributed_cache_consistency` (1,784 LOC, 14 `.py` files, 7 hidden tests, `ruff` 0 warnings) and `HO20_js_streaming_query_engine` (1,669 LOC, 13 `.js` files, 7 hidden tests, `node --check` clean); both proven pre-fix FAIL and reference post-fix PASS in `/tmp`; `run_bench.py --validate` = 28/28 OK; locked into `benchmarks/HOLDOUT_LOCK.sha256` (`100/100 OK`) before any live run.

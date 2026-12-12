@@ -1,0 +1,36 @@
+{
+  "id": "HO19_py_distributed_cache_consistency",
+  "title": "Fix fencing-token enforcement, quorum read-repair, tombstone journal compaction, pin-aware shard eviction, and add cluster reconciliation in cachemesh",
+  "tier": "C",
+  "split": "sealed",
+  "category": "feature_refactor",
+  "hypothesis": "Fixing four interrelated distributed consistency bugs (monotonic fencing tokens, quorum read-repair, tombstone-preserving journal compaction/replay, pin-safe bounded shard eviction) and adding cluster-wide consistency auditing and reconciliation across 9 Python modules tests cross-file reasoning, strict zero-warning ruff linting, and adversarial contract verification.",
+  "expected_direction": "aice_favored",
+  "languages": ["python"],
+  "required_toolchains": ["python3", "ruff", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 300,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["src/**", "tests/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 4
+  }
+}
