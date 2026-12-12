@@ -188,3 +188,45 @@ fn search_accepts_attached_grep_context_and_clustered_flags() {
     let bad = ws.run(&["search", "-Z99", "QuotaProfile", "internal/model/tenant.go"]);
     assert_ne!(bad.status.code(), Some(0), "unknown flag -Z99 must still fail");
 }
+
+#[test]
+fn verify_idle_watchdog_allows_active_output_and_kills_silent_sleep() {
+    let ws = TempWs::new("verify_idle_watchdog");
+
+    // 1. Active stdout process emitting every 0.4s for ~2.4s under --timeout 1 MUST succeed (exit 0)
+    let ok = ws.run(&[
+        "verify",
+        "--timeout",
+        "1",
+        "python3 -c 'import time\nfor i in range(6):\n print(f\"tick-{i}\", flush=True)\n time.sleep(0.4)\nprint(\"DONE_ACTIVE\", flush=True)'",
+    ]);
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "active output every 0.4s must reset idle watchdog, stdout={}, stderr={}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    // 2. Hostile check: silent sleep under --timeout 1 MUST still die in ~1s with exit 124
+    let t0 = Instant::now();
+    let hung = ws.run(&[
+        "verify",
+        "--timeout",
+        "1",
+        "python3 -c 'import time; time.sleep(15)'",
+    ]);
+    let elapsed = t0.elapsed();
+    assert_eq!(
+        hung.status.code(),
+        Some(124),
+        "silent sleep must still exit 124, stdout={}, stderr={}",
+        String::from_utf8_lossy(&hung.stdout),
+        String::from_utf8_lossy(&hung.stderr)
+    );
+    assert!(elapsed.as_secs_f64() < 4.5, "silent sleep kill took too long: {elapsed:?}");
+    assert!(
+        String::from_utf8_lossy(&hung.stdout).contains("timed out"),
+        "expected timeout banner in stdout"
+    );
+}

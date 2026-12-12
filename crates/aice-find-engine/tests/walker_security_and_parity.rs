@@ -1447,3 +1447,128 @@ fn late_invalid_utf8_and_split_64k_multibyte_utf8_parity() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn symlinked_project_root_walks_real_files_and_blocks_internal_escaping_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let outer = TempDir::new("symlink_root");
+    let real_repo = outer.path.join("real_repo");
+    let outside = outer.path.join("outside");
+    let link_repo = outer.path.join("link_repo");
+    fs::create_dir_all(real_repo.join("src/sub")).unwrap();
+    fs::create_dir_all(real_repo.join(".git")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    fs::write(real_repo.join("aice.config.json"), "{\"enabled\": true}\n").unwrap();
+    fs::write(real_repo.join("src/main.rs"), "pub fn main_ok() {}\n").unwrap();
+    fs::write(real_repo.join("src/sub/mod.rs"), "pub fn sub_ok() {}\n").unwrap();
+    fs::write(real_repo.join(".git/config"), "[core]\n").unwrap();
+    fs::write(outside.join("secret.txt"), "top_secret_outside\n").unwrap();
+
+    // Internal escaping & loop symlinks MUST remain blocked
+    symlink(outside.join("secret.txt"), real_repo.join("src/leak_file.txt")).unwrap();
+    symlink(&outside, real_repo.join("src/leak_dir")).unwrap();
+    symlink("../..", real_repo.join("src/sub/loop_root")).unwrap();
+
+    // Workspace root itself is a symlink to real_repo
+    symlink(&real_repo, &link_repo).unwrap();
+
+    // 1. Untargeted walk from symlinked project_root returns real files, blocks escapes/loops/.git
+    let req = authorize(PipelineRequest::new(
+        make_find_op(vec![]),
+        link_repo.clone(),
+        OutputSurface::Cli,
+    ))
+    .expect("authorize symlinked root");
+    let out = walk_governed_with_opts(req.state(), &FindWalkOpts::default()).unwrap();
+    let real_canon = fs::canonicalize(&real_repo).unwrap();
+    let found = rels(
+        &real_canon,
+        &out.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+    );
+    assert_eq!(found, vec!["src/main.rs", "src/sub/mod.rs"], "found={found:?}");
+
+    // 2. Explicit target `.` and absolute link_repo both walk real files cleanly
+    for target in [".", link_repo.to_str().unwrap()] {
+        let t_req = authorize(PipelineRequest::new(
+            make_find_op(vec![target]),
+            link_repo.clone(),
+            OutputSurface::Cli,
+        ))
+        .expect("authorize explicit root target");
+        let t_out = walk_governed_with_opts(
+            t_req.state(),
+            &FindWalkOpts {
+                explicit_targets: vec![target.into()],
+                ..FindWalkOpts::default()
+            },
+        )
+        .unwrap();
+        let t_found = rels(
+            &real_canon,
+            &t_out.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+        );
+        assert_eq!(t_found, vec!["src/main.rs", "src/sub/mod.rs"], "target={target} found={t_found:?}");
+    }
+
+    // 3. Hostile falsification: explicitly targeting internal escaping symlink fails governance
+    assert!(
+        authorize(PipelineRequest::new(
+            make_find_op(vec!["src/leak_dir"]),
+            link_repo.clone(),
+            OutputSurface::Cli,
+        ))
+        .is_err(),
+        "internal escaping dir symlink must be rejected"
+    );
+    assert!(
+        authorize(PipelineRequest::new(
+            make_find_op(vec!["src/leak_file.txt"]),
+            link_repo.clone(),
+            OutputSurface::Cli,
+        ))
+        .is_err(),
+        "internal escaping file symlink must be rejected"
+    );
+
+    // 4. Hostile falsification: explicitly targeting internal loop symlink returns 0 files
+    let loop_req = authorize(PipelineRequest::new(
+        make_find_op(vec!["src/sub/loop_root"]),
+        link_repo.clone(),
+        OutputSurface::Cli,
+    ))
+    .expect("internal loop authorizes inside root");
+    let loop_out = walk_governed_with_opts(
+        loop_req.state(),
+        &FindWalkOpts {
+            explicit_targets: vec!["src/sub/loop_root".into()],
+            ..FindWalkOpts::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        loop_out.files.is_empty(),
+        "internal loop symlink must NOT be followed even when explicitly targeted: {loop_out:?}"
+    );
+
+    // 5. Hostile falsification: symlinked workspace root pointing to `.git` returns 0 files
+    let link_git = outer.path.join("link_git");
+    symlink(real_repo.join(".git"), &link_git).unwrap();
+    let git_req = authorize(PipelineRequest::new(
+        make_find_op(vec![]),
+        link_git.clone(),
+        OutputSurface::Cli,
+    ))
+    .expect("authorize link_git");
+    let git_out = walk_governed_with_opts(
+        git_req.state(),
+        &FindWalkOpts {
+            include_hidden: true,
+            ..FindWalkOpts::default()
+        },
+    )
+    .unwrap();
+    assert!(git_out.files.is_empty(), "symlinked root -> .git must yield 0 files: {git_out:?}");
+}

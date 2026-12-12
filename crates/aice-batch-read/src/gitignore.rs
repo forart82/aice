@@ -19,20 +19,24 @@ struct GitIgnoreRule {
 #[derive(Debug, Clone, Default)]
 pub struct GitIgnoreSet {
     root: PathBuf,
+    raw_root: PathBuf,
     rules: Vec<GitIgnoreRule>,
 }
 
 impl GitIgnoreSet {
     pub fn from_root(project_root: &Path) -> Self {
+        let root = std::fs::canonicalize(project_root)
+            .unwrap_or_else(|_| project_root.to_path_buf());
         let mut set = Self {
-            root: project_root.to_path_buf(),
+            root: root.clone(),
+            raw_root: project_root.to_path_buf(),
             rules: Vec::new(),
         };
-        let git_exclude = project_root.join(".git/info/exclude");
+        let git_exclude = root.join(".git/info/exclude");
         if git_exclude.is_file() {
             set.load_file(&git_exclude, "");
         }
-        set.scan_dir(project_root, "", 0);
+        set.scan_dir(&root, "", 0);
         set
     }
 
@@ -76,6 +80,14 @@ impl GitIgnoreSet {
     }
 
     fn load_file(&mut self, path: &Path, base_rel: &str) {
+        if std::fs::read_link(path).is_ok() {
+            let Ok(canon) = std::fs::canonicalize(path) else {
+                return;
+            };
+            if !canon.starts_with(&self.root) {
+                return;
+            }
+        }
         let Ok(raw) = std::fs::read_to_string(path) else {
             return;
         };
@@ -121,7 +133,13 @@ impl GitIgnoreSet {
         if self.rules.is_empty() {
             return false;
         }
-        let rel = to_rel_posix(&self.root, path);
+        let rel = if let Ok(r) = path.strip_prefix(&self.root) {
+            normalize_rel_posix(r)
+        } else if let Ok(r) = path.strip_prefix(&self.raw_root) {
+            normalize_rel_posix(r)
+        } else {
+            to_rel_posix(&self.root, path)
+        };
         let parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
         if parts.is_empty() {
             return false;
@@ -171,14 +189,27 @@ fn rule_matches_single(rule: &GitIgnoreRule, sub_rel: &str, is_dir: bool) -> boo
     glob_matches(&rule.pattern, sub_rel)
 }
 
+fn normalize_rel_posix(rel: &Path) -> String {
+    rel.to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string()
+}
+
 pub fn to_rel_posix(root: &Path, path: &Path) -> String {
+    if let Ok(rel) = path.strip_prefix(root) {
+        return normalize_rel_posix(rel);
+    }
     let canon_root = std::fs::canonicalize(root).ok();
-    let rel = path
-        .strip_prefix(root)
-        .ok()
-        .or_else(|| canon_root.as_deref().and_then(|cr| path.strip_prefix(cr).ok()))
-        .unwrap_or(path);
-    rel.to_string_lossy().replace('\\', "/").trim_start_matches("./").to_string()
+    if let Some(rel) = canon_root.as_deref().and_then(|cr| path.strip_prefix(cr).ok()) {
+        return normalize_rel_posix(rel);
+    }
+    if let (Some(cr), Ok(cp)) = (canon_root.as_deref(), std::fs::canonicalize(path))
+        && let Ok(rel) = cp.strip_prefix(cr)
+    {
+        return normalize_rel_posix(rel);
+    }
+    normalize_rel_posix(path)
 }
 
 pub fn filter_walk_output(

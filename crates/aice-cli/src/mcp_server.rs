@@ -9,7 +9,8 @@ use crate::mcp_framing::{FrameEvent, McpFrameReader};
 use crate::mcp_map_read::handle_read;
 use crate::mcp_map_write::handle_write;
 use crate::mcp_schemas::{
-    build_initialize_result_for, build_tools_list_result, resolve_workspace_root,
+    WorkspaceRootResolution, build_initialize_result_with_note, build_tools_list_result,
+    resolve_workspace_root_detailed,
 };
 
 pub const MCP_EXPOSED_TOOLS: [&str; 2] = ["aice_read", "aice_splice"];
@@ -30,6 +31,7 @@ pub fn run_mcp(op: AdminOp, cwd: &Path) -> i32 {
     let mut reader = McpFrameReader::new(stdin.lock());
     let mut session_cwd = cwd.to_path_buf();
     let mut initialized = false;
+    let mut session_block: Option<String> = None;
 
     loop {
         match reader.next_frame() {
@@ -49,7 +51,14 @@ pub fn run_mcp(op: AdminOp, cwd: &Path) -> i32 {
                     .is_some_and(|o| o.get("method").and_then(JsonValue::as_str).is_some() && matches!(o.get("id"), None | Some(JsonValue::Null)));
                 let mut emitted = false;
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    handle_message(&msg, &mut session_cwd, &mut initialized, framed, &mut emitted);
+                    handle_message(
+                        &msg,
+                        &mut session_cwd,
+                        &mut initialized,
+                        &mut session_block,
+                        framed,
+                        &mut emitted,
+                    );
                 }));
                 if res.is_err() && !is_notif && !emitted {
                     let req_id = msg
@@ -76,6 +85,7 @@ fn handle_message(
     msg: &JsonValue,
     session_cwd: &mut PathBuf,
     initialized: &mut bool,
+    session_block: &mut Option<String>,
     framed: bool,
     emitted: &mut bool,
 ) {
@@ -99,18 +109,38 @@ fn handle_message(
 
     match method {
         "initialize" => {
-            let next_root = if !*initialized {
-                resolve_workspace_root(obj.get("params"), session_cwd)
-            } else {
-                None
-            };
-            let result = build_initialize_result_for(obj.get("params"));
+            let mut init_note = None;
             if !*initialized {
-                if let Some(root) = next_root {
-                    *session_cwd = root;
+                match resolve_workspace_root_detailed(obj.get("params"), session_cwd) {
+                    WorkspaceRootResolution::Adopted(root) => *session_cwd = root,
+                    WorkspaceRootResolution::LaunchDisabledWithOverride {
+                        launch_root,
+                        requested,
+                    } => {
+                        init_note = Some(format!(
+                            "Note: launch_cwd ({}) has aice.config.json with \"enabled\": false, blocking workspaceFolders/rootUri override ({requested}); run 'aice enable' or launch your IDE in the target repo.",
+                            launch_root.display()
+                        ));
+                        *session_block = Some(format!(
+                            "AICE is disabled in launch_cwd ({}) via aice.config.json (\"enabled\": false), so explicit workspaceFolders/rootUri override ({requested}) is blocked. Run 'aice enable' or launch your IDE in the target repo.",
+                            launch_root.display()
+                        ));
+                    }
+                    WorkspaceRootResolution::ExplicitTargetDisabled { target_root } => {
+                        init_note = Some(format!(
+                            "Note: requested workspace root ({}) has aice.config.json with \"enabled\": false; run 'aice enable' in that repo.",
+                            target_root.display()
+                        ));
+                        *session_block = Some(format!(
+                            "AICE is disabled for requested workspace root ({}) via aice.config.json (\"enabled\": false). Run 'aice enable' in that repo or use native tools.",
+                            target_root.display()
+                        ));
+                    }
+                    WorkspaceRootResolution::KeepLaunch => {}
                 }
                 *initialized = true;
             }
+            let result = build_initialize_result_with_note(obj.get("params"), init_note.as_deref());
             *emitted = true;
             StdoutWriter::emit_mcp_result(&req_id, &result, framed);
         }
@@ -129,7 +159,13 @@ fn handle_message(
         }
         "tools/call" => {
             *emitted = true;
-            dispatch_tools_call(obj.get("params"), &req_id, session_cwd, framed);
+            dispatch_tools_call(
+                obj.get("params"),
+                &req_id,
+                session_cwd,
+                session_block.as_deref(),
+                framed,
+            );
         }
         other => {
             *emitted = true;
@@ -147,6 +183,7 @@ fn dispatch_tools_call(
     params: Option<&JsonValue>,
     id: &JsonValue,
     cwd: &Path,
+    session_block: Option<&str>,
     framed: bool,
 ) {
     let Some(pmap) = params.and_then(JsonValue::as_object) else {
@@ -196,6 +233,11 @@ fn dispatch_tools_call(
             return;
         }
     };
+
+    if let Some(reason) = session_block {
+        StdoutWriter::emit_mcp_tool_error(id, reason, framed);
+        return;
+    }
 
     let res = match tool_name {
         "aice_read" => handle_read(args, id, cwd, framed),
