@@ -1,6 +1,9 @@
 use aice_governance::{OutputSurface, ReadOp};
 
-use crate::budget::{DEFAULT_CLI_MULTI_BYTE_BUDGET, DEFAULT_MCP_MULTI_BYTE_BUDGET};
+use crate::budget::{
+    DEFAULT_CLI_MULTI_BYTE_BUDGET, DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET,
+    DEFAULT_MCP_MULTI_BYTE_BUDGET,
+};
 use crate::budget_fill::{BudgetCandidate, BudgetFillOutcome, water_fill_quotas};
 
 pub(crate) fn resolve_inline_cap(
@@ -14,7 +17,9 @@ pub(crate) fn resolve_inline_cap(
     }
     if surface == OutputSurface::Mcp && (cand_count > 1 || has_explicit_selectors || op.full) {
         Some(DEFAULT_MCP_MULTI_BYTE_BUDGET)
-    } else if cand_count > 1 && !has_explicit_selectors {
+    } else if (2..=3).contains(&cand_count) && !has_explicit_selectors {
+        Some(DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET)
+    } else if cand_count > 3 && !has_explicit_selectors {
         Some(DEFAULT_CLI_MULTI_BYTE_BUDGET)
     } else {
         None
@@ -149,6 +154,7 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
     // Phase 1: Greedy single-file compaction (largest byte savings among overflowing slots)
     // so smaller files within their fair byte share ALWAYS stay 100% FULL.
     while joined_len(&slots) > max_bytes {
+        let cur_total = joined_len(&slots);
         let sep_bytes = slots.len().saturating_sub(1);
         let avail = max_bytes.saturating_sub(sep_bytes);
         let demands: Vec<usize> = slots.iter().map(|s| s.current.len()).collect();
@@ -164,6 +170,14 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
         let Some(idx) = pick else {
             break;
         };
+        let cur_len = slots[idx].current.len();
+        let avail_for_this = max_bytes.saturating_sub(cur_total.saturating_sub(cur_len));
+        let uncompacted_left = slots.iter().filter(|s| !s.compacted).count();
+        if avail_for_this.saturating_mul(100) >= cur_len.saturating_mul(60)
+            || (uncompacted_left == 1 && avail_for_this >= 2_500)
+        {
+            break;
+        }
         if let Some(ol) = slots[idx].outline.take() {
             slots[idx].current = ol;
             slots[idx].compacted = true;

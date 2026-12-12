@@ -337,3 +337,77 @@ fn step07_greedy_byte_budget_keeps_smaller_file_full_and_caps_single_mcp_full_wi
     assert!(single_slice.emitted_output.contains("pub fn route_handler_0("));
     assert!(!single_slice.emitted_output.contains("// [compacted to :outline"));
 }
+
+#[test]
+fn step07_c2_inline_cap_60pct_keep_prevents_over_compaction_and_allows_9600b_small_cli_batch() {
+    let ws = TempWs::new("s07_c2_60pct");
+    let make_rs = |name: &str, fns: usize| -> String {
+        let mut s = format!("pub struct {name};\nimpl {name} {{\n");
+        for i in 0..fns {
+            s.push_str(&format!(
+                "    pub fn op_{i}(val: i64, scale: i64) -> i64 {{\n\
+                 \x20       let acc = val.saturating_mul(scale) + {i};\n\
+                 \x20       if acc > 1000 {{ acc - 100 }} else {{ acc + 17 }}\n\
+                 \x20   }}\n"
+            ));
+        }
+        s.push_str("}\n");
+        s
+    };
+
+    // 1. HO17 Claude MCP repro: 2 large files (~10.5KB + ~9.5KB). Must compact ONLY 1 file,
+    //    keeping the second file's real source lines (>= 6,000B total, <= 8,800B) instead of collapsing both (~1.5KB).
+    ws.write("src/posting.rs", &make_rs("Posting", 64));
+    ws.write("src/reconcile.rs", &make_rs("Reconcile", 58));
+    let ho17_pair = ws.run_read(vec!["src/posting.rs", "src/reconcile.rs"], OutputSurface::Mcp, true);
+    assert_eq!(ho17_pair.exit_code, 0);
+    assert!(ho17_pair.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET, "len={}", ho17_pair.emitted_output.len());
+    assert!(
+        ho17_pair.emitted_output.len() >= 6_500,
+        "must not over-compact both files to tiny outlines (got {}B):\n{}",
+        ho17_pair.emitted_output.len(),
+        ho17_pair.emitted_output
+    );
+    assert!(
+        ho17_pair.emitted_output.contains("let acc = val.saturating_mul(scale)"),
+        "second file must retain real source code instead of collapsing to :outline"
+    );
+
+    // 2. HO11 Claude MCP repro: 3 files (~3.2KB + ~4.8KB + ~5.8KB). After compacting 5.8KB file to ~0.9KB,
+    //    the 4.8KB file fits >= 80% in the remaining budget -> must NOT collapse to :outline!
+    ws.write("src/bucket.rs", &make_rs("Bucket", 19));
+    ws.write("src/limiter.rs", &make_rs("Limiter", 29));
+    ws.write("src/store.rs", &make_rs("Store", 36));
+    let ho11_trio = ws.run_read(
+        vec!["src/bucket.rs", "src/limiter.rs", "src/store.rs"],
+        OutputSurface::Mcp,
+        true,
+    );
+    assert_eq!(ho11_trio.exit_code, 0);
+    assert!(ho11_trio.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET);
+    assert!(
+        ho11_trio.emitted_output.len() >= 7_200,
+        "HO11 trio over-compacted to {}B instead of keeping Limiter source lines",
+        ho11_trio.emitted_output.len()
+    );
+    assert!(ho11_trio.emitted_output.contains("pub fn op_20("), "Limiter source body must remain intact");
+
+    // 3. RW01 Gemini CLI repro: 3 files totaling ~9.1KB on CLI --full fits 100% FULL under 9,600B cap!
+    ws.write("src/rw_lib.rs", &make_rs("RwLib", 12));
+    ws.write("src/rw_pro.rs", &make_rs("RwPro", 20));
+    ws.write("src/rw_inv.rs", &make_rs("RwInv", 26));
+    let rw_trio = ws.run_read(
+        vec!["src/rw_lib.rs", "src/rw_pro.rs", "src/rw_inv.rs"],
+        OutputSurface::Cli,
+        true,
+    );
+    assert_eq!(rw_trio.exit_code, 0);
+    assert!(rw_trio.raw_baseline.len() > 8_800 && rw_trio.raw_baseline.len() < 9_500, "raw={}", rw_trio.raw_baseline.len());
+    assert!(rw_trio.emitted_output.len() <= 9_600, "len={}", rw_trio.emitted_output.len());
+    assert!(
+        !rw_trio.emitted_output.contains("[compacted to :outline")
+            && !rw_trio.emitted_output.contains("[capped at inline limit"),
+        "9.1KB 3-file CLI batch must fit 100% FULL without compaction or trimming:\n{}",
+        rw_trio.emitted_output
+    );
+}

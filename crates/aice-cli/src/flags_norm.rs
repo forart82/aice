@@ -180,17 +180,13 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
         }
 
         if matches!(kind, CmdKind::Read | CmdKind::Search) {
-            if let Some(val) = arg
-                .strip_prefix("--context-lines=")
-                .or_else(|| arg.strip_prefix("--contextLines="))
-            {
+            if let Some(val) = arg.strip_prefix("--context-lines=").or_else(|| arg.strip_prefix("--contextLines=")) {
                 out.push("-C".to_string());
                 out.push(val.to_string());
                 continue;
             }
-            if let Some(rest) = arg.strip_prefix("-c").or_else(|| arg.strip_prefix("-C"))
-                && !rest.is_empty()
-                && rest.bytes().all(|b| b.is_ascii_digit())
+            if let Some(rest) = arg.strip_prefix("-c").or_else(|| arg.strip_prefix("-C")).map(|s| s.strip_prefix('=').unwrap_or(s))
+                && !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
             {
                 out.push("-C".to_string());
                 out.push(rest.to_string());
@@ -198,6 +194,24 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
             }
             if matches!(arg.as_str(), "-c" | "--context-lines" | "--contextLines") {
                 out.push("-C".to_string());
+                continue;
+            }
+        }
+        if kind == CmdKind::Search {
+            if let Some((flag, rest)) = arg.strip_prefix("-A").map(|r| ("-A", r)).or_else(|| arg.strip_prefix("-B").map(|r| ("-B", r)))
+                && let Some(digits) = Some(rest.strip_prefix('=').unwrap_or(rest))
+                && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                out.push(flag.to_string());
+                out.push(digits.to_string());
+                continue;
+            }
+            if arg.starts_with('-') && !arg.starts_with("--") && arg.len() >= 3
+                && arg[1..].bytes().all(|b| matches!(b, b'n' | b'i' | b'l' | b'F' | b'E' | b'H' | b'r' | b'R'))
+            {
+                for ch in arg[1..].chars() {
+                    out.push(format!("-{ch}"));
+                }
                 continue;
             }
         }
@@ -227,41 +241,14 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
                     out.push(arg.clone());
                 }
             }
-            "--files" if kind == CmdKind::Search => {
-                out.push("--files-with-matches".to_string());
-            }
-            "--includeDeps=true"
-            | "--include-deps=true"
-            | "--includeDeps"
-            | "--include-deps"
-            | "--deps=true" => {
-                out.push("--deps".to_string());
-            }
-            "--includeDeps=false" | "--include-deps=false" | "--deps=false" => {
-                out.push("--no-deps".to_string());
-            }
-            "--includeCallers=true"
-            | "--include-callers=true"
-            | "--includeCallers"
-            | "--include-callers"
-            | "--callers=true" => {
-                out.push("--callers".to_string());
-            }
-            "--includeCallers=false" | "--include-callers=false" | "--callers=false" => {
-                out.push("--no-callers".to_string());
-            }
-            "--maxDepth" | "--max-depth" if matches!(kind, CmdKind::Read | CmdKind::Find) => {
-                out.push("-d".to_string());
-            }
-            "-L" if matches!(kind, CmdKind::Read | CmdKind::Find) => {
-                out.push("-d".to_string());
-            }
-            "--outlineTarget" | "--outlineTarget=true" | "--outline-target=true" => {
-                out.push("--outline-target".to_string());
-            }
-            "--types=false" | "--includeTypes=false" | "--include-types=false" => {
-                out.push("--no-types".to_string());
-            }
+            "--files" if kind == CmdKind::Search => out.push("--files-with-matches".to_string()),
+            "--includeDeps=true" | "--include-deps=true" | "--includeDeps" | "--include-deps" | "--deps=true" => out.push("--deps".to_string()),
+            "--includeDeps=false" | "--include-deps=false" | "--deps=false" => out.push("--no-deps".to_string()),
+            "--includeCallers=true" | "--include-callers=true" | "--includeCallers" | "--include-callers" | "--callers=true" => out.push("--callers".to_string()),
+            "--includeCallers=false" | "--include-callers=false" | "--callers=false" => out.push("--no-callers".to_string()),
+            "--maxDepth" | "--max-depth" | "-L" if matches!(kind, CmdKind::Read | CmdKind::Find) => out.push("-d".to_string()),
+            "--outlineTarget" | "--outlineTarget=true" | "--outline-target=true" => out.push("--outline-target".to_string()),
+            "--types=false" | "--includeTypes=false" | "--include-types=false" => out.push("--no-types".to_string()),
             "--compact=true" => out.push("--compact".to_string()),
             "--compact=false" => out.push("--no-compact".to_string()),
             "--outline=true" => out.push("--outline".to_string()),

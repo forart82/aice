@@ -265,3 +265,23 @@ pub fn extract_hunk_blocks(payload: &str) -> Result<Vec<HunkBlock>, String> {
     }
     Ok(parsed.blocks)
 }
+
+pub fn extract_empty_search_hunk_create(payload: &str) -> Option<String> {
+    let norm = payload.replace("\r\n", "\n");
+    let lines: Vec<&str> = norm.split('\n').collect();
+    let mut i = lines.iter().position(|l| !is_ignorable_outside_line(l.trim()))?;
+    if !is_marker(lines[i].trim(), b'<') {
+        return None;
+    }
+    i += 1;
+    let sep = (i..lines.len()).find(|&k| is_marker(lines[k].trim(), b'='))?;
+    if lines[i..sep].iter().any(|l| !l.trim().is_empty()) {
+        return None;
+    }
+    let end = (sep + 1..lines.len()).find(|&k| is_marker(lines[k].trim(), b'>'))?;
+    if lines[end + 1..].iter().any(|l| !is_ignorable_outside_line(l.trim())) {
+        return None;
+    }
+    let body = strip_numbered_gutter_prefixes(&lines[sep + 1..end].join("\n"));
+    (!body.trim().is_empty()).then_some(body)
+}

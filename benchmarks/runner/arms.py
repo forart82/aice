@@ -47,17 +47,17 @@ rtk find "*.rs" .
 
 AICE_MCP_RULES_MD = r"""<!-- AICE:START v0.9.54 -->
 ## AICE MCP (v0.9.54) — MANDATORY
-- HARD RULE (hook-enforced from Turn 1): Use ONLY MCP `aice_read` and `aice_splice` (`call_mcp_tool`, server `aice`) for ALL file reading, searching, listing, and editing. NEVER call `read_file`/`edit_file`/`write_file`, `aice` CLI, or shell `cat`/`head`/`tail`/`sed`/`awk`/`grep`/`rg`/`find`/`wc`/`python3`/`node` file I/O — they are blocked and waste turns. Do NOT read `aice.config.json` or MCP `.json` schemas.
-- `aice_read` args: `{paths:["f1","f2"], full:true}` (2-4 files `<9KB`), `{paths:["f:L1-L80"]}`, `{outline:true, paths:["f"]}`, `{search:"pat", paths:["dir"]}`, `{filesOnly:true}`. Issue parallel `aice_read` calls in 1 turn for 5+ targets.
-- `aice_splice` args: `{code:"=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:overwrite ===\n..."}` (batch 2-4 files/call). NEVER `:overwrite` existing files — ALWAYS minimal `<<< === >>>` hunks (`:overwrite` ONLY for brand-new files). Pipeline independent `aice_splice` + `aice_read` calls in the same turn.
+- HARD RULE (hook-enforced from Turn 1): Use ONLY MCP `aice_read` and `aice_splice` (`call_mcp_tool`, server `aice`) for ALL file reading, searching, listing, creating, and appending. NEVER call `read_file`/`edit_file`/`write_file`, `aice` CLI, or shell `cat`/`cat >`/`cat >>`/`head`/`tail`/`sed`/`awk`/`grep`/`rg`/`find`/`python3`/`node` file I/O — every violation is blocked and wastes a turn. Do NOT read `aice.config.json` or MCP `.json` schemas.
+- Turn-1 Velocity: Call `{filesOnly:true}` + parallel `aice_read` on prompt-named files + initial test command together in Turn 1. Pass 2-3 files MAX (`<8.5KB`) per `aice_read({paths:[...], full:true})` call (issue parallel calls for 4+ files so nothing compacts to `:outline`); use `f:sym`/`f:L1-L250`/`{outline:true}`/`{search:"pat", paths:["dir"]}` on large files.
+- `aice_splice` args: `{code:"=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n...\n=== new_f:overwrite ===\n..."}` (batch 2-4 files/call; use `:eof` to append tests, `:overwrite` ONLY for brand-new files, NEVER `:overwrite` existing files). Pipeline independent `aice_splice` + `aice_read` calls in 1 turn.
 <!-- AICE:END -->
 """
 
 AICE_CLI_RULES_MD = r"""<!-- AICE:START v0.9.54 -->
 ## AICE CLI (v0.9.54) — MANDATORY
-- HARD RULE (hook-enforced from Turn 1): Use ONLY `aice` CLI (`aice read`, `aice search`, `aice find`, `aice splice`, `aice verify`) for ALL file reading, searching, listing, and editing. NEVER call `read_file`/`edit_file`/`write_file` or shell `cat`/`head`/`tail`/`sed`/`awk`/`grep`/`rg`/`find`/`wc`/`python3`/`node` file I/O — they are blocked and waste turns. Do NOT read `aice.config.json`.
-- Read fast: parallel `aice read --full f1 f2` (2-4 files `<9KB`/call), `f:sym`/`f:L1-L80`/`--outline`/`aice search <pat> [dir]`, `aice find` only if paths unknown.
-- Splice + Verify in 1 turn: batch 2-4 files/call in `aice splice --stdin << 'EOF' && aice verify "<cmd>"` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>`). NEVER `:overwrite` existing files — ALWAYS minimal `<<< === >>>` hunks (`:overwrite` ONLY for brand-new files). Wrap ALL builds/tests in `aice verify "<cmd>"`.
+- HARD RULE (hook-enforced from Turn 1): Use ONLY `aice` CLI (`aice read`, `aice search`, `aice find`, `aice splice`, `aice verify`) for ALL file reading, searching, listing, creating, and appending. NEVER call `read_file`/`edit_file`/`write_file` or shell `cat`/`cat >`/`cat >>`/`head`/`tail`/`sed`/`awk`/`grep`/`rg`/`find`/`python3`/`node` file I/O — every violation is blocked and wastes a turn. Do NOT read `aice.config.json`.
+- Turn-1 Velocity: Run `aice find` + initial `aice verify "<test>"` (and parallel `aice read --full` on known files) in Turn 1. Pass 2-3 files MAX (`<9KB`) per `aice read --full` call (issue parallel calls for 4+ files so nothing compacts); use `f:sym`/`f:L1-L250`/`--outline`/`aice search <pat> [dir]` on large files.
+- Splice + Verify in 1 turn: batch 2-4 files/call in `aice splice --stdin << 'EOF' && aice verify "<cmd>"` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>`). Use `=== f:eof ===` to append tests, `:overwrite` ONLY for brand-new files (NEVER `:overwrite` existing files). Wrap ALL builds/tests in `aice verify "<cmd>"` (never `> /tmp/log | grep`).
 <!-- AICE:END -->
 """
 

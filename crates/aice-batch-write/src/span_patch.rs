@@ -7,33 +7,19 @@ use crate::aice_lower::{lower_for_splice, lower_snippet};
 use crate::ast_splice::{apply_ast_splice, apply_insert_relative, resolve_symbol_node};
 use crate::diagnostics::format_firewall_diagnostics;
 use crate::hunk::{
-    extract_hunk_blocks, extract_hunk_blocks_with_append, has_hunk_markers,
-    strip_trailing_stray_hunk_fence,
+    extract_empty_search_hunk_create, extract_hunk_blocks, extract_hunk_blocks_with_append,
+    has_hunk_markers, strip_trailing_stray_hunk_fence,
 };
 use crate::hunk_match::{EnclosingContext, apply_hunk_blocks};
 use crate::imports_splice::apply_imports_splice;
 use crate::line_splice::{apply_line_range, parse_line_range_selector};
 use crate::types::{BatchSpliceItem, EditSummary, VirtualFile};
 
-fn is_eof_sel(s: &str) -> bool {
-    matches!(s.trim().trim_start_matches(':').to_ascii_lowercase().as_str(), "eof" | "end" | "append")
-}
-
-fn is_imports_sel(s: &str) -> bool {
-    matches!(s.trim().trim_start_matches(':').to_ascii_lowercase().as_str(), "imports")
-}
-
-fn is_create_sel(s: &str) -> bool {
-    matches!(s.trim().trim_start_matches(':').to_ascii_lowercase().as_str(), "create")
-}
-
-fn is_overwrite_sel(s: &str) -> bool {
-    matches!(s.trim().trim_start_matches(':').to_ascii_lowercase().as_str(), "overwrite" | "*")
-}
-
-fn is_hunk_sel(s: &str) -> bool {
-    matches!(s.trim().trim_start_matches(':').to_ascii_lowercase().as_str(), "hunk")
-}
+fn is_eof_sel(s: &str) -> bool { matches!(s.trim().trim_start_matches(':').to_ascii_lowercase().as_str(), "eof" | "end" | "append") }
+fn is_imports_sel(s: &str) -> bool { s.trim().trim_start_matches(':').eq_ignore_ascii_case("imports") }
+fn is_create_sel(s: &str) -> bool { s.trim().trim_start_matches(':').eq_ignore_ascii_case("create") }
+fn is_overwrite_sel(s: &str) -> bool { matches!(s.trim().trim_start_matches(':').to_ascii_lowercase().as_str(), "overwrite" | "*") }
+fn is_hunk_sel(s: &str) -> bool { s.trim().trim_start_matches(':').eq_ignore_ascii_case("hunk") }
 
 fn apply_clone(
     vf: &VirtualFile,
@@ -182,6 +168,13 @@ pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result
         || ((sym_str.is_empty() || is_eof_sel(sym_str)) && has_hunk_markers(&item.payload));
     if is_hunk {
         if !vf.existed_on_disk {
+            if item.create && let Some(body) = extract_empty_search_hunk_create(&item.payload) {
+                let lowered = lower_snippet(&body, lang, item.force_aice_ir, false, None, &fw, &vf.canonical)?;
+                vf.current = lowered.clone();
+                vf.eol = crate::types::detect_eol(&vf.current);
+                vf.existed_on_disk = true;
+                return Ok(mk_summary(vf, ":create".into(), "Spliced", 1, vf.current.lines().count().max(1), String::new(), lowered));
+            }
             return Err(format!("Source file not found: {} (cannot apply <<< === >>> hunk to a non-existent file)", item.requested_display));
         }
         let parsed = extract_hunk_blocks_with_append(&item.payload)?;

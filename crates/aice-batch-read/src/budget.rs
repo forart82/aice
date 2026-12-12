@@ -5,6 +5,7 @@ pub const DEFAULT_API_BYTE_BUDGET: usize = 28_672;
 pub const DEFAULT_CLI_BYTE_BUDGET: usize = 9_216;
 pub const DEFAULT_MCP_MULTI_BYTE_BUDGET: usize = 8_800;
 pub const DEFAULT_CLI_MULTI_BYTE_BUDGET: usize = 8_800;
+pub const DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET: usize = 9_600;
 pub const DEFAULT_CLI_TOKEN_BUDGET: usize = 5_000;
 pub const DEFAULT_EXPLICIT_SLICE_TOKEN_BUDGET: usize = 24_000;
 

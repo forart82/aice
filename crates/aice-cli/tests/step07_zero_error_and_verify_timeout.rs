@@ -160,3 +160,31 @@ fn verify_timeout_guard_kills_hung_child_and_returns_124() {
     assert!(stdout.contains("timed out"), "expected timeout banner in stdout: {stdout}");
     assert!(stdout.contains("started"), "expected partial captured stdout: {stdout}");
 }
+
+#[test]
+fn search_accepts_attached_grep_context_and_clustered_flags() {
+    let ws = TempWs::new("search_grep_flags");
+    ws.write(
+        "internal/model/tenant.go",
+        "package model\n\ntype QuotaProfile struct {\n\tBurst int\n\tRate  int\n}\n",
+    );
+
+    // 1. Exact HO18 Claude CLI step 38 repro: attached `-A14`
+    let out_a = ws.run(&["search", "type QuotaProfile", "-A14", "internal/model/tenant.go"]);
+    assert_eq!(out_a.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out_a.stderr));
+    let sa = String::from_utf8_lossy(&out_a.stdout);
+    assert!(sa.contains("QuotaProfile") && sa.contains("Rate"), "sa={sa}");
+
+    // 2. Attached `-B2`, `-C=1`, and clustered GNU grep flags `-rnE` / `-in`
+    let out_b = ws.run(&["search", "-rnE", "-B2", "Burst|Rate", "internal/model/tenant.go"]);
+    assert_eq!(out_b.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out_b.stderr));
+    assert!(String::from_utf8_lossy(&out_b.stdout).contains("Burst"));
+
+    let out_c = ws.run(&["search", "-in", "-C=1", "quotaprofile", "internal/model/tenant.go"]);
+    assert_eq!(out_c.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out_c.stderr));
+    assert!(String::from_utf8_lossy(&out_c.stdout).contains("QuotaProfile"));
+
+    // 3. Hostile falsification: unknown bogus option MUST still fail!
+    let bad = ws.run(&["search", "-Z99", "QuotaProfile", "internal/model/tenant.go"]);
+    assert_ne!(bad.status.code(), Some(0), "unknown flag -Z99 must still fail");
+}

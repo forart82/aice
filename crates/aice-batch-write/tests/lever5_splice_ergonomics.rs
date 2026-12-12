@@ -461,3 +461,35 @@ fn step07_heredoc_eof_auto_creates_new_file_with_firewall() {
     assert_eq!(bad.exit_code, 1);
     assert!(!ws.0.join("tests/bad_new.py").exists());
 }
+
+#[test]
+fn step07_c2_empty_search_hunk_creates_new_file_with_firewall() {
+    let ws = TempWs::new("s07_c2_empty_hunk_create");
+    // 1. Exact HO12 Claude MCP step 25 repro: creating a brand-new file with empty-search hunk <<< === body >>>
+    let create_stream = concat!(
+        "=== tests/test_audit_new.py ===\n",
+        "<<<\n",
+        "===\n",
+        "def test_audit_chain():\n",
+        "    assert 2 + 2 == 4\n",
+        ">>>\n",
+    );
+    let ok = ws.splice_stream(create_stream);
+    assert_eq!(ok.exit_code, 0, "empty-search hunk create failed: {}", ok.emitted_output);
+    let written = ws.read("tests/test_audit_new.py");
+    assert!(written.contains("def test_audit_chain():") && !written.contains(">>>"), "written={written}");
+
+    // 2. Hostile falsification: broken Python syntax inside empty-search hunk create MUST fail SyntaxFirewall!
+    let bad_syn = "=== tests/broken_new.py ===\n<<<\n===\ndef bad_fn(:\n    pass\n>>>\n";
+    let rej_syn = ws.splice_stream(bad_syn);
+    assert_eq!(rej_syn.exit_code, 1, "broken syntax in empty-search hunk create must fail");
+    assert!(rej_syn.emitted_output.contains("SyntaxFirewall"), "out={}", rej_syn.emitted_output);
+    assert!(!ws.0.join("tests/broken_new.py").exists());
+
+    // 3. Hostile falsification: non-empty search hunk targeting nonexistent file MUST STILL fail!
+    let missing = "=== tests/does_not_exist.py ===\n<<<\nold_line = 1\n===\nold_line = 2\n>>>\n";
+    let rej_missing = ws.splice_stream(missing);
+    assert_eq!(rej_missing.exit_code, 1, "non-empty search hunk on nonexistent file must fail");
+    assert!(rej_missing.emitted_output.contains("Source file not found"), "out={}", rej_missing.emitted_output);
+    assert!(!ws.0.join("tests/does_not_exist.py").exists());
+}
