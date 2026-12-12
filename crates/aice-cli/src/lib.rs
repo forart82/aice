@@ -2,6 +2,8 @@ pub mod cli;
 pub mod cmd_admin;
 pub mod cmd_admin_parse;
 pub mod cmd_discover;
+pub mod cmd_doctor;
+mod cmd_doctor_checks;
 pub mod cmd_read;
 pub mod cmd_verify;
 pub mod cmd_write;
@@ -117,6 +119,7 @@ pub fn run_cli(args: &[String], cwd: &Path) -> i32 {
         Ok(CliAction::Find(op)) => cmd_discover::run_find(op, cwd),
         Ok(CliAction::Write(op)) => cmd_write::run_write(op, cwd),
         Ok(CliAction::Verify(op)) => cmd_verify::run_verify(op, cwd),
+        Ok(CliAction::Doctor(op)) => cmd_doctor::run_doctor(op, cwd),
         Ok(CliAction::Mcp(op)) => mcp_server::run_mcp(op, cwd),
         Ok(CliAction::Admin(op)) => cmd_admin::run_admin(op, cwd),
         Err(CliParseError::Message(msg)) => {

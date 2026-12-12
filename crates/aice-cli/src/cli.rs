@@ -4,6 +4,7 @@ use aice_governance::{AdminAction, AdminOp, FindOp, ReadOp, SearchOp, WriteOp};
 
 use crate::cmd_admin::parse_admin_subcommand;
 use crate::cmd_discover::{parse_find_args, parse_search_args};
+use crate::cmd_doctor::{DoctorOp, parse_doctor_args};
 use crate::cmd_read::parse_read_args;
 use crate::cmd_verify::{VerifyOp, parse_verify_args};
 use crate::cmd_write::parse_write_args;
@@ -18,6 +19,7 @@ pub enum CliAction {
     Find(FindOp),
     Write(WriteOp),
     Verify(VerifyOp),
+    Doctor(DoctorOp),
     Mcp(AdminOp),
     Admin(AdminOp),
 }
@@ -34,6 +36,7 @@ pub fn canonical_command_name(cmd: &str) -> Option<&'static str> {
         "find" | "tree" => Some("find"),
         "splice" | "write" => Some("splice"),
         "verify" => Some("verify"),
+        "doctor" => Some("doctor"),
         "enable" => Some("enable"),
         "disable" => Some("disable"),
         "config" | "status" => Some("config"),
@@ -75,6 +78,7 @@ pub fn parse_args(raw_args: &[String], cwd: &Path) -> Result<CliAction, CliParse
         "find" | "tree" => parse_find_args(rest, cwd).map(CliAction::Find),
         "splice" | "write" => parse_write_args(rest, cwd).map(CliAction::Write),
         "verify" => parse_verify_args(rest).map(CliAction::Verify),
+        "doctor" => parse_doctor_args(rest).map(CliAction::Doctor),
         "mcp" => parse_mcp_args(rest, cwd),
         "enable" | "disable" | "config" | "status" | "agents" | "gain" | "gains" | "stats"
         | "telemetry" | "analyze" | "benchmark" | "bench" => {

@@ -1,7 +1,7 @@
 use crate::help_subcommands::render_core_subcommand_help;
 
 const ALL_COMMANDS_FOOTER: &str =
-    "\nALL COMMANDS: read | search | find | splice | verify | enable | disable | config | agents | gain | analyze | mcp | benchmark\n";
+    "\nALL COMMANDS: read | search | find | splice | verify | doctor | enable | disable | config | agents | gain | analyze | mcp | benchmark\n";
 
 pub(crate) fn render_help() -> String {
     concat!(
@@ -21,6 +21,7 @@ pub(crate) fn render_help() -> String {
         "  find       (tree)                  Parallel file discovery\n",
         "  splice     (write)                 Atomic AST/hunk/range write & batch splice\n",
         "  verify                             Opt-in compact build/test runner (lossless on failure)\n",
+        "  doctor                             Run fast in-process pre-flight diagnostics (--json)\n",
         "  enable                             Enable AICE in aice.config.json\n",
         "  disable                            Disable AICE in aice.config.json\n",
         "  config     (status)                Inspect or update project configuration\n",
@@ -44,6 +45,7 @@ pub(crate) fn render_subcommand_help(cmd: &str) -> String {
         return format!("{body}{ALL_COMMANDS_FOOTER}");
     }
     let body = match cmd {
+        "doctor" => DOCTOR_HELP,
         "enable" => ENABLE_HELP,
         "disable" => DISABLE_HELP,
         "config" => CONFIG_HELP,
@@ -189,5 +191,16 @@ ALIASES:
 OPTIONS:
   --json                 Emit JSON benchmark report
   --markdown             Emit GitHub-flavored Markdown report
+  -h, --help             Show this help and exit
+";
+
+const DOCTOR_HELP: &str = "\
+aice doctor - Run fast in-process pre-flight diagnostics
+
+USAGE:
+  aice doctor [OPTIONS]
+
+OPTIONS:
+  --json                 Emit structured JSON diagnostic report
   -h, --help             Show this help and exit
 ";
