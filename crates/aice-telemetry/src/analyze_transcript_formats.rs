@@ -11,14 +11,87 @@ pub(crate) fn unwrap_json_str(raw: &str) -> String {
         if let Ok(JsonValue::String(inner)) = parse_json(s) {
             return inner.trim().to_string();
         }
-        return s[1..s.len() - 1]
-            .replace("\\\"", "\"")
-            .replace("\\n", "\n")
-            .replace("\\\\", "\\")
-            .trim()
-            .to_string();
+        return unescape_partial_json_str(&s[1..s.len() - 1]).trim().to_string();
+    }
+    if s.starts_with('"') && !has_unescaped_quote(&s[1..]) {
+        let body = strip_trailing_truncation_marker(&s[1..]);
+        return unescape_partial_json_str(body).trim().to_string();
     }
     s.to_string()
+}
+
+fn has_unescaped_quote(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn strip_trailing_truncation_marker(s: &str) -> &str {
+    if let Some(idx) = s.rfind("<truncated ")
+        && s[idx..].ends_with('>')
+    {
+        return s[..idx].trim_end_matches(['\r', '\n']);
+    }
+    s
+}
+
+fn unescape_partial_json_str(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some('/') => out.push('/'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('b') => out.push('\x08'),
+            Some('f') => out.push('\x0c'),
+            Some('u') => {
+                let mut hex = String::with_capacity(4);
+                for _ in 0..4 {
+                    if let Some(&h) = chars.peek()
+                        && h.is_ascii_hexdigit()
+                    {
+                        hex.push(h);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                if hex.len() == 4
+                    && let Ok(code) = u32::from_str_radix(&hex, 16)
+                    && let Some(c) = char::from_u32(code)
+                {
+                    out.push(c);
+                } else {
+                    out.push_str("\\u");
+                    out.push_str(&hex);
+                }
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => break,
+        }
+    }
+    out
 }
 
 pub(crate) fn arg_str(args: &BTreeMap<String, JsonValue>, keys: &[&str]) -> Option<String> {

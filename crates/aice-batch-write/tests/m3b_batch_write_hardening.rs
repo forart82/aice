@@ -615,6 +615,84 @@ fn shard3_f2_colon_and_hash_filenames_resolve_in_dir_and_splice() {
 }
 
 #[test]
+fn ho24_hunk_followed_by_eof_directive_and_stray_fences_appends_cleanly() {
+    let ws = TempWs::new("ho24_hunk_eof");
+    ws.write(
+        "internal/triage/detector_test.go",
+        concat!(
+            "package triage\n\n",
+            "import (\n",
+            "\t\"testing\"\n",
+            ")\n\n",
+            "func TestDetectorBasic(t *testing.T) {\n",
+            "\tif 1 != 1 { t.Fatal(\"bad\") }\n",
+            "}\n",
+        ),
+    );
+
+    let stream = concat!(
+        "=== internal/triage/detector_test.go ===\n",
+        "<<<\n",
+        "import (\n",
+        "\t\"testing\"\n",
+        "===\n",
+        "import (\n",
+        "\t\"sync\"\n",
+        "\t\"testing\"\n",
+        ">>>\n",
+        ":eof\n",
+        "<<<\n",
+        "===\n\n",
+        "func TestDetectorConcurrentRecordRace(t *testing.T) {\n",
+        "\tvar wg sync.WaitGroup\n",
+        "\twg.Wait()\n",
+        "}\n",
+    );
+    let rep = ws.splice_stream(stream);
+    assert_eq!(rep.exit_code, 0, "HO24 hunk + :eof failed: {}", rep.emitted_output);
+    let after = ws.read("internal/triage/detector_test.go");
+    assert!(after.contains("\t\"sync\"\n\t\"testing\""), "import not updated:\n{after}");
+    assert!(
+        after.contains("func TestDetectorConcurrentRecordRace(t *testing.T)"),
+        "EOF test not appended:\n{after}"
+    );
+    assert!(
+        !after.contains(":eof") && !after.contains("<<<") && !after.contains("===") && !after.contains(">>>"),
+        "stray directive/fence leaked into file:\n{after}"
+    );
+
+    // Negative gate 1: standalone empty-search `<<<\n===\n...` WITHOUT `:eof` MUST STILL fail!
+    let snap = ws.read("internal/triage/detector_test.go");
+    let bad_empty = ws.splice_stream(concat!(
+        "=== internal/triage/detector_test.go ===\n",
+        "<<<\n",
+        "===\n",
+        "func TestShouldFail(t *testing.T) {}\n",
+        ">>>\n",
+    ));
+    assert_eq!(bad_empty.exit_code, 1, "standalone empty-search hunk must still fail");
+    assert!(bad_empty.emitted_output.contains("empty search block"), "out={}", bad_empty.emitted_output);
+    assert_eq!(ws.read("internal/triage/detector_test.go"), snap);
+
+    // Negative gate 2: second empty-search `<<<\n===\n...` after closed hunk WITHOUT `:eof` MUST STILL fail!
+    let bad_second = ws.splice_stream(concat!(
+        "=== internal/triage/detector_test.go ===\n",
+        "<<<\n",
+        "func TestDetectorBasic(t *testing.T) {\n",
+        "===\n",
+        "func TestDetectorBasic2(t *testing.T) {\n",
+        ">>>\n",
+        "<<<\n",
+        "===\n",
+        "func TestShouldFail(t *testing.T) {}\n",
+        ">>>\n",
+    ));
+    assert_eq!(bad_second.exit_code, 1, "second empty-search hunk without :eof must still fail");
+    assert!(bad_second.emitted_output.contains("empty search block"), "out={}", bad_second.emitted_output);
+    assert_eq!(ws.read("internal/triage/detector_test.go"), snap);
+}
+
+#[test]
 fn shard3_f3_numeric_key_maps_with_calls_and_braces_not_stripped() {
     let call_map = "1: getUser(id),\n2: createItem(x),\n";
     assert_eq!(strip_numbered_gutter_prefixes(call_map), call_map);

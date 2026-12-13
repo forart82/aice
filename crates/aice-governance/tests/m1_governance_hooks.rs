@@ -11,6 +11,7 @@ use aice_governance::agents_formats::has_opencode_mcp_str;
 use aice_governance::agents_hooks_script::render_pre_tool_use_script;
 use aice_governance::rules_markdown::{
     ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN,
+    MANDATORY_AGENT_RULES_MCP_MARKDOWN,
 };
 use aice_governance::{
     AgentSetupOptions, GovernanceError, HookMode, JsonValue, OutputSurface, PipelineRequest,
@@ -380,6 +381,14 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
         assert!(matches!(authorize(req), Err(GovernanceError::PathOutsideAllowedRoots(_))), "bad={bad_write}");
     }
 
+    for doc in [
+        MANDATORY_AGENT_RULES_CLI_MARKDOWN,
+        MANDATORY_AGENT_RULES_MCP_MARKDOWN,
+        MANDATORY_AGENT_RULES_MARKDOWN,
+        ALWAYS_ON_AICE_RULE_FILE,
+    ] {
+        assert!(doc.contains("(binary/external->native)"), "missing external/binary fallback guidance in: {doc}");
+    }
     for doc in [MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN, ALWAYS_ON_AICE_RULE_FILE] {
         assert!(doc.contains("aice verify \"<test_cmd>\""), "missing explicit verify test_cmd in: {doc}");
         assert!(!doc.contains("`aice verify`"), "bare aice verify must be gone: {doc}");

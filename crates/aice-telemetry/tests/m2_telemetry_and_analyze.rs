@@ -734,3 +734,40 @@ fn m2_gate2_verify_not_read_tax_and_multi_key_trailing_slash_error_aggregation()
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn m2_agy_truncated_double_encoded_command_line_still_classifies_aice_calls() {
+    let root = fresh_dir("agy_trunc");
+    let ws = root.join("trunc_ws");
+    let brain = root.join("brain");
+    let uuid = "bbbb1111-2222-3333-4444-555566667777";
+    let logs = brain.join(uuid).join(".system_generated/logs");
+    fs::create_dir_all(ws.join("src")).unwrap();
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(ws.join("src/app.rs"), "pub fn run() {}\n").unwrap();
+
+    // Real agy truncated double-encoded CommandLine: starts with `"` and ends with `\n<truncated 890 bytes>` (NO closing `"`)
+    let tr = format!(
+        concat!(
+            "{{\"step_index\":0,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"Active Workspaces:\\n- {ws}\"}}\n",
+            "{{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[",
+            "{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"\\\"aice splice --stdin << 'EOF'\\\\n=== src/app.rs ===\\\\n<<<\\\\npub fn run() {{}}\\\\n===\\\\npub fn run() {{ let x = 1; }}\\n<truncated 890 bytes>\"}}}},",
+            "{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"\\\"\\\\\\\"/usr/local/bin/aice\\\\\\\" read --full src/app.rs && echo \\\\\\\"ok\\\\\\\"\\n<truncated 42 bytes>\"}}}},",
+            "{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"\\\"/usr/local/bin/aice\\\" outline src/app.rs\"}}}}",
+            "]}}\n"
+        ),
+        ws = ws.display()
+    );
+    fs::write(logs.join("transcript.jsonl"), tr).unwrap();
+
+    let files = discover_transcript_files(Some(&brain));
+    let sessions = parse_transcript_sessions(&files, &ws);
+    assert_eq!(sessions.len(), 1);
+    let s = &sessions[0];
+    assert_eq!(s.aice_subcommands.get("aice splice"), Some(&1), "truncated double-encoded CommandLine must unwrap");
+    assert_eq!(s.aice_subcommands.get("aice read"), Some(&1), "truncated CommandLine with escaped quotes must unwrap");
+    assert_eq!(s.aice_subcommands.get("aice outline"), Some(&1), "normal shell-quoted binary CommandLine must preserve quotes");
+    assert_eq!(s.tool_calls_total, 3);
+
+    let _ = fs::remove_dir_all(&root);
+}

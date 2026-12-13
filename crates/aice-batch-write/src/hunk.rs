@@ -165,6 +165,34 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
             }
             let replace = strip_numbered_gutter_prefixes(&repl_lines.join("\n"));
             blocks.push(HunkBlock { search, replace, hint_line });
+        } else if !blocks.is_empty()
+            && append_lines.iter().all(|l| l.trim().is_empty())
+            && matches!(trimmed.to_ascii_lowercase().as_str(), ":eof" | ":end" | ":append")
+        {
+            let mut k = i + 1;
+            while k < lines.len() {
+                let kt = lines[k].trim();
+                if kt.is_empty() || is_marker(kt, b'<') || is_marker(kt, b'=') || is_marker(kt, b'>') {
+                    k += 1;
+                } else {
+                    break;
+                }
+            }
+            let mut end = lines.len();
+            while end > k {
+                let et = lines[end - 1].trim();
+                if et.is_empty() || is_marker(et, b'>') || is_marker(et, b'=') || is_marker(et, b'<') {
+                    end -= 1;
+                } else {
+                    break;
+                }
+            }
+            if k >= end || !lines[k..end].iter().any(|l| !l.trim().is_empty()) {
+                return Err("Cannot append empty payload after :eof (provide non-empty lines after ':eof' without empty <<< / === / >>> fences)".into());
+            }
+            append_lines.clear();
+            append_lines.extend_from_slice(&lines[k..end]);
+            break;
         } else if is_marker(trimmed, b'=') || is_marker(trimmed, b'>') {
             return Err(format!("Unexpected hunk marker '{trimmed}' outside <<< ... >>> block"));
         } else if !blocks.is_empty() {
