@@ -213,9 +213,11 @@ def verify_post_hoc_parity(
     )
     actual_aice_calls = int(ts.get("aiceToolCalls", 0) or 0)
     hook_routed_ops = int(stream_rs.get("hookRoutedOps", 0) or 0)
-    if actual_aice_calls < max(0, expected_aice_calls - hook_routed_ops) or actual_aice_calls > expected_aice_calls:
+    inferred_trunc = int(su.get("inferred_truncated_verifies", 0) or 0)
+    min_expected_aice = max(0, expected_aice_calls - hook_routed_ops - inferred_trunc)
+    if actual_aice_calls < min_expected_aice or actual_aice_calls > expected_aice_calls:
         mismatches.append(
-            f"analyze.transcriptSummary.aiceToolCalls={actual_aice_calls} outside [{max(0, expected_aice_calls - hook_routed_ops)}, {expected_aice_calls}]"
+            f"analyze.transcriptSummary.aiceToolCalls={actual_aice_calls} outside [{min_expected_aice}, {expected_aice_calls}]"
         )
 
     unlogged_bypasses = int(su.get("native_file_calls", 0)) + int(su.get("shell_file_bypasses", 0))

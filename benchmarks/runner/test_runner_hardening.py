@@ -1485,6 +1485,145 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(rep["analyze_transcript_summary"]["aiceToolCalls"], 5)
             self.assertEqual(rep["gain_routing_stats"]["directOps"], 4)
 
+    def test_doubly_truncated_heredoc_in_stream_and_transcript_passes_parity(self) -> None:
+        import os  # noqa: PLC0415
+
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+
+        with tempfile.TemporaryDirectory(prefix="aice_dbl_trunc_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            ws.mkdir()
+            pad = "\n".join(f"    # large payload line {i:03d} to exceed 4KB transcript cutoff" for i in range(95))
+            (ws / "app.py").write_text(f"def mul(a, b):\n{pad}\n    return a + b\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            meta = root / "meta"
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_cli", bpe, aice_bin=aice_bin)
+
+            iso_env = dict(os.environ)
+            iso_env["PATH"] = f"{aice_bin.parent}:{iso_env.get('PATH', '')}"
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+
+            splice_cmd = (
+                "aice splice --stdin << 'EOF'\n"
+                "=== app.py ===\n"
+                "<<<\n"
+                f"{pad}\n"
+                "    return a + b\n"
+                "===\n"
+                f"{pad}\n"
+                "    return a * b\n"
+                ">>>\n"
+                "EOF\n"
+                'aice verify "python3 -c \'print(\\"\\\\n\\".join(f\\"test_{i} ... ok\\" for i in range(12)))\'"'
+                ' && aice verify "python3 -c \'print(\\"All checks passed!\\")\'"'
+            )
+            self.assertGreater(len(splice_cmd), 6000)
+            r_splice = subprocess.run(
+                ["sh", "-c", splice_cmd],
+                cwd=ws,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            trunc_stream_cmd = splice_cmd[:512] + "…"
+            # Simulate agy's transcript.jsonl truncating a >4KB double-encoded JSON CommandLine before EOF\naice verify...
+            json_full = json.dumps(splice_cmd)
+            omitted_bytes = len(json_full) - 1800
+            trunc_transcript_cmd = f"{json_full[:1800]}\n<truncated {omitted_bytes} bytes>"
+
+            conv_id = "44444444-5555-4666-8777-888888888888"
+            app_dir = root / "agy_app"
+            tr_path = app_dir / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+            tr_path.parent.mkdir(parents=True, exist_ok=True)
+            tr_records = [
+                {
+                    "step_index": 0,
+                    "source": "SYSTEM",
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "content": f"Active Workspaces:\n- {ws}\n",
+                },
+                {
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": trunc_transcript_cmd}},
+                    ],
+                },
+            ]
+            tr_path.write_text("\n".join(json.dumps(x) for x in tr_records) + "\n", encoding="utf-8")
+
+            stream_lines = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": trunc_stream_cmd},
+                            "output": f"Command exited with code 0.\n{r_splice.stdout}{r_splice.stderr}",
+                        },
+                    },
+                }),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": conv_id, "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20}}}),
+            ]
+
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines,
+                "gemini_aice_cli",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+                transcript_jsonl_path=tr_path,
+            )
+            su = parsed["surface_usage"]
+            rs = parsed["routingStats"]
+            self.assertEqual(su["aice_cli_by_subcommand"], {"splice": 1, "verify": 2})
+            self.assertEqual(su["inferred_truncated_verifies"], 2)
+            self.assertEqual(rs["directOps"], 3)
+
+            old_app_dir = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+            os.environ["ANTIGRAVITY_APP_DATA_DIR"] = str(app_dir)
+            try:
+                tdir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, conv_id)
+            finally:
+                if old_app_dir is None:
+                    os.environ.pop("ANTIGRAVITY_APP_DATA_DIR", None)
+                else:
+                    os.environ["ANTIGRAVITY_APP_DATA_DIR"] = old_app_dir
+
+            rep = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir, parsed, isolated_home=res.isolated_home
+            )
+            self.assertTrue(rep["parity_ok"], f"Doubly-truncated heredoc MUST pass parity: {rep}")
+            self.assertEqual(rep["mismatches"], [])
+            self.assertEqual(rep["analyze_transcript_summary"]["aiceToolCalls"], 1)
+            self.assertEqual(rep["gain_routing_stats"]["directOps"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

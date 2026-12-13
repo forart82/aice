@@ -168,15 +168,19 @@ pub fn split_read_target_string(raw: &str, cwd: &Path) -> Vec<String> {
 }
 
 fn parse_pos_usize(v: &JsonValue, key: &str) -> Result<usize, RpcErr> {
-    let f = v
-        .as_f64()
-        .filter(|n| n.is_finite() && *n >= 1.0 && n.fract() == 0.0)
+    let f = v.as_f64().filter(|n| n.is_finite() && *n >= 1.0 && n.fract() == 0.0)
         .ok_or_else(|| (-32602, format!("Expected positive integer in '{key}'")))?;
-    if f > usize::MAX as f64 {
-        return Err((-32602, format!("Integer overflow in '{key}'")));
-    }
+    if f > usize::MAX as f64 { return Err((-32602, format!("Integer overflow in '{key}'"))); }
     usize::try_from(v.as_u64().ok_or_else(|| (-32602, format!("Invalid integer in '{key}'")))?)
         .map_err(|_| (-32602, format!("Integer overflow in '{key}'")))
+}
+
+pub(crate) fn parse_range_pair_array(arr: &[JsonValue], key: &str) -> Result<String, RpcErr> {
+    if arr.len() != 2 { return Err((-32602, format!("Invalid '{key}' line range (expected [start, end])"))); }
+    let s = parse_pos_usize(&arr[0], key)?;
+    let e = parse_pos_usize(&arr[1], key)?;
+    if e < s { return Err((-32602, format!("Invalid '{key}' line range: end ({e}) < start ({s})"))); }
+    Ok(format!("L{s}-L{e}"))
 }
 
 fn normalize_lines_str(raw: &str) -> Option<String> {
@@ -213,9 +217,7 @@ fn parse_single_range_item(v: &JsonValue, k: &str) -> Result<Vec<String>, RpcErr
             Ok(out)
         }
         JsonValue::Array(arr) if arr.len() == 2 && arr[0].as_f64().is_some() => {
-            let s = parse_pos_usize(&arr[0], k)?;
-            let e = parse_pos_usize(&arr[1], k)?;
-            Ok(vec![format!("L{s}-L{e}")])
+            Ok(vec![parse_range_pair_array(arr, k)?])
         }
         JsonValue::Array(arr) if arr.len() == 1 && arr[0].as_f64().is_some() => {
             let s = parse_pos_usize(&arr[0], k)?;
@@ -259,15 +261,8 @@ pub fn opt_line_range_selectors(map: &BTreeMap<String, JsonValue>) -> Result<Vec
                 }
                 let all_nums = arr.iter().all(|x| x.as_f64().is_some());
                 if all_nums {
-                    if arr.len() == 2 {
-                        let s = parse_pos_usize(&arr[0], k)?;
-                        let e = parse_pos_usize(&arr[1], k)?;
-                        return Ok(vec![format!("L{s}-L{e}")]);
-                    }
-                    if arr.len() == 1 {
-                        let s = parse_pos_usize(&arr[0], k)?;
-                        return Ok(vec![format!("L{s}-L{s}")]);
-                    }
+                    if arr.len() == 2 { return Ok(vec![parse_range_pair_array(arr, k)?]); }
+                    if arr.len() == 1 { return Ok(vec![format!("L{0}-L{0}", parse_pos_usize(&arr[0], k)?)]); }
                     return Err((-32602, format!("Invalid '{k}' line range (expected \"1-50\" or [start, end])")));
                 }
                 let mut out = Vec::new();

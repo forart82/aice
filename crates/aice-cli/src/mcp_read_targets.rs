@@ -4,8 +4,25 @@ use std::path::Path;
 use aice_governance::{JsonValue, ReadOp, parse_json, split_target_selector_in_dir};
 
 use crate::mcp_args::{
-    RpcErr, opt_bool, opt_line_range_selectors, opt_str, split_read_target_string,
+    RpcErr, opt_bool, opt_line_range_selectors, opt_str, parse_range_pair_array,
+    split_read_target_string,
 };
+
+fn parse_strict_range_str(raw: &str) -> Option<Result<String, RpcErr>> {
+    let clean = raw.trim().replace("..", "-");
+    let (a_raw, b_raw) = clean.split_once('-')?;
+    let a = a_raw.trim().trim_start_matches(['L', 'l']);
+    let b = b_raw.trim().trim_start_matches(['L', 'l']);
+    if a.is_empty() || b.is_empty() || !a.chars().all(|c| c.is_ascii_digit()) || !b.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let Ok(s) = a.parse::<usize>() else { return Some(Err((-32602, "Line range overflow".into()))); };
+    let Ok(e) = b.parse::<usize>() else { return Some(Err((-32602, "Line range overflow".into()))); };
+    if s == 0 || e < s {
+        return Some(Err((-32602, format!("Invalid line range '{raw}' (expected 1-based start <= end)"))));
+    }
+    Some(Ok(format!("L{s}-L{e}")))
+}
 
 pub(crate) fn collect_read_targets(
     args: &BTreeMap<String, JsonValue>,
@@ -67,6 +84,19 @@ fn collect_target_list(
     for item in items {
         match item {
             JsonValue::String(s) => {
+                if key == "ranges"
+                    && !fallback_paths.is_empty()
+                    && !s.contains([':', '#', '/', '\\'])
+                    && !cwd.join(s.trim()).exists()
+                    && let Some(range_res) = parse_strict_range_str(s)
+                {
+                    let lr = range_res?;
+                    used_fallback = true;
+                    for p in fallback_paths {
+                        out.push(format!("{p}:{lr}"));
+                    }
+                    continue;
+                }
                 let parts = split_read_target_string(s, cwd);
                 if parts.len() > 1 && !s.contains(['"', '\'']) {
                     let first_base = split_target_selector_in_dir(&parts[0], cwd).0;
@@ -76,6 +106,16 @@ fn collect_target_list(
                     }
                 }
                 out.extend(parts);
+            }
+            JsonValue::Array(pair) if key == "ranges" => {
+                if fallback_paths.is_empty() {
+                    return Err((-32602, "Target array element in 'ranges' must specify 'path'".to_string()));
+                }
+                let lr = parse_range_pair_array(pair, "ranges")?;
+                used_fallback = true;
+                for p in fallback_paths {
+                    out.push(format!("{p}:{lr}"));
+                }
             }
             JsonValue::Object(obj) => {
                 let explicit = opt_str(obj, &["path", "filePath", "target", "file"])?

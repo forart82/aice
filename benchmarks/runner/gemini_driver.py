@@ -212,23 +212,27 @@ def _consume_blocked_tool(blocked_tools: list[str], tool_name: str) -> bool:
     return False
 
 
-def _unwrap_transcript_json_str(raw: str) -> str:
+def _unwrap_transcript_json_str(raw: str) -> tuple[str, bool]:
     s = raw.strip()
     if len(s) >= 2 and s.startswith('"') and s.endswith('"'):
         try:
             val = json.loads(s)
             if isinstance(val, str):
-                return val.strip()
+                return val.strip(), False
         except Exception:
             pass
     if s.startswith('"'):
         body = s[1:]
+        is_trunc = False
         if body.endswith(">") and "<truncated " in body:
             idx = body.rfind("<truncated ")
             body = body[:idx].rstrip("\r\n")
-        if body.endswith('"') and not body.endswith('\\"'):
+            is_trunc = True
+        elif body.endswith('"') and not body.endswith('\\"'):
             body = body[:-1]
-        return (
+        else:
+            is_trunc = True
+        unwrapped = (
             body.replace("\\\\", "\x00")
             .replace('\\"', '"')
             .replace("\\n", "\n")
@@ -237,11 +241,13 @@ def _unwrap_transcript_json_str(raw: str) -> str:
             .replace("\x00", "\\")
             .strip()
         )
-    return s
+        return unwrapped, is_trunc
+    is_trunc = s.endswith("…") or (s.endswith(">") and "<truncated " in s)
+    return s, is_trunc
 
 
-def _load_transcript_run_commands(transcript_jsonl_path: Path | None) -> list[str]:
-    cmds: list[str] = []
+def _load_transcript_run_commands(transcript_jsonl_path: Path | None) -> list[tuple[str, bool]]:
+    cmds: list[tuple[str, bool]] = []
     if transcript_jsonl_path is None or not transcript_jsonl_path.is_file():
         return cmds
     for ln in transcript_jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -266,15 +272,18 @@ def _load_transcript_run_commands(transcript_jsonl_path: Path | None) -> list[st
     return cmds
 
 
-def _resolve_truncated_command(transcript_cmds: list[str], cmd: str) -> tuple[str, bool]:
-    if not cmd.endswith("…") or len(cmd) <= 1 or not transcript_cmds:
-        return cmd, False
+def _resolve_truncated_command(
+    transcript_cmds: list[tuple[str, bool]],
+    cmd: str,
+) -> tuple[str, bool, bool]:
+    if not cmd.endswith("…") or len(cmd) <= 1:
+        return cmd, False, (cmd.endswith(">") and "<truncated " in cmd)
     prefix = cmd[:-1]
-    for idx, tcmd in enumerate(transcript_cmds):
+    for idx, (tcmd, t_trunc) in enumerate(transcript_cmds):
         if len(tcmd) > len(prefix) and tcmd.startswith(prefix):
             transcript_cmds.pop(idx)
-            return tcmd, True
-    return cmd, False
+            return tcmd, True, t_trunc
+    return cmd, False, True
 
 
 def parse_stream_and_audit(
@@ -310,6 +319,7 @@ def parse_stream_and_audit(
     native_file_calls = 0
     fallback_file_calls = 0
     native_shell_calls = 0
+    inferred_truncated_verifies = 0
     stream_direct_ops = 0
     stream_hook_routed_ops = 0
 
@@ -451,7 +461,7 @@ def parse_stream_and_audit(
                         stream_direct_ops += 1
                 elif tname == "run_command":
                     raw_cmd = str(params.get("CommandLine") or "")
-                    cmd, resolved_from_transcript = _resolve_truncated_command(transcript_cmds, raw_cmd)
+                    cmd, _, cmd_is_truncated = _resolve_truncated_command(transcript_cmds, raw_cmd)
                     aice_subs = _extract_aice_subcommands(cmd)
                     hook_routed_rewr = ""
                     if not aice_subs:
@@ -460,8 +470,7 @@ def parse_stream_and_audit(
                             aice_subs = _extract_aice_subcommands(hook_routed_rewr)
                     if aice_subs:
                         if (
-                            raw_cmd.endswith("…")
-                            and not resolved_from_transcript
+                            cmd_is_truncated
                             and "splice" in aice_subs
                             and SPLICE_OK_RE.search(out_txt + "\n" + err_txt)
                         ):
@@ -470,7 +479,9 @@ def parse_stream_and_audit(
                                 AICE_VERIFY_FAIL_RE.findall(out_txt)
                             )
                             if inferred_v > existing_v:
-                                aice_subs.extend(["verify"] * (inferred_v - existing_v))
+                                delta_v = inferred_v - existing_v
+                                aice_subs.extend(["verify"] * delta_v)
+                                inferred_truncated_verifies += delta_v
                         aice_cli_calls += 1
                         is_hook_routed_cmd = bool(
                             hook_routed_rewr
@@ -716,6 +727,7 @@ def parse_stream_and_audit(
             "native_shell_calls": native_shell_calls,
             "hook_blocked_calls": hook_blocked_calls,
             "shell_file_bypasses": shell_file_bypasses,
+            "inferred_truncated_verifies": inferred_truncated_verifies,
             "aice_mcp_share_pct": mcp_share,
             "aice_cli_share_pct": cli_share,
         },

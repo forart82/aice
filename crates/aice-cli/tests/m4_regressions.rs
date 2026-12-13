@@ -493,3 +493,56 @@ fn splice_diff_without_dry_run_never_prints_dry_run_and_json_hunk_emits_real_dif
     assert!(cli_out.contains("+pub fn c() -> i32 { 7 }"));
     assert!(fs::read_to_string(dir.path().join("cli.rs")).unwrap().contains("{ 7 }"));
 }
+
+#[test]
+fn mcp_read_accepts_two_int_arrays_inside_ranges_and_rejects_invalid_shapes() {
+    let dir = TempDir::new("mcp_ranges_2int");
+    dir.write("aice.config.json", "{\"enabled\": true}\n");
+    let mut lines = String::new();
+    for i in 1..=180 {
+        lines.push_str(&format!("pub fn row_{i}() -> usize {{ {i} }}\n"));
+    }
+    dir.write("tests/test_clearinghouse.py", &lines);
+
+    let (code, frames, stderr) = run_mcp(
+        dir.path(),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[145,169]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[2,4],[170,172]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":["10-12"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":[[145,169]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[null]}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[145]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[1,2,3]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[0,10]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[169,145]]}}}"#,
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(frames.len(), 9);
+
+    assert!(!resp_is_error(&frames[0]), "id=1 failed: {:?}", frames[0]);
+    let t0 = resp_text(&frames[0]);
+    assert!(t0.contains("row_145") && t0.contains("row_169") && !t0.contains("row_144") && !t0.contains("row_170"), "t0={t0}");
+
+    assert!(!resp_is_error(&frames[1]), "id=2 failed: {:?}", frames[1]);
+    let t1 = resp_text(&frames[1]);
+    assert!(t1.contains("row_2") && t1.contains("row_4") && t1.contains("row_170") && t1.contains("row_172"), "t1={t1}");
+
+    assert!(!resp_is_error(&frames[2]), "id=3 failed: {:?}", frames[2]);
+    let t2 = resp_text(&frames[2]);
+    assert!(t2.contains("row_10") && t2.contains("row_12"), "t2={t2}");
+
+    for (idx, label) in [
+        (3, "missing path"),
+        (4, "null element"),
+        (5, "1-int array"),
+        (6, "3-int array"),
+        (7, "start == 0"),
+        (8, "end < start"),
+    ] {
+        let err_obj = frames[idx].as_object().and_then(|o| o.get("error"));
+        assert!(err_obj.is_some(), "invalid ranges ({label}) must fail with -32602: {:?}", frames[idx]);
+    }
+}
