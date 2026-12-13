@@ -546,3 +546,66 @@ fn mcp_read_accepts_two_int_arrays_inside_ranges_and_rejects_invalid_shapes() {
         assert!(err_obj.is_some(), "invalid ranges ({label}) must fail with -32602: {:?}", frames[idx]);
     }
 }
+
+#[test]
+fn cli_read_supports_lines_and_range_flags_and_rejects_unknown_flags() {
+    let dir = TempDir::new("cli_read_lines_range");
+    dir.write("aice.config.json", "{\"enabled\": true}\n");
+    let mut body = String::new();
+    for i in 1..=180 {
+        body.push_str(&format!("def fn_{i}():\n    return {i}\n"));
+    }
+    dir.write("src/clearinghouse/refunds.py", &body);
+    dir.write("tests/test_clearinghouse.py", &body);
+
+    // 1. `aice read --lines 45:68 src/clearinghouse/refunds.py`
+    let r1 = run_aice(
+        dir.path(),
+        &["read", "--lines", "45:68", "src/clearinghouse/refunds.py"],
+        &[],
+    );
+    assert_eq!(r1.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&r1.stderr));
+    let out1 = String::from_utf8_lossy(&r1.stdout);
+    assert!(out1.contains("fn_23") && out1.contains("fn_34") && !out1.contains("fn_1("), "out1={out1}");
+
+    // 2. `aice read --range 119-169 tests/test_clearinghouse.py` (and `--lines=45..68`, single line `--lines 10`)
+    let r2 = run_aice(
+        dir.path(),
+        &["read", "--range", "119-169", "tests/test_clearinghouse.py"],
+        &[],
+    );
+    assert_eq!(r2.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&r2.stderr));
+    let out2 = String::from_utf8_lossy(&r2.stdout);
+    assert!(out2.contains("fn_60") && out2.contains("fn_85") && !out2.contains("fn_1("), "out2={out2}");
+
+    let r2b = run_aice(
+        dir.path(),
+        &["read", "--lines=45..68", "src/clearinghouse/refunds.py"],
+        &[],
+    );
+    assert_eq!(r2b.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&r2b.stderr));
+    assert!(String::from_utf8_lossy(&r2b.stdout).contains("fn_23"));
+
+    // 3. `aice read --range tests/test_clearinghouse.py:119-169` (target already carries selector)
+    let r3 = run_aice(
+        dir.path(),
+        &["read", "--range", "tests/test_clearinghouse.py:119-169"],
+        &[],
+    );
+    assert_eq!(r3.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&r3.stderr));
+    let out3 = String::from_utf8_lossy(&r3.stdout);
+    assert!(out3.contains("fn_60") && out3.contains("fn_85") && !out3.contains("fn_1("), "out3={out3}");
+
+    // 4. Unknown flags and invalid range shapes MUST still exit 1 cleanly
+    for bad in [
+        &["read", "--bogus", "tests/test_clearinghouse.py"][..],
+        &["read", "--lines", "68:45", "src/clearinghouse/refunds.py"][..],
+        &["read", "--range", "0-10", "tests/test_clearinghouse.py"][..],
+        &["read", "--lines", "not_a_range", "src/clearinghouse/refunds.py"][..],
+    ] {
+        let rb = run_aice(dir.path(), bad, &[]);
+        assert_eq!(rb.status.code(), Some(1), "bad args {bad:?} must exit 1");
+        assert!(rb.stdout.is_empty(), "bad args {bad:?} must not emit stdout");
+        assert!(!rb.stderr.is_empty(), "bad args {bad:?} must emit stderr");
+    }
+}

@@ -32,6 +32,10 @@ VERIFY_OUTPUT_RE = re.compile(
     r"(?:\[aice verify:|PASS \(|test result:|Ran \d+ tests?|--- PASS:|--- FAIL:|ok\s+\S+\s+[\d.]+s)"
 )
 AICE_VERIFY_PASS_RE = re.compile(r"(?:^|[\r\n])(?:PASS \([^\r\n]+\):|All checks passed!)")
+AICE_VERIFY_RAW_PASS_RE = re.compile(
+    r"(?:^|[\r\n])(?:ok\s+\S+\s+\d+(?:\.\d+)?s|test result: ok\.|Ran \d+ tests? in )",
+    re.M,
+)
 AICE_VERIFY_FAIL_RE = re.compile(
     r"(?:^|[\r\n])(?:\[aice verify: (?:exit=|timed out)|FAIL \(exit code \d+)"
 )
@@ -478,6 +482,8 @@ def parse_stream_and_audit(
                             inferred_v = len(AICE_VERIFY_PASS_RE.findall(out_txt)) + len(
                                 AICE_VERIFY_FAIL_RE.findall(out_txt)
                             )
+                            if inferred_v == 0 and not failed and AICE_VERIFY_RAW_PASS_RE.search(out_txt):
+                                inferred_v = 1
                             if inferred_v > existing_v:
                                 delta_v = inferred_v - existing_v
                                 aice_subs.extend(["verify"] * delta_v)

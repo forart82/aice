@@ -56,6 +56,8 @@ fn flag_takes_separate_value(kind: CmdKind, arg: &str) -> bool {
                 | "-s"
                 | "--symbol"
                 | "--search"
+                | "--lines"
+                | "--range"
         ),
         CmdKind::Search => matches!(
             arg,
@@ -266,6 +268,7 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
                 out.push("-n".to_string());
             }
             "--maxTokens" => out.push("--max-tokens".to_string()),
+            "--lineRange" | "--line-range" if kind == CmdKind::Read => out.push("--range".to_string()),
             "--preserve-docs=false" | "--preserveDocs=false" => {
                 out.push("--no-preserve-docs".to_string());
             }

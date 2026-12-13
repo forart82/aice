@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use aice_governance::{GovernanceError, OutputSurface, PipelineRequest, ReadOp, authorize};
+use aice_governance::{
+    GovernanceError, OutputSurface, PipelineRequest, ReadOp, authorize, split_target_selector,
+};
 use aice_pipeline::{
     DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, meter_and_seal, record_failure_for_cli,
 };
@@ -24,6 +26,51 @@ fn parse_usize_opt(args: &[String], i: &mut usize, flag: &str) -> Result<usize, 
     let raw = take_opt_val(args, i, flag)?;
     raw.parse::<usize>()
         .map_err(|_| CliParseError::Message(format!("invalid integer '{raw}' for {flag}")))
+}
+
+fn parse_cli_line_range(raw: &str) -> Result<Option<String>, CliParseError> {
+    let s = raw.trim();
+    if s.is_empty() { return Err(CliParseError::Message("empty line range for --lines/--range".into())); }
+    let norm = s.replace("..", "-").replace(':', "-");
+    if let Some((a_raw, b_raw)) = norm.split_once('-') {
+        let a = a_raw.trim().trim_start_matches(['L', 'l']);
+        let b = b_raw.trim().trim_start_matches(['L', 'l']);
+        if !a.is_empty() && !b.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit()) {
+            let start = a.parse::<usize>().map_err(|_| CliParseError::Message(format!("line range overflow '{s}'")))?;
+            let end = b.parse::<usize>().map_err(|_| CliParseError::Message(format!("line range overflow '{s}'")))?;
+            if start == 0 || end < start {
+                return Err(CliParseError::Message(format!("invalid line range '{s}' (expected 1-based start <= end)")));
+            }
+            return Ok(Some(format!("L{start}-L{end}")));
+        }
+    }
+    let single = s.trim_start_matches(['L', 'l']);
+    if !single.is_empty() && single.bytes().all(|c| c.is_ascii_digit()) {
+        let line = single.parse::<usize>().map_err(|_| CliParseError::Message(format!("line number overflow '{s}'")))?;
+        if line == 0 { return Err(CliParseError::Message(format!("invalid line number '{s}' (expected >= 1)"))); }
+        return Ok(Some(format!("L{line}")));
+    }
+    Ok(None)
+}
+
+fn apply_range_or_target_arg(
+    raw: String,
+    flag: &str,
+    pending_range: &mut Option<String>,
+    targets: &mut Vec<String>,
+) -> Result<(), CliParseError> {
+    if let Some(norm) = parse_cli_line_range(&raw)? {
+        *pending_range = Some(norm);
+        return Ok(());
+    }
+    let (base, sel) = split_target_selector(&raw);
+    if !base.is_empty() && sel.is_some() {
+        targets.push(raw);
+        return Ok(());
+    }
+    Err(CliParseError::Message(format!(
+        "invalid value '{raw}' for {flag} (expected e.g. 45:68, 45-68, 45..68, or file:45-68)"
+    )))
 }
 
 pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
@@ -50,6 +97,7 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
     };
     let mut explicit_deps: Option<bool> = None;
     let mut explicit_callers: Option<bool> = None;
+    let mut pending_range: Option<String> = None;
     let (mut i, mut past_dd) = (0, false);
     while i < args.len() {
         let arg = args[i].as_str();
@@ -79,6 +127,10 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                 }
                 "-s" | "--symbol" => op.symbol = Some(take_opt_val(args, &mut i, "-s/--symbol")?),
                 "--search" => op.search = Some(take_opt_val(args, &mut i, "--search")?),
+                "--lines" | "--range" => {
+                    let v = take_opt_val(args, &mut i, arg)?;
+                    apply_range_or_target_arg(v, arg, &mut pending_range, &mut op.targets)?;
+                }
                 _ if arg.starts_with("--depth=") => {
                     op.depth = Some(parse_usize_opt(args, &mut i, "--depth")?);
                 }
@@ -94,6 +146,11 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                 _ if arg.starts_with("--search=") => {
                     op.search = Some(take_opt_val(args, &mut i, "--search")?);
                 }
+                _ if arg.starts_with("--lines=") || arg.starts_with("--range=") => {
+                    let flag = if arg.starts_with("--lines=") { "--lines" } else { "--range" };
+                    let v = take_opt_val(args, &mut i, flag)?;
+                    apply_range_or_target_arg(v, flag, &mut pending_range, &mut op.targets)?;
+                }
                 "--raw" => op.raw = true,
                 "--ir" => op.ir = true,
                 _ => {
@@ -106,6 +163,13 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
             op.targets.push(arg.to_string());
         }
         i += 1;
+    }
+    if let Some(rng) = pending_range {
+        for t in &mut op.targets {
+            if split_target_selector(t).1.is_none() {
+                *t = format!("{t}:{rng}");
+            }
+        }
     }
     if op.targets.is_empty() && !op.files_only && op.search.is_none() {
         return Err(CliParseError::Message(
