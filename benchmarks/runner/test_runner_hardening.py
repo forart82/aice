@@ -1318,6 +1318,173 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertNotIn("aice", oc_after.get("mcp", {}))
             self.assertNotIn("aice", oc_after.get("mcpServers", {}))
 
+    def test_stream_truncation_and_chained_verify_partial_pass_parity(self) -> None:
+        import os  # noqa: PLC0415
+
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+
+        with tempfile.TemporaryDirectory(prefix="aice_trunc_verify_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            ws.mkdir()
+            pad = "\n".join(f"    # padding comment line {i:02d} to push heredoc past 1000 chars" for i in range(18))
+            (ws / "app.py").write_text(f"def add(a, b):\n{pad}\n    return a - b\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            meta = root / "meta"
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_cli", bpe, aice_bin=aice_bin)
+
+            iso_env = dict(os.environ)
+            iso_env["PATH"] = f"{aice_bin.parent}:{iso_env.get('PATH', '')}"
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+
+            # 1. Partial-pass chained `aice verify A && aice verify B`:
+            #    A succeeds (>10 lines -> compacted `PASS (...)` & logs to gains.jsonl), B fails -> shell exit=1.
+            partial_cmd = (
+                'aice verify "python3 -c \'print(\\"\\\\n\\".join(f\\"test_{i} ... ok\\" for i in range(12)))\'"'
+                ' && aice verify "python3 -c \'import sys; print(\\"boom\\"); sys.exit(1)\'"'
+            )
+            r_partial = subprocess.run(
+                ["sh", "-c", partial_cmd],
+                cwd=ws,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r_partial.returncode, 0)
+
+            # 2. >1000-char `aice splice --stdin << 'EOF' ...` followed by `aice verify A && aice verify B`:
+            #    Simulate agy `stream.jsonl` truncating CommandLine at 1000 chars (`…`) BEFORE `EOF\naice verify ...`,
+            #    while real `transcript.jsonl` preserves the full double-encoded JSON CommandLine.
+            splice_cmd = (
+                "aice splice --stdin << 'EOF'\n"
+                "=== app.py ===\n"
+                "<<<\n"
+                f"{pad}\n"
+                "    return a - b\n"
+                "===\n"
+                f"{pad}\n"
+                "    return a + b\n"
+                ">>>\n"
+                "EOF\n"
+                'aice verify "python3 -c \'print(456)\'" && aice verify "python3 -c \'print(789)\'"'
+            )
+            self.assertGreater(len(splice_cmd), 1100)
+            r_splice = subprocess.run(
+                ["sh", "-c", splice_cmd],
+                cwd=ws,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            trunc_stream_cmd = splice_cmd[:999] + "…"
+
+            conv_id = "33333333-4444-4444-8555-666666666666"
+            app_dir = root / "agy_app"
+            tr_path = app_dir / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+            tr_path.parent.mkdir(parents=True, exist_ok=True)
+            tr_records = [
+                {
+                    "step_index": 0,
+                    "source": "SYSTEM",
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "content": f"Active Workspaces:\n- {ws}\n",
+                },
+                {
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": json.dumps(partial_cmd)}},
+                        {"name": "run_command", "args": {"CommandLine": json.dumps(splice_cmd)}},
+                    ],
+                },
+            ]
+            tr_path.write_text("\n".join(json.dumps(x) for x in tr_records) + "\n", encoding="utf-8")
+
+            stream_lines = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": partial_cmd},
+                            "output": f"Command exited with code {r_partial.returncode}.\n{r_partial.stdout}{r_partial.stderr}",
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": trunc_stream_cmd},
+                            "output": f"Command exited with code 0.\n{r_splice.stdout}{r_splice.stderr}",
+                        },
+                    },
+                }),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": conv_id, "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20}}}),
+            ]
+
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines,
+                "gemini_aice_cli",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+                transcript_jsonl_path=tr_path,
+            )
+            su = parsed["surface_usage"]
+            tt = parsed["turns_and_tools"]
+            rs = parsed["routingStats"]
+            self.assertEqual(su["aice_cli_by_subcommand"], {"splice": 1, "verify": 4})
+            self.assertEqual(tt["aice_tool_failed"], 0)
+            self.assertEqual(rs["directOps"], 4)  # 1 passing verify + 1 splice + 2 passing verifies
+
+            old_app_dir = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+            os.environ["ANTIGRAVITY_APP_DATA_DIR"] = str(app_dir)
+            try:
+                tdir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, conv_id)
+            finally:
+                if old_app_dir is None:
+                    os.environ.pop("ANTIGRAVITY_APP_DATA_DIR", None)
+                else:
+                    os.environ["ANTIGRAVITY_APP_DATA_DIR"] = old_app_dir
+
+            rep = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir, parsed, isolated_home=res.isolated_home
+            )
+            self.assertTrue(rep["parity_ok"], f"Expected 1:1 parity across truncated stream + partial verify, got: {rep}")
+            self.assertEqual(rep["mismatches"], [])
+            self.assertEqual(rep["analyze_transcript_summary"]["aiceToolCalls"], 5)
+            self.assertEqual(rep["gain_routing_stats"]["directOps"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

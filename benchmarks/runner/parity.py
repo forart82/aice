@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 
-def _find_real_agy_transcript(conversation_id: str) -> Path | None:
+def find_real_agy_transcript(conversation_id: str) -> Path | None:
     if not conversation_id:
         return None
     roots: list[Path] = []
@@ -22,6 +22,9 @@ def _find_real_agy_transcript(conversation_id: str) -> Path | None:
         if cand.is_file():
             return cand
     return None
+
+
+_find_real_agy_transcript = find_real_agy_transcript
 
 
 def _export_transcript_from_stream(

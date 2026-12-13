@@ -12,6 +12,7 @@ from pathlib import Path
 
 from arms import ArmProvisionResult
 from config import NATIVE_FILE_TOOLS, PINNED_MODEL, compute_billable_quota
+from parity import find_real_agy_transcript
 
 ENV_ASSIGN_PREFIX_RE = r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)*"
 AICE_CLI_SUBCMD_RE = re.compile(
@@ -29,6 +30,10 @@ VERIFY_CMD_RE = re.compile(
 )
 VERIFY_OUTPUT_RE = re.compile(
     r"(?:\[aice verify:|PASS \(|test result:|Ran \d+ tests?|--- PASS:|--- FAIL:|ok\s+\S+\s+[\d.]+s)"
+)
+AICE_VERIFY_PASS_RE = re.compile(r"(?:^|[\r\n])(?:PASS \([^\r\n]+\):|All checks passed!)")
+AICE_VERIFY_FAIL_RE = re.compile(
+    r"(?:^|[\r\n])(?:\[aice verify: (?:exit=|timed out)|FAIL \(exit code \d+)"
 )
 SPLICE_OK_RE = re.compile(r"(?:^|\n)OK\s+(?:\d+/\d+|\S+)\s*\(", re.M)
 AICE_SPLICE_ERR_RE = re.compile(
@@ -207,6 +212,71 @@ def _consume_blocked_tool(blocked_tools: list[str], tool_name: str) -> bool:
     return False
 
 
+def _unwrap_transcript_json_str(raw: str) -> str:
+    s = raw.strip()
+    if len(s) >= 2 and s.startswith('"') and s.endswith('"'):
+        try:
+            val = json.loads(s)
+            if isinstance(val, str):
+                return val.strip()
+        except Exception:
+            pass
+    if s.startswith('"'):
+        body = s[1:]
+        if body.endswith(">") and "<truncated " in body:
+            idx = body.rfind("<truncated ")
+            body = body[:idx].rstrip("\r\n")
+        if body.endswith('"') and not body.endswith('\\"'):
+            body = body[:-1]
+        return (
+            body.replace("\\\\", "\x00")
+            .replace('\\"', '"')
+            .replace("\\n", "\n")
+            .replace("\\r", "\r")
+            .replace("\\t", "\t")
+            .replace("\x00", "\\")
+            .strip()
+        )
+    return s
+
+
+def _load_transcript_run_commands(transcript_jsonl_path: Path | None) -> list[str]:
+    cmds: list[str] = []
+    if transcript_jsonl_path is None or not transcript_jsonl_path.is_file():
+        return cmds
+    for ln in transcript_jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = ln.strip()
+        if not s.startswith("{"):
+            continue
+        try:
+            rec = json.loads(s)
+        except Exception:
+            continue
+        if rec.get("type") != "PLANNER_RESPONSE":
+            continue
+        for tc in rec.get("tool_calls") or []:
+            if not isinstance(tc, dict) or tc.get("name") != "run_command":
+                continue
+            args = tc.get("args") or {}
+            if not isinstance(args, dict):
+                continue
+            raw_cmd = args.get("CommandLine")
+            if isinstance(raw_cmd, str) and raw_cmd.strip():
+                cmds.append(_unwrap_transcript_json_str(raw_cmd))
+    return cmds
+
+
+def _resolve_truncated_command(transcript_cmds: list[str], cmd: str) -> tuple[str, bool]:
+    if not cmd.endswith("…") or len(cmd) <= 1 or not transcript_cmds:
+        return cmd, False
+    prefix = cmd[:-1]
+    for idx, tcmd in enumerate(transcript_cmds):
+        if len(tcmd) > len(prefix) and tcmd.startswith(prefix):
+            transcript_cmds.pop(idx)
+            return tcmd, True
+    return cmd, False
+
+
 def parse_stream_and_audit(
     stream_lines: list[str],
     arm: str,
@@ -214,6 +284,7 @@ def parse_stream_and_audit(
     rule_bpe: int,
     schema_bpe: int,
     routing_log_path: Path | None = None,
+    transcript_jsonl_path: Path | None = None,
 ) -> dict:
     conversation_id = ""
     status = "FAIL_RUNNER"
@@ -251,6 +322,7 @@ def parse_stream_and_audit(
 
     audit_records = _load_audit_records(audit_log_path)
     routing_records = _load_audit_records(routing_log_path) if routing_log_path is not None else []
+    transcript_cmds = _load_transcript_run_commands(transcript_jsonl_path)
     audit_rtk_cmds: list[tuple[str, str]] = [
         (str(rec.get("command", "")), str(rec.get("rewritten_command", "")))
         for rec in audit_records
@@ -378,19 +450,32 @@ def parse_stream_and_audit(
                     else:
                         stream_direct_ops += 1
                 elif tname == "run_command":
-                    cmd = str(params.get("CommandLine") or "")
+                    raw_cmd = str(params.get("CommandLine") or "")
+                    cmd, resolved_from_transcript = _resolve_truncated_command(transcript_cmds, raw_cmd)
                     aice_subs = _extract_aice_subcommands(cmd)
                     hook_routed_rewr = ""
                     if not aice_subs:
-                        hook_routed_rewr = _consume_audit_hook_routed(audit_hook_cmds, cmd)
+                        hook_routed_rewr = _consume_audit_hook_routed(audit_hook_cmds, raw_cmd)
                         if hook_routed_rewr:
                             aice_subs = _extract_aice_subcommands(hook_routed_rewr)
                     if aice_subs:
+                        if (
+                            raw_cmd.endswith("…")
+                            and not resolved_from_transcript
+                            and "splice" in aice_subs
+                            and SPLICE_OK_RE.search(out_txt + "\n" + err_txt)
+                        ):
+                            existing_v = sum(1 for s in aice_subs if s == "verify")
+                            inferred_v = len(AICE_VERIFY_PASS_RE.findall(out_txt)) + len(
+                                AICE_VERIFY_FAIL_RE.findall(out_txt)
+                            )
+                            if inferred_v > existing_v:
+                                aice_subs.extend(["verify"] * (inferred_v - existing_v))
                         aice_cli_calls += 1
                         is_hook_routed_cmd = bool(
                             hook_routed_rewr
                             or HOOK_ROUTED_CMD_RE.search(cmd)
-                            or _consume_audit_hook_routed(audit_hook_cmds, cmd)
+                            or _consume_audit_hook_routed(audit_hook_cmds, raw_cmd)
                         )
                         for sub in aice_subs:
                             aice_cli_by_subcommand[sub] = aice_cli_by_subcommand.get(sub, 0) + 1
@@ -427,8 +512,17 @@ def parse_stream_and_audit(
                                 else:
                                     verify_cmds_failed += 1
                                     shell_cmd_failed += 1
+                                passed_v = min(len(aice_subs), len(AICE_VERIFY_PASS_RE.findall(out_txt)))
+                                if passed_v > 0:
+                                    if is_hook_routed_cmd:
+                                        stream_hook_routed_ops += passed_v
+                                    else:
+                                        stream_direct_ops += passed_v
                             else:
-                                stream_direct_ops += len(aice_subs)
+                                if is_hook_routed_cmd:
+                                    stream_hook_routed_ops += len(aice_subs)
+                                else:
+                                    stream_direct_ops += len(aice_subs)
                         else:
                             splice_errored = genuine_aice_err and bool(AICE_SPLICE_ERR_RE.search(combined_err))
                             if "splice" in aice_subs:
@@ -460,7 +554,14 @@ def parse_stream_and_audit(
                                     last_aice_step_failed = True
 
                             if not genuine_aice_err and (not failed or is_compound_verify):
-                                ok_subs = sum(1 for s in aice_subs if s != "verify" or not failed)
+                                non_verify_ok = sum(1 for s in aice_subs if s != "verify")
+                                verify_total = sum(1 for s in aice_subs if s == "verify")
+                                verify_ok = (
+                                    verify_total
+                                    if not failed
+                                    else min(verify_total, len(AICE_VERIFY_PASS_RE.findall(out_txt)))
+                                )
+                                ok_subs = non_verify_ok + verify_ok
                                 if is_hook_routed_cmd:
                                     stream_hook_routed_ops += ok_subs
                                 else:
@@ -699,13 +800,29 @@ def run_gemini_session(
     if stderr_text.strip():
         stream_dump_path.with_suffix(".stderr.txt").write_text(stderr_text, encoding="utf-8")
 
+    stream_lines = stdout_text.splitlines()
+    conv_id = ""
+    for ln in stream_lines:
+        s = ln.strip()
+        if not s.startswith("{") or "conversation_id" not in s:
+            continue
+        try:
+            ev = json.loads(s)
+        except Exception:
+            continue
+        cid = ev.get("conversation_id") or (ev.get("result") or {}).get("conversation_id") or (ev.get("step_update") or {}).get("conversation_id")
+        if cid:
+            conv_id = str(cid)
+            break
+
     parsed = parse_stream_and_audit(
-        stdout_text.splitlines(),
+        stream_lines,
         arm_prov.arm,
         arm_prov.audit_log_path,
         arm_prov.rule_card_bpe_cl100k,
         arm_prov.mcp_schema_bpe_cl100k,
         routing_log_path=routing_path,
+        transcript_jsonl_path=find_real_agy_transcript(conv_id),
     )
     if timed_out:
         parsed["runner_status"] = "TIMEOUT"
