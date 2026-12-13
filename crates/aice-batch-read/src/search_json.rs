@@ -6,7 +6,7 @@ use aice_lang_registry::LanguageId;
 use crate::budget::{count_cl100k_exact, truncate_to_token_budget};
 use crate::regex_compile::CompiledPattern;
 use crate::search::SearchParams;
-use crate::search_aice::render_search_hit_aice_with_pattern;
+use crate::search_large::SearchSource;
 use crate::search_rank::SearchHit;
 
 pub(crate) struct SearchBundleOutcome {
@@ -16,7 +16,7 @@ pub(crate) struct SearchBundleOutcome {
 
 pub(crate) fn build_budgeted_bundle(
     hits: &[SearchHit],
-    sources: &[String],
+    sources: &[SearchSource],
     registry: &EngineRegistry,
     transpiler: &DefaultAiceTranspiler,
     params: &SearchParams<'_>,
@@ -42,9 +42,8 @@ pub(crate) fn build_budgeted_bundle(
     let mut included_indices = Vec::new();
     let max_files = if params.full { hits.len() } else { hits.len().min(20) };
     for (idx, (hit, src)) in hits.iter().zip(sources.iter()).take(max_files).enumerate() {
-        let chunk = render_search_hit_aice_with_pattern(
+        let chunk = src.render_chunk(
             hit,
-            src,
             registry,
             transpiler,
             params.line_numbers,

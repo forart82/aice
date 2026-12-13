@@ -2,16 +2,17 @@ use std::path::PathBuf;
 
 use aice_aice_ir::DefaultAiceTranspiler;
 use aice_ast_engine::EngineRegistry;
-use aice_find_engine::{FindWalkOpts, walk_governed_with_opts};
 use aice_governance::binary_probe::DEFAULT_MAX_TEXT_FILE_BYTES;
 use aice_governance::{Governed, OperationKind, OperationTargets, OutputSurface, ReadOp, SearchOp};
 use aice_lang_registry::{AdapterLookup, LanguageId, detect_language};
 
 use crate::budget::{DEFAULT_MCP_MULTI_BYTE_BUDGET, effective_token_budget};
-use crate::gitignore::{filter_walk_output, to_rel_posix};
+use crate::gitignore::to_rel_posix;
 use crate::render_json::{append_stats_footer_within_budget, resolve_stats_fill_budget};
+use crate::search_glob::walk_search_targets;
 use crate::search_json::{budget_files_with_matches, build_budgeted_bundle, format_search_json};
-use crate::search_rank::{SearchHit, build_rg_baseline, build_windows, score_file_matches};
+use crate::search_large::{SearchSource, build_mixed_rg_baseline, stream_search_large_file};
+use crate::search_rank::{SearchHit, build_windows, score_file_matches};
 use crate::search_validate::{
     cap_mcp_search_output, compile_search_query, error_pack_with_mode, format_missing_targets_note,
     partition_explicit_targets,
@@ -79,19 +80,10 @@ fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadP
         Ok(pair) => pair,
         Err(msg) => return error_pack_with_mode("<directory>", msg, true, false),
     };
-    let walk_opts = FindWalkOpts {
-        include_hidden: params.full,
-        include_binary: false,
-        measure_lines: false,
-        explicit_targets: eff_targets.clone(),
-        walk_project_root_if_untargeted: eff_targets.is_empty(),
-        ..FindWalkOpts::default()
-    };
-    let mut walk = match walk_governed_with_opts(governed, &walk_opts) {
+    let walk = match walk_search_targets(governed, &eff_targets, params.full) {
         Ok(w) => w,
-        Err(e) => return error_pack_with_mode("<directory>", e.to_string(), true, false),
+        Err(msg) => return error_pack_with_mode("<directory>", msg, true, false),
     };
-    filter_walk_output(governed, &mut walk, &eff_targets);
 
     let root = governed.project_root();
     let compiled = validated.compiled;
@@ -101,9 +93,19 @@ fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadP
     let registry = EngineRegistry::new();
     let transpiler = DefaultAiceTranspiler;
 
-    let mut candidate_hits: Vec<(SearchHit, String)> = Vec::new();
+    let mut candidate_hits: Vec<(SearchHit, SearchSource)> = Vec::new();
     for wf in walk.files {
-        if wf.is_binary || wf.byte_size > DEFAULT_MAX_TEXT_FILE_BYTES {
+        if wf.is_binary {
+            continue;
+        }
+        let rel_path = to_rel_posix(root, &wf.path);
+        if wf.byte_size > DEFAULT_MAX_TEXT_FILE_BYTES {
+            if params.symbol.is_none()
+                && let Some((hit, src)) =
+                    stream_search_large_file(&wf, rel_path, params.pattern, &compiled, ctx)
+            {
+                candidate_hits.push((hit, src));
+            }
             continue;
         }
         let Ok(src) = std::fs::read_to_string(&wf.path) else {
@@ -112,7 +114,6 @@ fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadP
         if src.as_bytes().contains(&0) {
             continue;
         }
-        let rel_path = to_rel_posix(root, &wf.path);
         let lines: Vec<&str> = src.lines().collect();
         let Some((mut score, mut matched_lines)) =
             score_file_matches(&rel_path, params.pattern, &compiled, &lines)
@@ -139,7 +140,7 @@ fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadP
                 matched_lines,
                 windows,
             },
-            src,
+            SearchSource::Full(src),
         ));
     }
 
@@ -150,10 +151,10 @@ fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadP
     });
 
     let hits: Vec<SearchHit> = candidate_hits.iter().map(|(h, _)| h.clone()).collect();
-    let sources: Vec<String> = candidate_hits.iter().map(|(_, s)| s.clone()).collect();
+    let sources: Vec<SearchSource> = candidate_hits.into_iter().map(|(_, s)| s).collect();
 
     let max_tokens = effective_token_budget(governed.surface(), params.max_tokens);
-    let est_chars: usize = sources.iter().map(|s| s.chars().count()).sum();
+    let est_chars: usize = sources.iter().map(SearchSource::char_count).sum();
     let (fill_budget, reserved_stats) = resolve_stats_fill_budget(
         max_tokens, params.stats, params.json, params.max_tokens, 0, 0, est_chars,
     );
@@ -183,7 +184,7 @@ fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadP
             .iter()
             .zip(sources.iter())
             .filter(|(h, _)| kept.contains(&h.rel_path))
-            .map(|(_, s)| s.chars().count())
+            .map(|(_, s)| s.char_count())
             .sum();
         (out, kept, baseline, inc_chars)
     } else {
@@ -196,10 +197,10 @@ fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadP
             );
         }
         let inc_hits: Vec<SearchHit> = bo.included_indices.iter().map(|&i| hits[i].clone()).collect();
-        let inc_srcs: Vec<String> = bo.included_indices.iter().map(|&i| sources[i].clone()).collect();
+        let inc_srcs: Vec<SearchSource> = bo.included_indices.iter().map(|&i| sources[i].clone()).collect();
         let kept_files: Vec<String> = inc_hits.iter().map(|h| h.rel_path.clone()).collect();
-        let baseline = build_rg_baseline(&inc_hits, &inc_srcs, false);
-        let inc_chars: usize = inc_srcs.iter().map(|s| s.chars().count()).sum();
+        let baseline = build_mixed_rg_baseline(&inc_hits, &inc_srcs, false);
+        let inc_chars: usize = inc_srcs.iter().map(SearchSource::char_count).sum();
         let out = if params.json {
             format_search_json(params.pattern, &kept_files, &bo.bundle, false)
         } else {

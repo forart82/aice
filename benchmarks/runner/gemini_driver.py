@@ -13,9 +13,14 @@ from pathlib import Path
 from arms import ArmProvisionResult
 from config import NATIVE_FILE_TOOLS, PINNED_MODEL, compute_billable_quota
 
+ENV_ASSIGN_PREFIX_RE = r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)*"
 AICE_CLI_SUBCMD_RE = re.compile(
-    r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?aice\s+([a-zA-Z0-9_-]+)"
+    rf"(?:^|[;&|(\n]\s*){ENV_ASSIGN_PREFIX_RE}(?:[\w./-]+/)?aice\s+([a-zA-Z0-9_-]+)"
 )
+HOOK_ROUTED_CMD_RE = re.compile(
+    r"(?:^|[;&|(\n]\s*)(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)*AICE_HOOK_ROUTED=1\s+(?:[\w./-]+/)?aice\b"
+)
+MCP_IS_ERROR_RE = re.compile(r'"iserror"\s*:\s*true\b', re.I)
 HEREDOC_OPEN_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 RTK_CLI_RE = re.compile(r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?rtk(?:\s|$)")
 VERIFY_CMD_RE = re.compile(
@@ -35,6 +40,7 @@ NATIVE_EDIT_TOOLS = frozenset({
     "edit_file",
     "write_file",
     "write_to_file",
+    "replace",
     "replace_file_content",
     "multi_replace_file_content",
     "sed_file",
@@ -127,6 +133,12 @@ def _has_non_aice_chained_segment(cmd: str) -> bool:
     return any(not AICE_CLI_SUBCMD_RE.match(s) for s in segs)
 
 
+def _calc_pct_rust_parity(num: int, denom: int) -> float:
+    if denom <= 0:
+        return 0.0
+    return int((num / denom) * 1000.0 + 0.5) / 10.0
+
+
 def _output_indicates_failure(tool_name: str, output_text: str, error_text: str = "") -> bool:
     if error_text.strip():
         return True
@@ -135,7 +147,7 @@ def _output_indicates_failure(tool_name: str, output_text: str, error_text: str 
     lower = output_text.lower()
     if "benchmark isolation" in lower:
         return True
-    if tool_name == "call_mcp_tool" and '"iserror": true' in lower:
+    if tool_name in ("call_mcp_tool", "aice_read", "aice_splice") and MCP_IS_ERROR_RE.search(lower):
         return True
     if "Command exited with code " in output_text:
         return "Command exited with code 0." not in output_text
@@ -168,12 +180,31 @@ def _consume_audit_rtk_rewrite(audit_rtk_cmds: list[tuple[str, str]], cmd: str) 
     return False
 
 
+def _consume_audit_hook_routed(audit_hook_cmds: list[tuple[str, str]], cmd: str) -> str:
+    probe = cmd[:400]
+    for idx, (orig, rewr) in enumerate(audit_hook_cmds):
+        if probe == orig or (rewr and probe == rewr):
+            audit_hook_cmds.pop(idx)
+            return rewr or orig
+    return ""
+
+
+def _consume_fallback_event(fallback_events: list[tuple[str, str]], tool_name: str) -> str | None:
+    low = tool_name.lower()
+    for idx, (t, reason) in enumerate(fallback_events):
+        if t.lower() == low:
+            fallback_events.pop(idx)
+            return reason
+    return None
+
+
 def parse_stream_and_audit(
     stream_lines: list[str],
     arm: str,
     audit_log_path: Path,
     rule_bpe: int,
     schema_bpe: int,
+    routing_log_path: Path | None = None,
 ) -> dict:
     conversation_id = ""
     status = "FAIL_RUNNER"
@@ -197,7 +228,10 @@ def parse_stream_and_audit(
     rtk_shell_calls = 0
     mcp_schema_reads = 0
     native_file_calls = 0
+    fallback_file_calls = 0
     native_shell_calls = 0
+    stream_direct_ops = 0
+    stream_hook_routed_ops = 0
 
     sum_in = 0
     sum_cache = 0
@@ -207,11 +241,28 @@ def parse_stream_and_audit(
     result_usage: dict | None = None
 
     audit_records = _load_audit_records(audit_log_path)
+    routing_records = _load_audit_records(routing_log_path) if routing_log_path is not None else []
     audit_rtk_cmds: list[tuple[str, str]] = [
         (str(rec.get("command", "")), str(rec.get("rewritten_command", "")))
         for rec in audit_records
         if rec.get("tool") == "run_command" and rec.get("rtk_rewritten") is True
     ]
+    audit_hook_cmds: list[tuple[str, str]] = [
+        (str(rec.get("command", "")), str(rec.get("rewritten_command", "")))
+        for rec in audit_records
+        if rec.get("tool") == "run_command" and rec.get("hook_routed") is True
+    ]
+    fallback_queue: list[tuple[str, str]] = [
+        (str(rec.get("tool", "")), str(rec.get("reason", "") or "unknown"))
+        for rec in routing_records
+        if rec.get("routing") == "fallback"
+    ]
+    if not fallback_queue:
+        fallback_queue = [
+            (str(rec.get("tool", "")), str(rec.get("fallback_reason", "") or "unknown"))
+            for rec in audit_records
+            if rec.get("routing") == "fallback"
+        ]
 
     last_step_failed = False
     last_aice_step_failed = False
@@ -287,8 +338,10 @@ def parse_stream_and_audit(
                     if failed:
                         aice_tool_failed += 1
                         last_aice_step_failed = True
-                elif tname == "call_mcp_tool" and str(params.get("ServerName", "")).lower() == "aice":
-                    mcp_tool = str(params.get("ToolName") or "aice_unknown")
+                    else:
+                        stream_direct_ops += 1
+                elif tname == "call_mcp_tool" and str(params.get("ServerName", "")).strip('"').lower() == "aice":
+                    mcp_tool = str(params.get("ToolName") or "aice_unknown").strip('"')
                     aice_mcp_calls += 1
                     aice_mcp_by_tool[mcp_tool] = aice_mcp_by_tool.get(mcp_tool, 0) + 1
                     if mcp_tool == "aice_splice":
@@ -302,15 +355,28 @@ def parse_stream_and_audit(
                     if failed:
                         aice_tool_failed += 1
                         last_aice_step_failed = True
+                    else:
+                        stream_direct_ops += 1
                 elif tname == "run_command":
                     cmd = str(params.get("CommandLine") or "")
                     aice_subs = _extract_aice_subcommands(cmd)
+                    hook_routed_rewr = ""
+                    if not aice_subs:
+                        hook_routed_rewr = _consume_audit_hook_routed(audit_hook_cmds, cmd)
+                        if hook_routed_rewr:
+                            aice_subs = _extract_aice_subcommands(hook_routed_rewr)
                     if aice_subs:
                         aice_cli_calls += 1
+                        is_hook_routed_cmd = bool(
+                            hook_routed_rewr
+                            or HOOK_ROUTED_CMD_RE.search(cmd)
+                            or _consume_audit_hook_routed(audit_hook_cmds, cmd)
+                        )
                         for sub in aice_subs:
                             aice_cli_by_subcommand[sub] = aice_cli_by_subcommand.get(sub, 0) + 1
+                        effective_cmd = hook_routed_rewr or cmd
                         is_verify_only = all(sub == "verify" for sub in aice_subs)
-                        non_hd = _strip_heredocs(cmd)
+                        non_hd = _strip_heredocs(effective_cmd)
                         has_aice_verify = "verify" in aice_subs
                         combined_err = out_txt + "\n" + err_txt
                         genuine_aice_err = bool(AICE_GENUINE_ERR_RE.search(combined_err))
@@ -319,7 +385,7 @@ def parse_stream_and_audit(
                             and (
                                 has_aice_verify
                                 or (
-                                    _has_non_aice_chained_segment(cmd)
+                                    _has_non_aice_chained_segment(effective_cmd)
                                     and bool(VERIFY_CMD_RE.search(non_hd))
                                 )
                                 or (
@@ -341,6 +407,8 @@ def parse_stream_and_audit(
                                 else:
                                     verify_cmds_failed += 1
                                     shell_cmd_failed += 1
+                            else:
+                                stream_direct_ops += len(aice_subs)
                         else:
                             splice_errored = genuine_aice_err and bool(AICE_SPLICE_ERR_RE.search(combined_err))
                             if "splice" in aice_subs:
@@ -370,6 +438,13 @@ def parse_stream_and_audit(
                                 else:
                                     aice_tool_failed += 1
                                     last_aice_step_failed = True
+
+                            if not genuine_aice_err and (not failed or is_compound_verify):
+                                ok_subs = sum(1 for s in aice_subs if s != "verify" or not failed)
+                                if is_hook_routed_cmd:
+                                    stream_hook_routed_ops += ok_subs
+                                else:
+                                    stream_direct_ops += ok_subs
                     else:
                         is_rtk_call = bool(RTK_CLI_RE.search(cmd))
                         if not is_rtk_call and arm in ("gemini_rtk", "gemini_rtk_hook"):
@@ -390,9 +465,11 @@ def parse_stream_and_audit(
                             if has_edited and first_try_verify_ok is None:
                                 first_try_verify_ok = not failed
                 elif tname in NATIVE_FILE_TOOLS:
-                    p_arg = str(params.get("Path") or params.get("AbsolutePath") or "")
+                    p_arg = str(params.get("Path") or params.get("AbsolutePath") or params.get("path") or "").strip('"')
                     if "/mcp/" in p_arg and (p_arg.endswith(".json") or p_arg.endswith("instructions.md")):
                         mcp_schema_reads += 1
+                    elif _consume_fallback_event(fallback_queue, tname) is not None:
+                        fallback_file_calls += 1
                     else:
                         native_file_calls += 1
                         if tname in NATIVE_EDIT_TOOLS and not failed:
@@ -439,6 +516,42 @@ def parse_stream_and_audit(
     mcp_share = round((aice_mcp_calls / total_aice) * 100.0, 1) if total_aice > 0 else 0.0
     cli_share = round((aice_cli_calls / total_aice) * 100.0, 1) if total_aice > 0 else 0.0
 
+    # Compute routingStats matching crates/aice-telemetry/src/routing.rs
+    r_direct = sum(1 for r in routing_records if r.get("routing") == "direct")
+    r_hook_routed = sum(1 for r in routing_records if r.get("routing") == "hook_routed")
+    r_hook_blocked = sum(1 for r in routing_records if r.get("routing") == "hook_blocked")
+    r_fallback = sum(1 for r in routing_records if r.get("routing") == "fallback")
+    fallback_reasons: dict[str, int] = {}
+    for r in routing_records:
+        if r.get("routing") == "fallback":
+            rk = str(r.get("reason") or "unknown").strip() or "unknown"
+            fallback_reasons[rk] = fallback_reasons.get(rk, 0) + 1
+    if not routing_records and audit_records:
+        r_hook_routed = max(r_hook_routed, sum(1 for r in audit_records if r.get("hook_routed") is True))
+        r_hook_blocked = max(r_hook_blocked, sum(1 for r in audit_records if r.get("routing") == "hook_blocked"))
+        for r in audit_records:
+            if r.get("routing") == "fallback":
+                r_fallback += 1
+                rk = str(r.get("fallback_reason") or "unknown").strip() or "unknown"
+                fallback_reasons[rk] = fallback_reasons.get(rk, 0) + 1
+
+    direct_ops = max(stream_direct_ops, r_direct)
+    hook_routed_ops = max(stream_hook_routed_ops, r_hook_routed)
+    hook_blocked_ops = r_hook_blocked
+    fallback_ops = r_fallback
+    routing_total = direct_ops + hook_routed_ops + hook_blocked_ops + fallback_ops
+    non_voluntary = hook_routed_ops + hook_blocked_ops
+    routing_stats = {
+        "directOps": direct_ops,
+        "hookRoutedOps": hook_routed_ops,
+        "hookBlockedOps": hook_blocked_ops,
+        "fallbackOps": fallback_ops,
+        "directPct": _calc_pct_rust_parity(direct_ops, routing_total),
+        "nonVoluntaryPct": _calc_pct_rust_parity(non_voluntary, routing_total),
+        "fallbackPct": _calc_pct_rust_parity(fallback_ops, routing_total),
+        "fallbackReasons": dict(sorted(fallback_reasons.items())),
+    }
+
     return {
         "runner_status": status,
         "conversation_id": conversation_id,
@@ -466,11 +579,13 @@ def parse_stream_and_audit(
             "rtk_shell_calls": rtk_shell_calls,
             "mcp_schema_reads": mcp_schema_reads,
             "native_file_calls": native_file_calls,
+            "fallback_file_calls": fallback_file_calls,
             "native_shell_calls": native_shell_calls,
             "shell_file_bypasses": shell_file_bypasses,
             "aice_mcp_share_pct": mcp_share,
             "aice_cli_share_pct": cli_share,
         },
+        "routingStats": routing_stats,
         "provider_usage": {
             "uncached_input_tokens": uncached_in,
             "cache_read_tokens": cache_read,
@@ -501,7 +616,16 @@ def run_gemini_session(
 ) -> tuple[dict, float, bool]:
     env = dict(os.environ)
     env["PATH"] = f"{aice_bin.parent}:{env.get('PATH', '')}"
+    telemetry_dir = arm_prov.telemetry_dir or arm_prov.telemetry_path.parent
+    routing_path = arm_prov.routing_telemetry_path or (telemetry_dir / "routing.jsonl")
+    env["AICE_TELEMETRY_DIR"] = str(telemetry_dir)
     env["AICE_TELEMETRY_PATH"] = str(arm_prov.telemetry_path)
+    env["AICE_ROUTING_TELEMETRY_PATH"] = str(routing_path)
+    env["AICE_TELEMETRY_ERRORS_PATH"] = str(telemetry_dir / "errors.jsonl")
+    if arm_prov.isolated_home is not None:
+        env["AICE_AGENT_HOME"] = str(arm_prov.isolated_home)
+    if arm_prov.pre_tool_use_script is not None:
+        env["AICE_PRE_TOOL_USE_SCRIPT"] = str(arm_prov.pre_tool_use_script)
     env["AICE_BENCH_ARM"] = arm_prov.arm
     env["AICE_BENCH_AUDIT_LOG"] = str(arm_prov.audit_log_path)
 
@@ -548,6 +672,7 @@ def run_gemini_session(
         arm_prov.audit_log_path,
         arm_prov.rule_card_bpe_cl100k,
         arm_prov.mcp_schema_bpe_cl100k,
+        routing_log_path=routing_path,
     )
     if timed_out:
         parsed["runner_status"] = "TIMEOUT"

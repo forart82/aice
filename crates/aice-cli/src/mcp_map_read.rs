@@ -10,7 +10,10 @@ use aice_pipeline::{
 use aice_telemetry::TelemetryOpKind;
 
 use crate::mcp_args::{RpcErr, opt_bool, opt_line_range_selectors, opt_str, opt_usize};
-use crate::mcp_read_targets::{collect_read_targets, extract_files_only_filter};
+use crate::mcp_read_targets::{
+    collect_read_targets, ext_glob_from_list, extract_files_only_filter, merge_glob_and_ext,
+    parse_ext_list,
+};
 
 const KNOWN_READ_KEYS: &[&str] = &[
     "path", "paths", "targets", "files", "filesOrDirs", "ranges", "filePath", "fileOrDir", "file",
@@ -64,12 +67,18 @@ pub fn handle_read(
         Some("search" | "grep") if search.is_none() => search = pat_alias.clone(),
         _ => {}
     }
+    let has_content_search = search.is_some()
+        || (matches!(mode.as_deref(), Some("search" | "grep")) && pat_alias.is_some())
+        || (!files_only && pat_alias.is_some());
     if search.is_none() {
-        if files_only {
-            if let Some(g) = glob_alias {
+        if files_only || (files_with_matches && (glob_alias.is_some() || ext_alias.is_some())) {
+            files_only = true;
+            if let (Some(g), Some(e)) = (glob_alias.as_deref(), ext_alias.as_deref()) {
+                search = merge_glob_and_ext(Some(g), Some(e), cwd).into_iter().next();
+            } else if let Some(g) = glob_alias {
                 search = Some(g);
             } else if let Some(ext_raw) = ext_alias {
-                let exts: Vec<&str> = ext_raw.split(',').map(|s| s.trim().trim_start_matches('.')).filter(|s| !s.is_empty()).collect();
+                let exts = parse_ext_list(&ext_raw);
                 if exts.len() == 1 {
                     search = Some(format!("*.{}", exts[0]));
                 } else if exts.len() > 1 {
@@ -81,11 +90,24 @@ pub fn handle_read(
         } else if let Some(p) = pat_alias {
             search = Some(p);
         } else if let Some(ext_raw) = ext_alias {
-            let exts: Vec<&str> = ext_raw.split(',').map(|s| s.trim().trim_start_matches('.')).filter(|s| !s.is_empty()).collect();
+            let exts = parse_ext_list(&ext_raw);
             if !exts.is_empty() {
                 files_only = true;
-                search = Some(if exts.len() == 1 { format!("*.{}", exts[0]) } else { format!("/\\.({})$/i", exts.join("|")) });
+                search = if exts.len() == 1 {
+                    Some(format!("*.{}", exts[0]))
+                } else {
+                    Some(format!("/\\.({})$/i", exts.join("|")))
+                };
             }
+        } else if let Some(g) = glob_alias {
+            targets.push(g);
+        }
+    } else {
+        let merged = merge_glob_and_ext(glob_alias.as_deref(), ext_alias.as_deref(), cwd);
+        if merged.is_empty() && let Some(eg) = ext_alias.as_deref().and_then(|e| ext_glob_from_list(&parse_ext_list(e))) {
+            targets.push(eg);
+        } else {
+            targets.extend(merged);
         }
     }
     let raw = opt_bool(args, &["raw"])?.unwrap_or(false);
@@ -120,7 +142,7 @@ pub fn handle_read(
         targets.push(".".to_string());
     }
 
-    if files_with_matches && let Some(pattern) = search {
+    if files_with_matches && has_content_search && let Some(pattern) = search {
         let label = targets.first().cloned().unwrap_or_else(|| "<directory>".to_string());
         let op = SearchOp {
             pattern,

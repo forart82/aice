@@ -62,6 +62,7 @@ impl TempDir {
             .expect("authorize find");
         let opts = FindWalkOpts {
             max_depth: op.depth,
+            dirs_only: op.dirs_only,
             include_hidden: op.full,
             skip_lockfiles: true,
             include_binary: false,
@@ -403,6 +404,7 @@ fn regex_windows_find_dot_slash_search_max_tokens_zero_and_project_domain() {
             targets,
             target_paths: Vec::new(),
             depth: None,
+            dirs_only: false,
             search: None,
             full: false,
             max_tokens: None,
@@ -545,6 +547,7 @@ fn iteration2_tight_budget_honesty_windows_find_globs_coalesce_and_raw_strings()
             targets: Vec::new(),
             target_paths: Vec::new(),
             depth: None,
+            dirs_only: false,
             search: None,
             full: false,
             max_tokens: Some(mt),
@@ -565,6 +568,7 @@ fn iteration2_tight_budget_honesty_windows_find_globs_coalesce_and_raw_strings()
         targets: vec![".\\src\\".into()],
         target_paths: Vec::new(),
         depth: None,
+        dirs_only: false,
         search: None,
         full: false,
         max_tokens: None,

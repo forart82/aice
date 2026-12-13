@@ -1,5 +1,6 @@
 pub mod fuzzy_rank;
 mod fuzzy_score;
+mod ignore_git;
 mod ignore_paths;
 pub mod ignore_rules;
 pub mod symbol_rank;

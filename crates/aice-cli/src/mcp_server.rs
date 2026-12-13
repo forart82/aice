@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use aice_governance::{AdminAction, AdminOp, JsonValue, parse_json};
 use aice_pipeline::StdoutWriter;
@@ -8,9 +8,13 @@ use crate::cmd_admin::run_admin;
 use crate::mcp_framing::{FrameEvent, McpFrameReader};
 use crate::mcp_map_read::handle_read;
 use crate::mcp_map_write::handle_write;
+use crate::mcp_roots::{
+    McpSessionState, apply_roots_list_result, record_mcp_error, resolve_call_cwd,
+    send_roots_list_request,
+};
 use crate::mcp_schemas::{
-    WorkspaceRootResolution, build_initialize_result_with_note, build_tools_list_result,
-    resolve_workspace_root_detailed,
+    WorkspaceRootsResolution, build_initialize_result_with_note, build_tools_list_result,
+    resolve_workspace_roots_detailed,
 };
 
 pub const MCP_EXPOSED_TOOLS: [&str; 2] = ["aice_read", "aice_splice"];
@@ -29,14 +33,13 @@ pub fn run_mcp(op: AdminOp, cwd: &Path) -> i32 {
 
     let stdin = std::io::stdin();
     let mut reader = McpFrameReader::new(stdin.lock());
-    let mut session_cwd = cwd.to_path_buf();
-    let mut initialized = false;
-    let mut session_block: Option<String> = None;
+    let mut state = McpSessionState::new(cwd);
 
     loop {
         match reader.next_frame() {
             Ok(None) => break,
             Ok(Some(FrameEvent::ParseError)) => {
+                record_mcp_error(state.default_cwd(), "mcp", "<mcp>", "Parse error");
                 StdoutWriter::emit_mcp_error(
                     &JsonValue::Null,
                     -32700,
@@ -46,19 +49,13 @@ pub fn run_mcp(op: AdminOp, cwd: &Path) -> i32 {
             }
             Ok(Some(FrameEvent::Message(msg))) => {
                 let framed = reader.is_framed();
-                let is_notif = msg
-                    .as_object()
-                    .is_some_and(|o| o.get("method").and_then(JsonValue::as_str).is_some() && matches!(o.get("id"), None | Some(JsonValue::Null)));
+                let is_notif = msg.as_object().is_some_and(|o| {
+                    o.get("method").and_then(JsonValue::as_str).is_some()
+                        && matches!(o.get("id"), None | Some(JsonValue::Null))
+                });
                 let mut emitted = false;
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    handle_message(
-                        &msg,
-                        &mut session_cwd,
-                        &mut initialized,
-                        &mut session_block,
-                        framed,
-                        &mut emitted,
-                    );
+                    handle_message(&msg, &mut state, framed, &mut emitted);
                 }));
                 if res.is_err() && !is_notif && !emitted {
                     let req_id = msg
@@ -66,6 +63,12 @@ pub fn run_mcp(op: AdminOp, cwd: &Path) -> i32 {
                         .and_then(|o| o.get("id"))
                         .cloned()
                         .unwrap_or(JsonValue::Null);
+                    record_mcp_error(
+                        state.default_cwd(),
+                        "mcp",
+                        "<mcp>",
+                        "Internal error while handling MCP request",
+                    );
                     StdoutWriter::emit_mcp_error(
                         &req_id,
                         -32603,
@@ -81,64 +84,74 @@ pub fn run_mcp(op: AdminOp, cwd: &Path) -> i32 {
     0
 }
 
-fn handle_message(
-    msg: &JsonValue,
-    session_cwd: &mut PathBuf,
-    initialized: &mut bool,
-    session_block: &mut Option<String>,
-    framed: bool,
-    emitted: &mut bool,
-) {
+fn handle_message(msg: &JsonValue, state: &mut McpSessionState, framed: bool, emitted: &mut bool) {
     let Some(obj) = msg.as_object() else {
         *emitted = true;
+        record_mcp_error(state.default_cwd(), "mcp", "<mcp>", "Invalid Request");
         StdoutWriter::emit_mcp_error(&JsonValue::Null, -32600, "Invalid Request", framed);
         return;
     };
 
     let req_id = obj.get("id").cloned().unwrap_or(JsonValue::Null);
+    if obj.get("method").is_none() && (obj.contains_key("result") || obj.contains_key("error")) {
+        if let Some(pending) = state.pending_roots_req_id
+            && req_id.as_i64() == Some(pending)
+        {
+            state.pending_roots_req_id = None;
+            if let Some(result_val) = obj.get("result") {
+                apply_roots_list_result(state, result_val);
+            }
+        }
+        return;
+    }
+
     let Some(method) = obj.get("method").and_then(JsonValue::as_str) else {
         *emitted = true;
+        record_mcp_error(state.default_cwd(), "mcp", "<mcp>", "Invalid Request");
         StdoutWriter::emit_mcp_error(&req_id, -32600, "Invalid Request", framed);
         return;
     };
 
-    let is_notification = matches!(obj.get("id"), None | Some(JsonValue::Null));
-    if is_notification {
+    if matches!(obj.get("id"), None | Some(JsonValue::Null)) {
+        let should_query_roots = state.client_supports_roots
+            && ((matches!(method, "notifications/initialized" | "initialized")
+                && state.pending_roots_req_id.is_none())
+                || method == "notifications/roots/list_changed");
+        if should_query_roots {
+            send_roots_list_request(state, framed);
+        }
         return;
     }
 
     match method {
         "initialize" => {
             let mut init_note = None;
-            if !*initialized {
-                match resolve_workspace_root_detailed(obj.get("params"), session_cwd) {
-                    WorkspaceRootResolution::Adopted(root) => *session_cwd = root,
-                    WorkspaceRootResolution::LaunchDisabledWithOverride {
-                        launch_root,
-                        requested,
-                    } => {
+            if !state.initialized {
+                state.client_supports_roots = obj
+                    .get("params")
+                    .and_then(JsonValue::as_object)
+                    .and_then(|p| p.get("capabilities"))
+                    .and_then(JsonValue::as_object)
+                    .and_then(|c| c.get("roots"))
+                    .is_some_and(|r| !matches!(r, JsonValue::Null | JsonValue::Bool(false)));
+                match resolve_workspace_roots_detailed(obj.get("params"), &state.launch_cwd) {
+                    WorkspaceRootsResolution::Adopted(roots) => state.session_roots = roots,
+                    WorkspaceRootsResolution::LaunchDisabledWithOverride { launch_root, requested } => {
                         init_note = Some(format!(
-                            "Note: launch_cwd ({}) has aice.config.json with \"enabled\": false, blocking workspaceFolders/rootUri override ({requested}); run 'aice enable' or launch your IDE in the target repo.",
-                            launch_root.display()
-                        ));
-                        *session_block = Some(format!(
-                            "AICE is disabled in launch_cwd ({}) via aice.config.json (\"enabled\": false), so explicit workspaceFolders/rootUri override ({requested}) is blocked. Run 'aice enable' or launch your IDE in the target repo.",
+                            "Note: launch_cwd ({}) has \"enabled\": false for relative calls ({requested}); pass explicit enabled paths or run 'aice enable'.",
                             launch_root.display()
                         ));
                     }
-                    WorkspaceRootResolution::ExplicitTargetDisabled { target_root } => {
+                    WorkspaceRootsResolution::ExplicitTargetDisabled { target_root } => {
+                        state.disabled_default_root = Some(target_root.clone());
                         init_note = Some(format!(
-                            "Note: requested workspace root ({}) has aice.config.json with \"enabled\": false; run 'aice enable' in that repo.",
-                            target_root.display()
-                        ));
-                        *session_block = Some(format!(
-                            "AICE is disabled for requested workspace root ({}) via aice.config.json (\"enabled\": false). Run 'aice enable' in that repo or use native tools.",
+                            "Note: requested workspace root ({}) has \"enabled\": false; run 'aice enable' in that repo.",
                             target_root.display()
                         ));
                     }
-                    WorkspaceRootResolution::KeepLaunch => {}
+                    WorkspaceRootsResolution::KeepLaunch => {}
                 }
-                *initialized = true;
+                state.initialized = true;
             }
             let result = build_initialize_result_with_note(obj.get("params"), init_note.as_deref());
             *emitted = true;
@@ -146,35 +159,21 @@ fn handle_message(
         }
         "ping" => {
             *emitted = true;
-            StdoutWriter::emit_mcp_result(
-                &req_id,
-                &JsonValue::Object(BTreeMap::new()),
-                framed,
-            );
+            StdoutWriter::emit_mcp_result(&req_id, &JsonValue::Object(BTreeMap::new()), framed);
         }
         "tools/list" => {
-            let list = build_tools_list_result();
             *emitted = true;
-            StdoutWriter::emit_mcp_result(&req_id, &list, framed);
+            StdoutWriter::emit_mcp_result(&req_id, &build_tools_list_result(), framed);
         }
         "tools/call" => {
             *emitted = true;
-            dispatch_tools_call(
-                obj.get("params"),
-                &req_id,
-                session_cwd,
-                session_block.as_deref(),
-                framed,
-            );
+            dispatch_tools_call(obj.get("params"), &req_id, state, framed);
         }
         other => {
             *emitted = true;
-            StdoutWriter::emit_mcp_error(
-                &req_id,
-                -32601,
-                &format!("Method not found: {other}"),
-                framed,
-            );
+            let msg = format!("Method not found: {other}");
+            record_mcp_error(state.default_cwd(), "mcp", "<mcp>", &msg);
+            StdoutWriter::emit_mcp_error(&req_id, -32601, &msg, framed);
         }
     }
 }
@@ -182,22 +181,26 @@ fn handle_message(
 fn dispatch_tools_call(
     params: Option<&JsonValue>,
     id: &JsonValue,
-    cwd: &Path,
-    session_block: Option<&str>,
+    state: &McpSessionState,
     framed: bool,
 ) {
+    let err_cwd = state.default_cwd();
     let Some(pmap) = params.and_then(JsonValue::as_object) else {
-        StdoutWriter::emit_mcp_error(id, -32602, "Invalid params: expected object", framed);
+        let msg = "Invalid params: expected object";
+        record_mcp_error(err_cwd, "mcp", "<mcp>", msg);
+        StdoutWriter::emit_mcp_error(id, -32602, msg, framed);
         return;
     };
-
     let Some(tool_name) = pmap.get("name").and_then(JsonValue::as_str) else {
-        StdoutWriter::emit_mcp_error(id, -32602, "Invalid params: missing tool name", framed);
+        let msg = "Invalid params: missing tool name";
+        record_mcp_error(err_cwd, "mcp", "<mcp>", msg);
+        StdoutWriter::emit_mcp_error(id, -32602, msg, framed);
         return;
     };
-
     if !is_supported_mcp_tool(tool_name) {
-        StdoutWriter::emit_mcp_error(id, -32602, &format!("Unknown tool: {tool_name}"), framed);
+        let msg = format!("Unknown tool: {tool_name}");
+        record_mcp_error(err_cwd, "mcp", "<mcp>", &msg);
+        StdoutWriter::emit_mcp_error(id, -32602, &msg, framed);
         return;
     }
 
@@ -214,37 +217,35 @@ fn dispatch_tools_call(
                 parsed_str_args = m;
                 &parsed_str_args
             } else {
-                StdoutWriter::emit_mcp_error(
-                    id,
-                    -32602,
-                    "Invalid params: arguments must be an object",
-                    framed,
-                );
+                let msg = "Invalid params: arguments must be an object";
+                record_mcp_error(err_cwd, tool_name, "<mcp>", msg);
+                StdoutWriter::emit_mcp_error(id, -32602, msg, framed);
                 return;
             }
         }
         Some(_) => {
-            StdoutWriter::emit_mcp_error(
-                id,
-                -32602,
-                "Invalid params: arguments must be an object",
-                framed,
-            );
+            let msg = "Invalid params: arguments must be an object";
+            record_mcp_error(err_cwd, tool_name, "<mcp>", msg);
+            StdoutWriter::emit_mcp_error(id, -32602, msg, framed);
             return;
         }
     };
 
-    if let Some(reason) = session_block {
-        StdoutWriter::emit_mcp_tool_error(id, reason, framed);
-        return;
-    }
-
+    let call_cwd = resolve_call_cwd(
+        tool_name,
+        args,
+        &state.launch_cwd,
+        &state.session_roots,
+        state.disabled_default_root.as_deref(),
+    );
     let res = match tool_name {
-        "aice_read" => handle_read(args, id, cwd, framed),
-        "aice_splice" => handle_write(args, id, cwd, framed),
+        "aice_read" => handle_read(args, id, &call_cwd, framed),
+        "aice_splice" => handle_write(args, id, &call_cwd, framed),
         _ => Err((-32602, format!("Unknown tool: {tool_name}"))),
     };
     if let Err((code, msg)) = res {
+        let op = if tool_name == "aice_splice" { "splice" } else { "read" };
+        record_mcp_error(&call_cwd, op, "<mcp>", &msg);
         StdoutWriter::emit_mcp_error(id, code, &msg, framed);
     }
 }

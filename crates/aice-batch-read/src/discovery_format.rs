@@ -12,8 +12,11 @@ pub struct DiscoveryEntry {
     pub bytes: u64,
 }
 
-fn fmt_entry_item(name: &str, lines: usize, depth: Option<usize>) -> String {
-    if depth.is_some() && lines <= 120 {
+fn fmt_entry_item(name: &str, lines: usize, depth: Option<usize>, dirs_only: bool) -> String {
+    if dirs_only {
+        let clean = name.trim_end_matches('/');
+        format!("{clean}/")
+    } else if depth.is_some() && lines <= 120 {
         name.to_string()
     } else {
         format!("{name} ({lines}L)")
@@ -49,6 +52,16 @@ pub fn format_discovery_text(
     depth: Option<usize>,
     max_tokens: usize,
 ) -> String {
+    format_discovery_text_with_dirs(entries, boundary_dirs, depth, max_tokens, false)
+}
+
+pub fn format_discovery_text_with_dirs(
+    entries: &[DiscoveryEntry],
+    boundary_dirs: &[String],
+    depth: Option<usize>,
+    max_tokens: usize,
+    dirs_only: bool,
+) -> String {
     if entries.is_empty() && boundary_dirs.is_empty() {
         return String::new();
     }
@@ -58,7 +71,7 @@ pub fn format_discovery_text(
         for e in entries {
             groups.push(OutputGroup {
                 prefix: String::new(),
-                items: vec![fmt_entry_item(&e.rel_path, e.lines, depth)],
+                items: vec![fmt_entry_item(&e.rel_path, e.lines, depth, dirs_only)],
             });
         }
     } else {
@@ -74,7 +87,7 @@ pub fn format_discovery_text(
         if let Some(root_files) = by_dir.remove("") {
             let joined = root_files
                 .iter()
-                .map(|e| fmt_entry_item(&e.rel_path, e.lines, depth))
+                .map(|e| fmt_entry_item(&e.rel_path, e.lines, depth, dirs_only))
                 .collect();
             groups.push(OutputGroup {
                 prefix: String::new(),
@@ -87,7 +100,7 @@ pub fn format_discovery_text(
                     .iter()
                     .map(|e| {
                         let base = e.rel_path.rsplit('/').next().unwrap_or(&e.rel_path);
-                        fmt_entry_item(base, e.lines, depth)
+                        fmt_entry_item(base, e.lines, depth, dirs_only)
                     })
                     .collect();
                 groups.push(OutputGroup {
@@ -97,7 +110,7 @@ pub fn format_discovery_text(
             } else if let Some(only) = items.first() {
                 groups.push(OutputGroup {
                     prefix: String::new(),
-                    items: vec![fmt_entry_item(&only.rel_path, only.lines, depth)],
+                    items: vec![fmt_entry_item(&only.rel_path, only.lines, depth, dirs_only)],
                 });
             }
         }

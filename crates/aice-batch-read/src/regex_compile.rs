@@ -1,5 +1,6 @@
 use crate::regex_mini::PatternMatch;
-use crate::regex_parse::parse_regex;
+pub use crate::regex_parse::has_redos_risk;
+use crate::regex_parse::parse_regex_detailed;
 
 #[derive(Debug, Clone)]
 pub enum CharClassItem {
@@ -149,45 +150,6 @@ pub fn normalize_bre(raw: &str) -> String {
     out
 }
 
-pub fn has_redos_risk(pat: &str) -> bool {
-    if pat.len() > 512 {
-        return true;
-    }
-    if pat.matches(".*").count() + pat.matches(".+").count() > 4 {
-        return true;
-    }
-    let bytes = pat.as_bytes();
-    let mut depth = 0usize;
-    let mut inner_quant = [false; 32];
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        match bytes[i] {
-            b'(' => {
-                depth = (depth + 1).min(31);
-                inner_quant[depth] = false;
-            }
-            b')' => {
-                let had_quant = inner_quant[depth];
-                depth = depth.saturating_sub(1);
-                if had_quant && matches!(bytes.get(i + 1), Some(b'*' | b'+' | b'{')) {
-                    return true;
-                }
-                if had_quant {
-                    inner_quant[depth] = true;
-                }
-            }
-            b'*' | b'+' => inner_quant[depth] = true,
-            _ => {}
-        }
-        i += 1;
-    }
-    false
-}
-
 fn has_anchor_node(node: &RegexNode) -> bool {
     match node {
         RegexNode::AnchorStart
@@ -202,11 +164,23 @@ fn has_anchor_node(node: &RegexNode) -> bool {
 }
 
 pub fn compile_search_pattern(raw: &str, case_insensitive: bool) -> CompiledPattern {
+    compile_search_pattern_with_warning(raw, case_insensitive).0
+}
+
+pub fn compile_search_pattern_with_warning(
+    raw: &str,
+    case_insensitive: bool,
+) -> (CompiledPattern, Option<String>) {
     let normalized = normalize_bre(raw);
     if has_redos_risk(&normalized) {
-        return CompiledPattern::literal(raw, case_insensitive, false);
+        return (
+            CompiledPattern::literal(raw, case_insensitive, false),
+            Some(format!(
+                "Warning: search pattern '{raw}' exceeds regex complexity limits; falling back to literal matching.\n"
+            )),
+        );
     }
-    match parse_regex(&normalized) {
+    match parse_regex_detailed(&normalized) {
         Ok(ast) => {
             let anchored = has_anchor_node(&ast);
             let compiled = CompiledPattern {
@@ -217,12 +191,22 @@ pub fn compile_search_pattern(raw: &str, case_insensitive: bool) -> CompiledPatt
                 ast: Some(ast),
             };
             if !raw.is_empty() && !anchored && compiled.find_in_line("").is_some() {
-                CompiledPattern::literal(raw, case_insensitive, false)
+                (
+                    CompiledPattern::literal(raw, case_insensitive, false),
+                    Some(format!(
+                        "Warning: search pattern '{raw}' matches empty string; falling back to literal matching.\n"
+                    )),
+                )
             } else {
-                compiled
+                (compiled, None)
             }
         }
-        Err(()) => CompiledPattern::literal(raw, case_insensitive, false),
+        Err(reason) => (
+            CompiledPattern::literal(raw, case_insensitive, false),
+            Some(format!(
+                "Warning: search pattern '{raw}' uses unsupported or invalid regex ({reason}); falling back to literal matching.\n"
+            )),
+        ),
     }
 }
 
@@ -232,9 +216,9 @@ pub fn compile_slash_regex(raw: &str) -> Result<CompiledPattern, String> {
         return Err("Empty regex pattern".to_string());
     }
     if has_redos_risk(&body) {
-        return Ok(CompiledPattern::literal(&body, ci, ml));
+        return Err(format!("Unsupported regex '/{body}/': nested quantifiers / ReDoS risk"));
     }
-    match parse_regex(&body) {
+    match parse_regex_detailed(&body) {
         Ok(ast) => Ok(CompiledPattern {
             raw: body,
             case_insensitive: ci,
@@ -242,7 +226,7 @@ pub fn compile_slash_regex(raw: &str) -> Result<CompiledPattern, String> {
             is_literal: false,
             ast: Some(ast),
         }),
-        Err(()) => Err(format!("Malformed regex '/{body}/'")),
+        Err(reason) => Err(format!("Malformed or unsupported regex '/{body}/': {reason}")),
     }
 }
 

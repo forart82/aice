@@ -305,14 +305,14 @@ fn w4_m2_line_shift_create_bw2_heredoc_guards_and_hunk_fixes() {
 
     // -c fenced markdown, python triple quotes, P4/P5, 123: 456 hunk, Tier 2 duplicate
     tw.write("doc.md", "# Title\n");
-    assert_eq!(tw.run(&["splice", "doc.md", "-c", "# Updated\n```\n=== /etc/passwd ===\n```\n"], None).status.code(), Some(0));
+    assert_eq!(tw.run(&["splice", "doc.md", "--overwrite", "-c", "# Updated\n```\n=== /etc/passwd ===\n```\n"], None).status.code(), Some(0));
     assert!(tw.read("doc.md").contains("=== /etc/passwd ==="));
 
     tw.write("app.py", "def f():\n    pass\n");
-    assert_eq!(tw.run(&["splice", "app.py", "-c", "def f():\n    \"\"\"\n=== other.rs ===\n    \"\"\"\n    return 1\n"], None).status.code(), Some(0));
+    assert_eq!(tw.run(&["splice", "app.py", "--overwrite", "-c", "def f():\n    \"\"\"\n=== other.rs ===\n    \"\"\"\n    return 1\n"], None).status.code(), Some(0));
 
     tw.write("notes.txt", "init\n");
-    let p45 = "=== notes.txt ===\n# Heading\n=== Section Title\ncat <<'EOF'\nhello\nEOF\n";
+    let p45 = "=== notes.txt:overwrite ===\n# Heading\n=== Section Title\ncat <<'EOF'\nhello\nEOF\n";
     assert_eq!(tw.run(&["splice", "--stdin"], Some(p45)).status.code(), Some(0));
     let notes = tw.read("notes.txt");
     assert!(notes.contains("=== Section Title") && notes.trim_end().ends_with("EOF"));

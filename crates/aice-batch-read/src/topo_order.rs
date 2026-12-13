@@ -189,6 +189,7 @@ fn collect_workspace_text_paths(governed: &Governed) -> Vec<(String, PathBuf)> {
         targets: Vec::new(),
         target_paths: Vec::new(),
         depth: None,
+        dirs_only: false,
         search: None,
         full: false,
         max_tokens: None,

@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use aice_lang_registry::LanguageId;
 
@@ -85,6 +86,7 @@ pub struct VirtualFile {
     pub original_disk: Option<String>,
     pub current: String,
     pub existed_on_disk: bool,
+    pub orig_meta: Option<(u64, Option<SystemTime>)>,
     pub eol: &'static str,
     pub replaced_baselines: Vec<String>,
     pub native_write_inputs: Vec<String>,

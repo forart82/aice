@@ -2,9 +2,10 @@ use std::path::{Path, PathBuf};
 
 use crate::agents_formats::{
     has_aider_yaml_str, has_codex_toml_str, has_goose_yaml_str, has_json_mcp_str,
+    has_opencode_mcp_str,
 };
 use crate::agents_hooks::{
-    HookMode, detect_agy_hooks_json_mode, detect_json_pre_tool_use_hook_mode, hook_script_path,
+    HookMode, detect_agy_hooks_json_mode, detect_json_pre_tool_use_hook_mode,
 };
 use crate::agents_render::{
     AgentActionResult, AgentSetupOptions, AgentStatusEntry, SupportedAgentId,
@@ -172,11 +173,7 @@ pub fn get_agents_status(opts: &AgentSetupOptions) -> AgentActionResult {
 }
 
 fn inspect_single_agent(home: &Path, override_home: Option<&Path>, id: SupportedAgentId) -> AgentStatusEntry {
-    let script_exists = hook_script_path(home).is_file();
     let detect_hook = |settings_path: &Path| -> HookMode {
-        if !script_exists {
-            return HookMode::Off;
-        }
         read_if_file(settings_path)
             .and_then(|s| detect_json_pre_tool_use_hook_mode(&s))
             .unwrap_or(HookMode::Off)
@@ -197,13 +194,9 @@ fn inspect_single_agent(home: &Path, override_home: Option<&Path>, id: Supported
             let ok = read_if_file(&s1).is_some_and(|s| has_json_mcp_str(&s))
                 && read_if_file(&s2).is_some_and(|s| has_json_mcp_str(&s));
             let pok = has_markdown_directive(&prompt) && has_markdown_directive(&r);
-            let agy_hook = if !script_exists {
-                HookMode::Off
-            } else {
-                read_if_file(&hooks_p)
-                    .and_then(|s| detect_agy_hooks_json_mode(&s))
-                    .unwrap_or(HookMode::Off)
-            };
+            let agy_hook = read_if_file(&hooks_p)
+                .and_then(|s| detect_agy_hooks_json_mode(&s))
+                .unwrap_or(HookMode::Off);
             (&["agy", "gemini"][..], s2, Some(prompt), ok, pok, Some(agy_hook))
         }
         SupportedAgentId::Codex => {
@@ -216,7 +209,7 @@ fn inspect_single_agent(home: &Path, override_home: Option<&Path>, id: Supported
         SupportedAgentId::Opencode => {
             let mcp = home.join(".config/opencode/opencode.json");
             let prompt = home.join(".config/opencode/AGENTS.md");
-            let ok = read_if_file(&mcp).is_some_and(|s| has_json_mcp_str(&s));
+            let ok = read_if_file(&mcp).is_some_and(|s| has_opencode_mcp_str(&s));
             let pok = has_markdown_directive(&prompt);
             (&["opencode"][..], mcp, Some(prompt), ok, pok, None)
         }

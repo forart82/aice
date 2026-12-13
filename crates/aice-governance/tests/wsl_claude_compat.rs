@@ -40,6 +40,7 @@ fn claude_setup_never_injects_mcp_servers_into_settings_json_and_heals_legacy_en
         all: false,
         agent: Some("claude".into()),
         global_rules: false,
+        global_rules_explicit: None,
     });
     let claude = &res.agents[0];
     assert!(claude.mcp_configured, "claude ~/.claude.json must be configured");
@@ -64,6 +65,7 @@ fn claude_setup_never_injects_mcp_servers_into_settings_json_and_heals_legacy_en
         all: false,
         agent: Some("claude".into()),
         global_rules: false,
+        global_rules_explicit: None,
     });
     let clean_raw = std::fs::read_to_string(home.join(".claude/settings.json")).unwrap();
     assert!(!clean_raw.contains("mcpServers"));
@@ -98,6 +100,7 @@ fn claude_setup_writes_absolute_local_bin_aice_command_and_preserves_0600_mode()
         all: false,
         agent: Some("claude".into()),
         global_rules: false,
+        global_rules_explicit: None,
     });
     assert!(res.agents[0].mcp_configured);
     assert!(res.agents[0].error.is_none());
@@ -126,6 +129,7 @@ fn claude_setup_writes_absolute_local_bin_aice_command_and_preserves_0600_mode()
         all: false,
         agent: Some("claude".into()),
         global_rules: false,
+        global_rules_explicit: None,
     });
     assert!(status.agents[0].mcp_configured);
 
@@ -134,6 +138,7 @@ fn claude_setup_writes_absolute_local_bin_aice_command_and_preserves_0600_mode()
         all: false,
         agent: Some("claude".into()),
         global_rules: false,
+        global_rules_explicit: None,
     });
     assert!(!removed.agents[0].mcp_configured);
 
@@ -157,6 +162,7 @@ fn claude_setup_merges_node_lone_surrogates_without_weakening_strict_parse_json(
         all: false,
         agent: Some("claude".into()),
         global_rules: false,
+        global_rules_explicit: None,
     });
     assert!(res.agents[0].error.is_none(), "unexpected error: {:?}", res.agents[0].error);
     assert!(res.agents[0].mcp_configured);
@@ -171,6 +177,7 @@ fn claude_setup_merges_node_lone_surrogates_without_weakening_strict_parse_json(
         all: false,
         agent: Some("claude".into()),
         global_rules: false,
+        global_rules_explicit: None,
     });
     assert!(bad.agents[0].error.is_some());
 
@@ -226,6 +233,7 @@ fn non_utf8_claude_json_is_never_wiped_and_bom_crlf_rules_preserve_bom_and_h1() 
         all: false,
         agent: Some("claude".into()),
         global_rules: false,
+        global_rules_explicit: None,
     });
     assert!(res.agents[0].error.is_some(), "non-UTF-8 .claude.json must record read error");
     assert_eq!(

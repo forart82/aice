@@ -1,16 +1,18 @@
-use std::collections::BTreeMap;
-use std::io::Read;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use aice_governance::{JsonValue, parse_json};
+use aice_governance::parse_json;
 
+use crate::analyze_transcript_db::{
+    agy_db_roots, claude_encoded_dir_matches, extract_agy_uuid_from_path, load_agy_db_workspaces,
+};
 use crate::analyze_transcript_extract::{apply_record_events, extract_record_events};
-use crate::env::std_env;
-
-const MAX_TRANSCRIPT_FILES: usize = 512;
-const MAX_PER_DIR_SCAN_FILES: usize = 2048;
-const MAX_TRANSCRIPT_FILE_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_TRANSCRIPT_LINE_BYTES: usize = 1024 * 1024;
+pub use crate::analyze_transcript_scan::{
+    discover_transcript_files, discover_transcript_files_for_project,
+    discover_transcript_files_in_dirs,
+};
+use crate::analyze_transcript_scan::read_bounded_line;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscriptErrorSample {
@@ -29,6 +31,7 @@ pub struct AnalyzedSessionSummary {
     pub llm_turns: usize,
     pub tool_calls_total: usize,
     pub aice_subcommands: BTreeMap<String, usize>,
+    pub hook_routed_calls: usize,
     pub native_file_bypasses: BTreeMap<String, usize>,
     pub errors: Vec<TranscriptErrorSample>,
     pub read_turns: usize,
@@ -36,91 +39,7 @@ pub struct AnalyzedSessionSummary {
     pub extra_read_turns: usize,
 }
 
-pub fn discover_transcript_files(explicit_dir: Option<&Path>) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(d) = explicit_dir {
-        dirs.push(d.to_path_buf());
-    } else if let Some(env_d) = std_env("AICE_TRANSCRIPTS_DIR") {
-        dirs.push(PathBuf::from(env_d));
-    } else {
-        if let Some(claude_cfg) = std_env("CLAUDE_CONFIG_DIR") {
-            dirs.push(PathBuf::from(claude_cfg).join("projects"));
-        }
-        if let Some(home) = std_env("HOME") {
-            let h = PathBuf::from(home);
-            dirs.push(h.join(".gemini/antigravity/conversations"));
-            let default_claude = h.join(".claude/projects");
-            if !dirs.contains(&default_claude) {
-                dirs.push(default_claude);
-            }
-            dirs.push(h.join(".codex/sessions"));
-        }
-    }
-    let mut files = Vec::new();
-    for dir in dirs {
-        if dir.is_dir() {
-            let mut per_dir = Vec::new();
-            collect_jsonl(&dir, 0, &mut per_dir);
-            files.extend(per_dir);
-        }
-    }
-    files.sort_by(|a, b| {
-        let ma = std::fs::metadata(a).and_then(|m| m.modified()).ok();
-        let mb = std::fs::metadata(b).and_then(|m| m.modified()).ok();
-        mb.cmp(&ma).then_with(|| a.cmp(b))
-    });
-    files.truncate(MAX_TRANSCRIPT_FILES);
-    files
-}
-
-fn collect_jsonl(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 4 || out.len() >= MAX_PER_DIR_SCAN_FILES {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if out.len() >= MAX_PER_DIR_SCAN_FILES {
-            break;
-        }
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        let p = entry.path();
-        if ft.is_dir() {
-            collect_jsonl(&p, depth + 1, out);
-        } else if (ft.is_file() || p.is_file())
-            && p.extension().and_then(|e| e.to_str()) == Some("jsonl")
-        {
-            out.push(p);
-        }
-    }
-}
-
-fn bytes_contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && haystack
-            .windows(needle.len())
-            .any(|w| w.eq_ignore_ascii_case(needle))
-}
-
-fn read_bounded_transcript(path: &Path) -> Option<Vec<u8>> {
-    let file = std::fs::File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if meta.len() > MAX_TRANSCRIPT_FILE_BYTES {
-        return None;
-    }
-    let mut raw = Vec::with_capacity(meta.len().min(64 * 1024) as usize);
-    let mut limited = file.take(MAX_TRANSCRIPT_FILE_BYTES + 1);
-    limited.read_to_end(&mut raw).ok()?;
-    if raw.len() as u64 > MAX_TRANSCRIPT_FILE_BYTES {
-        return None;
-    }
-    Some(raw)
-}
-
-fn normalize_path_str(raw: &str) -> String {
+pub(crate) fn normalize_path_str(raw: &str) -> String {
     let mut replaced = raw.trim().replace('\\', "/");
     let b = replaced.as_bytes();
     if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'/') {
@@ -135,7 +54,7 @@ fn normalize_path_str(raw: &str) -> String {
     }
 }
 
-fn workspace_matches_root(ws: &str, norm_root: &str, project_root: &Path) -> bool {
+pub(crate) fn workspace_matches_root(ws: &str, norm_root: &str, project_root: &Path) -> bool {
     let norm_ws = normalize_path_str(ws);
     if norm_ws.is_empty() || norm_root.is_empty() {
         return false;
@@ -161,49 +80,76 @@ pub fn parse_transcript_sessions(
 ) -> Vec<AnalyzedSessionSummary> {
     let root_str = project_root.display().to_string();
     let norm_root = normalize_path_str(&root_str);
-    let prefilter = project_root
-        .file_name()
-        .and_then(|s| s.to_str())
-        .filter(|b| !b.is_empty() && b.is_ascii() && !b.contains(['"', '\\']));
+    let has_agy_files = files.iter().any(|p| extract_agy_uuid_from_path(p).is_some());
+    let db_workspaces = if has_agy_files {
+        let mut db_roots = agy_db_roots();
+        for f in files {
+            for anc in f.ancestors() {
+                if anc.join("conversation_summaries.db").is_file() {
+                    let p = anc.to_path_buf();
+                    if !db_roots.contains(&p) {
+                        db_roots.push(p);
+                    }
+                }
+            }
+        }
+        load_agy_db_workspaces(&db_roots)
+    } else {
+        BTreeMap::new()
+    };
+
     let mut sessions = Vec::new();
+    let mut line_buf = Vec::with_capacity(8192);
     for path in files {
-        let Some(raw) = read_bounded_transcript(path) else {
+        let Ok(file) = std::fs::File::open(path) else {
             continue;
         };
-        if let Some(needle) = prefilter
-            && !bytes_contains_ascii_ci(&raw, needle.as_bytes())
-        {
-            continue;
-        }
-        let conv_id = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("session")
-            .to_string();
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let agy_uuid = extract_agy_uuid_from_path(path);
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("session");
+        let conv_id = agy_uuid.clone().unwrap_or_else(|| stem.to_string());
         let mut s = AnalyzedSessionSummary {
-            conversation_id: conv_id.clone(),
+            conversation_id: conv_id,
             source: "transcript",
-            workspace: root_str.clone(),
+            workspace: String::new(),
             total_steps: 0,
             llm_turns: 0,
             tool_calls_total: 0,
             aice_subcommands: BTreeMap::new(),
+            hook_routed_calls: 0,
             native_file_bypasses: BTreeMap::new(),
             errors: Vec::new(),
             read_turns: 0,
             max_consecutive_read_streak: 0,
             extra_read_turns: 0,
         };
-        let mut matched_workspace = false;
-        let mut cur_read_streak = 0usize;
-        let mut seen_msg_ids = std::collections::BTreeSet::new();
-        let mut last_read_msg_id: Option<String> = None;
+        let mut matched_explicit = claude_encoded_dir_matches(path, &norm_root);
+        let mut saw_any_explicit = matched_explicit;
+        if matched_explicit {
+            s.workspace = root_str.clone();
+        }
+        if !matched_explicit
+            && let Some(db_ws) = agy_uuid.as_ref().and_then(|id| db_workspaces.get(id))
+            && !db_ws.is_empty()
+        {
+            saw_any_explicit = true;
+            for ws in db_ws {
+                if workspace_matches_root(ws, &norm_root, project_root) {
+                    matched_explicit = true;
+                    s.workspace = ws.clone();
+                    break;
+                }
+            }
+        }
+        let mut matched_candidate = false;
+        let (mut cur_read_streak, mut seen_msg_ids, mut last_read_msg_id) =
+            (0usize, BTreeSet::new(), None::<String>);
 
-        for line_bytes in raw.split(|&b| b == b'\n') {
-            if line_bytes.len() > MAX_TRANSCRIPT_LINE_BYTES {
+        while let Ok(true) = read_bounded_line(&mut reader, &mut line_buf) {
+            if line_buf.is_empty() {
                 continue;
             }
-            let Ok(line) = std::str::from_utf8(line_bytes) else {
+            let Ok(line) = std::str::from_utf8(&line_buf) else {
                 continue;
             };
             let trimmed = line.trim();
@@ -217,22 +163,45 @@ pub fn parse_transcript_sessions(
                 continue;
             };
             s.total_steps += 1;
-            if let Some(ws) = obj.get("workspace").or_else(|| obj.get("cwd")).and_then(JsonValue::as_str)
-                && workspace_matches_root(ws, &norm_root, project_root)
-            {
-                matched_workspace = true;
-            }
             let ev = extract_record_events(obj);
+            if agy_uuid.is_none()
+                && let Some(ref sid) = ev.session_id
+                && s.conversation_id == stem
+            {
+                s.conversation_id = sid.clone();
+            }
+            for ws in &ev.explicit_workspaces {
+                saw_any_explicit = true;
+                if workspace_matches_root(ws, &norm_root, project_root) {
+                    matched_explicit = true;
+                    if normalize_path_str(ws).eq_ignore_ascii_case(&norm_root)
+                        || s.workspace.is_empty()
+                    {
+                        s.workspace = ws.clone();
+                    }
+                } else if s.workspace.is_empty() {
+                    s.workspace = ws.clone();
+                }
+            }
+            for ws in &ev.workspace_candidates {
+                if workspace_matches_root(ws, &norm_root, project_root) {
+                    matched_candidate = true;
+                }
+            }
+            let cid = s.conversation_id.clone();
             apply_record_events(
                 ev,
-                &conv_id,
+                &cid,
                 &mut s,
                 &mut cur_read_streak,
                 &mut seen_msg_ids,
                 &mut last_read_msg_id,
             );
         }
-        if matched_workspace {
+        if matched_explicit || (!saw_any_explicit && matched_candidate) {
+            if s.workspace.is_empty() {
+                s.workspace = root_str.clone();
+            }
             sessions.push(s);
         }
     }

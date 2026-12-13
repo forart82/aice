@@ -55,6 +55,14 @@ pub enum WorkspaceRootResolution {
     KeepLaunch,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceRootsResolution {
+    Adopted(Vec<PathBuf>),
+    LaunchDisabledWithOverride { launch_root: PathBuf, requested: String },
+    ExplicitTargetDisabled { target_root: PathBuf },
+    KeepLaunch,
+}
+
 enum CandidateOutcome { Adopted(PathBuf), Disabled(PathBuf), Rejected }
 
 fn collect_root_candidates(params: Option<&JsonValue>) -> Vec<&str> {
@@ -88,10 +96,22 @@ pub fn resolve_workspace_root_detailed(
     params: Option<&JsonValue>,
     launch_cwd: &Path,
 ) -> WorkspaceRootResolution {
+    match resolve_workspace_roots_detailed(params, launch_cwd) {
+        WorkspaceRootsResolution::Adopted(roots) => roots.into_iter().next().map_or(WorkspaceRootResolution::KeepLaunch, WorkspaceRootResolution::Adopted),
+        WorkspaceRootsResolution::LaunchDisabledWithOverride { launch_root, requested } => WorkspaceRootResolution::LaunchDisabledWithOverride { launch_root, requested },
+        WorkspaceRootsResolution::ExplicitTargetDisabled { target_root } => WorkspaceRootResolution::ExplicitTargetDisabled { target_root },
+        WorkspaceRootsResolution::KeepLaunch => WorkspaceRootResolution::KeepLaunch,
+    }
+}
+
+pub fn resolve_workspace_roots_detailed(
+    params: Option<&JsonValue>,
+    launch_cwd: &Path,
+) -> WorkspaceRootsResolution {
     let candidates = collect_root_candidates(params);
-    if candidates.is_empty() { return WorkspaceRootResolution::KeepLaunch; }
+    if candidates.is_empty() { return WorkspaceRootsResolution::KeepLaunch; }
     let launch_root = find_project_root(launch_cwd);
-    let Ok(cfg) = load_config_checked(&launch_root) else { return WorkspaceRootResolution::KeepLaunch; };
+    let Ok(cfg) = load_config_checked(&launch_root) else { return WorkspaceRootsResolution::KeepLaunch; };
     let launch_root_canon = std::fs::canonicalize(&launch_root).ok();
     if !cfg.enabled {
         let diff = candidates.into_iter().find(|raw| {
@@ -103,22 +123,27 @@ pub fn resolve_workspace_root_detailed(
             })
         });
         return match diff {
-            Some(req) => WorkspaceRootResolution::LaunchDisabledWithOverride { launch_root, requested: req.trim().to_string() },
-            None => WorkspaceRootResolution::KeepLaunch,
+            Some(req) => WorkspaceRootsResolution::LaunchDisabledWithOverride { launch_root, requested: req.trim().to_string() },
+            None => WorkspaceRootsResolution::KeepLaunch,
         };
     }
-    let Some(launch_root_canon) = launch_root_canon else { return WorkspaceRootResolution::KeepLaunch; };
+    let Some(launch_root_canon) = launch_root_canon else { return WorkspaceRootsResolution::KeepLaunch; };
     let contained_root = active_project_root_canon(&launch_root, &launch_root_canon);
+    let mut adopted = Vec::new();
     let mut first_disabled = None;
     for raw in candidates {
         match classify_root_candidate(raw, launch_cwd, contained_root.as_deref()) {
-            CandidateOutcome::Adopted(p) => return WorkspaceRootResolution::Adopted(p),
+            CandidateOutcome::Adopted(p) if !adopted.contains(&p) => adopted.push(p),
+            CandidateOutcome::Adopted(_) => {}
             CandidateOutcome::Disabled(t) if first_disabled.is_none() => first_disabled = Some(t),
             _ => {}
         }
     }
-    first_disabled.map_or(WorkspaceRootResolution::KeepLaunch, |target_root| {
-        WorkspaceRootResolution::ExplicitTargetDisabled { target_root }
+    if !adopted.is_empty() {
+        return WorkspaceRootsResolution::Adopted(adopted);
+    }
+    first_disabled.map_or(WorkspaceRootsResolution::KeepLaunch, |target_root| {
+        WorkspaceRootsResolution::ExplicitTargetDisabled { target_root }
     })
 }
 
@@ -156,13 +181,13 @@ fn parse_candidate_path(raw: &str, launch_cwd: &Path) -> Option<PathBuf> {
 
 fn classify_root_candidate(raw: &str, launch_cwd: &Path, contained_root: Option<&Path>) -> CandidateOutcome {
     let Some(joined) = parse_candidate_path(raw, launch_cwd) else { return CandidateOutcome::Rejected; };
-    if is_blocked_system_root(&joined) { return CandidateOutcome::Rejected; }
+    if is_blocked_system_root(&joined) { return CandidateOutcome::Rejected; };
     let Ok(canon) = std::fs::canonicalize(&joined) else { return CandidateOutcome::Rejected; };
     if !canon.is_dir() || is_blocked_system_root(&canon) { return CandidateOutcome::Rejected; }
+    let target_root = find_project_root(&canon);
     if contained_root.is_some_and(|root| !starts_with_contained(&canon, root)) {
         return CandidateOutcome::Rejected;
     }
-    let target_root = find_project_root(&canon);
     match load_config_checked(&target_root) {
         Ok(cfg) if cfg.enabled => CandidateOutcome::Adopted(canon),
         Ok(_) => CandidateOutcome::Disabled(target_root),

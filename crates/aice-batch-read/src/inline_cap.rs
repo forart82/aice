@@ -50,7 +50,7 @@ fn joined_len(slots: &[ByteSlot]) -> usize {
 }
 
 fn parse_range_tag(line: &str, prefix: &str) -> Option<(usize, usize)> {
-    let idx = line.find(prefix)?;
+    let idx = line.rfind(prefix)?;
     let rest = &line[idx + prefix.len()..];
     let (a, b_raw) = rest.split_once("-L")?;
     let b_digits: String = b_raw.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -59,18 +59,63 @@ fn parse_range_tag(line: &str, prefix: &str) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-fn infer_line_bounds(cand: &BudgetCandidate, text: &str) -> (usize, Option<usize>, usize) {
-    let mut header_lines = cand.header.lines().count();
-    let mut start_line = 1usize;
-    let mut end_line = parse_range_tag(&cand.header, "[L").map(|(_, e)| e);
-    if let Some(next_ln) = text.lines().nth(header_lines)
-        && let Some((s, e)) = parse_range_tag(next_ln, "// slice: L")
-    {
-        start_line = s;
-        end_line = Some(e);
-        header_lines += 1;
+fn parse_slice_header(line: &str) -> Option<(usize, usize)> {
+    ["// slice: L", "// [L", "// aice L"]
+        .into_iter()
+        .find(|p| line.starts_with(p))
+        .and_then(|p| parse_range_tag(line, p))
+}
+
+fn is_aice_metadata_line(line: &str) -> bool {
+    line.starts_with("// [fuzzy-") || line.starts_with("// [compacted to ")
+        || line.starts_with("// [no regex matches ") || line.starts_with("// siblings in ")
+        || line.starts_with("// Auto-outlined ")
+}
+
+fn parse_single_line_tag(line: &str) -> Option<usize> {
+    let idx = line.rfind("# [L")?;
+    line[idx + 4..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()
+}
+
+struct LineStates { states: Vec<(usize, Option<usize>)>, file_end: Option<usize>, min_keep: usize }
+
+fn build_line_states(cand: &BudgetCandidate, lines: &[&str]) -> LineStates {
+    let file_end = parse_range_tag(&cand.header, " [L").or_else(|| parse_range_tag(&cand.header, "[L")).map(|(_, e)| e);
+    let hdr_count = cand.header.lines().count().min(lines.len());
+    let is_outline = lines.iter().skip(hdr_count).take(2)
+        .any(|l| l.starts_with("// [compacted to :outline") || l.starts_with("// Auto-outlined "));
+    let (mut min_keep, mut init_start, mut init_end) = (hdr_count, 1usize, file_end);
+    while min_keep < lines.len() {
+        let ln = lines[min_keep];
+        if let Some((s, e)) = parse_slice_header(ln) {
+            if min_keep == hdr_count || lines[hdr_count..min_keep].iter().all(|p| is_aice_metadata_line(p)) {
+                (init_start, init_end) = (s, Some(e));
+            }
+            min_keep += 1;
+        } else if is_aice_metadata_line(ln) {
+            min_keep += 1;
+        } else {
+            break;
+        }
     }
-    (start_line, end_line, header_lines)
+    let mut states = Vec::with_capacity(lines.len() + 1);
+    let (mut cur_line, mut cur_end) = (init_start, init_end);
+    states.push((cur_line, cur_end));
+    for (i, &ln) in lines.iter().enumerate() {
+        if i >= hdr_count {
+            if is_outline {
+                if let Some((_, e)) = parse_range_tag(ln, "[L") { cur_line = e.saturating_add(1); }
+                else if let Some(s) = parse_single_line_tag(ln) { cur_line = s.saturating_add(1); }
+                cur_end = file_end;
+            } else if let Some((s, e)) = parse_slice_header(ln) {
+                (cur_line, cur_end) = (s, Some(e));
+            } else if !is_aice_metadata_line(ln) {
+                cur_line = cur_line.saturating_add(1);
+            }
+        }
+        states.push((cur_line, cur_end));
+    }
+    LineStates { states, file_end, min_keep: min_keep.min(lines.len()) }
 }
 
 fn trim_slot_to_bytes(cand: &BudgetCandidate, text: &str, quota: usize) -> String {
@@ -78,17 +123,30 @@ fn trim_slot_to_bytes(cand: &BudgetCandidate, text: &str, quota: usize) -> Strin
         return text.to_string();
     }
     let lines: Vec<&str> = text.lines().collect();
-    let (start_line, end_line, hdr_count) = infer_line_bounds(cand, text);
-    let min_keep = hdr_count.min(lines.len());
+    let LineStates { states, file_end, min_keep } = build_line_states(cand, &lines);
 
     let make_footer = |kept_total: usize| -> String {
-        let body_kept = kept_total.saturating_sub(hdr_count);
-        let next_ln = start_line.saturating_add(body_kept);
+        let idx = kept_total.min(lines.len());
+        let (next_ln, end_line) = states[idx];
         match end_line {
             Some(end) if next_ln <= end => {
                 format!("// ... [capped at inline limit; next: {}:L{next_ln}-L{end}]\n", cand.rel_path)
             }
-            _ => format!("// ... [capped at inline limit; next: {}:L{next_ln}-L{}]\n", cand.rel_path, next_ln + 150),
+            Some(_) => {
+                if let Some((s, e)) = lines.get(idx).and_then(|h| parse_slice_header(h)) {
+                    return format!("// ... [capped at inline limit; next: {}:L{s}-L{e}]\n", cand.rel_path);
+                }
+                match file_end {
+                    Some(fe) if next_ln <= fe => {
+                        format!("// ... [capped at inline limit; next: {}:L{next_ln}-L{fe}]\n", cand.rel_path)
+                    }
+                    _ => "// ... [capped at inline limit]\n".to_string(),
+                }
+            }
+            None => format!(
+                "// ... [capped at inline limit; next: {}:L{next_ln}-L{}]\n",
+                cand.rel_path, next_ln.saturating_add(150)
+            ),
         }
     };
 

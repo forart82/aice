@@ -1,17 +1,29 @@
 use crate::agents_hooks::HookMode;
+use crate::agents_hooks_cfg::PRE_TOOL_USE_PY_CFG;
+use crate::agents_hooks_fallback::PRE_TOOL_USE_PY_FALLBACK;
+use crate::agents_hooks_rewrite::PRE_TOOL_USE_PY_REWRITE;
 use crate::agents_hooks_shell::PRE_TOOL_USE_PY_SHELL;
 use crate::rules_markdown::AICE_VERSION_STR;
 
 pub fn render_pre_tool_use_script(default_mode: HookMode) -> String {
     let default_level = match default_mode {
-        HookMode::Strict => "strict",
-        HookMode::Nudge | HookMode::Off => "nudge",
+        HookMode::Active => "active",
+        HookMode::Off => "off",
     };
     let mut full = String::with_capacity(
-        PRE_TOOL_USE_PY_HEAD.len() + PRE_TOOL_USE_PY_SHELL.len() + PRE_TOOL_USE_PY_MAIN.len() + 32,
+        PRE_TOOL_USE_PY_HEAD.len()
+            + PRE_TOOL_USE_PY_CFG.len()
+            + PRE_TOOL_USE_PY_FALLBACK.len()
+            + PRE_TOOL_USE_PY_SHELL.len()
+            + PRE_TOOL_USE_PY_REWRITE.len()
+            + PRE_TOOL_USE_PY_MAIN.len()
+            + 32,
     );
     full.push_str(PRE_TOOL_USE_PY_HEAD);
+    full.push_str(PRE_TOOL_USE_PY_CFG);
+    full.push_str(PRE_TOOL_USE_PY_FALLBACK);
     full.push_str(PRE_TOOL_USE_PY_SHELL);
+    full.push_str(PRE_TOOL_USE_PY_REWRITE);
     full.push_str(PRE_TOOL_USE_PY_MAIN);
     full.replace("__AICE_VERSION__", AICE_VERSION_STR)
         .replace("__DEFAULT_LEVEL__", default_level)
@@ -19,25 +31,66 @@ pub fn render_pre_tool_use_script(default_mode: HookMode) -> String {
 
 const PRE_TOOL_USE_PY_HEAD: &str = r#"#!/usr/bin/env python3
 # aice-pre-tool-use-hook v__AICE_VERSION__ default=__DEFAULT_LEVEL__
-import json, os, re, shlex, sys
+import json, os, re, shlex, sqlite3, sys, time
 
 DEFAULT_LEVEL = "__DEFAULT_LEVEL__"
 FILE_TOOLS = {
     "read_file", "view_file", "view_file_outline", "view_code_item",
-    "edit_file", "write_file", "write_to_file",
+    "read_many_files", "edit_file", "write_file", "write_to_file", "replace",
     "replace_file_content", "multi_replace_file_content", "sed_file",
-    "read", "edit", "write", "multiedit", "notebookedit",
+    "read", "edit", "write", "multiedit", "notebookedit", "apply_patch", "patch",
 }
-SEARCH_LIST_TOOLS = {"grep_search", "find_by_name", "list_dir", "grep", "glob", "ls"}
+SEARCH_LIST_TOOLS = {
+    "grep_search", "find_by_name", "list_dir", "list_directory",
+    "search_file_content", "grep", "glob", "ls",
+}
+READ_SEARCH_LIST_TOOLS = {
+    "read_file", "view_file", "view_file_outline", "view_code_item",
+    "read_many_files", "read",
+} | SEARCH_LIST_TOOLS
 SHELL_TOOLS = {"bash", "run_command", "run_shell_command", "shell", "execute_command", "terminal"}
-IS_AGY_PROTOCOL = False
-BLOCKED_SHELL_CMDS = {"cat", "head", "tail", "sed", "awk", "grep", "rg", "find"}
+MULTIMODAL_BINARY_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tiff", ".tif",
+    ".avif", ".heic", ".heif", ".pdf", ".mp3", ".wav", ".ogg", ".flac", ".m4a",
+    ".aac", ".opus", ".mp4", ".mov", ".avi", ".mkv", ".webm", ".zip", ".gz",
+    ".tar", ".7z", ".rar", ".xz", ".zst", ".wasm", ".sqlite", ".sqlite3", ".db",
+    ".bin", ".exe", ".dll", ".so", ".dylib", ".class", ".pyc", ".woff", ".woff2",
+    ".ttf", ".otf", ".lockb",
+}
+READONLY_SUBAGENT_ROLES = {
+    "teamwork_interviewer", "interviewer", "fast-scout", "scout-repo",
+    "qa", "research", "researcher", "explorer_readonly",
+}
+BLOCKED_SHELL_CMDS = {"cat", "head", "tail", "nl", "sed", "awk", "grep", "rg", "find", "tee"}
 WRAPPER_CMDS = {"env", "command", "time", "nice", "nohup"}
+SUBSHELL_CMDS = {"sh", "bash", "zsh", "dash"}
 HEREDOC_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+IS_AGY_PROTOCOL = False
 
 
 def allow():
     sys.stdout.write('{"decision": "allow"}\n' if IS_AGY_PROTOCOL else '{}\n')
+    sys.exit(0)
+
+
+def rewrite_allow(rewritten_cmd, cmd_key, inp):
+    if IS_AGY_PROTOCOL:
+        out = {
+            "decision": "allow",
+            "reason": "AICE auto-routed shell read",
+            "overwrite": {cmd_key: rewritten_cmd},
+        }
+    else:
+        updated = dict(inp) if isinstance(inp, dict) else {}
+        updated[cmd_key] = rewritten_cmd
+        out = {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": updated,
+            }
+        }
+    sys.stdout.write(json.dumps(out) + "\n")
     sys.exit(0)
 
 
@@ -62,106 +115,120 @@ def deny(mode, tool_label):
     sys.exit(0)
 
 
-def strip_jsonc(text):
-    text = text.lstrip("\ufeff")
-    out, i, n, in_str = [], 0, len(text), False
-    while i < n:
-        ch = text[i]
-        if in_str:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                i += 1
-                out.append(text[i])
-            elif ch == '"':
-                in_str = False
-            i += 1
-        elif ch == '"':
-            in_str = True
-            out.append(ch)
-            i += 1
-        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] not in "\r\n":
-                i += 1
-        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
-                i += 1
-            i += 2
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+def norm_level(raw):
+    v = str(raw or "").strip().lower()
+    if v in ("off", "none", "disabled"):
+        return "off"
+    if v in ("active", "on", "nudge", "strict"):
+        return "active"
+    return "active"
 
 
-def is_stop_boundary(d, start_dir):
-    if d == start_dir:
-        return False
-    norm = os.path.realpath(d)
-    home = os.path.realpath(os.path.expanduser("~"))
-    if norm in ("/", "/home", "/Users", "/tmp", "/var/tmp", home, "/mnt", "/mnt/wsl"):
-        return True
-    return len(norm) == 6 and norm.startswith("/mnt/") and norm[5].isalpha()
+def unwrap_json_str(val):
+    if not isinstance(val, str):
+        return val
+    s = val.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            decoded = json.loads(s)
+            if isinstance(decoded, str):
+                return decoded.strip()
+        except Exception:
+            pass
+    return s
 
 
-def find_enabled_config(start_path):
-    cur = os.path.realpath(os.path.abspath(start_path))
-    if not os.path.isdir(cur):
-        cur = os.path.dirname(cur)
-    start_dir = cur
-    while cur:
-        if is_stop_boundary(cur, start_dir):
-            break
-        for cfg_name in ("aice.config.json", ".aicerc"):
-            cfg_path = os.path.join(cur, cfg_name)
-            if os.path.isfile(cfg_path):
-                try:
-                    with open(cfg_path, "r", encoding="utf-8") as fh:
-                        cfg = json.loads(strip_jsonc(fh.read()))
-                    if isinstance(cfg, dict) and cfg.get("enabled", True) is True:
-                        mode = str(cfg.get("mode") or "cli").strip().lower()
-                        return os.path.realpath(cur), (mode if mode in ("cli", "mcp", "both") else "cli")
-                except Exception:
-                    return None, None
-                return None, None
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            break
-        cur = parent
-    return None, None
+def expand_path_str(p):
+    s = unwrap_json_str(p)
+    return os.path.expanduser(s) if isinstance(s, str) and s else s
 
-
-def is_exempt_path(path_str):
-    norm = path_str.replace("\\", "/")
-    if os.path.basename(norm) in ("aice.config.json", ".aicerc", "instructions.md"):
-        return True
-    return "/mcp/" in norm and norm.endswith(".json")
-
-
-def inside_root(root_real, abs_path):
-    try:
-        return os.path.commonpath([root_real, os.path.realpath(abs_path)]) == root_real
-    except ValueError:
-        return False
-"#;
-
-const PRE_TOOL_USE_PY_MAIN: &str = r#"
 
 def first_str(inp, keys):
     for k, v in inp.items():
         if isinstance(v, str) and v.strip() and k.lower().replace("_", "").replace("-", "") in keys:
-            return v.strip()
+            u = unwrap_json_str(v)
+            if isinstance(u, str) and u:
+                return u
     return None
+
+
+def first_str_with_key(inp, keys):
+    for k, v in inp.items():
+        if isinstance(v, str) and v.strip() and k.lower().replace("_", "").replace("-", "") in keys:
+            u = unwrap_json_str(v)
+            if isinstance(u, str) and u:
+                return k, u
+    return None, None
+
+
+def routing_log_path():
+    p = os.environ.get("AICE_ROUTING_TELEMETRY_PATH")
+    if p and p.strip():
+        return os.path.expanduser(p.strip())
+    tdir = os.environ.get("AICE_TELEMETRY_DIR")
+    if tdir and tdir.strip():
+        return os.path.join(os.path.expanduser(tdir.strip()), "routing.jsonl")
+    ahome = os.environ.get("AICE_HOME") or os.path.join(os.path.expanduser("~"), ".aice")
+    return os.path.join(os.path.expanduser(ahome), "telemetry", "routing.jsonl")
+
+
+def log_routing_event(project_root, tool, target, routing, reason):
+    try:
+        root_str = os.path.realpath(project_root) if project_root else ""
+        rel_target = target or ""
+        if root_str and rel_target:
+            try:
+                if inside_root(root_str, rel_target):
+                    rel_target = os.path.relpath(os.path.realpath(rel_target), root_str)
+            except Exception:
+                pass
+        agent = "agy" if IS_AGY_PROTOCOL else (
+            "agy" if os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or os.environ.get("GEMINI_CLI") else "claude"
+        )
+        evt = {
+            "timestamp": int(time.time() * 1000),
+            "projectRoot": root_str,
+            "projectName": os.path.basename(root_str) if root_str else "",
+            "agent": agent,
+            "tool": tool,
+            "target": rel_target[:256],
+            "routing": routing,
+            "reason": reason,
+            "voluntary": False,
+            "surface": "hook",
+        }
+        out_path = routing_log_path()
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        with open(out_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(evt, separators=(",", ":")) + "\n")
+    except Exception:
+        pass
+"#;
+
+const PRE_TOOL_USE_PY_MAIN: &str = r#"
+
+def extract_cwd(payload):
+    for key in ("cwd", "workspace"):
+        v = payload.get(key)
+        if isinstance(v, str) and v.strip():
+            return os.path.abspath(expand_path_str(v))
+    wps = payload.get("workspacePaths")
+    if isinstance(wps, list):
+        for w in wps:
+            if isinstance(w, str) and w.strip():
+                return os.path.abspath(expand_path_str(w))
+    return os.getcwd()
 
 
 def main():
     global IS_AGY_PROTOCOL
     IS_AGY_PROTOCOL = False
-    level = DEFAULT_LEVEL
+    level = norm_level(DEFAULT_LEVEL)
     for a in sys.argv[1:]:
         if a.startswith("--hook="):
-            level = a.split("=", 1)[1].strip().lower()
-        elif a in ("off", "nudge", "strict"):
-            level = a
+            level = norm_level(a.split("=", 1)[1])
+        elif a.lower() in ("off", "none", "disabled", "active", "on", "nudge", "strict"):
+            level = norm_level(a)
     try:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
@@ -178,45 +245,31 @@ def main():
         IS_AGY_PROTOCOL = False
         tool = str(payload.get("tool_name") or payload.get("toolName") or payload.get("name") or "").strip()
         inp = payload.get("tool_input") or payload.get("toolInput") or payload.get("input") or payload.get("arguments") or {}
-    if level == "off":
+    if level == "off" or os.environ.get("AICE_HOOK_DISABLED") == "1":
+        if os.environ.get("AICE_HOOK_DISABLED") == "1" and level != "off":
+            log_routing_event(extract_cwd(payload), tool or "unknown", "", "fallback", "disabled_project")
         allow()
     low_tool = tool.lower()
     if not low_tool or "aice" in low_tool:
         allow()
     if not isinstance(inp, dict):
         inp = {}
-    if low_tool == "call_mcp_tool" and str(inp.get("ServerName") or inp.get("serverName") or "").lower() == "aice":
+    if low_tool == "call_mcp_tool" and str(unwrap_json_str(inp.get("ServerName") or inp.get("serverName") or "")).lower() == "aice":
         allow()
-    cwd = next(
-        (v.strip() for v in (payload.get("cwd"), payload.get("workspace")) if isinstance(v, str) and v.strip()),
-        os.getcwd(),
-    )
-    if low_tool in FILE_TOOLS or low_tool in SEARCH_LIST_TOOLS:
-        raw_target = first_str(
-            inp,
-            {
-                "path", "filepath", "targetfile", "absolutepath", "file", "notebookpath",
-                "searchpath", "searchdirectory", "directorypath", "directory", "dir", "root", "folder",
-            },
-        )
-        if not raw_target:
-            if low_tool in SEARCH_LIST_TOOLS:
-                raw_target = cwd
-            else:
-                allow()
-        abs_target = os.path.normpath(os.path.join(cwd, raw_target))
-        if is_exempt_path(abs_target):
-            allow()
-        root_real, mode = find_enabled_config(abs_target)
-        if root_real and inside_root(root_real, abs_target):
-            deny(mode, tool)
+    try:
+        cwd = extract_cwd(payload)
+        if low_tool in FILE_TOOLS or low_tool in SEARCH_LIST_TOOLS:
+            handle_file_or_search_tool(tool, low_tool, inp, cwd, payload)
+        if low_tool in SHELL_TOOLS:
+            cmd_key, cmd_str = first_str_with_key(inp, {"commandline", "command", "cmd"})
+            if cmd_str:
+                raw_cwd = first_str(inp, {"cwd", "workdir", "workingdirectory"})
+                cmd_cwd = os.path.normpath(os.path.join(cwd, expand_path_str(raw_cwd))) if raw_cwd else cwd
+                check_shell_command(tool, cmd_str, cmd_cwd, cmd_key or "command", inp, payload)
+    except SystemExit:
+        raise
+    except Exception:
         allow()
-    if level == "strict" and low_tool in SHELL_TOOLS:
-        cmd_str = first_str(inp, {"commandline", "command", "cmd"})
-        if cmd_str:
-            raw_cwd = first_str(inp, {"cwd", "workdir", "workingdirectory"})
-            cmd_cwd = os.path.normpath(os.path.join(cwd, raw_cwd)) if raw_cwd else cwd
-            check_shell_command(tool, cmd_str, cmd_cwd)
     allow()
 
 

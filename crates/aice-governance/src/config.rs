@@ -163,7 +163,15 @@ pub fn save_config(project_root: &Path, patch: &ConfigPatch) -> Result<AiceConfi
             project_root.display()
         ));
     }
-    let config_path = project_root.join("aice.config.json");
+    let aice_json = project_root.join("aice.config.json");
+    let aicerc = project_root.join(".aicerc");
+    let config_path = if aice_json.is_file() {
+        aice_json
+    } else if aicerc.is_file() {
+        aicerc
+    } else {
+        aice_json
+    };
     let mut existing: BTreeMap<String, JsonValue> = if config_path.is_file() {
         parse_jsonc_object_file(&config_path, true)?
     } else {

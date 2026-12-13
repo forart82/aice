@@ -33,7 +33,7 @@ pub fn format_ambiguous(
     );
     for (idx, (s, e)) in matches.iter().take(4).enumerate() {
         let cs = s.saturating_sub(2);
-        let preview = lines[cs..(*e).min(*s + 3)]
+        let preview = lines[cs..(*e).min(*s + 3).min(lines.len())]
             .iter()
             .enumerate()
             .map(|(i, l)| format!("{}│ {l}", cs + i + offset))
@@ -43,7 +43,7 @@ pub fn format_ambiguous(
             "Match #{} [L{}-L{}]:\n{}\n",
             idx + 1,
             s + offset,
-            e + offset - 1,
+            (e + offset).saturating_sub(1),
             preview
         ));
     }
@@ -103,7 +103,7 @@ pub fn format_no_match(
     msg.push_str(&format!(
         "Closest disk context [L{}-L{}] (retry splice directly without re-reading):\n",
         win_s + offset,
-        win_e + offset - 1
+        (win_e + offset).saturating_sub(1)
     ));
     for (idx, line) in lines.iter().enumerate().take(win_e).skip(win_s) {
         msg.push_str(&format!("{}│ {line}\n", idx + offset));
@@ -238,7 +238,9 @@ pub fn find_inline_collapse_ws_hits(
         while let Some(rel) = norm[pos..].find(needle_col) {
             let ns = pos + rel;
             let ne = ns + needle_col.len();
-            hits.push((i, spans[ns].0, spans[ne - 1].1));
+            if ns < spans.len() && ne > ns && ne <= spans.len() {
+                hits.push((i, spans[ns].0, spans[ne - 1].1));
+            }
             pos = ne;
         }
     }

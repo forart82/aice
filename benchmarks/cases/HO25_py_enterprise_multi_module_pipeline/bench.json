@@ -1,0 +1,36 @@
+{
+  "id": "HO25_py_enterprise_multi_module_pipeline",
+  "title": "Enterprise multi-module Python payment clearing, refund, batching, and reconciliation pipeline",
+  "tier": "C",
+  "split": "sealed",
+  "category": "bugfix_and_test",
+  "hypothesis": "Across a 14-file (~1,900 LOC) Python payment-clearing pipeline where 5 interdependent modules contain targeted pricing, tax, refund, batching, and reconciliation defects, surgical outline/symbol navigation and batched multi-file edits should significantly reduce token quota and turns while achieving 100% pass rate and zero ruff warnings.",
+  "expected_direction": "aice_favored",
+  "languages": ["python"],
+  "required_toolchains": ["python3", "ruff", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 420,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": ["src/**", "tests/**"]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 4
+  }
+}

@@ -134,6 +134,7 @@ fn authorize_enforces_disabled_and_rejects_nonexistent_traversal() {
         targets: vec![],
         target_paths: vec![],
         depth: None,
+        dirs_only: false,
         search: None,
         full: false,
         max_tokens: None,

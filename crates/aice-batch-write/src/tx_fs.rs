@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use crate::tx_lock::verify_all_staged_unchanged;
 use crate::tx_rollback::{RollbackEntry, rollback_disk};
 use crate::types::VirtualFile;
 
@@ -67,8 +68,13 @@ pub(crate) fn is_nonexistent_case_alias(_a: &Path, _b: &Path) -> bool {
     false
 }
 
+#[cfg(not(unix))]
+pub(crate) fn dir_is_case_insensitive(_dir: &Path) -> bool {
+    false
+}
+
 #[cfg(unix)]
-fn dir_is_case_insensitive(dir: &Path) -> bool {
+pub(crate) fn dir_is_case_insensitive(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
         return false;
@@ -175,13 +181,18 @@ fn ensure_parent_dirs(parent: &Path, created_dirs: &mut Vec<PathBuf>) -> Result<
     while !cur.exists() {
         missing.push(cur.clone());
         let Some(p) = cur.parent() else { break };
+        if p.as_os_str().is_empty() {
+            break;
+        }
         cur = p.to_path_buf();
     }
     for dir in missing.into_iter().rev() {
         if !dir.exists() {
-            fs::create_dir(&dir)
-                .map_err(|e| format!("Failed creating directory {}: {e}", dir.display()))?;
-            created_dirs.push(dir);
+            match fs::create_dir(&dir) {
+                Ok(()) => created_dirs.push(dir),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists && dir.is_dir() => {}
+                Err(e) => return Err(format!("Failed creating directory {}: {e}", dir.display())),
+            }
         }
     }
     Ok(())
@@ -227,7 +238,7 @@ pub(crate) fn commit_vfs_atomically(vfs: &BTreeMap<PathBuf, VirtualFile>) -> Res
             return Err(e);
         }
         let orig_bytes = vf.original_disk.as_ref().map(|s| s.as_bytes().to_vec());
-        let orig_perms = if vf.existed_on_disk {
+        let orig_perms = if vf.original_disk.is_some() {
             fs::metadata(&vf.canonical).ok().map(|m| m.permissions())
         } else {
             None
@@ -253,6 +264,11 @@ pub(crate) fn commit_vfs_atomically(vfs: &BTreeMap<PathBuf, VirtualFile>) -> Res
             tmp,
             backup: RollbackEntry { target: vf.canonical.clone(), orig_bytes, orig_perms },
         });
+    }
+
+    if let Err(e) = verify_all_staged_unchanged(vfs, staged.iter().map(|s| s.backup.target.as_path())) {
+        rollback_disk(Vec::new(), created_dirs, temps);
+        return Err(e);
     }
 
     let mut committed: Vec<RollbackEntry> = Vec::new();

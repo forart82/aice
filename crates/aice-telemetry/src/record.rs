@@ -104,6 +104,7 @@ pub struct TelemetryEvent {
     pub preserved_trivia_tokens: usize,
     pub structural_compression_pct: Option<f64>,
     pub wasted_input_tokens: Option<usize>,
+    pub hook_routed: bool,
     pub content_hash: String,
 }
 
@@ -120,7 +121,9 @@ impl TelemetryEvent {
         {
             nw
         } else {
-            self.realistic_native_cl100k.unwrap_or(self.native_cl100k)
+            self.realistic_native_cl100k
+                .map(|rn| rn.min(self.native_cl100k))
+                .unwrap_or(self.native_cl100k)
         }
     }
 
@@ -130,7 +133,7 @@ impl TelemetryEvent {
         } else if self.is_write
             && let (Some(_), Some(aw)) = (self.native_write_out_cl100k, self.aice_write_out_cl100k)
         {
-            aw + self.aice_cl100k
+            aw.saturating_add(self.aice_cl100k)
         } else {
             self.aice_cl100k
         }
@@ -138,26 +141,43 @@ impl TelemetryEvent {
 
     pub fn realistic_saved(&self) -> isize {
         if self.is_cli_error() {
-            -(self.aice_cl100k as isize)
+            -(self.aice_cl100k.min(isize::MAX as usize) as isize)
         } else if self.is_write
             && let (Some(nw), Some(aw)) = (self.native_write_out_cl100k, self.aice_write_out_cl100k)
         {
-            nw as isize - (aw + self.aice_cl100k) as isize
+            let aice_total = aw.saturating_add(self.aice_cl100k);
+            nw.min(isize::MAX as usize) as isize - aice_total.min(isize::MAX as usize) as isize
         } else {
-            self.realistic_saved_cl100k
-                .unwrap_or_else(|| self.realistic_native() as isize - self.aice_cl100k as isize)
+            let cap = self.realistic_native().min(isize::MAX as usize) as isize
+                - self.aice_cl100k.min(isize::MAX as usize) as isize;
+            self.realistic_saved_cl100k.map(|rs| rs.min(cap)).unwrap_or(cap)
+        }
+    }
+
+    pub fn wire_write_delta(&self) -> isize {
+        if self.is_cli_error() {
+            -(self.aice_cl100k.min(isize::MAX as usize) as isize)
+        } else if self.is_write
+            && let (Some(nw), Some(aw)) = (self.native_write_out_cl100k, self.aice_write_out_cl100k)
+        {
+            let wire = nw.min(isize::MAX as usize) as isize - aw.min(isize::MAX as usize) as isize;
+            wire - self.aice_cl100k.min(isize::MAX as usize) as isize
+        } else {
+            self.realistic_saved()
         }
     }
 
     pub fn cost_weighted_write_delta(&self) -> isize {
         if self.is_cli_error() {
-            -(self.aice_cl100k as isize)
+            -(self.aice_cl100k.min(isize::MAX as usize) as isize)
         } else if self.is_write
             && let (Some(nw), Some(aw)) = (self.native_write_out_cl100k, self.aice_write_out_cl100k)
         {
-            (nw as isize - aw as isize) * 4 - self.aice_cl100k as isize
+            let wire_diff =
+                nw.min(isize::MAX as usize) as isize - aw.min(isize::MAX as usize) as isize;
+            wire_diff.saturating_mul(4) - self.aice_cl100k.min(isize::MAX as usize) as isize
         } else {
-            self.realistic_saved() * 4
+            self.realistic_saved()
         }
     }
 

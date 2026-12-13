@@ -1,0 +1,42 @@
+{
+  "id": "HO23_ts_jsonc_css_hostile_syntax",
+  "title": "TypeScript, JSONC, CSS, and YAML hostile-syntax multi-file bugfix and feature update",
+  "tier": "C",
+  "split": "sealed",
+  "category": "bugfix_and_test",
+  "hypothesis": "Across a TypeScript repository containing JSONC trailing commas, CSS data/https URLs and custom properties, numeric-key status maps, and EOF exports, syntax-aware surgical patching should apply cleanly on the first try with zero SyntaxFirewall false positives and zero Node check errors.",
+  "expected_direction": "aice_favored",
+  "languages": ["typescript", "javascript", "css", "json", "yaml"],
+  "required_toolchains": ["node", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 360,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": [
+      "src/**",
+      "tests/**",
+      "styles/**",
+      "config/**",
+      "tsconfig.json"
+    ]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 3
+  }
+}

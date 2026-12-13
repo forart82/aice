@@ -59,6 +59,7 @@ fn find_op(target: &str) -> FindOp {
         targets: vec![target.to_string()],
         target_paths: vec![],
         depth: None,
+        dirs_only: false,
         search: None,
         full: false,
         max_tokens: None,

@@ -339,6 +339,35 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
             )
         lines.append("")
 
+        # 6. Routing & Fallback Telemetry Summary
+        aice_routed_rows = [
+            r for r in tier_c
+            if r["provenance"]["arm"] in ("gemini_aice_cli", "gemini_aice_mcp", "gemini_aice_both")
+            and isinstance(r.get("routingStats"), dict)
+        ]
+        if aice_routed_rows:
+            lines.extend([
+                "## 6. AICE Routing, Fallback & Post-Hoc Parity Summary",
+                "",
+                "| Arm | Runs | Direct Ops | Hook-Routed Ops | Hook-Blocked Ops | Fallback Ops | Direct % | Fallback % | Parity OK |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            ])
+            for arm in [a for a in ("gemini_aice_cli", "gemini_aice_mcp", "gemini_aice_both") if any(r["provenance"]["arm"] == a for r in aice_routed_rows)]:
+                ar = [r for r in aice_routed_rows if r["provenance"]["arm"] == arm]
+                d_ops = sum(int(r["routingStats"].get("directOps", 0)) for r in ar)
+                hr_ops = sum(int(r["routingStats"].get("hookRoutedOps", 0)) for r in ar)
+                hb_ops = sum(int(r["routingStats"].get("hookBlockedOps", 0)) for r in ar)
+                fb_ops = sum(int(r["routingStats"].get("fallbackOps", 0)) for r in ar)
+                tot = d_ops + hr_ops + hb_ops + fb_ops
+                d_pct = (d_ops / tot * 100.0) if tot > 0 else 0.0
+                fb_pct = (fb_ops / tot * 100.0) if tot > 0 else 0.0
+                par_rows = [r.get("parity") for r in ar if isinstance(r.get("parity"), dict)]
+                par_str = f"{sum(1 for p in par_rows if p.get('parity_ok'))}/{len(par_rows)}" if par_rows else "n/a"
+                lines.append(
+                    f"| `{arm}` | {len(ar)} | {d_ops} | {hr_ops} | {hb_ops} | {fb_ops} | {d_pct:.1f}% | {fb_pct:.1f}% | {par_str} |"
+                )
+            lines.append("")
+
     report_text = "\n".join(lines) + "\n"
     out_md.write_text(report_text, encoding="utf-8")
     return report_text

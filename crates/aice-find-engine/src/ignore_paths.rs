@@ -245,3 +245,37 @@ pub(crate) fn add_target_with_prefixes(
     record_rel_prefixes(&candidate, root_norm, root_canon, allowed_pairs, allowed_dirs, allowed_paths);
     target_paths.insert(candidate);
 }
+
+pub(crate) fn collect_root_dirs(
+    root_norm: &Path,
+    root_canon: &Path,
+    allowed_pairs: &[(PathBuf, Option<PathBuf>)],
+) -> Vec<PathBuf> {
+    let mut dirs = vec![root_norm.to_path_buf(), root_canon.to_path_buf()];
+    for (raw, canon) in allowed_pairs {
+        dirs.push(raw.clone());
+        if let Some(c) = canon {
+            dirs.push(c.clone());
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+pub(crate) fn is_root_level_in_roots(dir_path: &Path, roots: &[PathBuf]) -> bool {
+    let norm_buf;
+    let p = if has_dot_components(dir_path) {
+        norm_buf = lexical_normalize(dir_path);
+        norm_buf.as_path()
+    } else {
+        dir_path
+    };
+    if roots
+        .iter()
+        .any(|r| p.strip_prefix(r).is_ok_and(|rel| rel.components().count() == 1))
+    {
+        return true;
+    }
+    p.is_relative() && p.components().count() == 1
+}

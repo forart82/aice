@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use aice_governance::{
     GovernanceError, OperationTargets, OutputSurface, PipelineRequest, WriteOp, authorize,
-    has_regex_selector_part, split_target_selector,
+    has_regex_selector_part, split_target_selector_in_dir,
 };
 use aice_pipeline::{
     DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, has_write_targets,
@@ -14,6 +14,7 @@ use aice_telemetry::{TelemetryOpKind, with_suppressed_telemetry};
 use crate::{record_batch_error_only, record_write_failure};
 
 use crate::cli::CliParseError;
+use crate::cmd_write_quotes::{normalize_quoted_heredoc_headers, unquote_target_spec};
 use crate::cmd_write_targets::{
     consume_stdin_flag, empty_write_op, has_pending_manifest_target, is_batch_write_op,
     read_stdin_payload, resolve_manifest_files, should_consume_delete_arg, stage_flag_payload,
@@ -154,11 +155,27 @@ where
         }
     }
 
+    if let Some(ref mut c) = op.code {
+        *c = normalize_quoted_heredoc_headers(c);
+    }
+    if let Some(ref mut b) = op.batch {
+        *b = normalize_quoted_heredoc_headers(b);
+    }
+
     if let Some(raw_path) = op.path.as_ref().and_then(|p| p.to_str()).map(str::to_string) {
+        let raw_path = if cwd.join(&raw_path).exists() {
+            raw_path
+        } else {
+            let unq = unquote_target_spec(&raw_path);
+            if unq != raw_path {
+                op.path = Some(PathBuf::from(&unq));
+            }
+            unq
+        };
         if !op.dry_run {
             validate_raw_write_target(&raw_path, cwd).map_err(CliParseError::Message)?;
         }
-        if let (file, Some(sel)) = split_target_selector(&raw_path) {
+        if let (file, Some(sel)) = split_target_selector_in_dir(&raw_path, cwd) {
             if !op.dry_run && (has_regex_selector_part(sel) || is_disallowed_write_selector(sel)) {
                 return Err(CliParseError::Message(format!(
                     "regex selector '{sel}' is not supported for splice target '{raw_path}'"

@@ -20,6 +20,7 @@ pub struct DiscoveredFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindWalkOpts {
     pub max_depth: Option<usize>,
+    pub dirs_only: bool,
     pub include_hidden: bool,
     pub skip_lockfiles: bool,
     pub include_binary: bool,
@@ -34,6 +35,7 @@ impl Default for FindWalkOpts {
     fn default() -> Self {
         Self {
             max_depth: None,
+            dirs_only: false,
             include_hidden: false,
             skip_lockfiles: true,
             include_binary: false,
@@ -150,7 +152,7 @@ pub fn walk_governed_with_opts(
         run_parallel_walk(initial_tasks, &ctx);
     files.extend(pooled_files);
     files.sort_unstable_by(|a, b| a.path.cmp(&b.path).then_with(|| a.depth.cmp(&b.depth)));
-    if has_overlapping_roots || had_seeded_files {
+    if has_overlapping_roots || had_seeded_files || opts.dirs_only {
         files.dedup_by(|a, b| a.path == b.path);
     }
 

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use aice_governance::heredoc_targets::{is_md_or_txt_section_target, is_text_or_md_ext};
-use aice_governance::split_target_selector;
+use aice_governance::split_target_selector_in_dir;
 
 #[derive(Default)]
 pub(crate) struct HeaderMods {
@@ -146,6 +146,7 @@ pub(crate) fn parse_header_with_ctx(
     in_preamble: bool,
     has_default_path: bool,
     active_ext: &str,
+    cwd: &Path,
 ) -> Result<Option<(String, HeaderMods)>, String> {
     if trimmed.bytes().all(|b| b == b'=') {
         return Ok(None);
@@ -181,7 +182,7 @@ pub(crate) fn parse_header_with_ctx(
     }
     if trimmed.starts_with("===") && !trimmed[3..].contains("===") && !is_indented {
         let first_tok = trimmed[3..].split_whitespace().next().unwrap_or("");
-        let file_part = split_target_selector(first_tok).0;
+        let file_part = split_target_selector_in_dir(first_tok, cwd).0;
         let is_text_or_md = matches!(active_ext, "md" | "markdown" | "txt");
         if (in_preamble && !has_default_path) || (!is_text_or_md && looks_like_file_candidate(file_part)) {
             return Err(format!(

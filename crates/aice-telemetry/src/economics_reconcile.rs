@@ -11,7 +11,7 @@ pub const PARALLEL_SLICE_GAP_MS: u64 = 12_000;
 pub const REPEAT_READ_WINDOW_MS: u64 = 90_000;
 pub const HEALTHY_SPLICE_ERR_PCT_MAX: f64 = 5.0;
 
-pub const CANONICAL_MCP_TOOLS_JSON: &str = r#"[{"description":"Read files/symbols/:L, outline, search, or file list. Batch 2-4 targets (<8KB) in path/paths; for 5+, call parallel aice_read in the SAME turn.","inputSchema":{"properties":{"filesOnly":{"type":"boolean"},"full":{"type":"boolean"},"outline":{"type":"boolean"},"path":{"type":"string"},"paths":{"items":{"type":"string"},"type":"array"},"search":{"type":"string"}},"required":[],"type":"object"},"name":"aice_read"},{"description":"Atomic create/edit/delete via === file === stream (batch 2-4 files/call; split 5+ across calls). Prefer minimal <<<\\nold\\n===\\nnew\\n>>> hunks; === file:sym ===, :eof, or :overwrite for full edits.","inputSchema":{"properties":{"code":{"type":"string"},"filePath":{"type":"string"},"force":{"type":"boolean"}},"required":[],"type":"object"},"name":"aice_splice"}]"#;
+pub const CANONICAL_MCP_TOOLS_JSON: &str = r#"[{"description":"Read/outline/search/find (2-4 <8KB or parallel SAME turn).","inputSchema":{"properties":{"contextLines":{"type":"integer"},"depth":{"type":"integer"},"ext":{"type":"string"},"filesOnly":{"type":"boolean"},"filesWithMatches":{"type":"boolean"},"full":{"type":"boolean"},"glob":{"type":"string"},"json":{"type":"boolean"},"maxTokens":{"type":"integer"},"outline":{"type":"boolean"},"path":{"type":"string"},"paths":{"type":"array"},"raw":{"type":"boolean"},"search":{"type":"string"},"stats":{"type":"boolean"},"symbol":{"type":"string"}},"required":[],"type":"object"},"name":"aice_read"},{"description":"Edit/create/delete via === file === (2-4/call): <<<>>> hunks,:sym,:eof,:overwrite.","inputSchema":{"properties":{"batch":{"type":"array"},"code":{"type":"string"},"delete":{"type":"boolean"},"diff":{"type":"boolean"},"dryRun":{"type":"boolean"},"edits":{"type":"array"},"filePath":{"type":"string"},"force":{"type":"boolean"},"json":{"type":"boolean"},"preserveDocs":{"type":"boolean"}},"required":[],"type":"object"},"name":"aice_splice"}]"#;
 
 static RULE_BUDGET_CACHE: OnceLock<usize> = OnceLock::new();
 static MCP_BUDGET_CACHE: OnceLock<usize> = OnceLock::new();
@@ -111,6 +111,14 @@ pub(crate) struct ReconciledFailure {
     pub(crate) wasted_input: Option<usize>,
 }
 
+pub(crate) fn is_non_telemetry_command_error(err: &TelemetryErrorEvent) -> bool {
+    let op = err.operation.trim().to_ascii_lowercase();
+    matches!(
+        op.as_str(),
+        "verify" | "admin" | "doctor" | "agents" | "enable" | "disable" | "config" | "gain" | "analyze" | "mcp"
+    ) || (op == "context" && err.file_path == "<verify>")
+}
+
 pub(crate) fn classify_error_command(err: &TelemetryErrorEvent) -> CanonicalTelemetryCommand {
     let lower = err.error_message.to_ascii_lowercase();
     if lower.contains("aice find") || lower.contains("aice tree") {
@@ -136,6 +144,9 @@ pub(crate) fn reconcile_failures<'a>(
     let mut used = vec![false; errs.len()];
     let mut failures = Vec::new();
     for ev in sorted.iter().filter(|e| e.is_cli_error()) {
+        if matches!(ev.operation.as_str(), "verify" | "admin") {
+            continue;
+        }
         let mut matched = None;
         for (i, err) in errs.iter().enumerate() {
             if !used[i]
@@ -175,7 +186,7 @@ pub(crate) fn reconcile_failures<'a>(
     }
     let mut unmatched = Vec::new();
     for (i, err) in errs.iter().enumerate() {
-        if !used[i] {
+        if !used[i] && !is_non_telemetry_command_error(err) {
             unmatched.push(*err);
             failures.push(ReconciledFailure {
                 command: classify_error_command(err),

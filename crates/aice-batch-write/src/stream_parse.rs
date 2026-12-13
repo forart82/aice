@@ -5,7 +5,7 @@ use aice_governance::heredoc_targets::{
     scan_triple_quote_line,
 };
 use aice_governance::hunk_scan::{HunkScanAction, step_hunk_scan};
-use aice_governance::{WriteOp, split_target_selector};
+use aice_governance::{WriteOp, split_target_selector_in_dir};
 
 use crate::hunk::has_hunk_markers;
 use crate::manifest::validate_selector;
@@ -21,10 +21,10 @@ fn split_lines_norm(raw: &str) -> Vec<&str> {
     }
 }
 
-fn path_ext(p: &Path) -> String {
+fn path_ext(p: &Path, cwd: &Path) -> String {
     let raw = p
         .to_str()
-        .map(|s| Path::new(split_target_selector(s).0))
+        .map(|s| Path::new(split_target_selector_in_dir(s, cwd).0))
         .unwrap_or(p);
     raw.extension()
         .and_then(|e| e.to_str())
@@ -63,6 +63,14 @@ fn clean_body(lines: &[&str]) -> String {
 }
 
 pub fn parse_heredoc_stream(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceItem>, String> {
+    parse_heredoc_stream_in_dir(raw, op, Path::new("."))
+}
+
+pub fn parse_heredoc_stream_in_dir(
+    raw: &str,
+    op: &WriteOp,
+    cwd: &Path,
+) -> Result<Vec<BatchSpliceItem>, String> {
     let lines = split_lines_norm(raw);
     if lines.iter().all(|l| l.trim().is_empty()) {
         return Err("Empty heredoc stream".into());
@@ -72,11 +80,11 @@ pub fn parse_heredoc_stream(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceIt
         nb.starts_with('=')
             && !nb.trim().bytes().all(|b| b == b'=')
             && matches!(
-                parse_header_with_ctx(nb.trim(), true, false, false, op.path.is_some(), ""),
+                parse_header_with_ctx(nb.trim(), true, false, false, op.path.is_some(), "", cwd),
                 Ok(Some(_))
             )
     });
-    let mut ext = op.path.as_deref().map(path_ext).unwrap_or_default();
+    let mut ext = op.path.as_deref().map(|p| path_ext(p, cwd)).unwrap_or_default();
     let (mut sec_first, mut in_fence, mut hunk_stage, mut in_tq, mut code_st) =
         (op.path.is_some(), None::<(u8, usize)>, 0u8, None, CodeLexState::default());
     let mut sections: Vec<(String, HeaderMods, Vec<&str>)> = Vec::new();
@@ -156,6 +164,7 @@ pub fn parse_heredoc_stream(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceIt
                 sections.is_empty(),
                 op.path.is_some(),
                 &ext,
+                cwd,
             )?
         {
             in_fence = None;
@@ -164,7 +173,7 @@ pub fn parse_heredoc_stream(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceIt
             in_tq = None;
             code_st = CodeLexState::default();
             if !(target.starts_with(':') || target.starts_with('#')) {
-                ext = path_ext(Path::new(&target));
+                ext = path_ext(Path::new(&target), cwd);
             }
             sections.push((target, mods, Vec::new()));
             continue;
@@ -178,12 +187,13 @@ pub fn parse_heredoc_stream(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceIt
     if sections.is_empty() {
         return Err("No valid '=== <file> ===' sections found in heredoc stream".into());
     }
-    build_items(sections, op)
+    build_items(sections, op, cwd)
 }
 
 fn build_items(
     sections: Vec<(String, HeaderMods, Vec<&str>)>,
     op: &WriteOp,
+    cwd: &Path,
 ) -> Result<Vec<BatchSpliceItem>, String> {
     let mut last_file: Option<PathBuf> = op.path.clone();
     let mut items = Vec::with_capacity(sections.len());
@@ -203,7 +213,7 @@ fn build_items(
                     "Malformed heredoc header '{target}': trailing selector delimiter with empty symbol"
                 ));
             } else {
-                let (fp_str, sel_opt) = split_target_selector(&target);
+                let (fp_str, sel_opt) = split_target_selector_in_dir(&target, cwd);
                 if fp_str.is_empty() {
                     return Err(format!("Missing file path in header '{target}'"));
                 }

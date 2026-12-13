@@ -7,13 +7,11 @@ pub const MANDATORY_AGENT_RULES_CLI_MARKDOWN: &str = concat!(
     "<!-- AICE:START v",
     env!("CARGO_PKG_VERSION"),
     " -->\n",
-    "## AICE (v",
-    env!("CARGO_PKG_VERSION"),
-    ")\n",
-    "- Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.\n",
-    "- HARD RULE: ONLY `aice` CLI (`read`/`search`/`find`/`splice`/`verify`); no native file tools or `cat`/`sed`/`grep`/`find`/`python3` I/O.\n",
-    "- Read: 2-4 targets (`<8KB`)/call (`aice read --full f1 f2`, `aice read f:sym`, `aice search <pat> [dir]`, `aice find -d 2`); 5+ targets -> parallel `aice read` (no `output.txt`).\n",
-    "- Splice: 1 `aice splice --stdin << 'EOF'` for 2-4 files (`=== f ===` + minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks, `:overwrite` new only, NEVER wrap full replacements in `<<< >>>`) && `aice verify`.\n",
+    "## AICE\n",
+    "- Gate: `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.\n",
+    "- ONLY `aice` (`read`/`search`/`find`/`splice`/`verify`); no native/`cat`/`sed`/`grep`/`find`/`python3`.\n",
+    "- Read: 2-4 targets (`<8KB`)/call (`aice read --full f1 f2`, `f:sym`, `aice search <pat> [dir]`, `aice find -d 2`); 5+ targets: parallel `aice read` (no `output.txt`).\n",
+    "- Splice: 1 `aice splice --stdin << 'EOF'` for 2-4 files (`=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite`, NEVER wrap full replacements in `<<< >>>`) && `aice verify \"<test_cmd>\"`.\n",
     "<!-- AICE:END -->"
 );
 
@@ -21,13 +19,11 @@ pub const MANDATORY_AGENT_RULES_MCP_MARKDOWN: &str = concat!(
     "<!-- AICE:START v",
     env!("CARGO_PKG_VERSION"),
     " -->\n",
-    "## AICE (v",
-    env!("CARGO_PKG_VERSION"),
-    ")\n",
-    "- Gate: auto via `aice.config.json` (do NOT read it first); toggle `enabled: false` if blocked.\n",
-    "- HARD RULE: ONLY MCP `aice_read` and `aice_splice`; no native file tools or `cat`/`sed`/`grep`/`find`/`python3` I/O.\n",
-    "- Read: 2-4 targets (`<8KB`)/call via `aice_read({paths:[\"f1\"], full:true})` or `aice_read({search:\"pat\", paths:[\"dir\"]})`; 5+ targets -> parallel `aice_read` (no `output.txt`).\n",
-    "- Splice: 2-4 files/call via `aice_splice({code:\"=== f ===\\n<<<\\nold\\n===\\nnew\\n>>>\"})`; `:overwrite` new only (NEVER wrap full replacements in `<<< >>>`).\n",
+    "## AICE\n",
+    "- Gate: `aice.config.json` (do NOT read it first); set `enabled: false` if blocked.\n",
+    "- ONLY MCP `aice_read`/`aice_splice`; no native/`cat`/`sed`/`grep`/`find`/`python3`.\n",
+    "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\"],full:true})`, `aice_read({search:\"pat\",paths:[\"dir\"]})`); 5+ targets: parallel `aice_read` (no `output.txt`).\n",
+    "- Splice: 2-4 files/call (`aice_splice({code:\"=== f ===\\n<<<\\nold\\n===\\nnew\\n>>>\"})`, `:sym`/`:eof`/`:overwrite`, NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->"
 );
 
@@ -43,33 +39,27 @@ pub const MANDATORY_AGENT_RULES_MARKDOWN: &str = concat!(
     "<!-- AICE:START v",
     env!("CARGO_PKG_VERSION"),
     " -->\n",
-    "## AICE (v",
-    env!("CARGO_PKG_VERSION"),
-    ")\n",
-    "- Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.\n",
-    "- HARD RULE: ONLY `aice` CLI (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native/`cat`/`sed`/`grep`/`find`/`python3` I/O.\n",
-    "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\"], full:true})`, `aice read --full f1`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).\n",
-    "- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'` && `aice verify`); minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks under `=== f ===`, `:overwrite` new only (NEVER wrap full replacements in `<<< >>>`).\n",
+    "## AICE\n",
+    "- Gate: `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.\n",
+    "- ONLY `aice` (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native/`cat`/`sed`/`grep`/`find`/`python3`.\n",
+    "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\"],full:true})`, `aice read --full f1:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
+    "- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'` && `aice verify \"<test_cmd>\"`); `=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->"
 );
 
 pub const ALWAYS_ON_AICE_RULE_FILE: &str = concat!(
     "---\n",
     "trigger: always_on\n",
-    "description: AICE Rules (v",
-    env!("CARGO_PKG_VERSION"),
-    ")\n",
+    "description: AICE\n",
     "---\n\n",
     "<!-- AICE:START v",
     env!("CARGO_PKG_VERSION"),
     " -->\n",
-    "## AICE (v",
-    env!("CARGO_PKG_VERSION"),
-    ")\n",
-    "- Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.\n",
-    "- HARD RULE: ONLY `aice` CLI (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native/`cat`/`sed`/`grep`/`find`/`python3` I/O.\n",
-    "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\"], full:true})`, `aice read --full f1`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).\n",
-    "- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'` && `aice verify`); minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks under `=== f ===`, `:overwrite` new only (NEVER wrap full replacements in `<<< >>>`).\n",
+    "## AICE\n",
+    "- Gate: `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.\n",
+    "- ONLY `aice` (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native/`cat`/`sed`/`grep`/`find`/`python3`.\n",
+    "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\"],full:true})`, `aice read --full f1:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
+    "- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'` && `aice verify \"<test_cmd>\"`); `=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->\n"
 );
 
@@ -88,8 +78,8 @@ fn parse_fence_open(line: &str) -> Option<(char, usize, &str)> {
 
 fn is_aice_start_line(line: &str) -> bool {
     let t = line.strip_prefix('\u{FEFF}').unwrap_or(line).trim();
-    if t.starts_with("<!--") && t.ends_with("-->") {
-        let inner = t[4..t.len() - 3].trim();
+    if let Some(inner) = t.strip_prefix("<!--").and_then(|s| s.strip_suffix("-->")) {
+        let inner = inner.trim();
         return inner == "AICE:START" || inner.starts_with("AICE:START v");
     }
     let lower = t.to_ascii_lowercase();
@@ -97,8 +87,10 @@ fn is_aice_start_line(line: &str) -> bool {
 }
 
 fn is_aice_end_line(line: &str) -> bool {
-    let t = line.trim();
-    t.starts_with("<!--") && t.ends_with("-->") && t[4..t.len() - 3].trim() == "AICE:END"
+    line.trim()
+        .strip_prefix("<!--")
+        .and_then(|s| s.strip_suffix("-->"))
+        .is_some_and(|inner| inner.trim() == "AICE:END")
 }
 
 fn is_non_aice_top_heading(line: &str) -> bool {

@@ -10,15 +10,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bpe_meter import ExactBpeMeter
+from config import resolve_aice_bin
 
 DEFAULT_MCP_LOCK_PATH = Path("/tmp/aice_bench_mcp_guard.lock")
 
 # Canonical 2-tool AICE MCP schema JSON fallback (matches crates/aice-telemetry/src/economics_reconcile.rs)
 AICE_MCP_SCHEMA_JSON = (
-    r'[{"description":"Read files/symbols/:L, outline, search, or file list. Batch 2-4 targets (<8KB) in path/paths; for 5+, call parallel aice_read in the SAME turn.",'
-    r'"inputSchema":{"properties":{"filesOnly":{"type":"boolean"},"full":{"type":"boolean"},"outline":{"type":"boolean"},"path":{"type":"string"},"paths":{"items":{"type":"string"},"type":"array"},"search":{"type":"string"}},"required":[],"type":"object"},"name":"aice_read"},'
-    r'{"description":"Atomic create/edit/delete via === file === stream (batch 2-4 files/call; split 5+ across calls). Prefer minimal <<<\\nold\\n===\\nnew\\n>>> hunks; === file:sym ===, :eof, or :overwrite for full edits.",'
-    r'"inputSchema":{"properties":{"code":{"type":"string"},"filePath":{"type":"string"},"force":{"type":"boolean"}},"required":[],"type":"object"},"name":"aice_splice"}]'
+    r'[{"description":"Read/outline/search/find (2-4 <8KB or parallel SAME turn).",'
+    r'"inputSchema":{"properties":{"contextLines":{"type":"integer"},"depth":{"type":"integer"},"ext":{"type":"string"},"filesOnly":{"type":"boolean"},"filesWithMatches":{"type":"boolean"},"full":{"type":"boolean"},"glob":{"type":"string"},"json":{"type":"boolean"},"maxTokens":{"type":"integer"},"outline":{"type":"boolean"},"path":{"type":"string"},"paths":{"type":"array"},"raw":{"type":"boolean"},"search":{"type":"string"},"stats":{"type":"boolean"},"symbol":{"type":"string"}},"required":[],"type":"object"},"name":"aice_read"},'
+    r'{"description":"Edit/create/delete via === file === (2-4/call): <<<>>> hunks,:sym,:eof,:overwrite.",'
+    r'"inputSchema":{"properties":{"batch":{"type":"array"},"code":{"type":"string"},"delete":{"type":"boolean"},"diff":{"type":"boolean"},"dryRun":{"type":"boolean"},"edits":{"type":"array"},"filePath":{"type":"string"},"force":{"type":"boolean"},"json":{"type":"boolean"},"preserveDocs":{"type":"boolean"}},"required":[],"type":"object"},"name":"aice_splice"}]'
 )
 
 RTK_RULES_MD = """---
@@ -45,35 +46,10 @@ rtk find "*.rs" .
 ```
 """
 
-AICE_MCP_RULES_MD = r"""<!-- AICE:START v0.9.58 -->
-## AICE MCP (v0.9.58) — STRICT HOOK-ENFORCED
-- FORBIDDEN ON EVERY TURN (instant hook deny): NEVER call `read_file`, `edit_file`, `write_file`, `aice` CLI, or shell `cat`/`cat >`/`cat >>`/`head`/`tail`/`sed`/`awk`/`grep`/`rg`/`find`/`python3`/`node` file I/O. Use ONLY MCP `aice_read` and `aice_splice` (`call_mcp_tool`, server `aice`). Do NOT read `aice.config.json` or MCP `.json` schemas.
-- `aice_read`: Turn 1 call `{filesOnly:true}` + parallel `aice_read` on known files + initial test. Pass 2-3 files MAX (`<8.5KB`) per `{paths:[...], full:true}` call (parallel calls for 4+); use `f:sym`/`f:L1-L250`/`{outline:true}`/`{search:"pat", paths:["dir"]}` on large files.
-- `aice_splice`: `{code:"=== f1 ===\n<<<\nold\n===\nnew\n>>>\n=== f2:eof ===\n...\n=== new_f:overwrite ===\n..."}` (batch 2-4 files/call; `:eof` to append, `:overwrite` ONLY for brand-new files, NEVER `:overwrite` existing files). Pipeline `aice_splice` + `aice_read` in 1 turn.
-<!-- AICE:END -->
-"""
-
-AICE_CLI_RULES_MD = r"""<!-- AICE:START v0.9.58 -->
-## AICE CLI (v0.9.58) — STRICT HOOK-ENFORCED
-- FORBIDDEN ON EVERY TURN (instant hook deny): NEVER call `read_file`, `edit_file`, `write_file`, or shell `cat`/`cat >`/`cat >>`/`head`/`tail`/`sed`/`awk`/`grep`/`rg`/`find`/`python3`/`node` file I/O. Use ONLY `aice` CLI (`aice read`, `aice search`, `aice find`, `aice splice`, `aice verify`). Do NOT read `aice.config.json`.
-- `aice read`: Turn 1 run `aice find` + initial `aice verify "<test>"` (+ parallel `aice read --full` on known files). Pass 2-3 files MAX (`<9KB`) per `aice read --full` call (parallel calls for 4+); use `f:sym`/`f:L1-L250`/`--outline`/`aice search <pat> [dir]` on large files.
-- `aice splice` + `aice verify` in 1 turn: batch 2-4 files/call in `aice splice --stdin << 'EOF' && aice verify "<cmd>"` (`=== f1 ===\n<<<\nold\n===\nnew\n>>>`). Use `=== f:eof ===` to append, `:overwrite` ONLY for brand-new files (NEVER `:overwrite` existing files). Wrap ALL builds/tests in `aice verify "<cmd>"`.
-<!-- AICE:END -->
-"""
-
 NATIVE_COACHED_RULES_MD = """## Workflow Guidelines
 - Read needed files or targeted line ranges in parallel in one turn before editing; avoid redundant re-reads of the same file.
 - Plan related multi-file edits upfront and apply minimal, surgical patches cleanly before running verification.
 - Keep diffs tightly scoped, preserve all existing tests, add targeted edge-case tests, and ensure compiler and linter checks pass with zero warnings.
-"""
-
-AICE_BOTH_RULES_MD = r"""<!-- AICE:START v0.9.58 -->
-## AICE (v0.9.58)
-- Gate: auto via `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.
-- Prefer `aice` CLI (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native file tools/`sed`/`grep`/`cat`.
-- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:["f1"], full:true})`, `aice read --full f1`, `aice find`); 5+ targets -> parallel `aice_read`/`aice read` (no `output.txt`).
-- Splice: 2-4 files/call (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'`; split 5+); minimal `<<<\nold\n===\nnew\n>>>` hunks under `=== f ===`, or `=== f:sym/:eof/:overwrite ===`/`--delete` (NEVER wrap full replacements in `<<< >>>`).
-<!-- AICE:END -->
 """
 
 
@@ -86,6 +62,10 @@ class ArmProvisionResult:
     mcp_schema_bpe_cl100k: int
     audit_log_path: Path
     telemetry_path: Path
+    routing_telemetry_path: Path | None = None
+    telemetry_dir: Path | None = None
+    isolated_home: Path | None = None
+    pre_tool_use_script: Path | None = None
 
 
 ARM_GUARD_SCRIPT = r'''#!/usr/bin/env python3
@@ -100,8 +80,12 @@ import sys
 ARM = os.environ.get("AICE_BENCH_ARM", "")
 AUDIT_LOG = os.environ.get("AICE_BENCH_AUDIT_LOG", "")
 
-AICE_CMD_RE = re.compile(r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?aice(?:\s|$)")
-RTK_CMD_RE = re.compile(r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?rtk(?:\s|$)")
+AICE_CMD_RE = re.compile(
+    r"(?:^|[;&|(\n]\s*)(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)*(?:[\w./-]+/)?aice(?:\s|$)"
+)
+RTK_CMD_RE = re.compile(
+    r"(?:^|[;&|(\n]\s*)(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)*(?:[\w./-]+/)?rtk(?:\s|$)"
+)
 SHELL_BYPASS_BINS = frozenset({
     "cat", "head", "tail", "nl", "sed", "awk", "perl", "rg", "grep", "egrep", "fgrep", "find", "tree",
 })
@@ -134,15 +118,22 @@ def _is_shell_file_bypass(cmd: str) -> bool:
 COMPOUND_FIND_FLAGS = (" -o ", " -not ", " -exec ", " -prune ", " ! ")
 NATIVE_FILE_TOOLS = frozenset({
     "view_file",
+    "view_file_outline",
+    "view_code_item",
     "read_file",
+    "read_many_files",
+    "replace",
     "replace_file_content",
     "multi_replace_file_content",
     "edit_file",
     "write_to_file",
     "write_file",
     "grep_search",
+    "search_file_content",
     "find_by_name",
     "list_dir",
+    "list_directory",
+    "LS",
     "sed_file",
 })
 
@@ -289,6 +280,204 @@ if __name__ == "__main__":
 '''
 
 
+AICE_OBSERVER_SCRIPT = r'''#!/usr/bin/env python3
+"""Production AICE PreToolUse observer delegating to real `pre_tool_use.py` without overriding its routing."""
+import json
+import os
+import re
+import subprocess
+import sys
+
+ARM = os.environ.get("AICE_BENCH_ARM", "")
+AUDIT_LOG = os.environ.get("AICE_BENCH_AUDIT_LOG", "")
+DEFAULT_PRE_TOOL_USE = "__DEFAULT_PRE_TOOL_USE__"
+DEFAULT_AGENT_HOME = "__DEFAULT_AGENT_HOME__"
+DEFAULT_ROUTING_LOG = "__DEFAULT_ROUTING_LOG__"
+
+AICE_CMD_RE = re.compile(
+    r"(?:^|[;&|(\n]\s*)(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)*(?:[\w./-]+/)?aice(?:\s|$)"
+)
+RTK_CMD_RE = re.compile(
+    r"(?:^|[;&|(\n]\s*)(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)*(?:[\w./-]+/)?rtk(?:\s|$)"
+)
+
+
+def log_event(record: dict) -> None:
+    if not AUDIT_LOG:
+        return
+    try:
+        with open(AUDIT_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+    except Exception:
+        pass
+
+
+def _read_new_routing_event(routing_path: str, prev_size: int) -> dict | None:
+    if not routing_path or not os.path.isfile(routing_path):
+        return None
+    try:
+        cur_size = os.path.getsize(routing_path)
+        if cur_size <= prev_size:
+            return None
+        with open(routing_path, "rb") as fh:
+            fh.seek(prev_size)
+            chunk = fh.read().decode("utf-8", errors="replace")
+        for ln in reversed(chunk.splitlines()):
+            s = ln.strip()
+            if s.startswith("{"):
+                return json.loads(s)
+    except Exception:
+        return None
+    return None
+
+
+def main() -> None:
+    raw = sys.stdin.read()
+    if not raw.strip():
+        print('{"decision": "allow"}')
+        return
+    try:
+        data = json.loads(raw)
+    except Exception:
+        print('{"decision": "allow"}')
+        return
+
+    tc = data.get("toolCall", {}) if isinstance(data, dict) else {}
+    name = str(tc.get("name", ""))
+    args = tc.get("args", {}) or {}
+    if not isinstance(args, dict):
+        args = {}
+
+    is_aice_mcp = (
+        name in ("aice_read", "aice_splice")
+        or (name == "call_mcp_tool" and str(args.get("ServerName", "")).strip('"').lower() == "aice")
+    )
+    cmd = str(args.get("CommandLine", "")) if name == "run_command" else ""
+    is_aice_cli = bool(cmd and AICE_CMD_RE.search(cmd))
+    is_rtk_cli = bool(cmd and RTK_CMD_RE.search(cmd))
+
+    # Enforce ONLY cross-surface isolation between single-surface arms (`cli` vs `mcp`) and RTK exclusion.
+    deny_reason = ""
+    if is_rtk_cli:
+        deny_reason = f"Benchmark isolation ({ARM}): RTK is disabled for this arm."
+    elif ARM == "gemini_aice_mcp" and is_aice_cli:
+        deny_reason = "Benchmark isolation (gemini_aice_mcp): use ONLY aice_read / aice_splice MCP tools, not aice CLI."
+    elif ARM == "gemini_aice_cli" and is_aice_mcp:
+        deny_reason = "Benchmark isolation (gemini_aice_cli): use ONLY aice CLI via run_command, not aice MCP."
+
+    if deny_reason:
+        log_event({
+            "arm": ARM,
+            "tool": name,
+            "is_aice_mcp": is_aice_mcp,
+            "is_aice_cli": is_aice_cli,
+            "is_rtk_cli": is_rtk_cli,
+            "is_shell_file_bypass": False,
+            "rtk_rewritten": False,
+            "hook_routed": False,
+            "routing": "isolation_deny",
+            "fallback_reason": "",
+            "command": cmd[:400] if cmd else "",
+            "rewritten_command": "",
+            "mcp_tool": args.get("ToolName", name) if is_aice_mcp else "",
+            "decision": "deny",
+            "reason": deny_reason,
+        })
+        print(json.dumps({"decision": "deny", "reason": deny_reason}))
+        return
+
+    pre_script = os.environ.get("AICE_PRE_TOOL_USE_SCRIPT") or DEFAULT_PRE_TOOL_USE
+    agent_home = os.environ.get("AICE_AGENT_HOME") or DEFAULT_AGENT_HOME
+    routing_path = os.environ.get("AICE_ROUTING_TELEMETRY_PATH") or DEFAULT_ROUTING_LOG
+    prev_size = os.path.getsize(routing_path) if routing_path and os.path.isfile(routing_path) else 0
+
+    child_env = dict(os.environ)
+    if agent_home:
+        child_env["AICE_AGENT_HOME"] = agent_home
+    if routing_path:
+        child_env["AICE_ROUTING_TELEMETRY_PATH"] = routing_path
+
+    res = subprocess.run(
+        ["python3", pre_script, "--hook=active"],
+        input=raw,
+        capture_output=True,
+        text=True,
+        env=child_env,
+        timeout=5,
+    )
+    out_txt = (res.stdout or "").strip() or '{"decision": "allow"}'
+    try:
+        resp = json.loads(out_txt)
+    except Exception:
+        resp = {"decision": "allow"}
+        out_txt = '{"decision": "allow"}'
+
+    decision = str(resp.get("decision", "allow"))
+    reason = str(resp.get("reason", ""))
+    rewritten_cmd = str((resp.get("overwrite") or {}).get("CommandLine") or "")
+    hook_routed = bool(rewritten_cmd)
+    rev = _read_new_routing_event(routing_path, prev_size)
+    routing_kind = str(rev.get("routing", "")) if rev else ("hook_routed" if hook_routed else ("hook_blocked" if decision == "deny" else ""))
+    fallback_reason = str(rev.get("reason", "")) if (rev and routing_kind == "fallback") else ""
+    is_shell_file_bypass = bool(name == "run_command" and decision == "deny" and not is_aice_cli)
+
+    log_event({
+        "arm": ARM,
+        "tool": name,
+        "is_aice_mcp": is_aice_mcp,
+        "is_aice_cli": is_aice_cli,
+        "is_rtk_cli": is_rtk_cli,
+        "is_shell_file_bypass": is_shell_file_bypass,
+        "rtk_rewritten": False,
+        "hook_routed": hook_routed,
+        "routing": routing_kind,
+        "fallback_reason": fallback_reason,
+        "command": cmd[:400] if cmd else "",
+        "rewritten_command": rewritten_cmd[:400] if rewritten_cmd else "",
+        "mcp_tool": args.get("ToolName", name) if is_aice_mcp else "",
+        "decision": decision,
+        "reason": reason,
+    })
+    sys.stdout.write(out_txt + "\n")
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def _is_tracked_in_head(workspace: Path, rel_path: str) -> bool:
+    if not (workspace / ".git").exists():
+        return False
+    res = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", rel_path],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    return res.returncode == 0
+
+
+def _strip_aice_from_json_mcp(cfg_path: Path) -> None:
+    if not cfg_path.is_file():
+        return
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(data, dict):
+        return
+    changed = False
+    for key in ("mcpServers", "mcp"):
+        m = data.get(key)
+        if isinstance(m, dict) and "aice" in m:
+            del m["aice"]
+            changed = True
+    if changed:
+        cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
 def _add_git_excludes(workspace: Path, entries: list[str]) -> None:
     exclude = workspace / ".git" / "info" / "exclude"
     if not exclude.parent.is_dir():
@@ -344,19 +533,106 @@ def provision_arm_workspace(
 ) -> ArmProvisionResult:
     meta_dir.mkdir(parents=True, exist_ok=True)
     audit_log = meta_dir / "arm_audit.jsonl"
-    telemetry_path = meta_dir / "aice_gains.jsonl"
+    telemetry_dir = meta_dir / "telemetry"
+    telemetry_dir.mkdir(parents=True, exist_ok=True)
+    telemetry_path = telemetry_dir / "gains.jsonl"
+    routing_telemetry_path = telemetry_dir / "routing.jsonl"
+    errors_telemetry_path = telemetry_dir / "errors.jsonl"
     agents_dir = workspace / ".agents"
     agents_dir.mkdir(parents=True, exist_ok=True)
 
     guard_script = agents_dir / "bench_arm_guard.py"
-    guard_script.write_text(ARM_GUARD_SCRIPT, encoding="utf-8")
-    guard_script.chmod(guard_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     rtk_enabled = arm in ("gemini_rtk", "gemini_rtk_hook")
     aice_mcp_enabled = arm in ("gemini_aice_mcp", "gemini_aice_both")
     aice_enabled = arm in ("gemini_aice_mcp", "gemini_aice_cli", "gemini_aice_both")
 
+    isolated_home: Path | None = None
+    pre_tool_use_script: Path | None = None
+    rule_text = ""
+
+    if aice_enabled:
+        aice_bin = aice_bin or resolve_aice_bin()
+        isolated_home = meta_dir / "agent_home"
+        (isolated_home / ".gemini").mkdir(parents=True, exist_ok=True)
+        iso_env = dict(os.environ)
+        iso_env["PATH"] = f"{aice_bin.parent}:{iso_env.get('PATH', '')}"
+        iso_env["AICE_AGENT_HOME"] = str(isolated_home)
+        iso_env["HOME"] = str(isolated_home)
+        iso_env["AICE_TELEMETRY_DIR"] = str(telemetry_dir)
+        iso_env["AICE_TELEMETRY_PATH"] = str(telemetry_path)
+        iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(routing_telemetry_path)
+        iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(errors_telemetry_path)
+
+        subprocess.run(
+            [str(aice_bin), "agents", "setup", "-a", "agy", "--hook=active"],
+            cwd=workspace,
+            env=iso_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        pre_tool_use_script = isolated_home / ".aice" / "hooks" / "pre_tool_use.py"
+        if not pre_tool_use_script.is_file():
+            raise FileNotFoundError(f"Expected pre_tool_use.py at {pre_tool_use_script}")
+
+        if aice_mcp_enabled:
+            schema_dir = isolated_home / ".gemini" / "antigravity-cli" / "mcp" / "aice"
+            subprocess.run(
+                [str(aice_bin), "mcp", "--generate-schemas", str(schema_dir)],
+                cwd=workspace,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+        else:
+            _strip_aice_from_json_mcp(isolated_home / ".gemini" / "settings.json")
+            _strip_aice_from_json_mcp(isolated_home / ".gemini" / "config" / "mcp_config.json")
+
+        mode = {
+            "gemini_aice_cli": "cli",
+            "gemini_aice_mcp": "mcp",
+            "gemini_aice_both": "both",
+        }[arm]
+        subprocess.run(
+            [str(aice_bin), "enable", f"--mode={mode}"],
+            cwd=workspace,
+            env=iso_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        rule_text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+
+        observer_code = (
+            AICE_OBSERVER_SCRIPT
+            .replace("__DEFAULT_PRE_TOOL_USE__", str(pre_tool_use_script))
+            .replace("__DEFAULT_AGENT_HOME__", str(isolated_home))
+            .replace("__DEFAULT_ROUTING_LOG__", str(routing_telemetry_path))
+        )
+        guard_script.write_text(observer_code, encoding="utf-8")
+        guard_script.chmod(guard_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    else:
+        guard_script.write_text(ARM_GUARD_SCRIPT, encoding="utf-8")
+        guard_script.chmod(guard_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        if arm == "gemini_rtk":
+            rules_dir = agents_dir / "rules"
+            rules_dir.mkdir(parents=True, exist_ok=True)
+            (rules_dir / "antigravity-rtk-rules.md").write_text(RTK_RULES_MD, encoding="utf-8")
+            rule_text = RTK_RULES_MD
+        elif arm == "gemini_rtk_hook":
+            # Fair hook-only RTK control: ZERO rule-card tokens, transparent PreToolUse rewrite only.
+            rule_text = ""
+        elif arm == "gemini_native_coached":
+            rule_text = NATIVE_COACHED_RULES_MD
+            (workspace / "AGENTS.md").write_text(rule_text, encoding="utf-8")
+
     hooks = {
+        "aice-guard": {"enabled": False},
         "view-file-guard": {"enabled": False},
         # Disable global host rtk-token-optimizer uniformly; for gemini_rtk,
         # bench-arm-guard executes rtk rewrite (handling rtk 0.43.0 exit code 3)
@@ -365,7 +641,7 @@ def provision_arm_workspace(
         "bench-arm-guard": {
             "PreToolUse": [
                 {
-                    "matcher": "run_command|call_mcp_tool|aice_read|aice_splice|view_file|read_file|replace_file_content|multi_replace_file_content|edit_file|write_to_file|write_file|grep_search|find_by_name|list_dir|sed_file",
+                    "matcher": ".*",
                     "hooks": [
                         {
                             "type": "command",
@@ -379,29 +655,10 @@ def provision_arm_workspace(
     }
     (agents_dir / "hooks.json").write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
 
-    rule_text = ""
-    if arm == "gemini_rtk":
-        rules_dir = agents_dir / "rules"
-        rules_dir.mkdir(parents=True, exist_ok=True)
-        (rules_dir / "antigravity-rtk-rules.md").write_text(RTK_RULES_MD, encoding="utf-8")
-        rule_text = RTK_RULES_MD
-    elif arm == "gemini_rtk_hook":
-        # Fair hook-only RTK control: ZERO rule-card tokens, transparent PreToolUse rewrite only.
-        rule_text = ""
-    elif arm == "gemini_native_coached":
-        rule_text = NATIVE_COACHED_RULES_MD
-        (workspace / "AGENTS.md").write_text(rule_text, encoding="utf-8")
-    elif aice_enabled:
-        (workspace / "aice.config.json").write_text('{"enabled": true}\n', encoding="utf-8")
-        if arm == "gemini_aice_mcp":
-            rule_text = AICE_MCP_RULES_MD
-        elif arm == "gemini_aice_cli":
-            rule_text = AICE_CLI_RULES_MD
-        else:
-            rule_text = AICE_BOTH_RULES_MD
-        (workspace / "AGENTS.md").write_text(rule_text, encoding="utf-8")
-
-    _add_git_excludes(workspace, [".agents/", "AGENTS.md", "aice.config.json"])
+    excludes = [".agents/", "AGENTS.md", "aice.config.json"]
+    if (workspace / "CLAUDE.md").exists() and not _is_tracked_in_head(workspace, "CLAUDE.md"):
+        excludes.append("CLAUDE.md")
+    _add_git_excludes(workspace, excludes)
 
     rule_bpe = bpe.count_cl100k(rule_text) if rule_text else 0
     schema_json = query_live_mcp_schema_json(aice_bin) if aice_mcp_enabled else ""
@@ -414,6 +671,10 @@ def provision_arm_workspace(
         mcp_schema_bpe_cl100k=schema_bpe,
         audit_log_path=audit_log,
         telemetry_path=telemetry_path,
+        routing_telemetry_path=routing_telemetry_path,
+        telemetry_dir=telemetry_dir,
+        isolated_home=isolated_home,
+        pre_tool_use_script=pre_tool_use_script,
     )
 
 

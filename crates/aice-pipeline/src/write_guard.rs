@@ -2,7 +2,7 @@ use std::path::Path;
 
 use aice_governance::{
     JsonValue, OperationTargets, WriteOp, has_regex_selector_part, is_valid_selector_tail,
-    parse_json, split_target_selector,
+    parse_json, split_target_selector_in_dir,
 };
 
 fn is_windows_drive_prefix(raw: &str) -> bool {
@@ -24,7 +24,7 @@ pub fn validate_raw_write_target(raw: &str, cwd: &Path) -> Result<(), String> {
     if raw.is_empty() {
         return Err("empty splice target".to_string());
     }
-    let (file, maybe_sel) = split_target_selector(raw);
+    let (file, maybe_sel) = split_target_selector_in_dir(raw, cwd);
     if let Some(sel) = maybe_sel {
         if file.is_empty() || is_disallowed_write_selector(sel) {
             return Err(format!(

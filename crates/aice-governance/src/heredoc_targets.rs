@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::binary_probe::{BinaryProbeResult, probe_bytes};
 use crate::hunk_scan::{HunkScanAction, step_hunk_scan};
 use crate::json::{JsonValue, parse_json};
-use crate::target_spec::{push_unique_path, split_target_selector};
+use crate::target_spec::{push_unique_path, split_target_selector, split_target_selector_in_dir};
 
 fn strip_flag_with_arg<'a>(s: &'a str, flag: &str) -> Option<&'a str> {
     let idx = s.to_ascii_lowercase().rfind(flag)?;
@@ -250,22 +250,22 @@ fn for_each_heredoc_target(payload: &str, default_path: Option<&Path>, mut f: im
     }
 }
 
-pub(crate) fn extract_heredoc_targets(payload: &str, default_path: Option<&Path>, out: &mut Vec<PathBuf>) { for_each_heredoc_target(payload, default_path, |t| if !is_clean_relative(t) { push_unique_path(out, PathBuf::from(split_target_selector(t).0)); }); }
+fn split_in_dir<'a>(t: &'a str, cwd: Option<&Path>) -> &'a str {
+    cwd.map_or_else(|| split_target_selector(t).0, |d| split_target_selector_in_dir(t, d).0)
+}
+pub(crate) fn extract_heredoc_targets(payload: &str, default_path: Option<&Path>, cwd: Option<&Path>, out: &mut Vec<PathBuf>) {
+    for_each_heredoc_target(payload, default_path, |t| if !is_clean_relative(t) { push_unique_path(out, PathBuf::from(split_in_dir(t, cwd))); });
+}
 pub(crate) fn extract_raw_heredoc_targets(payload: &str, default_path: Option<&Path>, out: &mut Vec<String>) { for_each_heredoc_target(payload, default_path, |t| if !is_clean_relative(t) { let s = t.to_string(); if !out.contains(&s) { out.push(s); } }); }
-pub(crate) fn extract_json_targets(payload: &str, out: &mut Vec<PathBuf>) { if let Some(val) = parse_json_payload(payload) { collect_json_target_strings(&val, &mut |t| push_unique_path(out, PathBuf::from(split_target_selector(t).0))); } }
+pub(crate) fn extract_json_targets(payload: &str, cwd: Option<&Path>, out: &mut Vec<PathBuf>) {
+    if let Some(val) = parse_json_payload(payload) { collect_json_target_strings(&val, &mut |t| push_unique_path(out, PathBuf::from(split_in_dir(t, cwd)))); }
+}
 pub(crate) fn extract_raw_json_targets(payload: &str, out: &mut Vec<String>) { if let Some(val) = parse_json_payload(payload) { collect_json_target_strings(&val, &mut |t| { let s = t.to_string(); if !out.contains(&s) { out.push(s); } }); } }
 pub fn has_non_drive_colon_slash_str(raw: &str) -> bool {
     let b = raw.as_bytes();
     b.windows(2).enumerate().any(|(idx, w)| w[0] == b':' && (w[1] == b'/' || w[1] == b'\\') && !(idx == 1 && b[0].is_ascii_alphabetic()))
 }
 pub fn has_non_drive_colon_slash(target: &Path) -> bool { target.to_str().is_some_and(has_non_drive_colon_slash_str) }
-
-pub(crate) fn has_traversal_after_selector_delim(raw: &str) -> bool {
-    let b = raw.as_bytes();
-    let off = if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
-        && (b.len() == 2 || b[2] == b'\\' || (b[2] == b'/' && b[0].is_ascii_uppercase())) { 2 } else { 0 };
-    raw[off..].find([':', '#']).is_some_and(|pos| off + pos > 0 && raw[off + pos + 1..].contains(".."))
-}
 
 fn parse_json_payload(payload: &str) -> Option<JsonValue> {
     let t = payload.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');

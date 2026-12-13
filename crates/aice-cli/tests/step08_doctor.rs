@@ -376,7 +376,7 @@ fn doctor_detects_unconfigured_agent_and_clears_after_setup() {
     assert!(str_field(ag1, "summary").contains("claude"));
     assert!(str_field(ag1, "fix").contains("aice agents setup"));
 
-    // Configure claude via real `aice agents setup -a claude --hook=nudge`
+    // Configure claude via real `aice agents setup -a claude --hook=nudge` (legacy flag maps to active)
     let setup = env.run_in(&env.ws, &["agents", "setup", "-a", "claude", "--hook=nudge"], &path_env);
     assert_eq!(setup.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&setup.stderr));
 
@@ -385,7 +385,7 @@ fn doctor_detects_unconfigured_agent_and_clears_after_setup() {
     let doc2 = parse_json(&String::from_utf8_lossy(&out2.stdout)).expect("json");
     let ag2 = check_by_id(&doc2, "agent_setup");
     assert_eq!(str_field(ag2, "status"), "PASS");
-    assert!(str_field(ag2, "summary").contains("claude=nudge"), "expected hook status in doctor summary: {ag2:?}");
+    assert!(str_field(ag2, "summary").contains("claude=active"), "expected hook status in doctor summary: {ag2:?}");
     let ws2 = check_by_id(&doc2, "workspace_config");
     assert!(str_field(ws2, "summary").contains("mode: cli"), "expected surface mode in doctor summary: {ws2:?}");
 }
@@ -501,4 +501,151 @@ fn doctor_mcp_smoke_hostile_falsification_and_cli_help_flags() {
         assert!(r.stdout.is_empty(), "bad args must not emit stdout");
         assert!(!r.stderr.is_empty(), "bad args must emit stderr diagnostic");
     }
+}
+
+#[test]
+fn doctor_m4_hook_parity_workspace_formats_disabled_agents_and_routing_health() {
+    let env = DoctorEnv::new("m4_checks");
+    let path_env = format!("{}:/usr/bin:/bin", env.bin_dir.display());
+    env.write_ws("src/lib.rs", "pub fn ok() -> i32 { 1 }\n");
+
+    // 1. Disabled workspace with missing AGENTS.md -> agents_rules MUST PASS
+    env.write_ws("aice.config.json", "{\"enabled\": false}\n");
+    let dis_doc = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_env).stdout,
+    ))
+    .expect("json");
+    let ar = check_by_id(&dis_doc, "agents_rules");
+    assert_eq!(str_field(ar, "status"), "PASS", "disabled ws missing AGENTS.md should PASS: {ar:?}");
+
+    // 2. `.aicerc` recognition without aice.config.json -> workspace_config PASS (no false missing WARN)
+    fs::remove_file(env.ws.join("aice.config.json")).unwrap();
+    env.write_ws(".aicerc", "{\"enabled\": true, \"mode\": \"cli\"}\n");
+    env.write_ws("AGENTS.md", aice_governance::rules_markdown::MANDATORY_AGENT_RULES_MARKDOWN);
+    let rc_doc = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_env).stdout,
+    ))
+    .expect("json");
+    assert_eq!(str_field(check_by_id(&rc_doc, "workspace_config"), "status"), "PASS");
+    fs::remove_file(env.ws.join(".aicerc")).unwrap();
+
+    // 3. `package.json["aice"]` recognition -> workspace_config PASS
+    env.write_ws("package.json", "{\"name\":\"demo\",\"aice\":{\"enabled\":true,\"mode\":\"cli\"}}\n");
+    let pkg_doc = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_env).stdout,
+    ))
+    .expect("json");
+    assert_eq!(str_field(check_by_id(&pkg_doc, "workspace_config"), "status"), "PASS");
+    fs::remove_file(env.ws.join("package.json")).unwrap();
+    env.write_ws("aice.config.json", "{\"enabled\": true, \"mode\": \"cli\"}\n");
+
+    // 4. Stale/mismatched pre_tool_use.py AND legacy --hook=nudge in settings.json -> WARN
+    fs::create_dir_all(env.home.join(".claude")).unwrap();
+    fs::write(env.home.join(".claude.json"), "{}\n").unwrap();
+    let hook_dir = env.home.join(".aice/hooks");
+    fs::create_dir_all(&hook_dir).unwrap();
+    let hook_py = hook_dir.join("pre_tool_use.py");
+    fs::write(&hook_py, "# aice-pre-tool-use-hook v0.0.0\nprint('stale')\n").unwrap();
+    fs::set_permissions(&hook_py, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        env.home.join(".claude/settings.json"),
+        format!(
+            "{{\"hooks\":{{\"PreToolUse\":[{{\"matcher\":\"Read\",\"hooks\":[{{\"type\":\"command\",\"command\":\"python3 {} --hook=nudge\"}}]}}]}}}}\n",
+            hook_py.display()
+        ),
+    )
+    .unwrap();
+    let stale_doc = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_env).stdout,
+    ))
+    .expect("json");
+    let ag_stale = check_by_id(&stale_doc, "agent_setup");
+    assert_eq!(str_field(ag_stale, "status"), "WARN", "stale hook must WARN: {ag_stale:?}");
+    let summary_stale = str_field(ag_stale, "summary");
+    assert!(
+        summary_stale.contains("stale") || summary_stale.contains("legacy"),
+        "expected stale/legacy warning in summary: {summary_stale}"
+    );
+
+    // 5. Missing routing.jsonl -> PASS; valid routing.jsonl -> PASS + routingStats/Routing: line
+    let tel_dir = env.telemetry_path.parent().unwrap();
+    let routing_path = tel_dir.join("routing.jsonl");
+    assert!(!routing_path.exists());
+    let no_route_doc = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_env).stdout,
+    ))
+    .expect("json");
+    assert_eq!(str_field(check_by_id(&no_route_doc, "telemetry_ledger"), "status"), "PASS");
+    assert_eq!(
+        no_route_doc
+            .as_object()
+            .and_then(|o| o.get("routingLedger"))
+            .and_then(JsonValue::as_object)
+            .and_then(|v| v.get("exists"))
+            .and_then(JsonValue::as_bool),
+        Some(false)
+    );
+
+    fs::write(
+        &routing_path,
+        "{\"timestamp\":1,\"projectRoot\":\"/tmp/w\",\"projectName\":\"w\",\"agent\":\"claude\",\"tool\":\"Read\",\"target\":\"src/lib.rs\",\"routing\":\"hook_blocked\",\"reason\":\"native_file_tool\",\"voluntary\":false,\"surface\":\"hook\"}\n",
+    )
+    .unwrap();
+    let route_json_out = env.run_in(&env.ws, &["doctor", "--json"], &path_env);
+    let route_doc = parse_json(&String::from_utf8_lossy(&route_json_out.stdout)).expect("json");
+    let route_stats = route_doc.as_object().and_then(|o| o.get("routingStats")).and_then(JsonValue::as_object);
+    assert!(route_stats.is_some(), "expected routingStats in doctor --json: {route_doc:?}");
+    assert_eq!(route_stats.unwrap().get("hookBlockedOps").and_then(JsonValue::as_f64), Some(1.0));
+    let route_txt = String::from_utf8_lossy(&env.run_in(&env.ws, &["doctor"], &path_env).stdout).into_owned();
+    assert!(route_txt.contains("Routing:"), "expected Routing summary line in doctor text: {route_txt}");
+
+    // 6. Unwritable/directory routing.jsonl -> WARN on telemetry_ledger
+    fs::remove_file(&routing_path).unwrap();
+    fs::create_dir_all(&routing_path).unwrap();
+    let bad_route_doc = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_env).stdout,
+    ))
+    .expect("json");
+    assert_eq!(str_field(check_by_id(&bad_route_doc, "telemetry_ledger"), "status"), "WARN");
+}
+
+#[test]
+fn doctor_missing_hook_script_warns_and_unconfigured_claude_does_not_mask_agy() {
+    let env = DoctorEnv::new("hook_masking");
+    env.write_ws("aice.config.json", "{\"enabled\": true, \"mode\": \"cli\"}\n");
+    env.write_ws("AGENTS.md", aice_governance::rules_markdown::MANDATORY_AGENT_RULES_MARKDOWN);
+
+    let fake_bins = env.root.join("fake_bins");
+    make_exec_file(&fake_bins.join("claude"), "#!/bin/sh\nexit 0\n");
+    let path_with_claude = format!("{}:{}:/usr/bin:/bin", env.bin_dir.display(), fake_bins.display());
+
+    // Configure agy with hook wired, then delete pre_tool_use.py and point hooks.json to legacy --hook=nudge
+    let setup_agy = env.run_in(&env.ws, &["agents", "setup", "-a", "agy", "--hook=active"], &path_with_claude);
+    assert_eq!(setup_agy.status.code(), Some(0));
+    let hook_py = env.home.join(".aice/hooks/pre_tool_use.py");
+    fs::remove_file(&hook_py).expect("remove hook script");
+    let hooks_json_path = env.home.join(".gemini/config/hooks.json");
+    let hooks_raw = fs::read_to_string(&hooks_json_path).unwrap().replace("--hook=active", "--hook=nudge");
+    fs::write(&hooks_json_path, hooks_raw).unwrap();
+
+    // Unconfigured `claude` on PATH MUST NOT mask `agy` missing-script / legacy-flag warnings
+    let doc = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_with_claude).stdout,
+    ))
+    .expect("json");
+    let ag = check_by_id(&doc, "agent_setup");
+    assert_eq!(str_field(ag, "status"), "WARN", "got {ag:?}");
+    let summary = str_field(ag, "summary");
+    assert!(summary.contains("unconfigured FOUND: claude"), "missing unconfigured claude: {summary}");
+    assert!(summary.contains("script missing") && summary.contains("legacy"), "claude masked agy warnings: {summary}");
+
+    // Even with zero unconfigured agents, wired hook with missing pre_tool_use.py MUST WARN
+    let path_no_claude = format!("{}:/usr/bin:/bin", env.bin_dir.display());
+    let doc2 = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_no_claude).stdout,
+    ))
+    .expect("json");
+    let ag2 = check_by_id(&doc2, "agent_setup");
+    assert_eq!(str_field(ag2, "status"), "WARN", "missing pre_tool_use.py must WARN: {ag2:?}");
+    assert!(str_field(ag2, "summary").contains("script missing"), "got {ag2:?}");
 }

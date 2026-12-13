@@ -404,9 +404,10 @@ if [[ "$LOCAL_REPO" -eq 1 ]]; then
     fi
   fi
 
+  RELEASE_TARGET_DIR="${CARGO_TARGET_DIR:-${SCRIPT_DIR}/target}"
   run_cmd mkdir -p "$LOCAL_BIN"
   run_cmd rm -f "${LOCAL_BIN}/aice"
-  run_cmd install -m 755 "${SCRIPT_DIR}/target/release/aice" "${LOCAL_BIN}/aice"
+  run_cmd install -m 755 "${RELEASE_TARGET_DIR}/release/aice" "${LOCAL_BIN}/aice"
   log_ok "Installed native Rust binary: ${LOCAL_BIN}/aice (v${LOCAL_VER})"
 else
   ARCH="$(uname -m)"
@@ -441,7 +442,8 @@ else
       ensure_rust_msrv
       git clone --depth 1 https://github.com/forart82/aice.git "${STANDALONE_TMP_DIR}/aice"
       cargo build --release --manifest-path "${STANDALONE_TMP_DIR}/aice/Cargo.toml"
-      install -m 755 "${STANDALONE_TMP_DIR}/aice/target/release/aice" "${LOCAL_BIN}/aice"
+      STANDALONE_TARGET_DIR="${CARGO_TARGET_DIR:-${STANDALONE_TMP_DIR}/aice/target}"
+      install -m 755 "${STANDALONE_TARGET_DIR}/release/aice" "${LOCAL_BIN}/aice"
     fi
     LOCAL_VER="$("${LOCAL_BIN}/aice" --version 2>/dev/null | head -n1 | tr -d '[:space:]' || true)"
     LOCAL_VER="${LOCAL_VER#v}"
@@ -512,10 +514,10 @@ inject_zsh_cheatsheet() {
 
   local ver="${LOCAL_VER}"
   if [[ -z "$ver" || "$ver" == "unknown" ]]; then
-    ver="$("$AICE_BIN" --version 2>/dev/null | head -n1 | tr -d '[:space:]' || echo "0.9.58")"
+    ver="$("$AICE_BIN" --version 2>/dev/null | head -n1 | tr -d '[:space:]' || echo "0.9.59")"
   fi
   ver="${ver#v}"
-  [[ -z "$ver" ]] && ver="0.9.58"
+  [[ -z "$ver" ]] && ver="0.9.59"
 
   local title_pad_len=$(( 77 - 66 - ${#ver} ))
   (( title_pad_len < 1 )) && title_pad_len=1
@@ -636,7 +638,9 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   if [[ "$NO_AGENTS" -eq 0 ]]; then
     AGENT_HOME="${AICE_AGENT_HOME:-${HOME}}"
     printf '  [dry-run] %s agents setup\n' "$AICE_BIN"
-    printf '  [dry-run] %s mcp --generate-schemas %s/.gemini/antigravity-cli/mcp/aice\n' "$AICE_BIN" "$AGENT_HOME"
+    if [[ -d "${AGENT_HOME}/.gemini" ]] || command -v agy >/dev/null 2>&1 || command -v gemini >/dev/null 2>&1; then
+      printf '  [dry-run] %s mcp --generate-schemas %s/.gemini/antigravity-cli/mcp/aice\n' "$AICE_BIN" "$AGENT_HOME"
+    fi
     if [[ -d "${AGENT_HOME}/.gemini/antigravity" ]]; then
       printf '  [dry-run] %s mcp --generate-schemas %s/.gemini/antigravity/mcp/aice\n' "$AICE_BIN" "$AGENT_HOME"
     fi
@@ -654,9 +658,11 @@ else
     fi
 
     AGENT_HOME="${AICE_AGENT_HOME:-${HOME}}"
-    MCP_SCHEMA_DIR="${AGENT_HOME}/.gemini/antigravity-cli/mcp/aice"
-    log_info "Regenerating MCP tool schemas + instructions.md in ${MCP_SCHEMA_DIR}..."
-    "$AICE_BIN" mcp --generate-schemas "$MCP_SCHEMA_DIR"
+    if [[ -d "${AGENT_HOME}/.gemini" ]] || command -v agy >/dev/null 2>&1 || command -v gemini >/dev/null 2>&1; then
+      MCP_SCHEMA_DIR="${AGENT_HOME}/.gemini/antigravity-cli/mcp/aice"
+      log_info "Regenerating MCP tool schemas + instructions.md in ${MCP_SCHEMA_DIR}..."
+      "$AICE_BIN" mcp --generate-schemas "$MCP_SCHEMA_DIR"
+    fi
 
     if [[ -d "${AGENT_HOME}/.gemini/antigravity" ]]; then
       AGY_IDE_MCP_SCHEMA_DIR="${AGENT_HOME}/.gemini/antigravity/mcp/aice"
@@ -678,6 +684,6 @@ fi
 
 log_info "Next steps:"
 log_info "  1. Enable single-surface AICE in a repo:  aice enable --mode=cli"
-log_info "  2. Enable opt-in PreToolUse nudge hook:   aice agents setup --hook=nudge"
+log_info "  2. Enable opt-in PreToolUse active hook:  aice agents setup --hook=active"
 log_info "  3. Run pre-flight health diagnostics:     aice doctor"
 log_ok "AICE installation complete! (v${LOCAL_VER}) Created by @forart82 (https://github.com/forart82/aice)"

@@ -48,12 +48,19 @@ FEATURE_CATALOG: dict[str, str] = {
 
 
 def resolve_aice_bin(cli_bin: str | Path | None = None) -> Path:
-    """Resolve AICE binary path via --bin -> $AICE_BIN -> DEFAULT_AICE_BIN."""
+    """Resolve AICE binary path via --bin -> $AICE_BIN -> DEFAULT_AICE_BIN -> $CARGO_TARGET_DIR/release/aice."""
     if cli_bin is not None and str(cli_bin).strip():
         return Path(cli_bin).expanduser().absolute()
     env_bin = os.environ.get("AICE_BIN", "").strip()
     if env_bin:
         return Path(env_bin).expanduser().absolute()
+    if DEFAULT_AICE_BIN.exists():
+        return DEFAULT_AICE_BIN
+    cargo_target = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    if cargo_target:
+        cand = Path(cargo_target).expanduser().absolute() / "release" / "aice"
+        if cand.exists():
+            return cand
     return DEFAULT_AICE_BIN
 
 

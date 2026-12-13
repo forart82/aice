@@ -4,6 +4,11 @@ use aice_ast_engine::DefaultSyntaxFirewall;
 use aice_lang_registry::{FirewallVerdict, LanguageId, SyntaxFirewall};
 
 use crate::hunk::HunkBlock;
+pub use crate::hunk_adapt::slice_enclosing;
+use crate::hunk_adapt::{
+    adapt_repl_indent, collapse_ws, is_delimited_inline_hit, min_indent, replace_span,
+    split_hunk_lines, trim_symmetric_blank_edges,
+};
 use crate::hunk_diag::{
     disambiguate_by_hint, find_inline_collapse_ws_hits, format_ambiguous, format_no_match,
     leading_ws, splice_inline_span, try_multiline_inline_match,
@@ -32,88 +37,6 @@ struct HunkEnv<'a> {
     has_bom: bool,
 }
 
-pub fn slice_enclosing(
-    lines: &[String],
-    start: usize,
-    end: usize,
-    trailing_nl: bool,
-    eol: &str,
-) -> (String, String, String) {
-    let scope = lines[start - 1..end].join(eol);
-    let full_before = if start > 1 {
-        format!("{}{eol}", lines[..start - 1].join(eol))
-    } else {
-        String::new()
-    };
-    let mut full_after = if end < lines.len() {
-        format!("{eol}{}", lines[end..].join(eol))
-    } else {
-        String::new()
-    };
-    if trailing_nl {
-        full_after.push_str(eol);
-    }
-    (scope, full_before, full_after)
-}
-
-fn trim_blank_edges(lines: &[String]) -> Vec<String> {
-    let mut s = 0;
-    while s < lines.len() && lines[s].trim().is_empty() { s += 1; }
-    let mut e = lines.len();
-    while e > s && lines[e - 1].trim().is_empty() { e -= 1; }
-    lines[s..e].to_vec()
-}
-
-fn min_indent<'a>(lines: impl IntoIterator<Item = &'a str>) -> &'a str {
-    let mut best: Option<&'a str> = None;
-    for l in lines {
-        if !l.trim().is_empty() {
-            let ws = leading_ws(l);
-            if best.is_none_or(|b| ws.len() < b.len()) { best = Some(ws); }
-        }
-    }
-    best.unwrap_or("")
-}
-
-fn adapt_repl_indent(repl: &[String], scope_slice: &[String], search_lines: &[String], exact: bool) -> Vec<String> {
-    let scope_base = min_indent(scope_slice.iter().map(String::as_str));
-    let search_base = min_indent(search_lines.iter().map(String::as_str));
-    if exact || scope_base == search_base {
-        return repl.to_vec();
-    }
-    let strip_len = min_indent(repl.iter().map(String::as_str)).len();
-    repl.iter().map(|l| {
-        if l.trim().is_empty() { String::new() }
-        else {
-            let tail = l.get(strip_len.min(leading_ws(l).len())..).unwrap_or(l.trim_start());
-            format!("{scope_base}{tail}")
-        }
-    }).collect()
-}
-
-fn collapse_ws(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn replace_span(
-    lines: &[String],
-    orig_lines: &[Option<usize>],
-    start: usize,
-    end: usize,
-    repl: Vec<String>,
-) -> (Vec<String>, Vec<Option<usize>>) {
-    let repl_len = repl.len();
-    let mut out = Vec::with_capacity(lines.len() - (end - start) + repl_len);
-    out.extend_from_slice(&lines[..start]);
-    out.extend(repl);
-    out.extend_from_slice(&lines[end..]);
-    let mut next_orig = Vec::with_capacity(out.len());
-    next_orig.extend_from_slice(&orig_lines[..start]);
-    next_orig.resize(start + repl_len, None);
-    next_orig.extend_from_slice(&orig_lines[end..]);
-    (out, next_orig)
-}
-
 fn passes_firewall(next_lines: &[String], trailing_nl: bool, env: &HunkEnv<'_>) -> bool {
     let candidate = join_lines_keep(next_lines, trailing_nl, env.eol);
     let bom = if env.has_bom && env.ctx.full_before.is_empty() { "\u{FEFF}" } else { "" };
@@ -131,65 +54,76 @@ fn resolve_span_hits(
     orig_lines: &[Option<usize>],
     env: &HunkEnv<'_>,
 ) -> Result<Option<(usize, usize)>, String> {
-    if hits.is_empty() { return Ok(None); }
+    if hits.is_empty() {
+        return Ok(None);
+    }
     disambiguate_by_hint(hits, hint, orig_lines)
         .map(Some)
         .ok_or_else(|| format_ambiguous(hits, scope_lines, env.offset, env.path))
 }
 
-fn apply_single_hunk(
-    scope_lines: Vec<String>,
-    orig_lines: Vec<Option<usize>>,
+type HunkMatchLines = (Vec<String>, Vec<Option<usize>>);
+
+fn try_apply_search(
+    scope_lines: &[String],
+    orig_lines: &[Option<usize>],
     trailing_nl: bool,
-    hunk: &HunkBlock,
+    search: &[String],
+    repl: &[String],
+    hint_line: Option<usize>,
     env: &HunkEnv<'_>,
-) -> Result<(Vec<String>, Vec<Option<usize>>), String> {
+) -> Result<Option<HunkMatchLines>, String> {
     let (path, eol, offset) = (env.path, env.eol, env.offset);
-    let clean_search = hunk.search.strip_prefix('\u{FEFF}').unwrap_or(&hunk.search);
-    let (raw_search, _) = split_lines_keep(clean_search);
-    let search = trim_blank_edges(&raw_search);
-    if search.is_empty() {
-        return Err("Empty hunk search block".into());
-    }
-    let (repl, _) = split_lines_keep(&hunk.replace);
     let m = search.len();
     if scope_lines.len() >= m {
         let hits: Vec<(usize, usize)> = (0..=scope_lines.len() - m)
             .filter(|&i| scope_lines[i..i + m] == search[..])
             .map(|i| (i, i + m))
             .collect();
-        if let Some((s, e)) = resolve_span_hits(&hits, hunk.hint_line, &scope_lines, &orig_lines, env)? {
-            let adapted = adapt_repl_indent(&repl, &scope_lines[s..e], &search, true);
-            return Ok(replace_span(&scope_lines, &orig_lines, s, e, adapted));
+        if let Some((s, e)) = resolve_span_hits(&hits, hint_line, scope_lines, orig_lines, env)? {
+            let adapted = adapt_repl_indent(repl, &scope_lines[s..e], search, true);
+            return Ok(Some(replace_span(scope_lines, orig_lines, s, e, adapted)));
         }
     }
     if m == 1 {
         let needle = search[0].trim();
-        let mut inline_hits = Vec::new();
-        for (i, line) in scope_lines.iter().enumerate() {
-            let mut start = leading_ws(line).len();
-            while let Some(pos) = line[start..].find(needle) {
-                let abs = start + pos;
-                inline_hits.push((i, abs));
-                start = abs + needle.len().max(1);
+        if !needle.is_empty() {
+            let mut inline_hits = Vec::new();
+            for (i, line) in scope_lines.iter().enumerate() {
+                let mut start = leading_ws(line).len();
+                while let Some(pos) = line[start..].find(needle) {
+                    let abs = start + pos;
+                    let end = abs + needle.len();
+                    if is_delimited_inline_hit(line, abs, end) {
+                        inline_hits.push((i, abs));
+                    }
+                    start = abs + needle.len().max(1);
+                }
             }
-        }
-        if !inline_hits.is_empty() {
-            let Some((i, pos)) = disambiguate_by_hint(&inline_hits, hunk.hint_line, &orig_lines) else {
-                let spans: Vec<(usize, usize)> = inline_hits.iter().map(|&(i, _)| (i, i + 1)).collect();
-                return Err(format_ambiguous(&spans, &scope_lines, offset, path));
-            };
-            let line = &scope_lines[i];
-            let is_whole_line = pos == leading_ws(line).len() && pos + needle.len() == line.trim_end().len();
-            if !is_whole_line {
-                let new_lines = splice_inline_span(line, pos, pos + needle.len(), &repl, eol);
-                return Ok(replace_span(&scope_lines, &orig_lines, i, i + 1, new_lines));
+            if !inline_hits.is_empty() {
+                let Some((i, pos)) = disambiguate_by_hint(&inline_hits, hint_line, orig_lines) else {
+                    let spans: Vec<(usize, usize)> = inline_hits.iter().map(|&(i, _)| (i, i + 1)).collect();
+                    return Err(format_ambiguous(&spans, scope_lines, offset, path));
+                };
+                let line = &scope_lines[i];
+                let is_whole_line =
+                    pos == leading_ws(line).len() && pos + needle.len() == line.trim_end().len();
+                if !is_whole_line {
+                    let new_lines = splice_inline_span(line, pos, pos + needle.len(), repl, eol);
+                    let (next_lines, next_orig) = replace_span(scope_lines, orig_lines, i, i + 1, new_lines);
+                    if passes_firewall(&next_lines, trailing_nl, env) {
+                        return Ok(Some((next_lines, next_orig)));
+                    }
+                }
             }
         }
     }
     if scope_lines.len() >= m {
         let s_base = min_indent(search.iter().map(String::as_str)).len();
-        let s_norm: Vec<&str> = search.iter().map(|l| l.get(s_base.min(leading_ws(l).len())..).unwrap_or(l).trim_end()).collect();
+        let s_norm: Vec<&str> = search
+            .iter()
+            .map(|l| l.get(s_base.min(leading_ws(l).len())..).unwrap_or(l).trim_end())
+            .collect();
         let hits: Vec<(usize, usize)> = (0..=scope_lines.len() - m)
             .filter(|&i| {
                 let c_base = min_indent(scope_lines[i..i + m].iter().map(String::as_str)).len();
@@ -201,17 +135,17 @@ fn apply_single_hunk(
             })
             .map(|i| (i, i + m))
             .collect();
-        if let Some((s, e)) = resolve_span_hits(&hits, hunk.hint_line, &scope_lines, &orig_lines, env)? {
-            let adapted = adapt_repl_indent(&repl, &scope_lines[s..e], &search, false);
-            return Ok(replace_span(&scope_lines, &orig_lines, s, e, adapted));
+        if let Some((s, e)) = resolve_span_hits(&hits, hint_line, scope_lines, orig_lines, env)? {
+            let adapted = adapt_repl_indent(repl, &scope_lines[s..e], search, false);
+            return Ok(Some(replace_span(scope_lines, orig_lines, s, e, adapted)));
         }
         let t4: Vec<(usize, usize)> = (0..=scope_lines.len() - m)
             .filter(|&i| (0..m).all(|k| scope_lines[i + k].trim() == search[k].trim()))
             .map(|i| (i, i + m))
             .collect();
-        if let Some((s, e)) = resolve_span_hits(&t4, hunk.hint_line, &scope_lines, &orig_lines, env)? {
-            let adapted = adapt_repl_indent(&repl, &scope_lines[s..e], &search, false);
-            return Ok(replace_span(&scope_lines, &orig_lines, s, e, adapted));
+        if let Some((s, e)) = resolve_span_hits(&t4, hint_line, scope_lines, orig_lines, env)? {
+            let adapted = adapt_repl_indent(repl, &scope_lines[s..e], search, false);
+            return Ok(Some(replace_span(scope_lines, orig_lines, s, e, adapted)));
         }
     }
     let s_nb: Vec<&str> = search.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
@@ -227,14 +161,14 @@ fn apply_single_hunk(
             }
             if k == s_nb.len() { t5.push((i, j)); }
         }
-        if let Some((s, e)) = resolve_span_hits(&t5, hunk.hint_line, &scope_lines, &orig_lines, env)? {
-            let adapted = adapt_repl_indent(&repl, &scope_lines[s..e], &search, false);
-            return Ok(replace_span(&scope_lines, &orig_lines, s, e, adapted));
+        if let Some((s, e)) = resolve_span_hits(&t5, hint_line, scope_lines, orig_lines, env)? {
+            let adapted = adapt_repl_indent(repl, &scope_lines[s..e], search, false);
+            return Ok(Some(replace_span(scope_lines, orig_lines, s, e, adapted)));
         }
     }
-    if let Some(inline_next) = try_multiline_inline_match(&scope_lines, &search, &repl, offset, path)? {
+    if let Some(inline_next) = try_multiline_inline_match(scope_lines, search, repl, offset, path)? {
         let next_orig = vec![None; inline_next.len()];
-        return Ok((inline_next, next_orig));
+        return Ok(Some((inline_next, next_orig)));
     }
     if scope_lines.len() >= m {
         let s_col: Vec<String> = search.iter().map(|l| collapse_ws(l)).collect();
@@ -242,33 +176,64 @@ fn apply_single_hunk(
             .filter(|&i| (0..m).all(|k| collapse_ws(&scope_lines[i + k]) == s_col[k]))
             .map(|i| (i, i + m))
             .collect();
-        if t6.len() > 1 { return Err(format_ambiguous(&t6, &scope_lines, offset, path)); }
+        if t6.len() > 1 { return Err(format_ambiguous(&t6, scope_lines, offset, path)); }
         if let Some(&(s, e)) = t6.first() {
-            let adapted = adapt_repl_indent(&repl, &scope_lines[s..e], &search, false);
-            let (next_lines, next_orig) = replace_span(&scope_lines, &orig_lines, s, e, adapted);
+            let adapted = adapt_repl_indent(repl, &scope_lines[s..e], search, false);
+            let (next_lines, next_orig) = replace_span(scope_lines, orig_lines, s, e, adapted);
             if passes_firewall(&next_lines, trailing_nl, env) {
-                return Ok((next_lines, next_orig));
+                return Ok(Some((next_lines, next_orig)));
             }
         }
     }
     if m == 1 {
         let needle_col = collapse_ws(&search[0]);
-        let hits = if needle_col.contains(' ') { find_inline_collapse_ws_hits(&scope_lines, &needle_col) } else { Vec::new() };
+        let hits: Vec<(usize, usize, usize)> = if needle_col.contains(' ') {
+            find_inline_collapse_ws_hits(scope_lines, &needle_col)
+                .into_iter()
+                .filter(|&(i, s, e)| is_delimited_inline_hit(&scope_lines[i], s, e))
+                .collect()
+        } else {
+            Vec::new()
+        };
         if hits.len() > 1 {
             let spans: Vec<(usize, usize)> = hits.iter().map(|&(i, _, _)| (i, i + 1)).collect();
-            return Err(format_ambiguous(&spans, &scope_lines, offset, path));
+            return Err(format_ambiguous(&spans, scope_lines, offset, path));
         }
         if let Some(&(i, orig_s, orig_e)) = hits.first() {
             let line = &scope_lines[i];
             let is_whole = orig_s == line.len() - line.trim_start().len() && orig_e == line.trim_end().len();
             if !is_whole {
-                let new_lines = splice_inline_span(line, orig_s, orig_e, &repl, eol);
-                let (next_lines, next_orig) = replace_span(&scope_lines, &orig_lines, i, i + 1, new_lines);
-                if passes_firewall(&next_lines, trailing_nl, env) { return Ok((next_lines, next_orig)); }
+                let new_lines = splice_inline_span(line, orig_s, orig_e, repl, eol);
+                let (next_lines, next_orig) = replace_span(scope_lines, orig_lines, i, i + 1, new_lines);
+                if passes_firewall(&next_lines, trailing_nl, env) {
+                    return Ok(Some((next_lines, next_orig)));
+                }
             }
         }
     }
-    Err(format_no_match(&search, &scope_lines, offset, path))
+    Ok(None)
+}
+
+fn apply_single_hunk(
+    scope_lines: Vec<String>,
+    orig_lines: Vec<Option<usize>>,
+    trailing_nl: bool,
+    hunk: &HunkBlock,
+    env: &HunkEnv<'_>,
+) -> Result<HunkMatchLines, String> {
+    let clean_search = hunk.search.strip_prefix('\u{FEFF}').unwrap_or(&hunk.search);
+    let raw_search = split_hunk_lines(clean_search);
+    let raw_repl = split_hunk_lines(&hunk.replace);
+    let (search, repl) = trim_symmetric_blank_edges(&raw_search, &raw_repl);
+    if search.is_empty() {
+        return Err("Empty hunk search block".into());
+    }
+    if let Some(res) = try_apply_search(
+        &scope_lines, &orig_lines, trailing_nl, &search, &repl, hunk.hint_line, env,
+    )? {
+        return Ok(res);
+    }
+    Err(format_no_match(&search, &scope_lines, env.offset, env.path))
 }
 
 pub fn apply_hunk_blocks(

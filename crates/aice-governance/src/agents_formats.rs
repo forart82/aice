@@ -15,6 +15,16 @@ pub fn upsert_json_mcp_str(
     upsert_json_mcp_str_with_cmd(existing, also_set_mcp_key, path_label, "aice")
 }
 
+fn ensure_obj_field<'a>(
+    root: &'a mut BTreeMap<String, JsonValue>,
+    key: &str,
+) -> &'a mut BTreeMap<String, JsonValue> {
+    if !matches!(root.get(key), Some(JsonValue::Object(_))) {
+        root.insert(key.into(), JsonValue::Object(BTreeMap::new()));
+    }
+    root.get_mut(key).and_then(JsonValue::as_object_mut).unwrap()
+}
+
 pub fn upsert_json_mcp_str_with_cmd(
     existing: Option<&str>,
     also_set_mcp_key: bool,
@@ -23,19 +33,13 @@ pub fn upsert_json_mcp_str_with_cmd(
 ) -> Result<String, String> {
     let mut root = parse_json_object_or_empty(existing, path_label)?;
 
-    let mut aice_entry = BTreeMap::new();
-    aice_entry.insert("command".into(), JsonValue::String(aice_cmd.into()));
-    aice_entry.insert("args".into(), JsonValue::Array(vec![JsonValue::String("mcp".into())]));
-    let servers = match root.get_mut("mcpServers") {
-        Some(JsonValue::Object(map)) => map,
-        _ => {
-            root.insert("mcpServers".into(), JsonValue::Object(BTreeMap::new()));
-            root.get_mut("mcpServers").and_then(JsonValue::as_object_mut).unwrap()
-        }
-    };
-    servers.insert("aice".into(), JsonValue::Object(aice_entry));
-
     if also_set_mcp_key {
+        if let Some(JsonValue::Object(servers)) = root.get_mut("mcpServers") {
+            servers.remove("aice");
+            if servers.is_empty() {
+                root.remove("mcpServers");
+            }
+        }
         let mut opencode_entry = BTreeMap::new();
         opencode_entry.insert("type".into(), JsonValue::String("local".into()));
         opencode_entry.insert(
@@ -43,14 +47,12 @@ pub fn upsert_json_mcp_str_with_cmd(
             JsonValue::Array(vec![JsonValue::String(aice_cmd.into()), JsonValue::String("mcp".into())]),
         );
         opencode_entry.insert("enabled".into(), JsonValue::Bool(true));
-        let mcp = match root.get_mut("mcp") {
-            Some(JsonValue::Object(map)) => map,
-            _ => {
-                root.insert("mcp".into(), JsonValue::Object(BTreeMap::new()));
-                root.get_mut("mcp").and_then(JsonValue::as_object_mut).unwrap()
-            }
-        };
-        mcp.insert("aice".into(), JsonValue::Object(opencode_entry));
+        ensure_obj_field(&mut root, "mcp").insert("aice".into(), JsonValue::Object(opencode_entry));
+    } else {
+        let mut aice_entry = BTreeMap::new();
+        aice_entry.insert("command".into(), JsonValue::String(aice_cmd.into()));
+        aice_entry.insert("args".into(), JsonValue::Array(vec![JsonValue::String("mcp".into())]));
+        ensure_obj_field(&mut root, "mcpServers").insert("aice".into(), JsonValue::Object(aice_entry));
     }
 
     Ok(format!("{}\n", JsonValue::Object(root).to_pretty_string()))
@@ -96,6 +98,20 @@ fn remove_json_mcp_str_impl(existing: &str, prune_empty: bool) -> Option<String>
     } else {
         None
     }
+}
+
+pub fn has_opencode_mcp_str(existing: &str) -> bool {
+    let stripped = strip_jsonc_comments(existing).trim().to_string();
+    if stripped.is_empty() {
+        return false;
+    }
+    let Ok(val) = parse_json_lenient_surrogates(&stripped) else {
+        return false;
+    };
+    val.as_object()
+        .and_then(|r| r.get("mcp"))
+        .and_then(JsonValue::as_object)
+        .is_some_and(|m| m.contains_key("aice"))
 }
 
 pub fn has_json_mcp_str(existing: &str) -> bool {

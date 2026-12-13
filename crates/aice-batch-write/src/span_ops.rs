@@ -1,0 +1,215 @@
+use std::path::Path;
+
+use aice_ast_engine::{DefaultSyntaxFirewall, EngineRegistry};
+use aice_lang_registry::{AdapterLookup, FirewallVerdict, LanguageId, SyntaxFirewall};
+
+use crate::ast_splice::{apply_ast_splice, apply_insert_relative, resolve_symbol_node};
+use crate::diagnostics::{format_delete_target_required, format_firewall_diagnostics};
+use crate::hunk::{extract_hunk_blocks, has_hunk_markers};
+use crate::hunk_match::{EnclosingContext, apply_hunk_blocks};
+use crate::line_splice::{apply_line_range, parse_line_range_selector};
+use crate::types::{BatchSpliceItem, EditSummary, VirtualFile};
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mk_summary(
+    vf: &VirtualFile,
+    symbol_label: String,
+    verb: &'static str,
+    start_line: usize,
+    end_line: usize,
+    original_snippet: String,
+    new_snippet: String,
+) -> EditSummary {
+    EditSummary {
+        file_canonical: vf.canonical.clone(),
+        file_rel: vf.rel_label.clone(),
+        file_abs: vf.display.clone(),
+        symbol_label,
+        verb,
+        start_line,
+        end_line,
+        original_snippet,
+        new_snippet,
+    }
+}
+
+pub(crate) fn apply_clone(
+    vf: &VirtualFile,
+    lang: LanguageId,
+    clone_sym: &str,
+    target_sym: Option<&str>,
+    payload: &str,
+    insert_after: Option<&str>,
+    insert_before: Option<&str>,
+) -> Result<(String, usize, usize, String), String> {
+    if insert_after.is_some() && insert_before.is_some() {
+        return Err("Cannot combine --insert-after and --insert-before with @clone".into());
+    }
+    let reg = EngineRegistry::new();
+    let adapter = reg
+        .adapter(lang)
+        .ok_or_else(|| format!("@clone unsupported for {}", lang.canonical_name()))?;
+    let tree = adapter
+        .parse_cst(&vf.current)
+        .map_err(|e| format!("Parse error: {e}"))?;
+    let syms = adapter.extract_symbols(&tree, &vf.current);
+    let src_sym = resolve_symbol_node(&syms, clone_sym, None)?;
+    let mut cloned = vf
+        .current
+        .get(src_sym.start_byte..src_sym.end_byte)
+        .unwrap_or("")
+        .to_string();
+    if let Some(t) = target_sym {
+        let old_short = clone_sym.rsplit(['.', ':']).next().unwrap_or(clone_sym);
+        let new_short = t.rsplit(['.', ':']).next().unwrap_or(t);
+        cloned = cloned.replace(old_short, new_short);
+    }
+    if has_hunk_markers(payload) {
+        let hunks = extract_hunk_blocks(payload)?;
+        let fb = format!("{}{}", &vf.current[..src_sym.end_byte], vf.eol.repeat(2));
+        let ctx = EnclosingContext {
+            full_before: &fb,
+            full_after: &vf.current[src_sym.end_byte..],
+            orig_disk: vf.original_disk.as_deref(),
+        };
+        cloned = apply_hunk_blocks(
+            &cloned,
+            &hunks,
+            &vf.canonical,
+            lang,
+            vf.eol,
+            src_sym.start_line,
+            &ctx,
+        )?;
+    }
+    if let Some(anchor) = insert_after.or(insert_before) {
+        let out = apply_insert_relative(
+            &vf.current,
+            vf.original_disk.as_deref(),
+            &vf.canonical,
+            lang,
+            vf.eol,
+            anchor,
+            insert_after.is_some(),
+            &cloned,
+            false,
+        )?;
+        return Ok((out.new_src, out.start_line, out.end_line, out.new_snippet));
+    }
+    let next = format!(
+        "{}{}{}{}",
+        &vf.current[..src_sym.end_byte],
+        vf.eol.repeat(2),
+        cloned,
+        &vf.current[src_sym.end_byte..]
+    );
+    Ok((next, src_sym.start_line, src_sym.end_line, cloned))
+}
+
+fn check_delete_payload_firewall(
+    item: &BatchSpliceItem,
+    vf: &VirtualFile,
+    lang: LanguageId,
+) -> Result<(), String> {
+    if !item.payload.trim().is_empty() {
+        let fw = DefaultSyntaxFirewall;
+        if let FirewallVerdict::Invalid { diagnostics } =
+            fw.verify(&item.payload, &vf.canonical, lang)
+        {
+            return Err(format_firewall_diagnostics(
+                Path::new(&item.requested_display),
+                lang,
+                &item.payload,
+                &diagnostics,
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_delete_item(
+    vf: &mut VirtualFile,
+    item: &BatchSpliceItem,
+    lang: LanguageId,
+    is_eof: bool,
+) -> Result<EditSummary, String> {
+    let eol = vf.eol;
+    check_delete_payload_firewall(item, vf, lang)?;
+    let Some(ref sym_raw) = item.symbol else {
+        return Err(format_delete_target_required(Path::new(&item.requested_display)));
+    };
+    if is_eof {
+        return Err("Cannot delete 'eof'".into());
+    }
+    if !vf.existed_on_disk {
+        return Err(format!("Source file not found: {}", item.requested_display));
+    }
+    let parts: Vec<&str> = sym_raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let (mut line_ranges, mut ast_parts) = (Vec::new(), Vec::new());
+    for (idx, part) in parts.into_iter().enumerate() {
+        if let Some(lr) = parse_line_range_selector(part) {
+            let (s, e) = lr?;
+            line_ranges.push((idx, s, e));
+        } else {
+            ast_parts.push((idx, part));
+        }
+    }
+    line_ranges.sort_by_key(|&(_, s, e)| (s, e));
+    for w in line_ranges.windows(2) {
+        if w[0].2 >= w[1].1 {
+            return Err(format!(
+                "Overlapping line ranges L{}-L{} and L{}-L{} in --delete",
+                w[0].1, w[0].2, w[1].1, w[1].2
+            ));
+        }
+    }
+    line_ranges.sort_by_key(|b| std::cmp::Reverse(b.1));
+    let mut collected = Vec::new();
+    for (idx, s, e) in line_ranges {
+        let o = apply_line_range(
+            &vf.current,
+            vf.original_disk.as_deref(),
+            Path::new(&item.requested_display),
+            &vf.canonical,
+            lang,
+            eol,
+            s,
+            e,
+            "",
+            true,
+            false,
+        )?;
+        vf.current = o.new_src;
+        collected.push((idx, o.original_snippet, o.start_line, o.end_line));
+    }
+    for (idx, part) in ast_parts {
+        let o = apply_ast_splice(
+            &vf.current,
+            vf.original_disk.as_deref(),
+            &vf.canonical,
+            lang,
+            eol,
+            part,
+            "",
+            true,
+            item.preserve_docs,
+            false,
+        )?;
+        vf.current = o.new_src;
+        collected.push((idx, o.original_snippet, o.start_line, o.end_line));
+    }
+    collected.sort_by_key(|c| c.0);
+    let sl = collected.iter().map(|c| c.2).min().unwrap_or(1);
+    let el = collected.iter().map(|c| c.3).max().unwrap_or(1);
+    let joined_orig = collected
+        .into_iter()
+        .map(|c| c.1)
+        .collect::<Vec<_>>()
+        .join(eol);
+    vf.replaced_baselines.push(joined_orig.clone());
+    Ok(mk_summary(vf, sym_raw.clone(), "Deleted", sl, el, joined_orig, String::new()))
+}

@@ -4,9 +4,9 @@ use aice_governance::{FindOp, Governed, PipelineRequest, ReadOp, authorize};
 use crate::BatchReadPack;
 use crate::budget::effective_token_budget;
 use crate::discovery_format::{
-    DiscoveryEntry, build_fd_baseline, format_discovery_json, format_discovery_text,
+    DiscoveryEntry, build_fd_baseline, format_discovery_json, format_discovery_text_with_dirs,
 };
-use crate::gitignore::{filter_walk_output, to_rel_posix};
+use crate::gitignore::{filter_walk_output_with_dirs, to_rel_posix};
 use crate::glob::glob_matches;
 use crate::regex_compile::compile_slash_regex;
 use crate::search_validate::{
@@ -15,11 +15,21 @@ use crate::search_validate::{
 
 pub fn walk_to_entries(
     governed: &Governed,
-    mut walk: WalkOutput,
+    walk: WalkOutput,
     query: Option<&str>,
     explicit_targets: &[String],
 ) -> (Vec<DiscoveryEntry>, Vec<String>) {
-    filter_walk_output(governed, &mut walk, explicit_targets);
+    walk_to_entries_with_dirs(governed, walk, query, explicit_targets, false)
+}
+
+fn walk_to_entries_with_dirs(
+    governed: &Governed,
+    mut walk: WalkOutput,
+    query: Option<&str>,
+    explicit_targets: &[String],
+    dirs_only: bool,
+) -> (Vec<DiscoveryEntry>, Vec<String>) {
+    filter_walk_output_with_dirs(governed, &mut walk, explicit_targets, dirs_only);
     let root = governed.project_root();
 
     let mut all_entries: Vec<DiscoveryEntry> = walk
@@ -152,6 +162,7 @@ pub fn format_find_pack(governed: &Governed, walk: WalkOutput, op: &FindOp) -> B
         governed,
         &op.targets,
         op.depth,
+        op.dirs_only,
         op.full,
         query_opt.clone(),
     )
@@ -161,7 +172,9 @@ pub fn format_find_pack(governed: &Governed, walk: WalkOutput, op: &FindOp) -> B
         Err(msg) => return error_pack_with_mode("<workspace-files>", msg, false, true),
     };
     let query = query_opt.as_deref().filter(|s| !s.trim().is_empty());
-    let mut pack = finish_discovery_pack(governed, eff_walk, query, &valid_targets, op.depth, op.max_tokens, op.json);
+    let mut pack = finish_discovery_pack(
+        governed, eff_walk, query, &valid_targets, op.depth, op.dirs_only, op.max_tokens, op.json,
+    );
     pack.stderr_output = format_missing_targets_note(&missing);
     pack
 }
@@ -172,6 +185,7 @@ pub fn execute_files_only(governed: &Governed, op: &ReadOp) -> Result<BatchReadP
         governed,
         &op.targets,
         op.depth,
+        false,
         op.full,
         op.search.clone(),
     ) {
@@ -184,6 +198,7 @@ pub fn execute_files_only(governed: &Governed, op: &ReadOp) -> Result<BatchReadP
         missing = miss;
         let opts = FindWalkOpts {
             max_depth: op.depth,
+            dirs_only: false,
             include_hidden: op.full,
             skip_lockfiles: true,
             include_binary: false,
@@ -196,27 +211,32 @@ pub fn execute_files_only(governed: &Governed, op: &ReadOp) -> Result<BatchReadP
         (walk_governed_with_opts(governed, &opts).map_err(|e| e.to_string())?, valid)
     };
     let query = op.search.as_deref().filter(|s| !s.trim().is_empty());
-    let mut pack = finish_discovery_pack(governed, walk, query, &eff_targets, op.depth, op.max_tokens, op.json);
+    let mut pack = finish_discovery_pack(
+        governed, walk, query, &eff_targets, op.depth, false, op.max_tokens, op.json,
+    );
     pack.stderr_output = format_missing_targets_note(&missing);
     Ok(pack)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_discovery_pack(
     governed: &Governed,
     walk: WalkOutput,
     query: Option<&str>,
     targets: &[String],
     depth: Option<usize>,
+    dirs_only: bool,
     max_tokens_opt: Option<usize>,
     json: bool,
 ) -> BatchReadPack {
-    let (entries, boundary_dirs) = walk_to_entries(governed, walk, query, targets);
+    let (entries, boundary_dirs) =
+        walk_to_entries_with_dirs(governed, walk, query, targets, dirs_only);
     let max_tokens = effective_token_budget(governed.surface(), max_tokens_opt);
     let raw_baseline = build_fd_baseline(&entries, &boundary_dirs);
     let emitted = if json {
         format_discovery_json(governed.project_root(), &entries)
     } else {
-        format_discovery_text(&entries, &boundary_dirs, depth, max_tokens)
+        format_discovery_text_with_dirs(&entries, &boundary_dirs, depth, max_tokens, dirs_only)
     };
     BatchReadPack {
         raw_baseline,
@@ -245,6 +265,7 @@ fn rewalk_backslash_targets(
     governed: &Governed,
     targets: &[String],
     depth: Option<usize>,
+    dirs_only: bool,
     full: bool,
     query: Option<String>,
 ) -> Option<(WalkOutput, Vec<String>)> {
@@ -255,10 +276,10 @@ fn rewalk_backslash_targets(
         .iter()
         .map(|t| if t.contains('\\') && !governed.cwd().join(t).exists() { normalize_win_target(t) } else { t.clone() })
         .collect();
-    let find_op = FindOp { pattern: query.clone(), targets: norm_targets.clone(), target_paths: Vec::new(), depth, search: None, full, max_tokens: None, json: false };
+    let find_op = FindOp { pattern: query.clone(), targets: norm_targets.clone(), target_paths: Vec::new(), depth, dirs_only, search: None, full, max_tokens: None, json: false };
     let find_gov = authorize(PipelineRequest::new(find_op, governed.cwd().to_path_buf(), governed.surface())).ok()?;
     let opts = FindWalkOpts {
-        max_depth: depth, include_hidden: full, skip_lockfiles: true, include_binary: false,
+        max_depth: depth, dirs_only, include_hidden: full, skip_lockfiles: true, include_binary: false,
         probe_binary: true, measure_lines: true, query, explicit_targets: norm_targets.clone(),
         walk_project_root_if_untargeted: false,
     };
@@ -266,10 +287,10 @@ fn rewalk_backslash_targets(
 }
 
 pub fn walk_project_root(governed: &Governed, measure_lines: bool) -> Option<WalkOutput> {
-    let find_op = FindOp { pattern: None, targets: Vec::new(), target_paths: Vec::new(), depth: None, search: None, full: false, max_tokens: None, json: false };
+    let find_op = FindOp { pattern: None, targets: Vec::new(), target_paths: Vec::new(), depth: None, dirs_only: false, search: None, full: false, max_tokens: None, json: false };
     let find_gov = authorize(PipelineRequest::new(find_op, governed.project_root().to_path_buf(), governed.surface())).ok()?;
     let opts = FindWalkOpts { walk_project_root_if_untargeted: true, include_binary: false, measure_lines, ..FindWalkOpts::default() };
     let mut walk = walk_governed_with_opts(find_gov.state(), &opts).ok()?;
-    filter_walk_output(governed, &mut walk, &[]);
+    filter_walk_output_with_dirs(governed, &mut walk, &[], false);
     Some(walk)
 }

@@ -76,14 +76,19 @@ pub(crate) fn run(
             agent,
             all,
             global_rules,
+            global_rules_explicit,
             hook,
             json,
         } => run_agents(
             governed,
             action,
-            agent.as_deref(),
-            *all,
-            *global_rules,
+            AgentSetupOptions {
+                home_dir: None,
+                all: *all,
+                agent: agent.clone(),
+                global_rules: *global_rules,
+                global_rules_explicit: *global_rules_explicit,
+            },
             *hook,
             *json,
         ),
@@ -154,25 +159,17 @@ fn run_config(
 fn run_agents(
     governed: &AdminGoverned,
     action: &str,
-    agent: Option<&str>,
-    all: bool,
-    global_rules: bool,
+    opts: AgentSetupOptions,
     hook: Option<HookMode>,
     json: bool,
 ) -> Result<PipelineResult<Executed>, PipelineError> {
-    if let Some(name) = agent
+    if let Some(name) = opts.agent.as_deref()
         && SupportedAgentId::parse(name).is_none()
     {
         return Err(PipelineError::Execution(format!(
             "unknown agent '{name}'. Supported: claude, agy, gemini, codex, opencode, aider, goose, cursor"
         )));
     }
-    let opts = AgentSetupOptions {
-        home_dir: None,
-        all,
-        agent: agent.map(str::to_string),
-        global_rules,
-    };
     let res = match action.trim().to_ascii_lowercase().as_str() {
         "status" | "list" => get_agents_status(&opts),
         "setup" | "install" => setup_agents_with_hook(&opts, hook),

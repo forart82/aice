@@ -65,6 +65,7 @@ pub(crate) fn walk_find_output(
     let query = op.pattern.clone().or_else(|| op.search.clone());
     let opts = FindWalkOpts {
         max_depth: op.depth,
+        dirs_only: op.dirs_only,
         include_hidden: op.full,
         skip_lockfiles: true,
         include_binary: false,

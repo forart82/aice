@@ -121,8 +121,9 @@ ARGS:
 OPTIONS:
   -a, --agent <NAME>     Target one agent (claude, agy, gemini, codex, opencode, aider, goose, cursor)
   --all                  Apply to all supported agents
-  --global-rules         Include global agent markdown rules
-  --hook <MODE>          Opt-in PreToolUse hook mode: off, nudge, strict (default: off)
+  --global-rules         Install global agent markdown rules
+  --no-global-rules      Remove global agent markdown rules
+  --hook <MODE>          Opt-in PreToolUse hook mode: off, active (default: off)
   --json                 Emit JSON status report
   -h, --help             Show this help and exit
 ";

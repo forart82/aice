@@ -121,9 +121,11 @@ fn flag_takes_value(cmd: &str, arg: &str) -> bool {
                 | "--regexp"
                 | "-f"
                 | "--file"
-                | "--files"
         ),
-        "find" | "tree" => matches!(arg, "-d" | "--depth" | "-L" | "--max-tokens" | "--search"),
+        "find" | "tree" => matches!(
+            arg,
+            "-d" | "--depth" | "-L" | "--max-tokens" | "--search" | "-type" | "--type"
+        ),
         "splice" | "write" => matches!(
             arg,
             "-f"
@@ -151,10 +153,13 @@ fn flag_takes_value(cmd: &str, arg: &str) -> bool {
 
 fn has_help_flag(cmd: &str, rest: &[String]) -> bool {
     if cmd == "verify" {
-        for arg in rest {
-            match arg.as_str() {
+        let mut i = 0;
+        while i < rest.len() {
+            match rest[i].as_str() {
                 "-h" | "--help" => return true,
-                "--raw" => continue,
+                "--raw" => i += 1,
+                "--timeout" | "-t" | "-c" | "--command" => i += 2,
+                a if a.starts_with("--timeout=") => i += 1,
                 _ => return false,
             }
         }

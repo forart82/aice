@@ -1,6 +1,8 @@
 use std::path::Path;
 
 use crate::r5::checks::{ErrorSpan, collect_ts_error_spans};
+use crate::r5::checks_css_colons::css_decl_has_missing_semi;
+use crate::r5::checks_markup_helpers::is_jsonc_path;
 pub use crate::r5::checks_tags::{check_html, check_xml};
 use crate::ts_pool::{GrammarSlot, ParserPool};
 
@@ -40,23 +42,6 @@ pub fn check_json(tree: &tree_sitter::Tree, path: &Path) -> Vec<ErrorSpan> {
         });
     }
     errors
-}
-
-fn is_jsonc_path(path: &Path) -> bool {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    if ext == "jsonc" {
-        return true;
-    }
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    name.starts_with("tsconfig") || name.starts_with("jsconfig")
 }
 
 fn collect_json_comments(root: tree_sitter::Node<'_>, errors: &mut Vec<ErrorSpan>) {
@@ -199,7 +184,8 @@ fn check_css_blocks(root: tree_sitter::Node<'_>, src: &str, errors: &mut Vec<Err
                         message: "Missing ';' after CSS declaration".to_string(),
                     });
                 }
-                if count_top_level_colons(decl_text) > 1 {
+                let is_custom_prop = decl_text.trim_start().starts_with("--");
+                if css_decl_has_missing_semi(decl_text, is_custom_prop) {
                     let start = child.start_position();
                     errors.push(ErrorSpan {
                         line: start.row + 1, column: start.column + 1, end_line: child.end_position().row + 1,
@@ -212,38 +198,6 @@ fn check_css_blocks(root: tree_sitter::Node<'_>, src: &str, errors: &mut Vec<Err
             if let Some(child) = node.child(i) { stack.push(child); }
         }
     }
-}
-
-fn count_top_level_colons(s: &str) -> usize {
-    let b = s.as_bytes();
-    let (mut i, mut depth, mut quote, mut count) = (0, 0usize, None, 0usize);
-    while i < b.len() {
-        if let Some(q) = quote {
-            if b[i] == b'\\' {
-                i += 2;
-                continue;
-            }
-            if b[i] == q {
-                quote = None;
-            }
-        } else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' {
-            if let Some(end) = s[i + 2..].find("*/") {
-                i += 2 + end + 2;
-                continue;
-            }
-            break;
-        } else {
-            match b[i] {
-                b'\'' | b'"' => quote = Some(b[i]),
-                b'(' => depth += 1,
-                b')' => depth = depth.saturating_sub(1),
-                b':' if depth == 0 => count += 1,
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    count
 }
 
 fn has_unclosed_css_comment(src: &str) -> bool {

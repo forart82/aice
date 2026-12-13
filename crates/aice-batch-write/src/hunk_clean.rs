@@ -1,6 +1,3 @@
-use aice_governance::heredoc_targets::is_hunk_fence_line;
-use aice_lang_registry::LanguageId;
-
 fn parse_pipe_gutter_prefix(line: &str) -> Option<(usize, &str)> {
     let pos = line.find('│')?;
     let prefix = line[..pos].trim();
@@ -21,39 +18,90 @@ fn is_clamped_banner(line: &str) -> bool {
     t.starts_with("[Clamped L") && t.ends_with(']')
 }
 
-fn parse_line_colon_prefix(line: &str) -> Option<(usize, &str, bool)> {
-    let trimmed = line.trim_start();
-    let after_l = trimmed.strip_prefix('L').unwrap_or(trimmed);
+struct ColonLine<'a> {
+    num: usize,
+    digit_len: usize,
+    lead_ws_len: usize,
+    has_l: bool,
+    body: &'a str,
+    looks_data: bool,
+}
+
+fn starts_with_code_keyword(val_trim: &str) -> bool {
+    const STMT_KW: &[&str] = &["return", "break", "continue"];
+    if STMT_KW.iter().any(|kw| {
+        val_trim.strip_prefix(kw).is_some_and(|r| {
+            r.is_empty() || r.starts_with(char::is_whitespace) || r.starts_with(';')
+        })
+    }) {
+        return true;
+    }
+    const KW: &[&str] = &[
+        "let", "const", "var", "fn", "pub", "def", "func", "if", "else", "for", "while",
+        "match", "import", "from", "export", "use", "package", "type", "struct", "class",
+        "async", "await", "throw", "raise", "yield",
+    ];
+    KW.iter().any(|kw| {
+        val_trim
+            .strip_prefix(kw)
+            .is_some_and(|r| r.starts_with(char::is_whitespace))
+    })
+}
+
+fn looks_like_data_or_map_value(body: &str, has_l: bool) -> bool {
+    if has_l {
+        return false;
+    }
+    let val_trim = body.trim();
+    if val_trim.is_empty() {
+        return false;
+    }
+    let core = val_trim.trim_end_matches([',', '}', ']']).trim_end();
+    let num = core.strip_prefix('-').unwrap_or(core);
+    let looks_num_val = !core.is_empty()
+        && num.bytes().any(|b| b.is_ascii_digit())
+        && num.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b'_');
+    let looks_json = val_trim.starts_with(['"', '\'', '[', '{'])
+        || matches!(
+            val_trim.trim_end_matches(',').trim(),
+            "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "~"
+        )
+        || val_trim.starts_with("true")
+        || val_trim.starts_with("false")
+        || val_trim.starts_with("null")
+        || looks_num_val
+        || (val_trim.bytes().next().is_some_and(|b| b.is_ascii_digit())
+            && val_trim.ends_with([',', '}']));
+    if looks_json || val_trim.ends_with([',', '{', '[']) {
+        return true;
+    }
+    !val_trim.ends_with(';') && !val_trim.contains('=') && !starts_with_code_keyword(val_trim)
+}
+
+fn parse_line_colon_prefix(line: &str) -> Option<ColonLine<'_>> {
+    let lead_ws_len = line.len() - line.trim_start().len();
+    let trimmed = &line[lead_ws_len..];
+    let has_l = trimmed.starts_with('L');
+    let after_l = if has_l { &trimmed[1..] } else { trimmed };
     let digit_len = after_l.bytes().take_while(|b| b.is_ascii_digit()).count();
     if digit_len == 0 {
         return None;
     }
     let line_num = after_l[..digit_len].parse::<usize>().ok()?;
-    let after_num = &after_l[digit_len..];
-    let after_colon = after_num.strip_prefix(':')?;
+    let after_colon = after_l[digit_len..].strip_prefix(':')?;
     if !after_colon.is_empty() && !after_colon.starts_with(' ') && !after_colon.starts_with('\t') {
         return None;
     }
     let body = after_colon.strip_prefix(' ').unwrap_or(after_colon);
-    let val_trim = body.trim_start();
-    let vt = val_trim.trim_end();
-    let core = vt.trim_end_matches([',', '}', ']']).trim_end();
-    let num = core.strip_prefix('-').unwrap_or(core);
-    let looks_num_val = !core.is_empty()
-        && num.bytes().any(|b| b.is_ascii_digit())
-        && num.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b'_');
-    let looks_json = !trimmed.starts_with('L')
-        && (val_trim.starts_with('"')
-            || val_trim.starts_with('\'')
-            || val_trim.starts_with('[')
-            || val_trim.starts_with('{')
-            || val_trim.starts_with("true")
-            || val_trim.starts_with("false")
-            || val_trim.starts_with("null")
-            || looks_num_val
-            || (vt.bytes().next().is_some_and(|b| b.is_ascii_digit())
-                && vt.ends_with([',', '}'])));
-    Some((line_num, body, looks_json))
+    let looks_data = looks_like_data_or_map_value(body, has_l);
+    Some(ColonLine {
+        num: line_num,
+        digit_len,
+        lead_ws_len,
+        has_l,
+        body,
+        looks_data,
+    })
 }
 
 fn first_non_blank_hint(entries: &[(Option<usize>, &str)]) -> Option<usize> {
@@ -67,6 +115,48 @@ fn first_non_blank_hint(entries: &[(Option<usize>, &str)]) -> Option<usize> {
         }
     }
     None
+}
+
+fn is_valid_colon_gutter_block(raw_lines: &[&str]) -> bool {
+    let mut parsed: Vec<(usize, ColonLine<'_>)> = Vec::new();
+    for (idx, &l) in raw_lines.iter().enumerate() {
+        if l.trim().is_empty() {
+            continue;
+        }
+        let Some(c) = parse_line_colon_prefix(l) else {
+            return false;
+        };
+        if c.looks_data {
+            return false;
+        }
+        parsed.push((idx, c));
+    }
+    if parsed.is_empty() {
+        return false;
+    }
+    let all_l = parsed.iter().all(|(_, c)| c.has_l);
+    if !all_l {
+        let Some((_, col0)) = parsed.iter().find(|(_, c)| c.lead_ws_len == 0) else {
+            return false;
+        };
+        let aligned_width = col0.digit_len;
+        if parsed
+            .iter()
+            .any(|(_, c)| c.lead_ws_len > 0 && (c.lead_ws_len + c.digit_len != aligned_width))
+        {
+            return false;
+        }
+    }
+    if parsed.len() >= 2 {
+        for w in parsed.windows(2) {
+            let (i0, ref c0) = w[0];
+            let (i1, ref c1) = w[1];
+            if c1.num != c0.num + (i1 - i0) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 pub fn strip_numbered_gutter_prefixes_with_hint(text: &str) -> (String, Option<usize>) {
@@ -90,23 +180,14 @@ pub fn strip_numbered_gutter_prefixes_with_hint(text: &str) -> (String, Option<u
         let joined = entries.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join("\n");
         return (joined, hint);
     }
-    let non_empty: Vec<&str> = raw_lines
-        .iter()
-        .copied()
-        .filter(|l| !l.trim().is_empty())
-        .collect();
-    let all_colon_gutter = !non_empty.is_empty()
-        && non_empty
-            .iter()
-            .all(|l| matches!(parse_line_colon_prefix(l), Some((_, _, false))));
-    if all_colon_gutter {
+    if is_valid_colon_gutter_block(&raw_lines) {
         let entries: Vec<(Option<usize>, &str)> = raw_lines
             .into_iter()
             .map(|l| {
                 if l.trim().is_empty() {
                     (None, "")
-                } else if let Some((n, body, _)) = parse_line_colon_prefix(l) {
-                    ((n > 0).then_some(n), body)
+                } else if let Some(c) = parse_line_colon_prefix(l) {
+                    ((c.num > 0).then_some(c.num), c.body)
                 } else {
                     (None, l)
                 }
@@ -121,79 +202,4 @@ pub fn strip_numbered_gutter_prefixes_with_hint(text: &str) -> (String, Option<u
 
 pub fn strip_numbered_gutter_prefixes(text: &str) -> String {
     strip_numbered_gutter_prefixes_with_hint(text).0
-}
-
-pub fn strip_trailing_stray_hunk_fence(payload: &str, lang: LanguageId) -> String {
-    if matches!(lang, LanguageId::Markdown | LanguageId::PlainText) {
-        return payload.to_string();
-    }
-    let mut lines: Vec<&str> = payload.split('\n').collect();
-    while lines.last().is_some_and(|l| l.trim().is_empty()) {
-        lines.pop();
-    }
-    if lines
-        .last()
-        .is_some_and(|l| is_hunk_fence_line(l.trim(), b'=') || is_hunk_fence_line(l.trim(), b'>'))
-    {
-        lines.pop();
-        return lines.join("\n");
-    }
-    payload.to_string()
-}
-
-pub fn strip_trailing_eof_equals(payload: &str, lang: LanguageId) -> String {
-    strip_trailing_stray_hunk_fence(payload, lang)
-}
-
-pub fn strip_leading_empty_hunk_fence(payload: &str, lang: LanguageId) -> Option<String> {
-    if matches!(lang, LanguageId::Markdown | LanguageId::PlainText) {
-        return None;
-    }
-    let lines: Vec<&str> = payload.split('\n').collect();
-    let idx = lines.iter().position(|l| !l.trim().is_empty())?;
-    if !is_hunk_fence_line(lines[idx].trim(), b'<') {
-        return None;
-    }
-    let mut j = idx + 1;
-    while j < lines.len() && lines[j].trim().is_empty() {
-        j += 1;
-    }
-    if j >= lines.len() {
-        return None;
-    }
-    let jt = lines[j].trim();
-    if !is_hunk_fence_line(jt, b'>') && !is_hunk_fence_line(jt, b'=') {
-        return None;
-    }
-    let mut after = j + 1;
-    while after < lines.len() && lines[after].trim().is_empty() {
-        after += 1;
-    }
-    if after >= lines.len() || !lines[after..].iter().any(|l| !l.trim().is_empty()) {
-        return None;
-    }
-    Some(lines[after..].join("\n"))
-}
-
-pub fn strip_stray_overwrite_hunk_fences(payload: &str, lang: LanguageId) -> String {
-    if matches!(lang, LanguageId::Markdown | LanguageId::PlainText) {
-        return payload.to_string();
-    }
-    let after_lead = strip_leading_empty_hunk_fence(payload, lang)
-        .unwrap_or_else(|| payload.to_string());
-    let after_both = strip_trailing_stray_hunk_fence(&after_lead, lang);
-    if !payload.trim().is_empty() && after_both.trim().is_empty() {
-        return payload.to_string();
-    }
-    after_both
-}
-
-pub fn is_only_hunk_fences_or_blank(payload: &str) -> bool {
-    payload.split('\n').all(|l| {
-        let t = l.trim();
-        t.is_empty()
-            || is_hunk_fence_line(t, b'<')
-            || is_hunk_fence_line(t, b'=')
-            || is_hunk_fence_line(t, b'>')
-    })
 }

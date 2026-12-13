@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use aice_governance::Governed;
 use aice_governance::path_guard::resolve_contained_path;
 
+use crate::ignore_git::RootGitIgnore;
 use crate::ignore_paths::{
-    add_target_with_prefixes, build_allowed_pairs, collect_out_dir_names,
-    collect_special_file_names, compute_out_dirs, has_dot_components, lexical_normalize,
+    add_target_with_prefixes, build_allowed_pairs, collect_out_dir_names, collect_root_dirs,
+    collect_special_file_names, compute_out_dirs, has_dot_components, is_root_level_in_roots,
+    lexical_normalize,
 };
 pub use crate::ignore_paths::has_leading_dot_token;
 
@@ -65,6 +67,8 @@ pub struct IgnorePolicy {
     pub explicit_lockfiles: BTreeSet<String>,
     pub explicit_target_paths: BTreeSet<PathBuf>,
     pub configured_out_dirs: Vec<PathBuf>,
+    pub(crate) root_gitignore: Option<RootGitIgnore>,
+    pub(crate) root_dirs: Vec<PathBuf>,
     pub(crate) has_explicit_ignored_or_hidden_dir: bool,
     pub(crate) configured_out_dir_names: Vec<String>,
     pub(crate) explicit_special_file_names: Vec<String>,
@@ -135,6 +139,8 @@ impl IgnorePolicy {
             || explicit_targets.iter().any(|t| has_leading_dot_token(t));
         let skip_lockfiles = skip_lockfiles_flag && explicit_lockfiles.is_empty();
         let configured_out_dirs = compute_out_dirs(governed, project_root, &root_canon);
+        let root_gitignore = RootGitIgnore::load(project_root, &root_canon);
+        let root_dirs = collect_root_dirs(&root_norm, &root_canon, &allowed_pairs);
         let has_explicit_ignored_or_hidden_dir = explicit_allowed_dirs
             .iter()
             .any(|d| DEFAULT_IGNORED_DIRS.contains(&d.as_str()) || d.starts_with('.'));
@@ -150,6 +156,8 @@ impl IgnorePolicy {
             explicit_lockfiles,
             explicit_target_paths,
             configured_out_dirs,
+            root_gitignore,
+            root_dirs,
             has_explicit_ignored_or_hidden_dir,
             configured_out_dir_names,
             explicit_special_file_names,
@@ -164,6 +172,9 @@ impl IgnorePolicy {
         let is_hidden = !self.include_hidden
             && dir_name.starts_with('.')
             && !is_standard_config_dotdir(dir_name);
+        if !is_hidden && matches!(dir_name, "build" | "dist" | "out") {
+            return EntryCheck::NeedPath;
+        }
         let is_ignored = should_ignore_name(dir_name)
             && !(root_in_nm && matches!(dir_name, "dist" | "build" | "out"));
         if is_hidden || is_ignored {
@@ -231,18 +242,30 @@ impl IgnorePolicy {
             return true;
         }
         let explicitly_allowed = self.is_dir_explicitly_allowed(dir_path);
-        if (dir_name == "node_modules" && !explicitly_allowed)
-            || (DEFAULT_IGNORED_DIRS.contains(&dir_name)
-                && !explicitly_allowed
-                && !(root_in_node_modules && matches!(dir_name, "dist" | "build" | "out")))
+        if explicitly_allowed {
+            return false;
+        }
+        if dir_name == "node_modules"
             || (dir_name.starts_with('.')
                 && !self.include_hidden
-                && !is_standard_config_dotdir(dir_name)
-                && !explicitly_allowed)
+                && !is_standard_config_dotdir(dir_name))
         {
             return true;
         }
-        if self.configured_out_dirs.is_empty() || explicitly_allowed {
+        if DEFAULT_IGNORED_DIRS.contains(&dir_name) {
+            if !matches!(dir_name, "build" | "dist" | "out") {
+                return true;
+            }
+            if !root_in_node_modules
+                && match &self.root_gitignore {
+                    Some(gi) => gi.should_skip_build_dir(dir_path),
+                    None => is_root_level_in_roots(dir_path, &self.root_dirs),
+                }
+            {
+                return true;
+            }
+        }
+        if self.configured_out_dirs.is_empty() {
             return false;
         }
         let matches_out = self.configured_out_dirs.iter().any(|out| out == dir_path)

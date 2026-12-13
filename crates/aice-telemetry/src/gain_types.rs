@@ -2,8 +2,9 @@ use std::path::PathBuf;
 
 use crate::economics::ProjectSystemicEconomics;
 use crate::record::TelemetryEvent;
+use crate::routing::RoutingStats;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GainReport {
     pub telemetry_path: PathBuf,
     pub total_operations: usize,
@@ -16,6 +17,7 @@ pub struct GainReport {
     pub aice_o200k: usize,
     pub saved_o200k: isize,
     pub end_to_end_verdict: &'static str,
+    pub routing_stats: RoutingStats,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -84,6 +86,7 @@ pub struct ProjectGainSummary {
     pub saved_o200k: isize,
     pub o200k_savings_pct: f64,
     pub economics: ProjectSystemicEconomics,
+    pub routing_stats: RoutingStats,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -145,6 +148,7 @@ pub struct FullGainReport {
     pub realistic_saved_cl100k_pct: f64,
     pub total_preserved_trivia_tokens: usize,
     pub economics: ProjectSystemicEconomics,
+    pub routing_stats: RoutingStats,
     pub by_operation: Vec<OperationBucket>,
     pub by_language: Vec<LanguageBucket>,
     pub projects: Vec<ProjectGainSummary>,

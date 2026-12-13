@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use aice_ast_engine::DefaultSyntaxFirewall;
@@ -13,6 +14,7 @@ use crate::span_patch::apply_item_to_vfs;
 use crate::tx_fs::{
     commit_vfs_atomically, is_case_alias_same_file, is_nonexistent_case_alias,
 };
+use crate::tx_lock::acquire_tx_locks;
 use crate::tx_order::build_execution_order;
 use crate::types::{
     BatchSpliceItem, BatchWriteReport, EditSummary, JsonBatchEdit, JsonSpliceInfo, VirtualFile,
@@ -69,21 +71,42 @@ fn load_vfs(governed: &Governed, items: &[BatchSpliceItem]) -> Result<LoadedVfs,
             aliases.insert(ap.canonical.clone(), existing_key);
             continue;
         }
-        let orig = if existed {
-            let bytes = fs::read(&ap.canonical)
+        let (orig, orig_meta) = if existed {
+            let f = fs::File::open(&ap.canonical)
                 .map_err(|e| format!("Failed reading {}: {e}", ap.canonical.display()))?;
+            let meta = f
+                .metadata()
+                .map_err(|e| format!("Failed statting {}: {e}", ap.canonical.display()))?;
+            let max_bytes = aice_governance::binary_probe::DEFAULT_MAX_TEXT_FILE_BYTES;
+            if meta.len() > max_bytes {
+                return Err(format!(
+                    "Refusing to splice file \"{}\" ({} bytes exceeds 2 MiB text limit)",
+                    ap.canonical.display(),
+                    meta.len()
+                ));
+            }
+            let mut bytes = Vec::with_capacity(meta.len() as usize);
+            f.take(max_bytes + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("Failed reading {}: {e}", ap.canonical.display()))?;
+            if bytes.len() as u64 > max_bytes {
+                return Err(format!(
+                    "Refusing to splice file \"{}\" ({} bytes exceeds 2 MiB text limit)",
+                    ap.canonical.display(),
+                    bytes.len()
+                ));
+            }
             if bytes.contains(&0) {
                 return Err(format!(
                     "Refusing to write or splice binary file \"{}\" (contains NUL byte)",
                     ap.canonical.display()
                 ));
             }
-            Some(
-                String::from_utf8(bytes)
-                    .map_err(|_| format!("Refusing to splice non-UTF-8 file \"{}\"", ap.canonical.display()))?,
-            )
+            let text = String::from_utf8(bytes)
+                .map_err(|_| format!("Refusing to splice non-UTF-8 file \"{}\"", ap.canonical.display()))?;
+            (Some(text), Some((meta.len(), meta.modified().ok())))
         } else {
-            None
+            (None, None)
         };
         let current = orig.clone().unwrap_or_default();
         let eol = detect_eol(&current);
@@ -96,6 +119,7 @@ fn load_vfs(governed: &Governed, items: &[BatchSpliceItem]) -> Result<LoadedVfs,
                 original_disk: orig,
                 current,
                 existed_on_disk: existed,
+                orig_meta,
                 eol,
                 replaced_baselines: Vec::new(),
                 native_write_inputs: Vec::new(),
@@ -114,6 +138,10 @@ pub fn run_transaction(
     label: String,
 ) -> BatchWriteReport {
     let pre_batch = items.len() > 1 || op.batch.is_some() || op.edits.is_some();
+    let _lock_guard = match acquire_tx_locks(governed, items) {
+        Ok(g) => g,
+        Err(e) => return err_report(e, label, pre_batch),
+    };
     let (mut vfs, aliases) = match load_vfs(governed, items) {
         Ok(v) => v,
         Err(e) => return err_report(e, label, pre_batch),
@@ -194,8 +222,12 @@ fn build_success_report(
     let primary_lang = (vfs.len() == 1).then(|| vfs.values().next().map(|v| detect_language(&v.canonical, &v.current))).flatten();
     let (mut json_info, mut banner_needs_tokens) = (None, false);
     let emitted_output = if op.json {
-        let last = summaries.last().expect("edit");
-        let vf = vfs.get(&last.file_canonical).expect("matching virtual file");
+        let Some(last) = summaries.last() else {
+            return err_report("No splice edits to emit in JSON output".into(), label, false);
+        };
+        let Some(vf) = vfs.get(&last.file_canonical) else {
+            return err_report("Internal error: missing VFS entry for summary".into(), label, false);
+        };
         let lang = detect_language(&vf.canonical, &vf.current);
         let is_multi = vfs.len() > 1 || summaries.len() > 1;
         let modified_files = if is_multi {

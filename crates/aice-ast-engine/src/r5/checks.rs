@@ -6,7 +6,9 @@ use aice_lang_registry::{FirewallDiagnostic, LanguageId};
 use crate::r5::checks_lang::{
     check_jsx_elements, check_keyword_operands, check_kotlin_spread, check_rust_fn_trait_params,
 };
+use crate::r5::checks_css_helpers::sanitize_css_for_treesitter;
 use crate::r5::checks_markup::{check_css, check_html, check_json, check_markdown, check_xml};
+use crate::r5::checks_markup_helpers::{is_jsonc_path, sanitize_jsonc_trailing_commas};
 use crate::r5::twig_parser;
 use crate::ts_pool::{GrammarSlot, ParserPool};
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,7 +158,17 @@ pub(crate) fn collect_r5_with_base_edit(
     pool: &mut ParserPool,
 ) -> (Vec<ErrorSpan>, Option<tree_sitter::Tree>) {
     let mut edited = base_tree.clone();
-    edited.edit(&build_ts_edit(base, cand));
+    if lang == LanguageId::Json && is_jsonc_path(path) {
+        let sb = sanitize_jsonc_trailing_commas(base);
+        let sc = sanitize_jsonc_trailing_commas(cand);
+        edited.edit(&build_ts_edit(sb.as_ref(), sc.as_ref()));
+    } else if lang == LanguageId::Css {
+        let sb = sanitize_css_for_treesitter(base);
+        let sc = sanitize_css_for_treesitter(cand);
+        edited.edit(&build_ts_edit(sb.as_ref(), sc.as_ref()));
+    } else {
+        edited.edit(&build_ts_edit(base, cand));
+    }
     collect_r5_error_spans_with_old(lang, cand, Some(&edited), path, pool)
         .unwrap_or_else(|e| (vec![e], None))
 }
@@ -181,18 +193,28 @@ pub(crate) fn collect_r5_error_spans_with_old(
             message: format!("Unsupported R5 language: {}", lang.canonical_name()),
         })?,
     };
-    let tree = pool.parse_slot_with_old(slot, src, old_tree).map_err(|e| ErrorSpan {
+    let sanitized_buf;
+    let parse_src = if lang == LanguageId::Json && is_jsonc_path(path) {
+        sanitized_buf = sanitize_jsonc_trailing_commas(src);
+        sanitized_buf.as_ref()
+    } else if lang == LanguageId::Css {
+        sanitized_buf = sanitize_css_for_treesitter(src);
+        sanitized_buf.as_ref()
+    } else {
+        src
+    };
+    let tree = pool.parse_slot_with_old(slot, parse_src, old_tree).map_err(|e| ErrorSpan {
         line: e.line,
         column: e.column,
         end_line: e.line,
         message: e.message,
     })?;
-    let mut spans = collect_ts_error_spans(&tree, src);
+    let mut spans = collect_ts_error_spans(&tree, parse_src);
     match lang {
         LanguageId::Json => spans.extend(check_json(&tree, path)),
         LanguageId::Markdown => spans.extend(check_markdown(src, pool)),
         LanguageId::Html => spans.extend(check_html(src)),
-        LanguageId::Css => spans.extend(check_css(&tree, src)),
+        LanguageId::Css => spans.extend(check_css(&tree, parse_src)),
         LanguageId::Xml if !is_dtd_path(path) => spans.extend(check_xml(src)),
         LanguageId::Tsx | LanguageId::JavaScript if src.contains("</") => {
             spans.extend(check_jsx_elements(&tree, src));

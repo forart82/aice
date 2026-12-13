@@ -1,19 +1,27 @@
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use aice_governance::{escape_json_str, load_config};
+use aice_governance::load_config;
 
+pub use crate::analyze_format::analyze_report_to_json;
 use crate::analyze_transcript::{
-    AnalyzedSessionSummary, TranscriptErrorSample, discover_transcript_files,
+    AnalyzedSessionSummary, TranscriptErrorSample, discover_transcript_files_for_project,
     parse_transcript_sessions,
 };
 use crate::bpe::count_lines;
-use crate::economics::calc_pct;
-use crate::env::resolve_project_filter_target;
-use crate::error_log::{TelemetryErrorEvent, classify_friction_cause, load_telemetry_errors};
+use crate::env::{
+    is_explicit_project_path_query, resolve_gains_path_with, resolve_project_filter_target,
+    std_env,
+};
+use crate::error_log::{
+    TelemetryErrorEvent, classify_friction_cause, load_non_benign_errors_by_project,
+    load_telemetry_errors,
+};
 use crate::gain_report::{GainQuery, build_gain_report};
+use crate::ledger::{load_routing_events_for_ledger, load_telemetry_events};
+use crate::project_filter::disambiguate_bare_project_filter;
 use crate::record::detect_language_name;
+use crate::routing::{RoutingStats, finalize_routing_stats};
 use crate::time_hash::{current_epoch_ms, epoch_ms_to_iso};
 
 #[derive(Debug, Clone, Default)]
@@ -81,6 +89,7 @@ pub struct ProjectAnalyzeReport {
     pub top_causes: Vec<FrictionCauseEntry>,
     pub sessions: Vec<AnalyzedSessionSummary>,
     pub end_to_end_economics: EndToEndEconomicsReport,
+    pub routing_stats: RoutingStats,
 }
 
 pub fn inspect_workspace_files(project_root: &Path) -> WorkspaceStats {
@@ -88,12 +97,23 @@ pub fn inspect_workspace_files(project_root: &Path) -> WorkspaceStats {
         return WorkspaceStats::default();
     }
     let mut stats = WorkspaceStats { exists: true, ..Default::default() };
-    walk_workspace(project_root, 0, &mut stats);
+    let mut visited = BTreeSet::new();
+    walk_workspace(project_root, 0, &mut visited, &mut stats);
     stats
 }
 
-fn walk_workspace(dir: &Path, depth: usize, stats: &mut WorkspaceStats) {
+fn walk_workspace(
+    dir: &Path,
+    depth: usize,
+    visited: &mut BTreeSet<PathBuf>,
+    stats: &mut WorkspaceStats,
+) {
     if depth > 8 || stats.file_count >= 5000 {
+        return;
+    }
+    if let Ok(canon) = std::fs::canonicalize(dir)
+        && !visited.insert(canon)
+    {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -106,7 +126,7 @@ fn walk_workspace(dir: &Path, depth: usize, stats: &mut WorkspaceStats) {
             continue;
         }
         if p.is_dir() {
-            walk_workspace(&p, depth + 1, stats);
+            walk_workspace(&p, depth + 1, visited, stats);
         } else if p.is_file() {
             stats.file_count += 1;
             let meta_len = p.metadata().map(|m| m.len() as usize).unwrap_or(0);
@@ -122,12 +142,34 @@ fn walk_workspace(dir: &Path, depth: usize, stats: &mut WorkspaceStats) {
     }
 }
 
+fn resolve_analyze_project_root(opts: &AnalyzeOptions, cwd: &Path) -> PathBuf {
+    if let Some(raw) = opts.project.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && !is_explicit_project_path_query(raw)
+        && !cwd.join(raw).exists()
+    {
+        let ledger_path = resolve_gains_path_with(opts.telemetry_path.as_deref(), &std_env);
+        let events = load_telemetry_events(&ledger_path, false);
+        let errs = load_non_benign_errors_by_project(&ledger_path, false);
+        let routing = load_routing_events_for_ledger(&ledger_path, false);
+        let ev_iter = events.iter().map(|e| (e.project_root.as_str(), e.project_name.as_str(), e.timestamp_ms));
+        let err_iter = errs.iter().flat_map(|(r, list)| {
+            list.iter().map(move |e| (r.as_str(), e.project_name.as_str(), e.timestamp_ms))
+        });
+        let r_iter = routing.iter().map(|r| (r.project_root.as_str(), r.project_name.as_str(), r.timestamp_ms));
+        if let Some(resolved) = disambiguate_bare_project_filter(raw, cwd, ev_iter.chain(err_iter).chain(r_iter)) {
+            return PathBuf::from(resolved);
+        }
+    }
+    resolve_project_filter_target(opts.project.as_deref(), cwd)
+}
+
 pub fn analyze_project(opts: &AnalyzeOptions) -> ProjectAnalyzeReport {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let project_root = resolve_project_filter_target(opts.project.as_deref(), &cwd);
+    let project_root = resolve_analyze_project_root(opts, &cwd);
     let project_name = project_root
         .file_name()
         .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
         .unwrap_or("root")
         .to_string();
     let cfg = if project_root.exists() { load_config(&project_root) } else { Default::default() };
@@ -143,7 +185,8 @@ pub fn analyze_project(opts: &AnalyzeOptions) -> ProjectAnalyzeReport {
         Some(&project_root.display().to_string()),
         opts.telemetry_path.as_deref(),
     );
-    let transcript_files = discover_transcript_files(opts.transcripts_dir.as_deref());
+    let transcript_files =
+        discover_transcript_files_for_project(opts.transcripts_dir.as_deref(), &project_root);
     let sessions = parse_transcript_sessions(&transcript_files, &project_root);
     let transcript_errors: Vec<TranscriptErrorSample> =
         sessions.iter().flat_map(|s| s.errors.iter().cloned()).collect();
@@ -183,6 +226,25 @@ pub fn analyze_project(opts: &AnalyzeOptions) -> ProjectAnalyzeReport {
         verdict: e.end_to_end_verdict,
     };
 
+    let mut routing_stats = gain.routing_stats.clone();
+    if gain.total_operations == 0
+        && routing_stats.hook_routed_ops == 0
+        && routing_stats.hook_blocked_ops == 0
+        && routing_stats.fallback_ops == 0
+    {
+        let tr_aice: usize = sessions.iter().flat_map(|s| s.aice_subcommands.values()).sum();
+        let tr_hook_routed: usize = sessions.iter().map(|s| s.hook_routed_calls).sum::<usize>().min(tr_aice);
+        let tr_direct = tr_aice.saturating_sub(tr_hook_routed);
+        let tr_bypasses: usize = sessions.iter().flat_map(|s| s.native_file_bypasses.values()).sum();
+        if tr_direct > 0 || tr_hook_routed > 0 || tr_bypasses > 0 {
+            let mut reasons = BTreeMap::new();
+            if tr_bypasses > 0 {
+                reasons.insert("transcript_native_tool".to_string(), tr_bypasses);
+            }
+            routing_stats = finalize_routing_stats(tr_direct, tr_hook_routed, 0, tr_bypasses, reasons);
+        }
+    }
+
     ProjectAnalyzeReport {
         captured_at: epoch_ms_to_iso(current_epoch_ms()),
         project_root: project_root.display().to_string(),
@@ -205,59 +267,6 @@ pub fn analyze_project(opts: &AnalyzeOptions) -> ProjectAnalyzeReport {
         top_causes,
         sessions,
         end_to_end_economics,
+        routing_stats,
     }
-}
-
-pub fn analyze_report_to_json(r: &ProjectAnalyzeReport) -> String {
-    let mut out = String::from("{\n  \"capturedAt\": ");
-    escape_json_str(&r.captured_at, &mut out);
-    out.push_str(",\n  \"projectRoot\": ");
-    escape_json_str(&r.project_root, &mut out);
-    out.push_str(",\n  \"projectName\": ");
-    escape_json_str(&r.project_name, &mut out);
-    let _ = writeln!(
-        out,
-        ",\n  \"configStatus\": {{\n    \"enabled\": {}\n  }},",
-        r.enabled
-    );
-    let _ = writeln!(
-        out,
-        "  \"workspaceStats\": {{\n    \"exists\": {},\n    \"fileCount\": {},\n    \"totalLines\": {},\n    \"totalBytes\": {}\n  }},",
-        r.workspace_stats.exists, r.workspace_stats.file_count, r.workspace_stats.total_lines, r.workspace_stats.total_bytes
-    );
-    let _ = writeln!(
-        out,
-        "  \"bpeSavings\": {{\n    \"totalCalls\": {},\n    \"readCalls\": {},\n    \"writeCalls\": {},\n    \"nativeCl100k\": {},\n    \"aiceCl100k\": {},\n    \"savedCl100k\": {},\n    \"cl100kSavingsPct\": {},\n    \"nativeO200k\": {},\n    \"aiceO200k\": {},\n    \"savedO200k\": {},\n    \"o200kSavingsPct\": {}\n  }},",
-        r.total_calls, r.read_calls, r.write_calls, r.native_cl100k, r.aice_cl100k, r.saved_cl100k,
-        calc_pct(r.saved_cl100k, r.native_cl100k), r.native_o200k, r.aice_o200k, r.saved_o200k,
-        calc_pct(r.saved_o200k, r.native_o200k)
-    );
-    let e = &r.end_to_end_economics;
-    let _ = writeln!(
-        out,
-        "  \"frictionAudit\": {{\n    \"totalErrors\": {},\n    \"telemetryErrorsCount\": {},\n    \"transcriptErrorsCount\": {}\n  }},",
-        r.telemetry_errors.len() + r.transcript_errors.len(),
-        r.telemetry_errors.len(),
-        r.transcript_errors.len()
-    );
-    let _ = writeln!(out, "  \"sessionCount\": {},", r.sessions.len());
-    let llm_turns: usize = r.sessions.iter().map(|s| s.llm_turns).sum();
-    let tool_calls: usize = r.sessions.iter().map(|s| s.tool_calls_total).sum();
-    let read_turns: usize = r.sessions.iter().map(|s| s.read_turns).sum();
-    let aice_calls: usize = r.sessions.iter().flat_map(|s| s.aice_subcommands.values()).sum();
-    let bypass_calls: usize = r.sessions.iter().flat_map(|s| s.native_file_bypasses.values()).sum();
-    let _ = writeln!(
-        out,
-        "  \"transcriptSummary\": {{\n    \"llmTurns\": {llm_turns},\n    \"toolCallsTotal\": {tool_calls},\n    \"readTurns\": {read_turns},\n    \"aiceToolCalls\": {aice_calls},\n    \"nativeFileBypasses\": {bypass_calls}\n  }},",
-    );
-    out.push_str("  \"endToEndEconomics\": {\n");
-    let _ = writeln!(out, "    \"realisticPayloadSavedTokens\": {},", e.realistic_payload_saved_tokens);
-    let _ = writeln!(out, "    \"totalSystemicTaxTokens\": {},", e.total_systemic_tax_tokens);
-    let _ = writeln!(out, "    \"netEndToEndTokens\": {},", e.net_end_to_end_tokens);
-    let _ = writeln!(out, "    \"costWeightedNetTokens\": {},", e.cost_weighted_net_tokens);
-    let _ = writeln!(out, "    \"spliceErrorRatePct\": {},", e.splice_error_rate_pct);
-    out.push_str("    \"verdict\": ");
-    escape_json_str(e.verdict, &mut out);
-    out.push_str("\n  }\n}\n");
-    out
 }

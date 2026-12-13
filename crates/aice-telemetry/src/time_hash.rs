@@ -35,27 +35,65 @@ pub fn parse_iso_to_epoch_ms(raw: &str) -> Option<u64> {
     if d_it.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
-    let t_clean = time_part.strip_suffix('Z').unwrap_or(time_part);
-    let (hms, frac) = t_clean.split_once('.').unwrap_or((t_clean, "0"));
+    let (t_body, offset_ms) = split_iso_tz_offset(time_part)?;
+    let (hms, frac) = match t_body.split_once('.') {
+        Some((h, f)) => {
+            if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (h, f)
+        }
+        None => (t_body, "0"),
+    };
     let mut t_it = hms.split(':');
-    let hour: u64 = t_it.next()?.parse().ok()?;
-    let min: u64 = t_it.next()?.parse().ok()?;
-    let sec: u64 = t_it.next()?.parse().ok()?;
-    if hour > 23 || min > 59 || sec > 59 {
+    let hour: i64 = t_it.next()?.parse().ok()?;
+    let min: i64 = t_it.next()?.parse().ok()?;
+    let sec: i64 = t_it.next()?.parse().ok()?;
+    if t_it.next().is_some() || !(0..=23).contains(&hour) || !(0..=59).contains(&min) || !(0..=59).contains(&sec) {
         return None;
     }
     let frac_digits: String = frac.chars().take(3).collect();
-    let mut ms: u64 = frac_digits.parse().ok().unwrap_or(0);
+    let mut ms: i64 = frac_digits.parse().ok()?;
     if frac_digits.len() == 1 {
         ms *= 100;
     } else if frac_digits.len() == 2 {
         ms *= 10;
     }
-    let days = days_from_civil(year, month, day);
-    if days < 0 {
+    let days = days_from_civil(year, month, day) as i128;
+    let total_ms = days
+        .checked_mul(86_400_000)?
+        .checked_add((hour * 3600 + min * 60 + sec) as i128 * 1000)?
+        .checked_add(ms as i128)?
+        .checked_sub(offset_ms as i128)?;
+    u64::try_from(total_ms).ok()
+}
+
+fn split_iso_tz_offset(time_part: &str) -> Option<(&str, i64)> {
+    if let Some(stripped) = time_part.strip_suffix('Z').or_else(|| time_part.strip_suffix('z')) {
+        return Some((stripped, 0));
+    }
+    let Some(pos) = time_part.rfind(['+', '-']) else {
+        return Some((time_part, 0));
+    };
+    let sign = if time_part.as_bytes()[pos] == b'-' { -1i64 } else { 1i64 };
+    let body = &time_part[..pos];
+    let tz = &time_part[pos + 1..];
+    let (oh, om): (i64, i64) = if let Some((h, m)) = tz.split_once(':') {
+        if h.len() != 2 || m.len() != 2 || !h.bytes().all(|b| b.is_ascii_digit()) || !m.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        (h.parse().ok()?, m.parse().ok()?)
+    } else if tz.len() == 4 && tz.bytes().all(|b| b.is_ascii_digit()) {
+        (tz[..2].parse().ok()?, tz[2..].parse().ok()?)
+    } else if tz.len() == 2 && tz.bytes().all(|b| b.is_ascii_digit()) {
+        (tz.parse().ok()?, 0)
+    } else {
+        return None;
+    };
+    if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
         return None;
     }
-    Some((days as u64) * 86_400_000 + (hour * 3600 + min * 60 + sec) * 1000 + ms)
+    Some((body, sign * (oh * 3600 + om * 60) * 1000))
 }
 
 fn civil_from_days(z: i64) -> (i64, u32, u32) {

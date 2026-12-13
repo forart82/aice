@@ -50,6 +50,7 @@ fn make_find_op(targets: Vec<&str>) -> FindOp {
         targets: targets.into_iter().map(String::from).collect(),
         target_paths: Vec::new(),
         depth: None,
+        dirs_only: false,
         search: None,
         full: false,
         max_tokens: None,
@@ -534,8 +535,8 @@ fn absolute_and_cross_branch_explicit_targets_do_not_leak_ignored_dirs() {
     };
     write_p("aice.config.json", b"{\"enabled\": true}\n");
     write_p("src/main.rs", b"fn main() {}\n");
-    write_p("src/build/should_ignore.rs", b"fn bad() {}\n");
-    write_p("other/build/wanted.rs", b"fn wanted() {}\n");
+    write_p("src/target/should_ignore.rs", b"fn bad() {}\n");
+    write_p("other/target/wanted.rs", b"fn wanted() {}\n");
 
     let abs_src = proj.join("src").to_string_lossy().into_owned();
     let req_abs = authorize(PipelineRequest::new(
@@ -556,6 +557,7 @@ fn absolute_and_cross_branch_explicit_targets_do_not_leak_ignored_dirs() {
         &abs_opts.explicit_targets,
     );
     assert!(!policy.explicit_allowed_dirs.contains("build"));
+    assert!(!policy.explicit_allowed_dirs.contains("target"));
     let abs_out = walk_governed_with_opts(req_abs.state(), &abs_opts).unwrap();
     assert_eq!(
         rels(
@@ -565,15 +567,15 @@ fn absolute_and_cross_branch_explicit_targets_do_not_leak_ignored_dirs() {
         vec!["src/main.rs"]
     );
 
-    // Cross-branch target other/build/wanted.rs must NOT expose src/build/should_ignore.rs
+    // Cross-branch target other/target/wanted.rs must NOT expose src/target/should_ignore.rs
     let req_cross = authorize(PipelineRequest::new(
-        make_find_op(vec!["src", "other/build/wanted.rs"]),
+        make_find_op(vec!["src", "other/target/wanted.rs"]),
         proj.clone(),
         OutputSurface::Cli,
     ))
     .unwrap();
     let cross_opts = FindWalkOpts {
-        explicit_targets: vec!["src".into(), "other/build/wanted.rs".into()],
+        explicit_targets: vec!["src".into(), "other/target/wanted.rs".into()],
         ..FindWalkOpts::default()
     };
     let cross_out = walk_governed_with_opts(req_cross.state(), &cross_opts).unwrap();
@@ -586,12 +588,12 @@ fn absolute_and_cross_branch_explicit_targets_do_not_leak_ignored_dirs() {
                 .map(|f| f.path.clone())
                 .collect::<Vec<_>>()
         ),
-        vec!["other/build/wanted.rs", "src/main.rs"]
+        vec!["other/target/wanted.rs", "src/main.rs"]
     );
 
-    // Even when walking "." with explicit other/build/wanted.rs, src/build remains skipped
+    // Even when walking "." with explicit other/target/wanted.rs, src/target remains skipped
     let req_dot = authorize(PipelineRequest::new(
-        make_find_op(vec![".", "other/build/wanted.rs"]),
+        make_find_op(vec![".", "other/target/wanted.rs"]),
         proj.clone(),
         OutputSurface::Cli,
     ))
@@ -599,7 +601,7 @@ fn absolute_and_cross_branch_explicit_targets_do_not_leak_ignored_dirs() {
     let dot_out = walk_governed_with_opts(
         req_dot.state(),
         &FindWalkOpts {
-            explicit_targets: vec![".".into(), "other/build/wanted.rs".into()],
+            explicit_targets: vec![".".into(), "other/target/wanted.rs".into()],
             ..FindWalkOpts::default()
         },
     )
@@ -608,8 +610,8 @@ fn absolute_and_cross_branch_explicit_targets_do_not_leak_ignored_dirs() {
         &proj,
         &dot_out.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
     );
-    assert!(dot_rels.contains(&"other/build/wanted.rs".to_string()));
-    assert!(!dot_rels.contains(&"src/build/should_ignore.rs".to_string()));
+    assert!(dot_rels.contains(&"other/target/wanted.rs".to_string()));
+    assert!(!dot_rels.contains(&"src/target/should_ignore.rs".to_string()));
 
     // cwd != project_root resolves relative explicit_targets against cwd
     write_p("sub/build/sub_wanted.rs", b"fn sw() {}\n");

@@ -47,15 +47,22 @@ QUOTA_W_OUTPUT = 4.0
 
 NATIVE_FILE_TOOLS = frozenset({
     "view_file",
+    "view_file_outline",
+    "view_code_item",
     "read_file",
+    "read_many_files",
+    "replace",
     "replace_file_content",
     "multi_replace_file_content",
     "edit_file",
     "write_to_file",
     "write_file",
     "grep_search",
+    "search_file_content",
     "find_by_name",
     "list_dir",
+    "list_directory",
+    "LS",
     "sed_file",
 })
 

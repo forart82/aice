@@ -145,6 +145,18 @@ fn find_authorized_path<'a>(
     authorized: &'a [AuthorizedPath],
     cwd: &Path,
 ) -> Option<&'a AuthorizedPath> {
+    let exact_raw = Path::new(&spec.file_path);
+    let exact_resolved = if exact_raw.is_absolute() {
+        exact_raw.to_path_buf()
+    } else {
+        cwd.join(exact_raw)
+    };
+    if let Some(ap) = authorized
+        .iter()
+        .find(|ap| ap.requested == exact_resolved || ap.canonical == exact_resolved)
+    {
+        return Some(ap);
+    }
     let raw = Path::new(split_target_selector_in_dir(&spec.file_path, cwd).0);
     let resolved = if raw.is_absolute() {
         raw.to_path_buf()

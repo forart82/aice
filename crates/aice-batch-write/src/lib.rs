@@ -7,8 +7,10 @@ pub mod ast_splice;
 pub mod diagnostics;
 pub mod diff;
 pub mod hunk;
+mod hunk_adapt;
 mod hunk_clean;
 mod hunk_diag;
+mod hunk_fence;
 pub mod hunk_match;
 pub mod imports_splice;
 pub mod json_manifest;
@@ -18,12 +20,14 @@ mod py_walrus;
 mod py_walrus_cst;
 mod py_walrus_diff;
 mod py_walrus_isolate;
+mod span_ops;
 pub mod span_patch;
 pub mod stream_header;
 pub mod stream_parse;
 pub mod ts_fallback;
 pub mod tx_commit;
 mod tx_fs;
+mod tx_lock;
 pub mod tx_order;
 pub mod tx_rollback;
 pub mod types;
@@ -49,7 +53,7 @@ pub fn execute_batch_write(governed: &Governed, op: &WriteOp) -> Result<BatchWri
             governed.op_kind()
         ));
     }
-    let expected = op.target_paths();
+    let expected = op.target_paths_in_dir(governed.cwd());
     let has_raw = op.path.is_some()
         || op.from_file.is_some()
         || !op.target_paths.is_empty()
@@ -89,7 +93,7 @@ pub fn execute_batch_write(governed: &Governed, op: &WriteOp) -> Result<BatchWri
     if authorized.iter().any(|p| p.is_binary) {
         return Err(format!("governance rejected binary write targets for {label}"));
     }
-    let items = match manifest::parse_manifest(op) {
+    let items = match manifest::parse_manifest_in_dir(op, governed.cwd()) {
         Ok(items) => items,
         Err(msg) => {
             return Ok(BatchWriteReport {
@@ -147,9 +151,18 @@ mod tests {
         }
     }
 
+    fn make_enabled_ws(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aice_bw_lib_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("aice.config.json"), "{\"enabled\":true}\n").unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").unwrap();
+        dir
+    }
+
     #[test]
     fn rejects_empty_authorized_paths_when_path_or_batch_present() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let dir = make_enabled_ws("empty_auth");
         let empty_search = SearchOp {
             pattern: "foo".into(),
             targets: vec![],
@@ -163,7 +176,7 @@ mod tests {
             json: false,
             stats: false,
         };
-        let gov = authorize(PipelineRequest::new(empty_search, dir, OutputSurface::Cli))
+        let gov = authorize(PipelineRequest::new(empty_search, dir.clone(), OutputSurface::Cli))
             .expect("empty search authorized");
 
         let mut with_path = base_write_op();
@@ -173,16 +186,18 @@ mod tests {
         let mut with_batch = base_write_op();
         with_batch.batch = Some("[]".into());
         assert!(execute_batch_write(gov.state(), &with_batch).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn rejects_cross_op_governed_and_suffix_laundering() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let dir = make_enabled_ws("cross_op");
         let find_op = FindOp {
             pattern: None,
             targets: vec!["src/lib.rs".into()],
             target_paths: vec![],
             depth: None,
+            dirs_only: false,
             search: None,
             full: false,
             max_tokens: None,
@@ -196,10 +211,11 @@ mod tests {
 
         let mut sub_write = base_write_op();
         sub_write.path = Some(PathBuf::from("src/lib.rs"));
-        let write_gov = authorize(PipelineRequest::new(sub_write, dir, OutputSurface::Cli))
+        let write_gov = authorize(PipelineRequest::new(sub_write, dir.clone(), OutputSurface::Cli))
             .expect("write authorized");
         let mut suffix_write = base_write_op();
         suffix_write.path = Some(PathBuf::from("lib.rs"));
         assert!(execute_batch_write(write_gov.state(), &suffix_write).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

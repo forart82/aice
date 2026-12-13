@@ -1,17 +1,16 @@
 use std::cell::Cell;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-
-use aice_governance::escape_json_str;
 
 pub use crate::env::resolve_gains_path_with;
 use crate::env::{
-    is_ephemeral_path, is_ephemeral_workspace_with, resolve_errors_path_with, std_env,
+    is_ephemeral_path, is_ephemeral_workspace_with, resolve_errors_path_with,
+    resolve_routing_path_with, std_env,
 };
 use crate::record::TelemetryEvent;
-
-const MAX_READ_BYTES: u64 = 20 * 1024 * 1024;
+pub use crate::record_codec::CompactTelemetryRecord;
+use crate::routing::{RoutingEvent, RoutingHealthSummary, compute_routing_stats};
 
 thread_local! {
     static SUPPRESSION_DEPTH: Cell<usize> = const { Cell::new(0) };
@@ -38,47 +37,6 @@ pub fn is_telemetry_suppressed() -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompactTelemetryRecord {
-    pub timestamp_ms: u64,
-    pub project_root: String,
-    pub file_path: String,
-    pub operation: String,
-    pub surface: String,
-    pub native_chars: usize,
-    pub aice_chars: usize,
-    pub native_cl100k: usize,
-    pub aice_cl100k: usize,
-    pub native_o200k: usize,
-    pub aice_o200k: usize,
-}
-
-impl CompactTelemetryRecord {
-    pub fn to_json_line(&self) -> String {
-        let mut out = String::from("{");
-        out.push_str(&format!("\"t\":{},\"r\":", self.timestamp_ms));
-        escape_json_str(&self.project_root, &mut out);
-        out.push_str(",\"f\":");
-        escape_json_str(&self.file_path, &mut out);
-        out.push_str(",\"o\":");
-        escape_json_str(&self.operation, &mut out);
-        if self.surface != "cli" {
-            out.push_str(",\"s\":");
-            escape_json_str(&self.surface, &mut out);
-        }
-        out.push_str(&format!(
-            ",\"nc\":{},\"ac\":{},\"n1\":{},\"a1\":{},\"n2\":{},\"a2\":{}}}",
-            self.native_chars,
-            self.aice_chars,
-            self.native_cl100k,
-            self.aice_cl100k,
-            self.native_o200k,
-            self.aice_o200k
-        ));
-        out
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactionResult {
     pub telemetry_path: PathBuf,
     pub total_lines: usize,
@@ -91,8 +49,10 @@ pub struct CompactionResult {
 pub struct ResetResult {
     pub telemetry_path: PathBuf,
     pub errors_path: PathBuf,
+    pub routing_path: PathBuf,
     pub removed_gains: bool,
     pub removed_errors: bool,
+    pub removed_routing: bool,
 }
 
 pub fn resolve_gains_path() -> PathBuf {
@@ -144,47 +104,107 @@ pub fn append_event(path: &Path, event: &TelemetryEvent) -> std::io::Result<()> 
     append_jsonl_line(path, event.to_compact_json_line())
 }
 
-pub fn load_telemetry_events(ledger_path: &Path, drop_ephemeral: bool) -> Vec<TelemetryEvent> {
-    let Ok(mut file) = File::open(ledger_path) else {
-        return Vec::new();
-    };
-    let Ok(meta) = file.metadata() else {
-        return Vec::new();
-    };
-    let len = meta.len();
-    let truncated = len > MAX_READ_BYTES;
-    if truncated && file.seek(SeekFrom::Start(len - MAX_READ_BYTES)).is_err() {
-        return Vec::new();
-    }
-    let mut raw = Vec::new();
-    if file.read_to_end(&mut raw).is_err() {
-        return Vec::new();
-    }
-    let tail_bytes = if truncated {
-        let Some(nl) = raw.iter().position(|&b| b == b'\n') else {
-            return Vec::new();
-        };
-        &raw[nl + 1..]
-    } else {
-        raw.as_slice()
-    };
-    let mut events = Vec::new();
-    for line_bytes in tail_bytes.split(|&b| b == b'\n') {
-        let Ok(line) = std::str::from_utf8(line_bytes) else {
+pub fn append_routing_event(path: &Path, event: &RoutingEvent) -> std::io::Result<()> {
+    append_jsonl_line(path, event.to_json_line())
+}
+
+pub(crate) fn stream_jsonl_lines(path: &Path, mut on_line: impl FnMut(&str)) -> std::io::Result<()> {
+    let file = File::open(path)?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut buf = Vec::with_capacity(4096);
+    loop {
+        buf.clear();
+        let n = reader.read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
             continue;
         };
         let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(ev) = TelemetryEvent::from_json_line(trimmed) {
-            if drop_ephemeral && is_ephemeral_path(Path::new(&ev.project_root)) {
-                continue;
-            }
-            events.push(ev);
+        if !trimmed.is_empty() {
+            on_line(trimmed);
         }
     }
+    Ok(())
+}
+
+pub fn load_telemetry_events(ledger_path: &Path, drop_ephemeral: bool) -> Vec<TelemetryEvent> {
+    let mut events = Vec::new();
+    let _ = stream_jsonl_lines(ledger_path, |trimmed| {
+        if let Some(ev) = TelemetryEvent::from_json_line(trimmed)
+            && !(drop_ephemeral && is_ephemeral_path(Path::new(&ev.project_root)))
+        {
+            events.push(ev);
+        }
+    });
     events
+}
+
+pub fn load_routing_events(routing_path: &Path, drop_ephemeral: bool) -> Vec<RoutingEvent> {
+    let mut events = Vec::new();
+    let _ = stream_jsonl_lines(routing_path, |trimmed| {
+        if let Some(ev) = RoutingEvent::from_json_line(trimmed)
+            && !(drop_ephemeral
+                && !ev.project_root.is_empty()
+                && is_ephemeral_path(Path::new(&ev.project_root)))
+        {
+            events.push(ev);
+        }
+    });
+    events
+}
+
+pub fn load_routing_events_for_ledger(
+    ledger_path: &Path,
+    drop_ephemeral: bool,
+) -> Vec<RoutingEvent> {
+    let mut candidates = Vec::new();
+    if let Some(env_r) = std_env("AICE_ROUTING_TELEMETRY_PATH") {
+        candidates.push(PathBuf::from(env_r));
+    }
+    if let Some(parent) = ledger_path.parent() {
+        candidates.push(parent.join("routing.jsonl"));
+    }
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for cand in candidates {
+        if seen.contains(&cand) || !cand.is_file() {
+            continue;
+        }
+        seen.push(cand.clone());
+        out.extend(load_routing_events(&cand, drop_ephemeral));
+    }
+    out
+}
+
+pub fn check_routing_ledger_health() -> RoutingHealthSummary {
+    let gains_path = resolve_gains_path();
+    let routing_path = resolve_routing_path_with(None, &std_env);
+    let mut anc = routing_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    while !anc.exists() && anc.pop() {}
+    let parent_writable = anc.is_dir()
+        && std::fs::read_dir(&anc).is_ok()
+        && std::fs::metadata(&anc).is_ok_and(|m| !m.permissions().readonly());
+    let exists = routing_path.is_file();
+    let (readable, writable, routing_events) = if exists {
+        let r = File::open(&routing_path).is_ok();
+        let w = std::fs::metadata(&routing_path).is_ok_and(|m| !m.permissions().readonly());
+        let evs = if r { load_routing_events(&routing_path, false) } else { Vec::new() };
+        (r, w, evs)
+    } else if routing_path.exists() {
+        (false, false, Vec::new())
+    } else {
+        (parent_writable, parent_writable, Vec::new())
+    };
+    let gains_events = if gains_path.is_file() { load_telemetry_events(&gains_path, false) } else { Vec::new() };
+    let event_count = routing_events.len();
+    let stats = compute_routing_stats(&gains_events, &routing_events);
+    RoutingHealthSummary { routing_path, exists, parent_writable, readable, writable, event_count, stats }
 }
 
 pub fn compact_telemetry_ledger(explicit_path: Option<&Path>) -> std::io::Result<CompactionResult> {
@@ -198,14 +218,23 @@ pub fn compact_telemetry_ledger(explicit_path: Option<&Path>) -> std::io::Result
             dropped_invalid: 0,
         });
     }
-    let file = File::open(&path)?;
-    let reader = BufReader::new(file);
     let tmp_path = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
     let mut out = File::create(&tmp_path)?;
     let (mut total_lines, mut kept_rows, mut dropped_ephemeral, mut dropped_invalid) = (0, 0, 0, 0);
+    let mut write_err: Option<std::io::Error> = None;
 
-    for line_res in reader.lines() {
-        let line = line_res?;
+    let mut reader = BufReader::with_capacity(64 * 1024, File::open(&path)?);
+    let mut buf = Vec::with_capacity(4096);
+    loop {
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf)? == 0 {
+            break;
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            total_lines += 1;
+            dropped_invalid += 1;
+            continue;
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -214,43 +243,39 @@ pub fn compact_telemetry_ledger(explicit_path: Option<&Path>) -> std::io::Result
         match TelemetryEvent::from_json_line(trimmed) {
             Some(ev) if is_ephemeral_path(Path::new(&ev.project_root)) => dropped_ephemeral += 1,
             Some(ev) => {
-                writeln!(out, "{}", ev.to_compact_json_line())?;
+                if let Err(e) = writeln!(out, "{}", ev.to_compact_json_line()) {
+                    write_err = Some(e);
+                    break;
+                }
                 kept_rows += 1;
             }
             None => dropped_invalid += 1,
         }
     }
+    if let Some(e) = write_err {
+        drop(out);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
     out.flush()?;
     drop(out);
-    std::fs::rename(&tmp_path, &path)?;
-    Ok(CompactionResult {
-        telemetry_path: path,
-        total_lines,
-        kept_rows,
-        dropped_ephemeral,
-        dropped_invalid,
-    })
+    if let Err(e) = std::fs::rename(&tmp_path, &path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(CompactionResult { telemetry_path: path, total_lines, kept_rows, dropped_ephemeral, dropped_invalid })
+}
+
+fn remove_if_exists(path: &Path) -> std::io::Result<bool> {
+    if path.exists() { std::fs::remove_file(path)?; Ok(true) } else { Ok(false) }
 }
 
 pub fn reset_telemetry_history(explicit_path: Option<&Path>) -> std::io::Result<ResetResult> {
     let telemetry_path = resolve_gains_path_with(explicit_path, &std_env);
     let errors_path = resolve_errors_path_with(explicit_path, &std_env);
-    let removed_gains = if telemetry_path.exists() {
-        std::fs::remove_file(&telemetry_path)?;
-        true
-    } else {
-        false
-    };
-    let removed_errors = if errors_path.exists() {
-        std::fs::remove_file(&errors_path)?;
-        true
-    } else {
-        false
-    };
-    Ok(ResetResult {
-        telemetry_path,
-        errors_path,
-        removed_gains,
-        removed_errors,
-    })
+    let routing_path = resolve_routing_path_with(explicit_path, &std_env);
+    let removed_gains = remove_if_exists(&telemetry_path)?;
+    let removed_errors = remove_if_exists(&errors_path)?;
+    let removed_routing = remove_if_exists(&routing_path)?;
+    Ok(ResetResult { telemetry_path, errors_path, routing_path, removed_gains, removed_errors, removed_routing })
 }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use aice_governance::{JsonValue, ReadOp, parse_json};
+use aice_governance::{JsonValue, ReadOp, parse_json, split_target_selector_in_dir};
 
 use crate::mcp_args::{
     RpcErr, opt_bool, opt_line_range_selectors, opt_str, split_read_target_string,
@@ -66,7 +66,17 @@ fn collect_target_list(
     let mut used_fallback = false;
     for item in items {
         match item {
-            JsonValue::String(s) => out.extend(split_read_target_string(s, cwd)),
+            JsonValue::String(s) => {
+                let parts = split_read_target_string(s, cwd);
+                if parts.len() > 1 && !s.contains(['"', '\'']) {
+                    let first_base = split_target_selector_in_dir(&parts[0], cwd).0;
+                    if !cwd.join(first_base).exists() {
+                        out.push(s.trim().to_string());
+                        continue;
+                    }
+                }
+                out.extend(parts);
+            }
             JsonValue::Object(obj) => {
                 let explicit = opt_str(obj, &["path", "filePath", "target", "file"])?
                     .filter(|s| !s.trim().is_empty());
@@ -133,5 +143,74 @@ pub(crate) fn extract_files_only_filter(op: &mut ReadOp, cwd: &Path) {
             }
             op.search = Some(raw);
         }
+    }
+}
+
+pub(crate) fn parse_ext_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub(crate) fn ext_glob_from_list(exts: &[String]) -> Option<String> {
+    match exts.len() {
+        0 => None,
+        1 => Some(format!("*.{}", exts[0])),
+        _ => Some(format!("*.{{{}}}", exts.join(","))),
+    }
+}
+
+fn intersect_glob_with_ext(glob: &str, exts: &[String], cwd: &Path) -> String {
+    let g = glob.trim();
+    let Some(eg) = ext_glob_from_list(exts) else {
+        return g.to_string();
+    };
+    if g.ends_with("/**") {
+        return format!("{}/{eg}", g.trim_end_matches('/'));
+    }
+    if g.ends_with("/*") {
+        return format!("{}{eg}", g.trim_end_matches('*'));
+    }
+    if g.ends_with('/') || (!g.contains(['*', '?', '[']) && cwd.join(g).is_dir()) {
+        return format!("{}/**/{eg}", g.trim_end_matches('/'));
+    }
+    let last_slash = g.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    let (prefix, last) = (&g[..last_slash], &g[last_slash..]);
+    let ext_suffix = if exts.len() == 1 {
+        format!(".{}", exts[0])
+    } else {
+        format!(".{{{}}}", exts.join(","))
+    };
+    if let Some(dot_rel) = last.rfind('.') {
+        let stem = &last[..dot_rel];
+        let tail = &last[dot_rel + 1..];
+        if tail == "*" {
+            return format!("{prefix}{stem}{ext_suffix}");
+        }
+        let inner = tail.strip_prefix('{').and_then(|s| s.strip_suffix('}')).unwrap_or(tail);
+        if !inner.contains(['*', '?', '[']) {
+            let kept: Vec<String> = inner
+                .split(',')
+                .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+                .filter(|e| exts.iter().any(|x| x == e))
+                .collect();
+            return if let Some(keg) = ext_glob_from_list(&kept) {
+                format!("{prefix}{stem}{}", keg.trim_start_matches('*'))
+            } else {
+                "*.__aice_empty_ext__".to_string()
+            };
+        }
+    }
+    format!("{g}{ext_suffix}")
+}
+
+pub(crate) fn merge_glob_and_ext(glob: Option<&str>, ext: Option<&str>, cwd: &Path) -> Vec<String> {
+    let exts = ext.map(parse_ext_list).unwrap_or_default();
+    match (glob.map(str::trim).filter(|s| !s.is_empty()), exts.is_empty()) {
+        (Some(g), false) => vec![intersect_glob_with_ext(g, &exts, cwd)],
+        (Some(g), true) => vec![g.to_string()],
+        (None, false) => ext_glob_from_list(&exts).into_iter().collect(),
+        (None, true) => Vec::new(),
     }
 }

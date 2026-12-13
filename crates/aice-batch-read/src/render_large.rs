@@ -12,6 +12,8 @@ use aice_governance::binary_probe::{
 use aice_lang_registry::{AstSlice, detect_language};
 
 use crate::matcher::ResolvedTarget;
+use crate::render_large_outline::{stream_bounded_prefix, stream_outline_or_ast_target};
+use crate::render_large_stream::stream_regex_target;
 use crate::render_single::{SingleRenderResult, binary_skip_result, err_result};
 use crate::selector::TargetSelector;
 use crate::transpile::{SliceTranspileReq, transpile_slice_aice};
@@ -48,29 +50,55 @@ pub(crate) fn render_oversized_target(
         }
     }
 
-    let can_stream = !op.outline
-        && !op.outline_target
-        && !target.spec.selectors.is_empty()
-        && target
-            .spec
-            .selectors
-            .iter()
-            .all(|s| matches!(s, TargetSelector::LineRange { .. }));
-    if !can_stream {
-        return err_result(
-            format!(
-                "File {} exceeds maximum text size ({file_len} > {DEFAULT_MAX_TEXT_FILE_BYTES} bytes); use a bounded line-range selector like {}:L1-L80",
-                target.rel_path, target.rel_path
-            ),
-            None,
-        );
-    }
-
     let head_str = match std::str::from_utf8(&probe[..n]) {
         Ok(s) => s,
         Err(e) => std::str::from_utf8(&probe[..e.valid_up_to()]).unwrap_or(""),
     };
     let lang = detect_language(&target.canonical, head_str);
+
+    if op.outline || op.outline_target {
+        return stream_outline_or_ast_target(target, file_len, lang, registry, transpiler, op);
+    }
+    let all_line_ranges = !target.spec.selectors.is_empty()
+        && target
+            .spec
+            .selectors
+            .iter()
+            .all(|s| matches!(s, TargetSelector::LineRange { .. }));
+    if !all_line_ranges {
+        let has_bounded_sel = target.spec.selectors.iter().any(|s| {
+            matches!(
+                s,
+                TargetSelector::Outline
+                    | TargetSelector::Regex(_)
+                    | TargetSelector::Symbol(_)
+                    | TargetSelector::Imports
+                    | TargetSelector::IntraBlock(_)
+            )
+        });
+        if target
+            .spec
+            .selectors
+            .iter()
+            .all(|s| matches!(s, TargetSelector::Regex(_)))
+            && !target.spec.selectors.is_empty()
+        {
+            return stream_regex_target(target, file_len, lang, registry, transpiler, op);
+        }
+        if has_bounded_sel {
+            return stream_outline_or_ast_target(target, file_len, lang, registry, transpiler, op);
+        }
+        if let Some(mt) = op.max_tokens {
+            return stream_bounded_prefix(target, file_len, lang, mt);
+        }
+        return err_result(
+            format!(
+                "File {} exceeds maximum text size ({file_len} > {DEFAULT_MAX_TEXT_FILE_BYTES} bytes); use a bounded selector like {}:L1-L80, /regex/, --outline, or --max-tokens",
+                target.rel_path, target.rel_path
+            ),
+            None,
+        );
+    }
     let max_end = target
         .spec
         .selectors

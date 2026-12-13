@@ -122,6 +122,7 @@ pub struct FindOp {
     pub targets: Vec<String>,
     pub target_paths: Vec<PathBuf>,
     pub depth: Option<usize>,
+    pub dirs_only: bool,
     pub search: Option<String>,
     pub full: bool,
     pub max_tokens: Option<usize>,
@@ -178,36 +179,33 @@ pub struct WriteOp {
     pub target_paths: Vec<PathBuf>,
 }
 
-impl OperationTargets for WriteOp {
-    fn kind(&self) -> OperationKind {
-        OperationKind::Write
-    }
-    fn target_paths(&self) -> Vec<PathBuf> {
+impl WriteOp {
+    fn collect_target_paths(&self, cwd: Option<&Path>) -> Vec<PathBuf> {
         let mut out = Vec::with_capacity(self.target_paths.len() + 2);
-        if let Some(p) = &self.path {
-            push_path_buf(&mut out, p);
-        }
-        if let Some(p) = &self.from_file {
-            push_path_buf(&mut out, p);
-        }
+        if let Some(p) = &self.path { push_path_buf(&mut out, p); }
+        if let Some(p) = &self.from_file { push_path_buf(&mut out, p); }
         if let Some(batch) = &self.batch {
-            extract_heredoc_targets(batch, self.path.as_deref(), &mut out);
-            extract_json_targets(batch, &mut out);
+            extract_heredoc_targets(batch, self.path.as_deref(), cwd, &mut out);
+            extract_json_targets(batch, cwd, &mut out);
         }
         if let Some(edits) = &self.edits {
-            extract_json_targets(edits, &mut out);
+            extract_json_targets(edits, cwd, &mut out);
         }
         if self.symbol.is_none()
             && let Some(code) = &self.code
             && (self.path.is_none() || starts_with_heredoc_header_for(code, self.path.as_deref()))
         {
-            extract_heredoc_targets(code, self.path.as_deref(), &mut out);
+            extract_heredoc_targets(code, self.path.as_deref(), cwd, &mut out);
         }
-        for p in &self.target_paths {
-            push_path_buf(&mut out, p);
-        }
+        for p in &self.target_paths { push_path_buf(&mut out, p); }
         out
     }
+}
+
+impl OperationTargets for WriteOp {
+    fn kind(&self) -> OperationKind { OperationKind::Write }
+    fn target_paths(&self) -> Vec<PathBuf> { self.collect_target_paths(None) }
+    fn target_paths_in_dir(&self, cwd: &Path) -> Vec<PathBuf> { self.collect_target_paths(Some(cwd)) }
     fn raw_target_strings(&self) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(batch) = &self.batch {
@@ -255,7 +253,7 @@ pub enum AdminAction {
     Enable { dir: PathBuf, mode: Option<AiceSurfaceMode>, force: bool, json: bool },
     Disable { dir: PathBuf, json: bool },
     Config { dir: PathBuf, enable: bool, disable: bool, force: bool, json: bool },
-    Agents { action: String, agent: Option<String>, all: bool, global_rules: bool, hook: Option<HookMode>, json: bool },
+    Agents { action: String, agent: Option<String>, all: bool, global_rules: bool, global_rules_explicit: Option<bool>, hook: Option<HookMode>, json: bool },
     Gain { project: Option<String>, unique: bool, all: bool, interactive: bool, json: bool, reset: bool, yes: bool },
     Analyze { project: Option<String>, transcripts_dir: Option<PathBuf>, json: bool },
     Mcp { generate_schemas: Option<PathBuf> },

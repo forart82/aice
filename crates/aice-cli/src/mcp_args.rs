@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use aice_governance::{JsonValue, split_target_selector};
+use aice_governance::{JsonValue, split_target_selector_in_dir};
 
 pub type RpcErr = (i64, String);
 
@@ -106,7 +106,7 @@ pub fn split_read_target_string(raw: &str, cwd: &Path) -> Vec<String> {
     if cwd.join(trimmed).exists() {
         return vec![trimmed.to_string()];
     }
-    let (base, sel) = split_target_selector(trimmed);
+    let (base, sel) = split_target_selector_in_dir(trimmed, cwd);
     if !base.is_empty()
         && cwd.join(base).exists()
         && sel.is_none_or(|s| !has_unquoted_nonregex_whitespace(s))

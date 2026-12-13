@@ -131,3 +131,30 @@ pub fn format_range_rejected(
         display_path.display()
     )
 }
+
+pub fn format_delete_target_required(display_path: &Path) -> String {
+    let p = display_path.display();
+    format!(
+        "Cannot delete without a target symbol or line range on '{p}'. Use --delete <symbol|Lstart-Lend> or === {p}:<symbol> --delete === (or :delete) to remove symbols/lines, or pass :overwrite --force with empty content to truncate the file."
+    )
+}
+
+pub fn format_empty_wipe_rejected(display_path: &Path) -> String {
+    let p = display_path.display();
+    format!(
+        "Refusing to wipe non-empty file '{p}' with empty content without --overwrite --force. Use --delete <symbol|Lstart-Lend> or === {p}:<symbol> --delete === (or :delete) to remove symbols/lines, or pass --overwrite --force to truncate."
+    )
+}
+
+pub fn format_existing_overwrite_rejected(display_path: &Path, line_count: usize) -> String {
+    let p = display_path.display();
+    if line_count > 25 {
+        format!(
+            "Target file '{p}' already exists (>25 lines); pass --force / force: true (or === {p} --force ===) to overwrite, use --delete / :delete to remove symbols/lines, or splice surgically (=== {p}:<symbol> === or <<<\\nold\\n===\\nnew\\n>>> hunk)"
+        )
+    } else {
+        format!(
+            "Target file '{p}' already exists ({line_count} lines); pass :overwrite / --overwrite (or --force) to replace the whole file, use --delete / :delete to remove symbols/lines, or splice surgically (=== {p}:<symbol> === or <<<\\nold\\n===\\nnew\\n>>> hunk)"
+        )
+    }
+}

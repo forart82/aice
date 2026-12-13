@@ -69,7 +69,8 @@ ARGS:
 
 OPTIONS:
   -n, --line-number      Include 1-based line numbers
-  -l, --files-with-matches  List matching file paths only
+  -l, --files-with-matches, --files  List matching file paths only
+  -f, --file <TARGET>    Explicit target file or directory
   -C, --context <N>      Context lines around each match
   -s, --symbol <SEL>     Scope search to symbol or selector
   --search <PAT>         Explicit search pattern flag
@@ -99,6 +100,8 @@ ARGS:
 
 OPTIONS:
   -d, --depth, -L <N>    Maximum directory traversal depth
+  -e, --ext <EXT>        Filter by file extension(s) (e.g. rs or ts,tsx)
+  -type <d|f>            Filter directories only (d) or files (f)
   --search <PAT>         Explicit filter pattern
   --full                 Include full uncollapsed match list
   --max-tokens <N>       Token budget cap for results
@@ -132,7 +135,7 @@ OPTIONS:
   -b, --body <CODE>      Replacement body payload
   --from <FILE>          Read replacement payload from file
   --stdin                Read single payload or === file:sel === stream from stdin
-  -d, --delete [SEL]     Delete target symbol or line range
+  -d, --delete [SEL]     Delete target file (with :delete), symbol, or line range
   --insert-after <SEL>   Insert payload after selector
   --insert-before <SEL>  Insert payload before selector
   --edits <JSON_OR_FILE> JSON array of edits on one file ('-' for stdin)
@@ -168,11 +171,12 @@ const VERIFY_HELP: &str = "\
 aice verify - Opt-in compact build and test runner (lossless on failure)
 
 USAGE:
-  aice verify [--raw] [--] <COMMAND> [ARGS...]
-  aice verify [--raw] -c \"<SHELL_CMD>\"
+  aice verify [--raw] [--timeout <SEC>] [--] <COMMAND> [ARGS...]
+  aice verify [--raw] [--timeout <SEC>] -c \"<SHELL_CMD>\"
 
 OPTIONS:
   --raw                  Pass child output through verbatim without compaction
+  -t, --timeout <SEC>    Idle output watchdog timeout in seconds (0 disables)
   -c, --command <CMD>    Execute compound command via shell
   -h, --help             Show this help and exit
 

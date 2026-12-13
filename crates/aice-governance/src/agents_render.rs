@@ -87,6 +87,7 @@ pub struct AgentSetupOptions {
     pub all: bool,
     pub agent: Option<String>,
     pub global_rules: bool,
+    pub global_rules_explicit: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -9,24 +9,21 @@ use crate::json::JsonValue;
 pub enum HookMode {
     #[default]
     Off,
-    Nudge,
-    Strict,
+    Active,
 }
 
 impl HookMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
-            Self::Nudge => "nudge",
-            Self::Strict => "strict",
+            Self::Active => "active",
         }
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "off" => Some(Self::Off),
-            "nudge" => Some(Self::Nudge),
-            "strict" => Some(Self::Strict),
+            "off" | "none" | "disabled" => Some(Self::Off),
+            "active" | "on" | "nudge" | "strict" => Some(Self::Active),
             _ => None,
         }
     }
@@ -93,10 +90,10 @@ fn extract_mode_from_entry(entry: &JsonValue) -> Option<HookMode> {
         if !is_aice_hook_command(cmd) {
             continue;
         }
-        if cmd.contains("--hook=strict") {
-            return Some(HookMode::Strict);
+        if cmd.contains("--hook=off") {
+            return Some(HookMode::Off);
         }
-        return Some(HookMode::Nudge);
+        return Some(HookMode::Active);
     }
     None
 }

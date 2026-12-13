@@ -18,18 +18,24 @@ fn prop_type(ty: &str) -> JsonValue {
     obj(vec![("type", jstr(ty))])
 }
 
-fn prop_array(item_ty: &str) -> JsonValue {
-    obj(vec![("type", jstr("array")), ("items", prop_type(item_ty))])
-}
-
 fn read_input_schema() -> JsonValue {
     let read_props = obj(vec![
-        ("path", prop_type("string")),
-        ("paths", prop_array("string")),
-        ("search", prop_type("string")),
+        ("contextLines", prop_type("integer")),
+        ("depth", prop_type("integer")),
+        ("ext", prop_type("string")),
         ("filesOnly", prop_type("boolean")),
-        ("outline", prop_type("boolean")),
+        ("filesWithMatches", prop_type("boolean")),
         ("full", prop_type("boolean")),
+        ("glob", prop_type("string")),
+        ("json", prop_type("boolean")),
+        ("maxTokens", prop_type("integer")),
+        ("outline", prop_type("boolean")),
+        ("path", prop_type("string")),
+        ("paths", prop_type("array")),
+        ("raw", prop_type("boolean")),
+        ("search", prop_type("string")),
+        ("stats", prop_type("boolean")),
+        ("symbol", prop_type("string")),
     ]);
     obj(vec![
         ("type", jstr("object")),
@@ -40,9 +46,16 @@ fn read_input_schema() -> JsonValue {
 
 fn splice_input_schema() -> JsonValue {
     let splice_props = obj(vec![
+        ("batch", prop_type("array")),
         ("code", prop_type("string")),
+        ("delete", prop_type("boolean")),
+        ("diff", prop_type("boolean")),
+        ("dryRun", prop_type("boolean")),
+        ("edits", prop_type("array")),
         ("filePath", prop_type("string")),
         ("force", prop_type("boolean")),
+        ("json", prop_type("boolean")),
+        ("preserveDocs", prop_type("boolean")),
     ]);
     obj(vec![
         ("type", jstr("object")),
@@ -51,8 +64,8 @@ fn splice_input_schema() -> JsonValue {
     ])
 }
 
-const AICE_READ_DESCRIPTION: &str = "Read files/symbols/:L, outline, search, or file list. Batch 2-4 targets (<8KB) in path/paths; for 5+, call parallel aice_read in the SAME turn.";
-const AICE_SPLICE_DESCRIPTION: &str = "Atomic create/edit/delete via === file === stream (batch 2-4 files/call; split 5+ across calls). Prefer minimal <<<\\nold\\n===\\nnew\\n>>> hunks; === file:sym ===, :eof, or :overwrite for full edits.";
+const AICE_READ_DESCRIPTION: &str = "Read/outline/search/find (2-4 <8KB or parallel SAME turn).";
+const AICE_SPLICE_DESCRIPTION: &str = "Edit/create/delete via === file === (2-4/call): <<<>>> hunks,:sym,:eof,:overwrite.";
 
 const MCP_INSTRUCTIONS_MD: &str = "\
 # AICE MCP Server Instructions

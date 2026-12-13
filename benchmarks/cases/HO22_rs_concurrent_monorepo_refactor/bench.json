@@ -1,0 +1,40 @@
+{
+  "id": "HO22_rs_concurrent_monorepo_refactor",
+  "title": "Rust and JS monorepo with nested manifests and atomic multi-crate lease/journal refactor",
+  "tier": "C",
+  "split": "sealed",
+  "category": "feature_refactor",
+  "hypothesis": "In a polyglot monorepo containing nested Cargo.toml and package.json manifests alongside root config, root-aware discovery and atomic multi-file edits should pass cargo test, clippy -D warnings, and Node checks with fewer turns and lower quota.",
+  "expected_direction": "aice_favored",
+  "languages": ["rust", "javascript"],
+  "required_toolchains": ["cargo", "rustc", "node", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 420,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": [
+      "crates/**/*.rs",
+      "packages/web/src/**",
+      "packages/web/test/**"
+    ]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 3
+  }
+}

@@ -30,6 +30,7 @@ pub(crate) fn take_opt_val(
 pub fn parse_agents(args: &[String]) -> Result<AdminOp, CliParseError> {
     let (mut action, mut agent, mut all, mut global_rules, mut hook, mut json) =
         (None, None, false, false, None, false);
+    let mut global_rules_explicit: Option<bool> = None;
     let (mut i, mut past_dd) = (0, false);
     while i < args.len() {
         let arg = args[i].as_str();
@@ -45,14 +46,21 @@ pub fn parse_agents(args: &[String]) -> Result<AdminOp, CliParseError> {
             let val = take_opt_val(args, &mut i, "--hook")?;
             let parsed = HookMode::parse(&val).ok_or_else(|| {
                 CliParseError::Message(format!(
-                    "invalid hook mode '{val}' for 'agents' (expected: off, nudge, strict)"
+                    "invalid hook mode '{val}' for 'agents' (expected: active, off)"
                 ))
             })?;
             hook = Some(parsed);
         } else if !past_dd && arg.starts_with('-') {
             match arg {
                 "--all" => all = true,
-                "--global-rules" => global_rules = true,
+                "--global-rules" | "--global-rules=true" => {
+                    global_rules = true;
+                    global_rules_explicit = Some(true);
+                }
+                "--no-global-rules" | "--global-rules=false" => {
+                    global_rules = false;
+                    global_rules_explicit = Some(false);
+                }
                 "--json" => json = true,
                 _ => {
                     return Err(CliParseError::Message(format!(
@@ -80,6 +88,7 @@ pub fn parse_agents(args: &[String]) -> Result<AdminOp, CliParseError> {
             agent,
             all,
             global_rules,
+            global_rules_explicit,
             hook,
             json,
         },

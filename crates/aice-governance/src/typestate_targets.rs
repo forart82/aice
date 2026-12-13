@@ -1,12 +1,24 @@
 use std::path::{Path, PathBuf};
 
-use crate::heredoc_targets::{
-    has_binary_write_payload, has_non_drive_colon_slash_str, has_traversal_after_selector_delim,
-};
+use crate::heredoc_targets::{has_binary_write_payload, has_non_drive_colon_slash_str};
 use crate::ops::{OperationKind, OperationTargets};
 use crate::path_guard::{AuthorizedPath, is_blocked_system_path, is_path_contained};
 use crate::target_spec::{has_regex_selector_part, split_target_selector_in_dir};
 use crate::typestate::GovernanceError;
+
+pub(crate) fn has_traversal_after_selector_delim_in_dir(raw: &str, cwd: &Path) -> bool {
+    let b = raw.as_bytes();
+    let off = if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+        && (b.len() == 2 || b[2] == b'\\' || (b[2] == b'/' && b[0].is_ascii_uppercase())) { 2 } else { 0 };
+    let exact = resolve_from_cwd(Path::new(raw), cwd);
+    let exact_ok = exact.exists() && !raw.split(['/', '\\']).any(|seg| seg == "..");
+    !exact_ok
+        && raw[off..].find([':', '#']).is_some_and(|pos| {
+            off + pos > 0
+                && raw[off + pos + 1..].contains("..")
+                && split_target_selector_in_dir(raw, cwd).1.is_none()
+        })
+}
 
 pub(crate) fn resolve_from_cwd(p: &Path, cwd: &Path) -> PathBuf {
     if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }
@@ -34,7 +46,7 @@ pub(crate) fn validate_raw_target(
         return Err(GovernanceError::PathOutsideAllowedRoots(PathBuf::new()));
     }
     let abs_raw = resolve_from_cwd(Path::new(raw), cwd);
-    if raw.contains('\0') || has_traversal_after_selector_delim(raw) {
+    if raw.contains('\0') || has_traversal_after_selector_delim_in_dir(raw, cwd) {
         return Err(GovernanceError::PathOutsideAllowedRoots(abs_raw));
     }
     let split = split_target_selector_in_dir(raw, cwd);
@@ -96,11 +108,16 @@ fn detect_malformed_regex_selector(
         }
         let file_part = &raw[..split_at];
         let sel_part = &raw[split_at + 1..];
-        if sel_part.is_empty() || sel_part.contains("..") {
+        if sel_part.is_empty() || sel_part.starts_with("/..") || sel_part.contains("/../") {
             continue;
         }
         let looks_regex = sel_part.starts_with('/') || has_regex_selector_part(sel_part);
         if !looks_regex {
+            continue;
+        }
+        if sel_part.starts_with('/') && sel_part.contains("..") && !sel_part[1..].contains('/') {
+            // Unclosed regex containing `..` without traversal slashes (e.g. `file:/foo..bar`)
+        } else if sel_part.contains("..") {
             continue;
         }
         if sel_part.starts_with('/') && is_blocked_system_path(Path::new(sel_part)) {

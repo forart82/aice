@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use aice_governance::Governed;
 
 use crate::BatchReadPack;
-use crate::regex_compile::{CompiledPattern, compile_search_pattern, compile_slash_regex};
+use crate::glob_expand::is_glob_pattern;
+use crate::regex_compile::{
+    CompiledPattern, compile_search_pattern_with_warning, compile_slash_regex,
+};
 use crate::regex_parse::parse_regex;
 
 pub(crate) struct ValidatedQuery {
@@ -37,14 +40,16 @@ pub(crate) fn compile_search_query(raw: &str) -> Result<ValidatedQuery, String> 
                 ),
             });
         }
+        let (compiled, warn) = compile_search_pattern_with_warning(raw, false);
         return Ok(ValidatedQuery {
-            compiled: compile_search_pattern(raw, false),
-            hint: String::new(),
+            compiled,
+            hint: warn.unwrap_or_default(),
         });
     }
+    let (compiled, warn) = compile_search_pattern_with_warning(raw, false);
     Ok(ValidatedQuery {
-        compiled: compile_search_pattern(raw, false),
-        hint: String::new(),
+        compiled,
+        hint: warn.unwrap_or_default(),
     })
 }
 
@@ -87,12 +92,7 @@ pub(crate) fn partition_explicit_targets(
     let mut existing = Vec::with_capacity(targets.len());
     let mut missing = Vec::new();
     for raw in targets {
-        if raw.is_empty()
-            || raw == "."
-            || raw.contains('*')
-            || raw.contains('?')
-            || raw.contains('[')
-        {
+        if raw.is_empty() || raw == "." || is_glob_pattern(raw) {
             existing.push(raw.clone());
             continue;
         }

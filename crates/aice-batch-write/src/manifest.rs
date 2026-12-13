@@ -1,8 +1,10 @@
+use std::path::Path;
+
 use aice_governance::heredoc_targets::starts_with_heredoc_header_for;
 use aice_governance::{WriteOp, has_regex_selector_part, is_valid_selector_tail};
 
-use crate::json_manifest::{parse_batch_json, parse_edits_json};
-use crate::stream_parse::parse_heredoc_stream;
+use crate::json_manifest::{parse_batch_json_in_dir, parse_edits_json_in_dir};
+use crate::stream_parse::parse_heredoc_stream_in_dir;
 pub use crate::types::BatchSpliceItem;
 
 pub fn is_literal_divider(line: &str) -> bool {
@@ -22,24 +24,28 @@ pub fn validate_selector(sel: &str) -> Result<(), String> {
 }
 
 pub fn parse_manifest(op: &WriteOp) -> Result<Vec<BatchSpliceItem>, String> {
+    parse_manifest_in_dir(op, Path::new("."))
+}
+
+pub fn parse_manifest_in_dir(op: &WriteOp, cwd: &Path) -> Result<Vec<BatchSpliceItem>, String> {
     if let Some(raw) = &op.batch {
         let trimmed = raw.trim_start_matches('\u{FEFF}').trim();
         if trimmed.is_empty() {
             return Err("Empty --batch payload".into());
         }
         if trimmed.starts_with('[') || trimmed.starts_with('{') {
-            return parse_batch_json(trimmed, op);
+            return parse_batch_json_in_dir(trimmed, op, cwd);
         }
-        return parse_heredoc_stream(raw, op);
+        return parse_heredoc_stream_in_dir(raw, op, cwd);
     }
     if let Some(raw) = &op.edits {
-        return parse_edits_json(raw, op);
+        return parse_edits_json_in_dir(raw, op, cwd);
     }
     if let Some(raw) = &op.code
         && op.symbol.is_none()
         && (op.path.is_none() || starts_with_heredoc_header_for(raw, op.path.as_deref()))
     {
-        return parse_heredoc_stream(raw, op);
+        return parse_heredoc_stream_in_dir(raw, op, cwd);
     }
 
     let path = op

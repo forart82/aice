@@ -8,13 +8,16 @@ use crate::error_log::TelemetryErrorEvent;
 use crate::gain_types::{
     FileGainBucket, LanguageBucket, OperationBucket, ProjectDetailReport, ProjectGainSummary,
 };
+use crate::project_filter::{normalize_root, roots_refer_to_same_project};
 use crate::record::TelemetryEvent;
+use crate::routing::{RoutingEvent, compute_routing_stats};
 
 pub(crate) fn summarize_project(
     root: &str,
     name: &str,
     events: &[TelemetryEvent],
     errors: &[TelemetryErrorEvent],
+    routing_events: &[RoutingEvent],
 ) -> ProjectGainSummary {
     let mut tracker = RepeatReadTracker::default();
     let (mut rc, mut wc, mut oc, mut rrc) = (0, 0, 0, 0);
@@ -62,6 +65,7 @@ pub(crate) fn summarize_project(
         saved_o200k: s2,
         o200k_savings_pct: calc_pct(s2, n2),
         economics: compute_project_systemic_economics(events, errors),
+        routing_stats: compute_routing_stats(events, routing_events),
     }
 }
 
@@ -69,10 +73,12 @@ pub(crate) fn build_project_detail(
     root: &str,
     events: &[TelemetryEvent],
     errors: &[TelemetryErrorEvent],
+    routing_events: &[RoutingEvent],
 ) -> ProjectDetailReport {
     let name = Path::new(root)
         .file_name()
         .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
         .unwrap_or("root")
         .to_string();
     let cfg = if Path::new(root).exists() {
@@ -127,20 +133,10 @@ pub(crate) fn build_project_detail(
         project_root: root.to_string(),
         project_name: name.clone(),
         enabled: cfg.enabled,
-        summary: summarize_project(root, &name, events, errors),
+        summary: summarize_project(root, &name, events, errors, routing_events),
         by_operation,
         top_files,
         recent_operations,
-    }
-}
-
-pub(crate) fn normalize_root(raw: &str) -> String {
-    let replaced = raw.trim().replace('\\', "/");
-    let trimmed = replaced.trim_end_matches('/');
-    if trimmed.is_empty() && replaced.starts_with('/') {
-        "/".to_string()
-    } else {
-        trimmed.to_string()
     }
 }
 
@@ -149,27 +145,46 @@ pub(crate) fn get_errors_for_project(
     root: &str,
     name: &str,
 ) -> Vec<TelemetryErrorEvent> {
-    if let Some(exact) = map.get(root) {
-        return exact.clone();
-    }
     let norm_root = normalize_root(root);
     let mut matched = Vec::new();
     for (k, list) in map {
-        if !norm_root.is_empty() && normalize_root(k) == norm_root {
+        if k == root
+            || (!norm_root.is_empty() && normalize_root(k) == norm_root)
+            || roots_refer_to_same_project(k, root)
+        {
             matched.extend(list.iter().cloned());
         }
     }
     if !matched.is_empty() {
         return matched;
     }
+    let bare_root = !root.contains('/') && !root.contains('\\');
     for (k, list) in map {
-        if !k.contains('/')
+        if bare_root
+            && !k.contains('/')
             && !k.contains('\\')
             && k != "<unknown>"
             && Path::new(k)
                 .file_name()
                 .and_then(|s| s.to_str())
                 .is_some_and(|b| b.eq_ignore_ascii_case(name))
+        {
+            matched.extend(list.iter().cloned());
+        }
+    }
+    matched
+}
+
+pub(crate) fn get_routing_for_project(
+    map: &BTreeMap<String, Vec<RoutingEvent>>,
+    root: &str,
+) -> Vec<RoutingEvent> {
+    let norm_root = normalize_root(root);
+    let mut matched = Vec::new();
+    for (k, list) in map {
+        if k == root
+            || (!norm_root.is_empty() && normalize_root(k) == norm_root)
+            || roots_refer_to_same_project(k, root)
         {
             matched.extend(list.iter().cloned());
         }

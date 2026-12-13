@@ -1,6 +1,9 @@
 pub mod agents;
 pub mod agents_formats;
 pub mod agents_hooks;
+mod agents_hooks_cfg;
+mod agents_hooks_fallback;
+mod agents_hooks_rewrite;
 pub mod agents_hooks_script;
 mod agents_hooks_shell;
 pub mod agents_inspect;
@@ -9,6 +12,7 @@ pub mod agents_yaml;
 pub mod binary_probe;
 pub mod config;
 pub mod config_discovery;
+mod config_jsonc;
 pub mod config_report;
 pub mod heredoc_targets;
 pub mod hunk_scan;

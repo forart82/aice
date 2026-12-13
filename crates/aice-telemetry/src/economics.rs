@@ -41,6 +41,8 @@ pub struct ProjectSystemicEconomics {
     pub end_to_end_verdict: &'static str,
     pub realistic_native_cl100k: usize,
     pub realistic_saved_cl100k: isize,
+    pub write_wire_saved_cl100k: isize,
+    pub cost_weighted_write_delta_cl100k: isize,
 }
 
 pub fn compute_project_systemic_economics(
@@ -61,7 +63,7 @@ pub fn compute_project_systemic_economics(
 
     let (mut wrapper_tax, mut parallel_calls, mut seq_pag_turns) = (0usize, 0usize, 0usize);
     let (mut real_nat_sum, mut real_saved_sum) = (0usize, 0isize);
-    let (mut read_non_err_saved, mut write_non_err_cw_delta) = (0isize, 0isize);
+    let (mut read_non_err_saved, mut write_wire_saved, mut write_non_err_cw_delta) = (0isize, 0isize, 0isize);
     let (mut single_reads, mut single_losses) = (0usize, 0usize);
     let mut last_read_by_file: BTreeMap<String, (u64, bool)> = BTreeMap::new();
     let mut last_read_ts: Option<u64> = None;
@@ -108,6 +110,7 @@ pub fn compute_project_systemic_economics(
         }
         if !ev.is_cli_error() {
             if ev.is_write {
+                write_wire_saved += ev.wire_write_delta();
                 write_non_err_cw_delta += ev.cost_weighted_write_delta();
                 last_write_ts = Some(ev.timestamp_ms);
             } else {
@@ -189,7 +192,7 @@ pub fn compute_project_systemic_economics(
 
     let by_command: Vec<CommandHonestBucket> = CanonicalTelemetryCommand::ALL
         .into_iter()
-        .map(|c| finalize_cmd_bucket(buckets.remove(&c).unwrap()))
+        .map(|c| finalize_cmd_bucket(buckets.remove(&c).unwrap_or_else(|| empty_cmd_bucket(c))))
         .collect();
     let est_turns = count_turns(&mut all_ts);
     let mcp_turns = count_turns(&mut mcp_ts);
@@ -269,5 +272,7 @@ pub fn compute_project_systemic_economics(
         end_to_end_verdict: verdict,
         realistic_native_cl100k: real_nat_sum,
         realistic_saved_cl100k: real_saved_sum,
+        write_wire_saved_cl100k: write_wire_saved,
+        cost_weighted_write_delta_cl100k: write_non_err_cw_delta,
     }
 }

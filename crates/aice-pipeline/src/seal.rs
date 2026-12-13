@@ -141,6 +141,31 @@ pub fn seal_verify_output(
     stderr_payload: String,
     exit_code: i32,
 ) -> MeteredOutput {
+    if exit_code != 0 {
+        let err_msg = if !stderr_payload.trim().is_empty() {
+            stderr_payload.as_str()
+        } else if !emitted_payload.trim().is_empty() {
+            emitted_payload.as_str()
+        } else {
+            raw_combined
+        };
+        let msg = if err_msg.trim().is_empty() {
+            "aice verify command exited non-zero"
+        } else {
+            err_msg
+        };
+        record_error_event(&RecordTelemetryErrorInput {
+            target_path: None,
+            project_root: Some(project_root),
+            file_path: Some(cmd_label),
+            operation: "verify",
+            surface: "cli",
+            agent: None,
+            error_message: msg,
+            wasted_input_tokens: None,
+            explicit_telemetry_path: None,
+        });
+    }
     let summary = meter_rich_payload(&TelemetryRichInput {
         project_root,
         file_label: cmd_label,
@@ -156,7 +181,7 @@ pub fn seal_verify_output(
         preserved_trivia_tokens: 0,
         wasted_input_tokens: None,
         explicit_telemetry_path: None,
-        record_ledger: true,
+        record_ledger: exit_code == 0,
         should_meter_bpe: true,
     })
     .summary;

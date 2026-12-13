@@ -1,26 +1,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use aice_governance::find_project_root;
-
 use crate::economics::{
     RepeatReadTracker, calc_pct, compute_project_systemic_economics, compute_rule_break_even_metrics,
 };
 use crate::env::{
-    canonicalize_or_normalize, is_explicit_project_path_query, resolve_gains_path_with,
-    resolve_project_filter_target, std_env,
+    is_explicit_project_path_query, resolve_gains_path_with, resolve_project_filter_target, std_env,
 };
 use crate::error_log::load_non_benign_errors_by_project;
 use crate::gain_buckets::{
     accumulate_lang, accumulate_op, build_project_detail, finalize_lang, finalize_op,
-    get_errors_for_project, normalize_root, summarize_project,
+    get_errors_for_project, get_routing_for_project, summarize_project,
 };
 pub use crate::gain_types::{
     FileGainBucket, FullGainReport, GainQuery, GainReport, LanguageBucket, OperationBucket,
     ProjectDetailReport, ProjectGainSummary,
 };
-use crate::ledger::load_telemetry_events;
+use crate::ledger::{load_routing_events_for_ledger, load_telemetry_events};
+use crate::project_filter::{
+    disambiguate_bare_project_filter, find_covered_root_key, matches_project_with_disambiguated,
+    normalize_root,
+};
 use crate::record::TelemetryEvent;
+use crate::routing::{RoutingEvent, compute_routing_stats};
 
 pub fn summarize_ledger() -> GainReport {
     let full = build_gain_report(&GainQuery::default());
@@ -36,107 +38,93 @@ pub fn summarize_ledger() -> GainReport {
         aice_o200k: full.aice_o200k,
         saved_o200k: full.saved_o200k,
         end_to_end_verdict: full.economics.end_to_end_verdict,
+        routing_stats: full.routing_stats,
     }
-}
-
-fn matches_project_root_and_name(
-    project_root: &str,
-    project_name: &str,
-    filter: &str,
-    cwd: &Path,
-) -> bool {
-    let trimmed = filter.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let ev_raw = Path::new(project_root);
-    let ev_canon = (!project_root.is_empty()).then(|| canonicalize_or_normalize(ev_raw));
-    if trimmed == "." {
-        let target_root = resolve_project_filter_target(Some("."), cwd);
-        return ev_raw == find_project_root(cwd)
-            || ev_raw == target_root
-            || ev_canon.as_deref() == Some(target_root.as_path());
-    }
-    if !is_explicit_project_path_query(trimmed) {
-        let base = ev_raw
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        return project_name.eq_ignore_ascii_case(trimmed) || base.eq_ignore_ascii_case(trimmed);
-    }
-    let cand = if Path::new(trimmed).is_absolute() {
-        PathBuf::from(trimmed)
-    } else {
-        cwd.join(trimmed)
-    };
-    let cand_norm = canonicalize_or_normalize(&cand);
-    let cand_root = resolve_project_filter_target(Some(trimmed), cwd);
-    ev_raw == cand
-        || ev_raw == find_project_root(&cand)
-        || ev_raw == cand_norm
-        || ev_raw == cand_root
-        || ev_canon.as_deref() == Some(cand_norm.as_path())
-        || ev_canon.as_deref() == Some(cand_root.as_path())
 }
 
 pub fn matches_project_filter(ev: &TelemetryEvent, filter: &str, cwd: &Path) -> bool {
-    matches_project_root_and_name(&ev.project_root, &ev.project_name, filter, cwd)
-}
-
-fn is_root_covered(proj_events: &BTreeMap<String, Vec<TelemetryEvent>>, err_root: &str) -> bool {
-    if proj_events.contains_key(err_root) {
-        return true;
-    }
-    let norm_err = normalize_root(err_root);
-    let is_bare = !err_root.contains('/') && !err_root.contains('\\') && err_root != "<unknown>";
-    proj_events.iter().any(|(existing_root, pevs)| {
-        (!norm_err.is_empty() && normalize_root(existing_root) == norm_err)
-            || (is_bare
-                && pevs
-                    .first()
-                    .is_some_and(|e| e.project_name.eq_ignore_ascii_case(err_root)))
-    })
+    matches_project_with_disambiguated(&ev.project_root, &ev.project_name, filter, cwd, None)
 }
 
 pub fn build_gain_report(query: &GainQuery) -> FullGainReport {
     let ledger_path = resolve_gains_path_with(query.telemetry_path.as_deref(), &std_env);
-    let mut events = load_telemetry_events(&ledger_path, query.drop_ephemeral);
-    if query.unique {
-        let mut seen = BTreeSet::new();
-        events.retain(|ev| ev.content_hash.is_empty() || seen.insert(ev.content_hash.clone()));
-    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let project_filter = query
         .project
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let effective_drop_ephemeral = query.drop_ephemeral && project_filter.is_none();
+
+    let mut events = load_telemetry_events(&ledger_path, effective_drop_ephemeral);
+    if query.unique {
+        let mut seen = BTreeSet::new();
+        events.retain(|ev| ev.content_hash.is_empty() || seen.insert(ev.content_hash.clone()));
+    }
+    let errors_by_root = load_non_benign_errors_by_project(&ledger_path, effective_drop_ephemeral);
+    let mut routing_events = load_routing_events_for_ledger(&ledger_path, effective_drop_ephemeral);
+
+    let disambig = project_filter.and_then(|filter| {
+        let ev_iter = events
+            .iter()
+            .map(|e| (e.project_root.as_str(), e.project_name.as_str(), e.timestamp_ms));
+        let err_iter = errors_by_root.iter().flat_map(|(r, list)| {
+            list.iter()
+                .map(move |e| (r.as_str(), e.project_name.as_str(), e.timestamp_ms))
+        });
+        let r_iter = routing_events
+            .iter()
+            .map(|r| (r.project_root.as_str(), r.project_name.as_str(), r.timestamp_ms));
+        disambiguate_bare_project_filter(filter, &cwd, ev_iter.chain(err_iter).chain(r_iter))
+    });
+
     if let Some(filter) = project_filter {
-        events.retain(|ev| matches_project_filter(ev, filter, &cwd));
+        events.retain(|ev| {
+            matches_project_with_disambiguated(
+                &ev.project_root,
+                &ev.project_name,
+                filter,
+                &cwd,
+                disambig.as_deref(),
+            )
+        });
+        routing_events.retain(|rev| {
+            matches_project_with_disambiguated(
+                &rev.project_root,
+                &rev.project_name,
+                filter,
+                &cwd,
+                disambig.as_deref(),
+            )
+        });
     }
 
-    let errors_by_root = load_non_benign_errors_by_project(&ledger_path, query.drop_ephemeral);
     let mut proj_events: BTreeMap<String, Vec<TelemetryEvent>> = BTreeMap::new();
     for ev in &events {
-        proj_events
-            .entry(ev.project_root.clone())
-            .or_default()
-            .push(ev.clone());
+        let key = if ev.project_root.is_empty() { "<unknown>".into() } else { normalize_root(&ev.project_root) };
+        let target_key = find_covered_root_key(&proj_events, &key, &ev.project_name, |e| &e.project_name)
+            .map(str::to_string)
+            .unwrap_or(key);
+        proj_events.entry(target_key).or_default().push(ev.clone());
     }
     for (err_root, err_list) in &errors_by_root {
-        let err_pname = err_list
-            .first()
-            .map(|e| e.project_name.as_str())
-            .unwrap_or("root");
+        let err_pname = err_list.first().map(|e| e.project_name.as_str()).unwrap_or("root");
         if let Some(filter) = project_filter
-            && !matches_project_root_and_name(err_root, err_pname, filter, &cwd)
+            && !matches_project_with_disambiguated(err_root, err_pname, filter, &cwd, disambig.as_deref())
         {
             continue;
         }
-        if is_root_covered(&proj_events, err_root) {
-            continue;
+        if find_covered_root_key(&proj_events, err_root, err_pname, |e| &e.project_name).is_none() {
+            proj_events.entry(normalize_root(err_root)).or_default();
         }
-        proj_events.entry(err_root.clone()).or_default();
+    }
+    let mut routing_by_root: BTreeMap<String, Vec<RoutingEvent>> = BTreeMap::new();
+    for rev in &routing_events {
+        let raw_key = if rev.project_root.is_empty() { "<unknown>".into() } else { normalize_root(&rev.project_root) };
+        if find_covered_root_key(&proj_events, &raw_key, &rev.project_name, |e| &e.project_name).is_none() {
+            proj_events.entry(raw_key.clone()).or_default();
+        }
+        routing_by_root.entry(raw_key).or_default().push(rev.clone());
     }
 
     let mut all_errors = Vec::new();
@@ -151,11 +139,19 @@ pub fn build_gain_report(query: &GainQuery) -> FullGainReport {
                     .and_then(|es| es.first())
                     .map(|e| e.project_name.as_str())
             })
+            .or_else(|| {
+                routing_by_root
+                    .get(root)
+                    .and_then(|rs| rs.first())
+                    .map(|r| r.project_name.as_str())
+            })
             .or_else(|| Path::new(root).file_name().and_then(|s| s.to_str()))
+            .filter(|s| !s.is_empty())
             .unwrap_or("root");
         let perrs = get_errors_for_project(&errors_by_root, root, pname);
+        let prouting = get_routing_for_project(&routing_by_root, root);
         all_errors.extend(perrs.iter().cloned());
-        projects.push(summarize_project(root, pname, pevs, &perrs));
+        projects.push(summarize_project(root, pname, pevs, &perrs, &prouting));
     }
     projects.sort_by(|a, b| {
         b.economics
@@ -199,6 +195,7 @@ pub fn build_gain_report(query: &GainQuery) -> FullGainReport {
     }
 
     let economics = compute_project_systemic_economics(&events, &all_errors);
+    let routing_stats = compute_routing_stats(&events, &routing_events);
     let rbe = compute_rule_break_even_metrics(economics.realistic_saved_cl100k);
     let mut by_operation: Vec<OperationBucket> = op_map.into_values().map(finalize_op).collect();
     by_operation.sort_by(|a, b| {
@@ -213,34 +210,27 @@ pub fn build_gain_report(query: &GainQuery) -> FullGainReport {
             .then(b.calls.cmp(&a.calls))
     });
 
-    let project_detail = query
-        .project
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .and_then(|raw_filter| {
-            if let Some(first) = projects.first() {
-                let pevs = proj_events.get(&first.project_root)?;
-                let perrs = get_errors_for_project(
-                    &errors_by_root,
-                    &first.project_root,
-                    &first.project_name,
-                );
-                Some(build_project_detail(&first.project_root, pevs, &perrs))
-            } else if is_explicit_project_path_query(raw_filter)
-                || cwd.join(raw_filter.trim()).is_dir()
-            {
-                let resolved_root = resolve_project_filter_target(Some(raw_filter), &cwd);
-                let root_str = resolved_root.display().to_string();
-                let pname = resolved_root
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("root");
-                let perrs = get_errors_for_project(&errors_by_root, &root_str, pname);
-                Some(build_project_detail(&root_str, &[], &perrs))
-            } else {
-                None
-            }
-        });
+    let project_detail = project_filter.and_then(|raw_filter| {
+        if let Some(first) = projects.first() {
+            let pevs = proj_events.get(&first.project_root)?;
+            let perrs = get_errors_for_project(&errors_by_root, &first.project_root, &first.project_name);
+            let prouting = get_routing_for_project(&routing_by_root, &first.project_root);
+            Some(build_project_detail(&first.project_root, pevs, &perrs, &prouting))
+        } else if is_explicit_project_path_query(raw_filter) || cwd.join(raw_filter).is_dir() {
+            let resolved_root = resolve_project_filter_target(Some(raw_filter), &cwd);
+            let root_str = resolved_root.display().to_string();
+            let pname = resolved_root
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("root");
+            let perrs = get_errors_for_project(&errors_by_root, &root_str, pname);
+            let prouting = get_routing_for_project(&routing_by_root, &root_str);
+            Some(build_project_detail(&root_str, &[], &perrs, &prouting))
+        } else {
+            None
+        }
+    });
 
     FullGainReport {
         telemetry_path: ledger_path,
@@ -274,6 +264,7 @@ pub fn build_gain_report(query: &GainQuery) -> FullGainReport {
         ),
         total_preserved_trivia_tokens: trivia_sum,
         economics,
+        routing_stats,
         by_operation,
         by_language,
         projects,

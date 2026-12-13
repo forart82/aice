@@ -1,0 +1,495 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use aice_governance::{JsonValue, parse_json};
+use aice_telemetry::count_cl100k;
+
+static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "aice_m4_reg_{tag}_{}_{}",
+            std::process::id(),
+            id
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir temp");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn write(&self, rel: &str, body: &str) {
+        let p = self.0.join(rel);
+        if let Some(par) = p.parent() {
+            fs::create_dir_all(par).expect("mkdir parent");
+        }
+        fs::write(p, body).expect("write fixture");
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn aice_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_aice")
+}
+
+fn run_aice(cwd: &Path, args: &[&str], env_extra: &[(&str, &str)]) -> std::process::Output {
+    let home = cwd.join(".aice_test_home");
+    let _ = fs::create_dir_all(&home);
+    let mut cmd = Command::new(aice_bin());
+    cmd.args(args)
+        .current_dir(cwd)
+        .env("HOME", &home)
+        .env("AICE_HOME", home.join(".aice"));
+    for (k, v) in env_extra {
+        cmd.env(k, v);
+    }
+    cmd.output().expect("run aice")
+}
+
+fn run_mcp(cwd: &Path, lines: &[&str], env_extra: &[(&str, &str)]) -> (i32, Vec<JsonValue>, String) {
+    let home = cwd.join(".aice_test_home");
+    let _ = fs::create_dir_all(&home);
+    let mut input = lines.join("\n");
+    input.push('\n');
+    let mut cmd = Command::new(aice_bin());
+    cmd.arg("mcp")
+        .current_dir(cwd)
+        .env("HOME", &home)
+        .env("AICE_HOME", home.join(".aice"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env_extra {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("spawn aice mcp");
+    child.stdin.as_mut().unwrap().write_all(input.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().expect("wait aice mcp");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let mut frames = Vec::new();
+    for line in stdout.lines() {
+        let t = line.trim();
+        if !t.is_empty() {
+            frames.push(parse_json(t).unwrap_or_else(|e| panic!("bad JSON frame: {e}\n{t}")));
+        }
+    }
+    (out.status.code().unwrap_or(-1), frames, stderr)
+}
+
+fn resp_text(resp: &JsonValue) -> &str {
+    resp.as_object()
+        .and_then(|o| o.get("result"))
+        .and_then(JsonValue::as_object)
+        .and_then(|r| r.get("content"))
+        .and_then(JsonValue::as_array)
+        .and_then(|a| a.first())
+        .and_then(JsonValue::as_object)
+        .and_then(|c| c.get("text"))
+        .and_then(JsonValue::as_str)
+        .unwrap_or("")
+}
+
+fn resp_is_error(resp: &JsonValue) -> bool {
+    resp.as_object()
+        .and_then(|o| o.get("result"))
+        .and_then(JsonValue::as_object)
+        .and_then(|r| r.get("isError"))
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false)
+}
+
+#[test]
+fn cli_search_files_boolean_and_find_type_d_and_f() {
+    let dir = TempDir::new("search_find");
+    dir.write("aice.config.json", "{\"enabled\": true}\n");
+    dir.write("src/alpha/one.rs", "pub fn needle_sym() -> i32 { 1 }\n");
+    dir.write("src/beta/two.ts", "export const needle_sym = 2;\n");
+    dir.write("src/beta/plain.txt", "nothing here\n");
+
+    // `aice search --files` acts as boolean `--files-with-matches`
+    let s = run_aice(dir.path(), &["search", "--files", "needle_sym", "src"], &[]);
+    assert_eq!(s.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&s.stderr));
+    let s_out = String::from_utf8_lossy(&s.stdout);
+    assert!(s_out.contains("one.rs") && s_out.contains("two.ts"), "got: {s_out}");
+    assert!(!s_out.contains("plain.txt"), "got: {s_out}");
+    assert!(!s_out.contains("pub fn needle_sym"), "--files should emit file list only, got: {s_out}");
+
+    // `aice find -type d` lists directories only
+    let fd = run_aice(dir.path(), &["find", "-type", "d", "src"], &[]);
+    assert_eq!(fd.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&fd.stderr));
+    let fd_out = String::from_utf8_lossy(&fd.stdout);
+    assert!(fd_out.contains("alpha") && fd_out.contains("beta"), "expected dirs in: {fd_out}");
+    assert!(!fd_out.contains("one.rs") && !fd_out.contains("two.ts"), "dirs-only must exclude files: {fd_out}");
+
+    // `aice find --type=f` lists files only
+    let ff = run_aice(dir.path(), &["find", "--type=f", "src"], &[]);
+    assert_eq!(ff.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&ff.stderr));
+    let ff_out = String::from_utf8_lossy(&ff.stdout);
+    assert!(ff_out.contains("one.rs") && ff_out.contains("two.ts"), "expected files in: {ff_out}");
+}
+
+#[test]
+fn cli_gain_interactive_all_reset_removed_routing_and_ephemeral_filtering() {
+    let dir = TempDir::new("gain_m4");
+    dir.write("aice.config.json", "{\"enabled\": true}\n");
+    dir.write("src/lib.rs", "pub fn x() {}\n");
+
+    let home = dir.path().join(".aice_test_home");
+    let tel_dir = home.join(".aice/telemetry");
+    fs::create_dir_all(&tel_dir).unwrap();
+
+    // Seed gains.jsonl using a real `aice read` event (under /tmp), plus a duplicated non-ephemeral /home/user/proj copy
+    let rd = run_aice(dir.path(), &["read", "src/lib.rs"], &[]);
+    assert_eq!(rd.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&rd.stderr));
+    let gains = tel_dir.join("gains.jsonl");
+    let routing = tel_dir.join("routing.jsonl");
+    let real_line = fs::read_to_string(&gains).expect("real gains.jsonl").lines().next().expect("line").to_owned();
+    let ws_str = dir.path().canonicalize().unwrap_or_else(|_| dir.path().to_path_buf());
+    let non_ephem_line = real_line.replace(&ws_str.to_string_lossy().into_owned(), "/home/user/proj");
+    fs::write(&gains, format!("{real_line}\n{non_ephem_line}\n")).unwrap();
+    fs::write(
+        &routing,
+        "{\"timestamp\":1,\"agent\":\"claude\",\"tool\":\"Read\",\"action\":\"deny\",\"reason\":\"native\",\"workspace\":\"/home/user/proj\"}\n",
+    )
+    .unwrap();
+
+    // Without AICE_HOME / AICE_TELEMETRY_PATH override and without --all, ephemeral /tmp workspace is dropped
+    let g_def = Command::new(aice_bin())
+        .args(["gain", "--json"])
+        .current_dir(dir.path())
+        .env("HOME", &home)
+        .env_remove("AICE_HOME")
+        .env_remove("AICE_TELEMETRY_PATH")
+        .output()
+        .expect("run aice gain");
+    assert_eq!(g_def.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&g_def.stderr));
+    let v_def = parse_json(&String::from_utf8_lossy(&g_def.stdout)).unwrap();
+    let total_def = v_def
+        .as_object()
+        .and_then(|o| o.get("totalOperations"))
+        .and_then(JsonValue::as_f64);
+    assert_eq!(total_def, Some(1.0), "ephemeral /tmp record should be dropped by default: {v_def:?}");
+
+    // With `--all`, ephemeral /tmp record IS included
+    let g_all = Command::new(aice_bin())
+        .args(["gain", "--all", "--json"])
+        .current_dir(dir.path())
+        .env("HOME", &home)
+        .env_remove("AICE_HOME")
+        .env_remove("AICE_TELEMETRY_PATH")
+        .output()
+        .expect("run aice gain --all");
+    assert_eq!(g_all.status.code(), Some(0));
+    let v_all = parse_json(&String::from_utf8_lossy(&g_all.stdout)).unwrap();
+    let total_all = v_all
+        .as_object()
+        .and_then(|o| o.get("totalOperations"))
+        .and_then(JsonValue::as_f64);
+    assert_eq!(total_all, Some(2.0), "--all must include ephemeral records: {v_all:?}");
+
+    // With `-i` interactive flag, returns valid text including routing/command summary without hanging
+    let g_i = run_aice(dir.path(), &["gain", "-i"], &[]);
+    assert_eq!(g_i.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&g_i.stderr));
+    let txt_i = String::from_utf8_lossy(&g_i.stdout);
+    assert!(txt_i.contains("Routing") || txt_i.contains("routing") || txt_i.contains("AICE"), "got: {txt_i}");
+
+    // `--reset -y --json` removes routing.jsonl too and reports removedRouting
+    let g_rst = run_aice(dir.path(), &["gain", "--reset", "-y", "--json"], &[]);
+    assert_eq!(g_rst.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&g_rst.stderr));
+    let v_rst = parse_json(&String::from_utf8_lossy(&g_rst.stdout)).unwrap();
+    assert_eq!(
+        v_rst.as_object().and_then(|o| o.get("removedRouting")).and_then(JsonValue::as_bool),
+        Some(true),
+        "expected removedRouting: true in {v_rst:?}"
+    );
+    assert!(!routing.exists(), "routing.jsonl must be removed on reset");
+}
+
+#[test]
+fn quoted_heredoc_headers_spaced_paths_mcp_glob_ext_search_errors_and_schema_tokens() {
+    let dir = TempDir::new("quoted_mcp_m4");
+    dir.write("aice.config.json", "{\"enabled\": true}\n");
+    dir.write("src/my file.rs", "pub fn alpha_hit() {}\n");
+    dir.write("src/other file.ts", "export const alpha_hit = 1;\n");
+
+    // 1. CLI splice with quoted heredoc header for spaced filename
+    let splice_stream = "=== \"src/my file.rs\":eof ===\npub fn appended_fn() {}\n";
+    let mut child = Command::new(aice_bin())
+        .args(["splice", "--stdin"])
+        .current_dir(dir.path())
+        .env("HOME", dir.path().join(".aice_test_home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(splice_stream.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let sp_out = child.wait_with_output().unwrap();
+    assert_eq!(sp_out.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&sp_out.stderr));
+    assert!(fs::read_to_string(dir.path().join("src/my file.rs")).unwrap().contains("appended_fn"));
+
+    // 2. CLI read with quoted spaced target spec
+    let rd_out = run_aice(dir.path(), &["read", "\"src/my file.rs\":appended_fn"], &[]);
+    assert_eq!(rd_out.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&rd_out.stderr));
+    assert!(String::from_utf8_lossy(&rd_out.stdout).contains("appended_fn"));
+
+    // 3. MCP: glob+search, ext+search, spaced paths[], and parse/dispatch errors logged to errors.jsonl
+    let tel_path = dir.path().join("tel/gains.jsonl");
+    let err_path = dir.path().join("tel/errors.jsonl");
+    let tel_str = tel_path.to_string_lossy().into_owned();
+    let (code, frames, _) = run_mcp(
+        dir.path(),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"alpha_hit","glob":"*.rs"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"alpha_hit","ext":"ts"}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/my file.rs","src/other file.ts"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"unknown_mcp_method"}"#,
+            r#"{invalid json frame"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/list"}"#,
+        ],
+        &[("AICE_TELEMETRY_PATH", &tel_str)],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(frames.len(), 6);
+    assert!(!resp_is_error(&frames[0]) && resp_text(&frames[0]).contains("my file.rs") && !resp_text(&frames[0]).contains("other file.ts"));
+    assert!(!resp_is_error(&frames[1]) && resp_text(&frames[1]).contains("other file.ts") && !resp_text(&frames[1]).contains("my file.rs"));
+    assert!(!resp_is_error(&frames[2]) && resp_text(&frames[2]).contains("appended_fn") && resp_text(&frames[2]).contains("alpha_hit"));
+    assert!(frames[3].as_object().and_then(|o| o.get("error")).is_some());
+    assert!(frames[4].as_object().and_then(|o| o.get("error")).is_some());
+
+    let errs = fs::read_to_string(&err_path).expect("MCP errors must log to errors.jsonl");
+    assert!(
+        errs.contains("\"operation\":\"mcp\"") && errs.contains("Method not found") && errs.contains("Parse error"),
+        "got errors.jsonl: {errs}"
+    );
+
+    // 4. Schema cl100k token budget <= 450 tokens and full M4 parameter exposure
+    let tools_res = frames[5].as_object().and_then(|o| o.get("result")).expect("tools/list result");
+    let tools_arr = tools_res.as_object().and_then(|o| o.get("tools")).expect("tools array");
+    let tools_json = tools_arr.to_compact_string();
+    let tokens = count_cl100k(&tools_json);
+    assert!(tokens <= 450, "MCP tools schema exceeded 450 cl100k tokens: {tokens}");
+    for param in ["filesOnly", "filesWithMatches", "maxTokens", "contextLines", "preserveDocs", "dryRun"] {
+        assert!(tools_json.contains(param), "missing MCP schema param `{param}` in {tools_json}");
+    }
+}
+
+#[test]
+fn verify_timeout_kills_pgid_grandchild_and_source_builtin_works() {
+    let dir = TempDir::new("verify_pgid_source");
+    dir.write("aice.config.json", "{\"enabled\": true}\n");
+    dir.write("helper.sh", "TEST_SRC_VAL=\"from_bash_source\"\n");
+
+    // 1. `source ./helper.sh` works cleanly via bash fallback (not failing under dash)
+    let src_out = run_aice(
+        dir.path(),
+        &["verify", "--raw", "source ./helper.sh && echo $TEST_SRC_VAL"],
+        &[],
+    );
+    assert_eq!(
+        src_out.status.code(),
+        Some(0),
+        "source builtin failed: stderr={}",
+        String::from_utf8_lossy(&src_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&src_out.stdout).contains("from_bash_source"),
+        "stdout={}",
+        String::from_utf8_lossy(&src_out.stdout)
+    );
+
+    // 2. Timeout kill terminates entire process group (including grandchild process)
+    let child_out = run_aice(
+        dir.path(),
+        &[
+            "verify",
+            "--timeout",
+            "1",
+            "python3 -c 'import subprocess, time; p = subprocess.Popen([\"sleep\", \"30\"]); print(f\"CHILD_PID={p.pid}\", flush=True); time.sleep(30)'",
+        ],
+        &[],
+    );
+    assert_eq!(child_out.status.code(), Some(124));
+    let stdout = String::from_utf8_lossy(&child_out.stdout);
+    let pid_line = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("CHILD_PID="))
+        .expect("expected CHILD_PID in verify stdout");
+    let child_pid: u32 = pid_line.trim().parse().expect("numeric child pid");
+
+    #[cfg(target_os = "linux")]
+    {
+        let proc_stat = PathBuf::from(format!("/proc/{child_pid}/stat"));
+        let mut alive = true;
+        for _ in 0..20 {
+            match fs::read_to_string(&proc_stat) {
+                Err(_) => {
+                    alive = false;
+                    break;
+                }
+                Ok(st) if st.contains(") Z ") => {
+                    alive = false;
+                    break;
+                }
+                Ok(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            }
+        }
+        assert!(!alive, "grandchild PID {child_pid} survived PGID kill");
+    }
+}
+
+#[test]
+fn mcp_splice_diff_json_colon_filename_and_mcp_read_glob_ext_and_search_i_slash() {
+    let dir = TempDir::new("gate2_m4");
+    dir.write("aice.config.json", "{\"enabled\": true}\n");
+    dir.write("v1:config.rs", "pub fn port() -> u16 { 80 }\n");
+    dir.write("app.rs", "pub fn val() -> i32 { 1 }\n");
+    dir.write("src/alpha.rs", "pub fn match_tok() {}\n");
+    dir.write("src/alpha.ts", "export const match_tok = 1;\n");
+    dir.write("src/beta.rs", "pub fn match_tok() {}\n");
+    dir.write(
+        "src/routes.ts",
+        "app.get('/api/v1/users', h1);\napp.get('/API/V1/Users', h2);\n",
+    );
+
+    let (code, frames, stderr) = run_mcp(
+        dir.path(),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"app.rs","symbol":"val","code":"pub fn val() -> i32 { 2 }","dryRun":true,"diff":false}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"app.rs","symbol":"val","code":"pub fn val() -> i32 { 3 }","dryRun":true,"json":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"v1:config.rs","symbol":"port","code":"pub fn port() -> u16 { 443 }"}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"match_tok","glob":"src/*alpha*","ext":"rs"}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"match_tok","glob":"*.ts","ext":"rs"}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"ext":"rs","filesWithMatches":true}}}"#,
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(frames.len(), 6);
+
+    // 1. diff:false overrides dryRun default diff; json:true returns parseable JSON
+    assert!(!resp_is_error(&frames[0]), "{:?}", frames[0]);
+    assert!(!resp_text(&frames[0]).contains("--- a/app.rs"), "diff:false should suppress unified diff: {}", resp_text(&frames[0]));
+    assert!(!resp_is_error(&frames[1]), "{:?}", frames[1]);
+    assert!(parse_json(resp_text(&frames[1])).is_ok(), "json:true splice must return valid JSON: {}", resp_text(&frames[1]));
+
+    // 2. Existing colon filename `v1:config.rs` splices cleanly via MCP and CLI
+    assert!(!resp_is_error(&frames[2]), "colon filename MCP splice failed: {:?}", frames[2]);
+    assert!(fs::read_to_string(dir.path().join("v1:config.rs")).unwrap().contains("443"));
+    let cli_colon = run_aice(
+        dir.path(),
+        &["splice", "v1:config.rs", "-s", "port", "-c", "pub fn port() -> u16 { 8080 }"],
+        &[],
+    );
+    assert_eq!(cli_colon.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&cli_colon.stderr));
+    assert!(fs::read_to_string(dir.path().join("v1:config.rs")).unwrap().contains("8080"));
+
+    // 3. glob + ext with search applies BOTH constraints
+    assert!(!resp_is_error(&frames[3]), "{:?}", frames[3]);
+    let t3 = resp_text(&frames[3]);
+    assert!(t3.contains("alpha.rs"), "expected alpha.rs: {t3}");
+    assert!(!t3.contains("alpha.ts") && !t3.contains("beta.rs"), "glob+ext leaked unfiltered file: {t3}");
+
+    // Disjoint glob + ext matches nothing cleanly
+    let t4 = resp_text(&frames[4]);
+    assert!(!t4.contains("alpha.rs") && !t4.contains("alpha.ts"), "disjoint glob+ext should match zero files: {t4}");
+
+    // ext + filesWithMatches without search routes to file discovery, not literal "*.rs" content search
+    assert!(!resp_is_error(&frames[5]), "{:?}", frames[5]);
+    let t5 = resp_text(&frames[5]);
+    assert!(t5.contains("alpha.rs") && t5.contains("beta.rs") && !t5.contains("alpha.ts"), "ext+filesWithMatches failed: {t5}");
+
+    // 4. `aice search -i /api/v1/users` does not treat `/users` as regex flags
+    let sr = run_aice(dir.path(), &["search", "-i", "/api/v1/users", "src"], &[]);
+    assert_eq!(sr.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&sr.stderr));
+    let sr_out = String::from_utf8_lossy(&sr.stdout);
+    assert!(sr_out.contains("h1") && sr_out.contains("h2"), "expected both routes in: {sr_out}");
+
+    let sr_rx = run_aice(dir.path(), &["search", "-i", "/api\\/v1\\/users/m", "src"], &[]);
+    assert_eq!(sr_rx.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&sr_rx.stderr));
+    let sr_rx_out = String::from_utf8_lossy(&sr_rx.stdout);
+    assert!(sr_rx_out.contains("h1") && sr_rx_out.contains("h2"), "expected both routes for /regex/m in: {sr_rx_out}");
+}
+
+#[test]
+fn splice_diff_without_dry_run_never_prints_dry_run_and_json_hunk_emits_real_diff() {
+    let dir = TempDir::new("splice_diff_json");
+    dir.write("aice.config.json", "{\"enabled\": true}\n");
+    dir.write("v1:config.rs", "pub fn cfg() -> i32 { 1 }\n");
+    dir.write("cli.rs", "pub fn c() -> i32 { 1 }\n");
+
+    let (code, frames, stderr) = run_mcp(
+        dir.path(),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"v1:config.rs","code":"<<<\npub fn cfg() -> i32 { 1 }\n===\npub fn cfg() -> i32 { 2 }\n>>>","diff":true,"json":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"v1:config.rs","code":"<<<\npub fn cfg() -> i32 { 2 }\n===\npub fn cfg() -> i32 { 3 }\n>>>","diff":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"v1:config.rs","code":"<<<\npub fn cfg() -> i32 { 3 }\n===\npub fn cfg() -> i32 { 99 }\n>>>","dryRun":true,"diff":true,"json":true}}}"#,
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(frames.len(), 3);
+
+    // 1. diff:true + json:true without dryRun modifies disk, emits real diff + clean snippets (no raw <<<===>>>)
+    assert!(!resp_is_error(&frames[0]), "{:?}", frames[0]);
+    let j0 = parse_json(resp_text(&frames[0])).expect("valid splice json");
+    let obj0 = j0.as_object().expect("json obj");
+    assert_eq!(obj0.get("dryRun").and_then(JsonValue::as_bool), Some(false));
+    assert_eq!(
+        obj0.get("originalSnippet").and_then(JsonValue::as_str),
+        Some("pub fn cfg() -> i32 { 1 }"),
+        "raw obj={obj0:?}"
+    );
+    assert_eq!(
+        obj0.get("newSnippet").and_then(JsonValue::as_str),
+        Some("pub fn cfg() -> i32 { 2 }"),
+        "raw obj={obj0:?}"
+    );
+    let diff0 = obj0.get("diff").and_then(JsonValue::as_str).unwrap_or("");
+    assert!(diff0.contains("-pub fn cfg() -> i32 { 1 }") && diff0.contains("+pub fn cfg() -> i32 { 2 }"), "diff0={diff0}");
+
+    // 2. diff:true text without dryRun modifies disk and MUST NOT print `[Dry Run]`
+    assert!(!resp_is_error(&frames[1]), "{:?}", frames[1]);
+    let txt1 = resp_text(&frames[1]);
+    assert!(!txt1.contains("[Dry Run]"), "live diff=true splice must NOT print [Dry Run]: {txt1}");
+    assert!(txt1.contains("+pub fn cfg() -> i32 { 3 }") && txt1.contains("Successfully spliced"), "txt1={txt1}");
+    assert!(fs::read_to_string(dir.path().join("v1:config.rs")).unwrap().contains("{ 3 }"));
+
+    // 3. dryRun:true + diff:true + json:true leaves disk unchanged at { 3 } and emits dryRun:true + diff
+    assert!(!resp_is_error(&frames[2]), "{:?}", frames[2]);
+    let j2 = parse_json(resp_text(&frames[2])).expect("valid dryRun json");
+    let obj2 = j2.as_object().expect("json obj2");
+    assert_eq!(obj2.get("dryRun").and_then(JsonValue::as_bool), Some(true));
+    assert!(obj2.get("diff").and_then(JsonValue::as_str).unwrap_or("").contains("+pub fn cfg() -> i32 { 99 }"));
+    assert!(fs::read_to_string(dir.path().join("v1:config.rs")).unwrap().contains("{ 3 }"));
+
+    // 4. CLI `aice splice --diff` (without `--dry-run`) writes disk and never prints `[Dry Run]`
+    let cli_diff = run_aice(
+        dir.path(),
+        &["splice", "cli.rs", "--diff", "-c", "<<<\npub fn c() -> i32 { 1 }\n===\npub fn c() -> i32 { 7 }\n>>>"],
+        &[],
+    );
+    assert_eq!(cli_diff.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&cli_diff.stderr));
+    let cli_out = String::from_utf8_lossy(&cli_diff.stdout);
+    assert!(!cli_out.contains("[Dry Run]"), "CLI --diff without --dry-run must NOT print [Dry Run]: {cli_out}");
+    assert!(cli_out.contains("+pub fn c() -> i32 { 7 }"));
+    assert!(fs::read_to_string(dir.path().join("cli.rs")).unwrap().contains("{ 7 }"));
+}

@@ -7,6 +7,7 @@ use aice_pipeline::{
 use aice_telemetry::TelemetryOpKind;
 
 use crate::cli::CliParseError;
+use crate::cmd_write_quotes::unquote_target_spec;
 
 fn take_opt_val(args: &[String], i: &mut usize, flag: &str) -> Result<String, CliParseError> {
     if let Some((_, val)) = args[*i].split_once('=') {
@@ -170,6 +171,14 @@ fn existing_glob_prefix(raw: &str, cwd: &Path) -> Option<String> {
 }
 
 pub fn run_read(mut op: ReadOp, cwd: &Path) -> i32 {
+    for t in &mut op.targets {
+        if !cwd.join(t.as_str()).exists() {
+            let unq = unquote_target_spec(t);
+            if unq != *t {
+                *t = unq;
+            }
+        }
+    }
     extract_files_only_filter(&mut op, cwd);
     let op_kind = if op.outline
         || (op.outline_target && !op.include_deps && !op.include_callers && op.targets.len() <= 1)

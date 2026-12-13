@@ -2,6 +2,8 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex};
 
+use aice_lang_registry::LanguageId;
+
 use crate::ignore_rules::{EntryCheck, IgnorePolicy};
 use crate::walker::{FindWalkOpts, WalkedFile};
 use crate::walker_probe::{STREAM_BUF_LEN, directory_has_visible_files, inspect_file};
@@ -32,6 +34,7 @@ pub(crate) fn run_parallel_walk(
         ctx.has_overlapping_roots.then(|| Mutex::new(HashMap::<PathBuf, usize>::new()));
     let max_workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 4);
     let mut initial_queue = VecDeque::new();
+    let mut prescan_dirs = Vec::new();
     let mut prescan_boundaries = Vec::new();
     let mut prescan_entered = Vec::new();
 
@@ -41,14 +44,11 @@ pub(crate) fn run_parallel_walk(
     {
         let root_task = initial_tasks.pop().expect("len == 1");
         prescan_root(
-            root_task,
-            ctx,
-            &mut initial_queue,
-            &mut prescan_boundaries,
-            &mut prescan_entered,
+            root_task, ctx, &mut initial_queue,
+            &mut prescan_dirs, &mut prescan_boundaries, &mut prescan_entered,
         );
         if initial_queue.is_empty() {
-            return (Vec::new(), prescan_boundaries, prescan_entered);
+            return (prescan_dirs, prescan_boundaries, prescan_entered);
         }
     } else {
         initial_queue.extend(initial_tasks.into_iter().map(WalkTask::Dir));
@@ -65,7 +65,7 @@ pub(crate) fn run_parallel_walk(
 
     let state = Mutex::new(WorkState { queue: initial_queue, active: 0, waiters: 0, aborted: false });
     let cvar = Condvar::new();
-    let collected_files = Mutex::new(Vec::<WalkedFile>::new());
+    let collected_files = Mutex::new(prescan_dirs);
     let collected_boundaries = Mutex::new(prescan_boundaries);
     let collected_entered = Mutex::new(prescan_entered);
 
@@ -73,24 +73,14 @@ pub(crate) fn run_parallel_walk(
         for _ in 1..num_workers {
             scope.spawn(|| {
                 run_worker(
-                    &state,
-                    &cvar,
-                    ctx,
-                    visited_dirs.as_ref(),
-                    &collected_files,
-                    &collected_boundaries,
-                    &collected_entered,
+                    &state, &cvar, ctx, visited_dirs.as_ref(),
+                    &collected_files, &collected_boundaries, &collected_entered,
                 );
             });
         }
         run_worker(
-            &state,
-            &cvar,
-            ctx,
-            visited_dirs.as_ref(),
-            &collected_files,
-            &collected_boundaries,
-            &collected_entered,
+            &state, &cvar, ctx, visited_dirs.as_ref(),
+            &collected_files, &collected_boundaries, &collected_entered,
         );
     });
 
@@ -105,13 +95,14 @@ fn prescan_root(
     mut cur: DirTask,
     ctx: &WalkContext<'_>,
     initial_queue: &mut VecDeque<WalkTask>,
+    dirs: &mut Vec<WalkedFile>,
     boundaries: &mut Vec<PathBuf>,
     entered: &mut Vec<PathBuf>,
 ) {
     let mut dir_files = Vec::new();
     let mut pending = Vec::new();
     for step in 0..2 {
-        scan_dir_entries(&cur, ctx, None, &mut dir_files, &mut pending, boundaries, entered);
+        scan_dir_entries(&cur, ctx, None, &mut dir_files, dirs, &mut pending, boundaries, entered);
         if step == 0
             && dir_files.is_empty()
             && pending.len() == 1
@@ -164,13 +155,8 @@ fn run_worker(
                 loop {
                     dir_files.clear();
                     scan_dir_entries(
-                        &dir_task,
-                        ctx,
-                        visited_dirs,
-                        &mut dir_files,
-                        &mut pending,
-                        &mut local_boundaries,
-                        &mut local_entered,
+                        &dir_task, ctx, visited_dirs, &mut dir_files,
+                        &mut local_files, &mut pending, &mut local_boundaries, &mut local_entered,
                     );
                     split_excess_files(dir_task.depth, &mut dir_files, &mut pending);
                     if !dir_files.is_empty() {
@@ -179,9 +165,7 @@ fn run_worker(
                             break;
                         }
                         for path in dir_files.drain(..) {
-                            if let Some(wf) =
-                                inspect_file(path, dir_task.depth, ctx.opts, &mut scratch)
-                            {
+                            if let Some(wf) = inspect_file(path, dir_task.depth, ctx.opts, &mut scratch) {
                                 local_files.push(wf);
                             }
                         }
@@ -211,14 +195,11 @@ fn run_worker(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_dir_entries(
-    task: &DirTask,
-    ctx: &WalkContext<'_>,
-    visited_dirs: Option<&Mutex<HashMap<PathBuf, usize>>>,
-    dir_files: &mut Vec<PathBuf>,
-    pending: &mut Vec<WalkTask>,
-    local_boundaries: &mut Vec<PathBuf>,
-    local_entered: &mut Vec<PathBuf>,
+    task: &DirTask, ctx: &WalkContext<'_>, visited_dirs: Option<&Mutex<HashMap<PathBuf, usize>>>,
+    dir_files: &mut Vec<PathBuf>, local_dirs: &mut Vec<WalkedFile>, pending: &mut Vec<WalkTask>,
+    local_boundaries: &mut Vec<PathBuf>, local_entered: &mut Vec<PathBuf>,
 ) {
     if !task.canon_verified && !is_canon_contained(&task.canon_dir, ctx) {
         return;
@@ -266,8 +247,15 @@ fn scan_dir_entries(
             };
             let child_in_nm = task.root_in_node_modules || name_str == "node_modules";
             let child_canon = if ctx.needs_canon_paths { task.canon_dir.join(&name) } else { PathBuf::new() };
-            if ctx.effective_max_depth.is_some_and(|max_d| task.depth >= max_d) {
-                if directory_has_visible_files(&path, child_canon, child_in_nm, ctx) {
+            let at_max = ctx.effective_max_depth.is_some_and(|max_d| task.depth >= max_d);
+            if ctx.opts.dirs_only {
+                local_dirs.push(WalkedFile {
+                    path: path.clone(), language: LanguageId::PlainText, is_binary: false,
+                    line_count: 0, byte_size: 0, depth: task.depth,
+                });
+            }
+            if at_max {
+                if !ctx.opts.dirs_only && directory_has_visible_files(&path, child_canon, child_in_nm, ctx) {
                     local_boundaries.push(path);
                 }
             } else {
@@ -276,7 +264,7 @@ fn scan_dir_entries(
                     depth: task.depth + 1, root_in_node_modules: child_in_nm,
                 }));
             }
-        } else if ft.is_file() {
+        } else if ft.is_file() && !ctx.opts.dirs_only {
             match ctx.ignore.fast_check_file(&name_str) {
                 EntryCheck::Skip => continue,
                 EntryCheck::Allow => dir_files.push(entry.path()),

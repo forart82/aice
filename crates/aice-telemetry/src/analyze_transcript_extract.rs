@@ -3,18 +3,39 @@ use std::collections::{BTreeMap, BTreeSet};
 use aice_governance::JsonValue;
 
 use crate::analyze_transcript::{AnalyzedSessionSummary, TranscriptErrorSample};
+use crate::analyze_transcript_codex::extract_codex_record;
+use crate::analyze_transcript_formats::{extract_agy_record, unwrap_json_str};
+use crate::analyze_transcript_shell::{classify_bash_commands_detailed, extract_paths_from_shell_cmd};
 use crate::error_log::classify_friction_cause;
 
 #[derive(Default)]
 pub(crate) struct RecordEvents {
     pub is_assistant_turn: bool,
     pub message_id: Option<String>,
+    pub session_id: Option<String>,
+    pub explicit_workspaces: Vec<String>,
+    pub workspace_candidates: Vec<String>,
     pub tools: Vec<String>,
+    pub hook_routed_aice_calls: usize,
     pub errors: Vec<String>,
 }
 
 pub(crate) fn extract_record_events(obj: &BTreeMap<String, JsonValue>) -> RecordEvents {
+    if let Some(agy) = extract_agy_record(obj) {
+        return agy;
+    }
+    if let Some(codex) = extract_codex_record(obj) {
+        return codex;
+    }
     let mut ev = RecordEvents::default();
+    for key in ["workspace", "cwd", "projectRoot", "project_root"] {
+        if let Some(ws) = obj.get(key).and_then(JsonValue::as_str) {
+            ev.explicit_workspaces.push(ws.to_string());
+        }
+    }
+    if let Some(sid) = obj.get("sessionId").and_then(JsonValue::as_str) {
+        ev.session_id = Some(sid.to_string());
+    }
     if obj.get("isApiErrorMessage").and_then(JsonValue::as_bool) == Some(true) {
         if let Some(err) = extract_error_value(obj.get("error")) {
             ev.errors.push(err);
@@ -33,12 +54,18 @@ pub(crate) fn extract_record_events(obj: &BTreeMap<String, JsonValue>) -> Record
         top_role == Some("assistant") || msg_role == Some("assistant") || top_type == Some("assistant");
 
     if let Some(tool) = obj.get("tool").and_then(JsonValue::as_str) {
-        ev.tools.extend(expand_tool_call(tool, obj.get("input")));
+        collect_input_paths(obj.get("input"), &mut ev.workspace_candidates);
+        let (tools, hr) = expand_tool_call_detailed(tool, obj.get("input"));
+        ev.tools.extend(tools);
+        ev.hook_routed_aice_calls += hr;
     } else if msg_obj.is_none()
         && let Some(name) = obj.get("name").and_then(JsonValue::as_str)
         && !matches!(top_type, Some("system" | "summary" | "progress" | "metadata"))
     {
-        ev.tools.extend(expand_tool_call(name, obj.get("input")));
+        collect_input_paths(obj.get("input"), &mut ev.workspace_candidates);
+        let (tools, hr) = expand_tool_call_detailed(name, obj.get("input"));
+        ev.tools.extend(tools);
+        ev.hook_routed_aice_calls += hr;
     }
 
     if let Some(err) = extract_error_value(obj.get("error")) {
@@ -51,7 +78,10 @@ pub(crate) fn extract_record_events(obj: &BTreeMap<String, JsonValue>) -> Record
             match block.get("type").and_then(JsonValue::as_str) {
                 Some("tool_use") => {
                     if let Some(name) = block.get("name").and_then(JsonValue::as_str) {
-                        ev.tools.extend(expand_tool_call(name, block.get("input")));
+                        collect_input_paths(block.get("input"), &mut ev.workspace_candidates);
+                        let (tools, hr) = expand_tool_call_detailed(name, block.get("input"));
+                        ev.tools.extend(tools);
+                        ev.hook_routed_aice_calls += hr;
                     }
                 }
                 Some("tool_result") => {
@@ -73,7 +103,22 @@ pub(crate) fn extract_record_events(obj: &BTreeMap<String, JsonValue>) -> Record
     ev
 }
 
-fn extract_error_value(val: Option<&JsonValue>) -> Option<String> {
+fn collect_input_paths(input: Option<&JsonValue>, out: &mut Vec<String>) {
+    let Some(obj) = input.and_then(JsonValue::as_object) else { return };
+    for key in ["file_path", "path", "Path", "cwd", "workdir", "TargetFile", "DirectoryPath"] {
+        if let Some(s) = obj.get(key).and_then(JsonValue::as_str) {
+            let u = unwrap_json_str(s);
+            if u.starts_with('/') {
+                out.push(u);
+            }
+        }
+    }
+    if let Some(cmd) = obj.get("command").or_else(|| obj.get("CommandLine")).and_then(JsonValue::as_str) {
+        out.extend(extract_paths_from_shell_cmd(cmd));
+    }
+}
+
+pub(crate) fn extract_error_value(val: Option<&JsonValue>) -> Option<String> {
     let v = val?;
     if let Some(s) = v.as_str() {
         return (!s.trim().is_empty()).then(|| s.to_string());
@@ -89,126 +134,34 @@ fn extract_error_value(val: Option<&JsonValue>) -> Option<String> {
     None
 }
 
-fn expand_tool_call(name: &str, input: Option<&JsonValue>) -> Vec<String> {
+pub(crate) fn expand_tool_call(name: &str, input: Option<&JsonValue>) -> Vec<String> {
+    expand_tool_call_detailed(name, input).0
+}
+
+pub(crate) fn expand_tool_call_detailed(
+    name: &str,
+    input: Option<&JsonValue>,
+) -> (Vec<String>, usize) {
     if let Some(rest) = name.strip_prefix("mcp__aice__") {
-        return vec![rest.to_string()];
+        return (vec![rest.to_string()], 0);
     }
-    if name == "Bash"
+    if name.starts_with("mcp__") {
+        return (vec![name.to_string()], 0);
+    }
+    if matches!(name, "Bash" | "bash")
         && let Some(cmd) = input
             .and_then(JsonValue::as_object)
-            .and_then(|m| m.get("command"))
+            .and_then(|m| m.get("command").or_else(|| m.get("cmd")))
             .and_then(JsonValue::as_str)
     {
-        let found = classify_bash_commands(cmd);
+        let found = classify_bash_commands_detailed(cmd);
         if !found.is_empty() {
-            return found;
+            let hr = found.iter().filter(|(_, h)| *h).count();
+            let tools = found.into_iter().map(|(t, _)| t).collect();
+            return (tools, hr);
         }
     }
-    vec![name.to_string()]
-}
-
-fn split_shell_segments(cmd: &str) -> Vec<String> {
-    let (mut segs, mut cur) = (Vec::new(), String::new());
-    let chars: Vec<char> = cmd.chars().collect();
-    let (mut i, mut quote) = (0usize, None::<char>);
-    while i < chars.len() {
-        let ch = chars[i];
-        if let Some(q) = quote {
-            cur.push(ch);
-            if ch == '\\' && q == '"' && i + 1 < chars.len() {
-                i += 1;
-                cur.push(chars[i]);
-            } else if ch == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if ch == '\'' || ch == '"' {
-            quote = Some(ch);
-            cur.push(ch);
-            i += 1;
-        } else if ch == ';' || ch == '|' || ch == '\n'
-            || (ch == '&' && chars.get(i + 1) == Some(&'&'))
-        {
-            if !cur.trim().is_empty() {
-                segs.push(std::mem::take(&mut cur));
-            }
-            i += if (ch == '&' || ch == '|') && chars.get(i + 1) == Some(&ch) { 2 } else { 1 };
-        } else {
-            cur.push(ch);
-            i += 1;
-        }
-    }
-    if !cur.trim().is_empty() {
-        segs.push(cur);
-    }
-    segs
-}
-
-fn shell_tokens(seg: &str) -> Vec<String> {
-    let (mut out, mut cur, mut quote) = (Vec::new(), String::new(), None::<char>);
-    let chars: Vec<char> = seg.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if let Some(q) = quote {
-            if ch == '\\' && q == '"' && i + 1 < chars.len() {
-                i += 1;
-                cur.push(chars[i]);
-            } else if ch == q {
-                quote = None;
-            } else {
-                cur.push(ch);
-            }
-        } else if ch == '\'' || ch == '"' {
-            quote = Some(ch);
-        } else if ch.is_whitespace() {
-            if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
-            }
-        } else {
-            cur.push(ch);
-        }
-        i += 1;
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
-
-fn is_env_assign(tok: &str) -> bool {
-    let Some((k, _)) = tok.split_once('=') else { return false };
-    !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-fn classify_bash_commands(cmd: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for seg in split_shell_segments(cmd) {
-        let toks = shell_tokens(&seg);
-        let mut idx = 0;
-        while idx < toks.len() && (is_env_assign(&toks[idx]) || toks[idx] == "env") {
-            idx += 1;
-        }
-        let Some(first) = toks.get(idx) else { continue };
-        let bin = first.rsplit('/').next().unwrap_or(first);
-        if bin == "aice" {
-            if let Some(sub) = toks.get(idx + 1).filter(|s| !s.starts_with('-')) {
-                let canon = match sub.as_str() {
-                    "ctx" | "context" => "read",
-                    "grep" => "search",
-                    "tree" => "find",
-                    "write" => "splice",
-                    other => other,
-                };
-                out.push(format!("aice {canon}"));
-            }
-        } else if matches!(bin, "cat" | "grep" | "rg" | "sed" | "find") {
-            out.push(bin.to_string());
-        }
-    }
-    out
+    (vec![name.to_string()], 0)
 }
 
 fn extract_tool_result_text(content: Option<&JsonValue>) -> Option<String> {
@@ -244,11 +197,11 @@ pub(crate) fn apply_record_events(
     if ev.is_assistant_turn && is_new_msg {
         s.llm_turns += 1;
     }
-    let same_turn_as_prev_read =
-        ev.message_id.is_some() && ev.message_id == *last_read_msg_id;
+    let same_turn_as_prev_read = ev.message_id.is_some() && ev.message_id == *last_read_msg_id;
     let mut turn_had_read = false;
     let mut turn_had_non_read = false;
 
+    s.hook_routed_calls += ev.hook_routed_aice_calls;
     for tool in ev.tools {
         s.tool_calls_total += 1;
         if tool.starts_with("aice_") || tool.starts_with("aice ") {
@@ -260,13 +213,48 @@ pub(crate) fn apply_record_events(
             }
         } else if matches!(
             tool.as_str(),
-            "read_file" | "view_file" | "cat" | "grep" | "rg" | "find" | "Read" | "Grep" | "Glob"
+            "read_file"
+                | "view_file"
+                | "view_file_outline"
+                | "view_code_item"
+                | "read_many_files"
+                | "grep_search"
+                | "find_by_name"
+                | "list_dir"
+                | "list_directory"
+                | "search_file_content"
+                | "cat"
+                | "head"
+                | "tail"
+                | "nl"
+                | "awk"
+                | "grep"
+                | "rg"
+                | "find"
+                | "Read"
+                | "Grep"
+                | "Glob"
+                | "LS"
         ) {
             *s.native_file_bypasses.entry(tool).or_insert(0) += 1;
             turn_had_read = true;
         } else if matches!(
             tool.as_str(),
-            "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "sed"
+            "Edit"
+                | "Write"
+                | "MultiEdit"
+                | "NotebookEdit"
+                | "sed"
+                | "replace_file_content"
+                | "multi_replace_file_content"
+                | "write_to_file"
+                | "write_file"
+                | "edit_file"
+                | "replace"
+                | "sed_file"
+                | "apply_patch"
+                | "patch"
+                | "tee"
         ) {
             *s.native_file_bypasses.entry(tool).or_insert(0) += 1;
             turn_had_non_read = true;

@@ -86,7 +86,7 @@ fn gov_01_to_06_config_lifecycle_and_unknown_field_preservation() {
     assert!(err.to_string().contains("aice.config.json"));
     assert!(err.to_string().contains("\"enabled\": false"));
     let find_err = authorize(PipelineRequest::new(
-        FindOp { pattern: None, targets: vec![], target_paths: vec![], depth: None, search: None, full: false, max_tokens: None, json: false },
+        FindOp { pattern: None, targets: vec![], target_paths: vec![], depth: None, dirs_only: false, search: None, full: false, max_tokens: None, json: false },
         dir.clone(),
         OutputSurface::Cli,
     )).unwrap_err();

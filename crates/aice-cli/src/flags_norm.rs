@@ -78,7 +78,6 @@ fn flag_takes_separate_value(kind: CmdKind, arg: &str) -> bool {
                 | "--pattern"
                 | "-f"
                 | "--file"
-                | "--files"
         ),
         CmdKind::Find => matches!(
             arg,
@@ -100,6 +99,7 @@ fn flag_takes_separate_value(kind: CmdKind, arg: &str) -> bool {
                 | "--ext"
                 | "--extension"
                 | "-type"
+                | "--type"
         ),
         CmdKind::Splice => matches!(
             arg,
@@ -121,7 +121,12 @@ fn flag_takes_separate_value(kind: CmdKind, arg: &str) -> bool {
         ),
         CmdKind::Other => matches!(
             arg,
-            "-a" | "--agent" | "-p" | "--project" | "--transcripts-dir" | "--transcriptsDir"
+            "-a" | "--agent"
+                | "--hook"
+                | "-p"
+                | "--project"
+                | "--transcripts-dir"
+                | "--transcriptsDir"
         ),
     }
 }
@@ -267,6 +272,7 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
             "--dryRun" | "--dryRun=true" => out.push("--dry-run".to_string()),
             "--inPlace" | "--inPlace=true" => out.push("--in-place".to_string()),
             "--globalRules" | "--globalRules=true" => out.push("--global-rules".to_string()),
+            "--globalRules=false" | "--noGlobalRules" => out.push("--no-global-rules".to_string()),
             "--transcriptsDir" => out.push("--transcripts-dir".to_string()),
             "--generateSchemas" => out.push("--generate-schemas".to_string()),
             _ => out.push(arg.clone()),

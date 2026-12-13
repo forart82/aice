@@ -1028,7 +1028,7 @@ fn targetless_splice_rejected_while_heredoc_code_preserved() {
 
     for ok_args in [
         &["splice", "--code", "=== file.rs:Sym ===\npub fn ok() {}\n"][..],
-        &["splice", "-c", "=== file.rs ===\npub fn ok() {}\n"][..],
+        &["splice", "-c", "=== file.rs:overwrite ===\npub fn ok() {}\n"][..],
     ] {
         let out = tw.run_isolated(ok_args, true);
         assert_eq!(out.status.code(), Some(0), "expected exit 0 for {ok_args:?}: {:?}", stderr_str(&out));

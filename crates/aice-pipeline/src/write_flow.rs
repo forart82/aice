@@ -7,6 +7,10 @@ use aice_telemetry::{TelemetryOpKind, count_cl100k};
 
 use crate::lang_meta::{rel_path_label, telemetry_lang_name};
 use crate::state::{Executed, PipelineError, PipelineResult, SealRichMeta};
+use crate::write_diff::{
+    compute_splice_diff, inject_diff_field, refine_hunk_json_info, snapshot_authorized_text,
+    strip_false_dry_run_prefix,
+};
 
 pub(crate) fn run(
     governed: &Governed,
@@ -37,6 +41,11 @@ pub(crate) fn run(
         }
     }
 
+    let pre_disk = if effective_op.json {
+        snapshot_authorized_text(governed)
+    } else {
+        Default::default()
+    };
     let report = execute_batch_write(governed, &effective_op).map_err(PipelineError::Execution)?;
     if report.exit_code != 0 && effective_op.path.is_none() && effective_op.target_paths().is_empty()
     {
@@ -129,7 +138,9 @@ pub(crate) fn run(
             meta.wasted_input_tokens = Some(count_cl100k(&payloads.join("\n")));
         }
         String::new()
-    } else if let Some(info) = report.json_info {
+    } else if let Some(mut info) = report.json_info {
+        refine_hunk_json_info(&mut info, &pre_disk);
+        let diff_str = op.diff.then(|| compute_splice_diff(&info, &pre_disk, op.dry_run));
         let info_trivia = if info.preserved_trivia_text.is_empty() {
             0
         } else {
@@ -138,17 +149,24 @@ pub(crate) fn run(
         let mut saved = 0isize;
         let mut realistic_saved = realistic_base_tok - base_tok;
         let mut net_wire = wire_out_delta;
-        let mut rendered = format_splice_json_with_wire(
-            &info,
-            saved,
-            info_trivia,
-            realistic_saved,
-            Some(SpliceJsonWire {
-                native_write_input_tokens: native_wire_tok,
-                aice_write_input_tokens: aice_wire_tok,
-                net_wire_tokens_saved: net_wire,
-            }),
-        );
+        let render_json = |s: isize, rs: isize, nw: isize| -> String {
+            let base = format_splice_json_with_wire(
+                &info,
+                s,
+                info_trivia,
+                rs,
+                Some(SpliceJsonWire {
+                    native_write_input_tokens: native_wire_tok,
+                    aice_write_input_tokens: aice_wire_tok,
+                    net_wire_tokens_saved: nw,
+                }),
+            );
+            match &diff_str {
+                Some(d) => inject_diff_field(base, d),
+                None => base,
+            }
+        };
+        let mut rendered = render_json(saved, realistic_saved, net_wire);
         for _ in 0..6 {
             let out_tok = count_cl100k(&rendered) as isize;
             let next_saved = base_tok - out_tok;
@@ -163,17 +181,7 @@ pub(crate) fn run(
             saved = next_saved;
             realistic_saved = next_realistic;
             net_wire = next_wire;
-            rendered = format_splice_json_with_wire(
-                &info,
-                saved,
-                info_trivia,
-                realistic_saved,
-                Some(SpliceJsonWire {
-                    native_write_input_tokens: native_wire_tok,
-                    aice_write_input_tokens: aice_wire_tok,
-                    net_wire_tokens_saved: net_wire,
-                }),
-            );
+            rendered = render_json(saved, realistic_saved, net_wire);
         }
         rendered
     } else if report.banner_needs_tokens {
@@ -191,6 +199,8 @@ pub(crate) fn run(
                 .replace(TOKENS_SAVED_PLACEHOLDER, &saved.to_string());
         }
         rendered
+    } else if op.diff && !op.dry_run {
+        strip_false_dry_run_prefix(&report.emitted_output)
     } else {
         report.emitted_output
     };

@@ -66,6 +66,9 @@ impl TelemetryEvent {
         if let Some(wi) = self.wasted_input_tokens {
             out.push_str(&format!(",\"wi\":{wi}"));
         }
+        if self.hook_routed {
+            out.push_str(",\"hr\":1");
+        }
         if !self.content_hash.is_empty() {
             out.push_str(",\"h\":");
             escape_json_str(&self.content_hash, &mut out);
@@ -78,7 +81,7 @@ impl TelemetryEvent {
         let val = parse_json(line.trim()).ok()?;
         let map = val.as_object()?;
         let ts_ms = match map.get("t").or_else(|| map.get("timestamp")) {
-            Some(JsonValue::Number(n)) if *n >= 0.0 => *n as u64,
+            Some(JsonValue::Number(n)) if n.is_finite() && *n >= 0.0 => *n as u64,
             Some(JsonValue::String(s)) => parse_iso_to_epoch_ms(s)?,
             _ => return None,
         };
@@ -91,6 +94,7 @@ impl TelemetryEvent {
                 Path::new(&project_root)
                     .file_name()
                     .and_then(|n| n.to_str())
+                    .filter(|n| !n.is_empty())
                     .unwrap_or("root")
                     .to_string()
             });
@@ -108,14 +112,14 @@ impl TelemetryEvent {
         let raw_rn = opt_usize_field(map, &["rn", "realisticNativeCl100k"]);
         let rn = raw_rn.map(|v| v.min(n1));
         let rs = if raw_rn.is_some_and(|v| v > n1) {
-            rn.map(|r| r as isize - a1 as isize)
+            rn.map(|r| signed_diff(r, a1))
         } else {
             opt_isize_field(map, &["rs", "realisticSavedCl100k"])
                 .map(|s| match rn {
-                    Some(r) => s.min(r as isize - a1 as isize),
-                    None => s.min(n1 as isize - a1 as isize),
+                    Some(r) => s.min(signed_diff(r, a1)),
+                    None => s.min(signed_diff(n1, a1)),
                 })
-                .or_else(|| rn.map(|r| r as isize - a1 as isize))
+                .or_else(|| rn.map(|r| signed_diff(r, a1)))
         };
         let is_write = matches!(str_field(map, &["c", "category"]), Some("write"))
             || matches!(operation.as_str(), "splice" | "create" | "patch");
@@ -132,6 +136,10 @@ impl TelemetryEvent {
             .unwrap_or_default();
         let is_search_mode = matches!(map.get("sm"), Some(JsonValue::Number(n)) if *n > 0.0)
             || matches!(map.get("isSearchMode"), Some(JsonValue::Bool(true)));
+        let hook_routed = matches!(map.get("hr"), Some(JsonValue::Bool(true)))
+            || matches!(map.get("hr"), Some(JsonValue::Number(n)) if *n > 0.0)
+            || matches!(map.get("hookRouted"), Some(JsonValue::Bool(true)))
+            || matches!(map.get("hookRouted"), Some(JsonValue::Number(n)) if *n > 0.0);
 
         Some(Self {
             timestamp_ms: ts_ms,
@@ -148,13 +156,13 @@ impl TelemetryEvent {
             is_search_mode,
             native_chars: nc,
             aice_chars: ac,
-            saved_chars: nc as isize - ac as isize,
+            saved_chars: signed_diff(nc, ac),
             native_cl100k: n1,
             aice_cl100k: a1,
-            saved_cl100k: n1 as isize - a1 as isize,
+            saved_cl100k: signed_diff(n1, a1),
             native_o200k: n2,
             aice_o200k: a2,
-            saved_o200k: n2 as isize - a2 as isize,
+            saved_o200k: signed_diff(n2, a2),
             realistic_native_cl100k: rn,
             realistic_saved_cl100k: rs,
             native_write_out_cl100k: opt_usize_field(map, &["nw", "nativeWriteOutCl100k"]),
@@ -163,11 +171,16 @@ impl TelemetryEvent {
                 .unwrap_or(0),
             structural_compression_pct: map.get("sc").and_then(JsonValue::as_f64),
             wasted_input_tokens: opt_usize_field(map, &["wi", "wastedInputTokens"]),
+            hook_routed,
             content_hash: str_field(map, &["h", "contentHash"])
                 .unwrap_or("")
                 .to_string(),
         })
     }
+}
+
+fn signed_diff(a: usize, b: usize) -> isize {
+    a.min(isize::MAX as usize) as isize - b.min(isize::MAX as usize) as isize
 }
 
 fn str_field<'a>(
@@ -198,4 +211,45 @@ fn opt_isize_field(
 ) -> Option<isize> {
     keys.iter()
         .find_map(|k| map.get(*k).and_then(JsonValue::as_i64).map(|v| v as isize))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactTelemetryRecord {
+    pub timestamp_ms: u64,
+    pub project_root: String,
+    pub file_path: String,
+    pub operation: String,
+    pub surface: String,
+    pub native_chars: usize,
+    pub aice_chars: usize,
+    pub native_cl100k: usize,
+    pub aice_cl100k: usize,
+    pub native_o200k: usize,
+    pub aice_o200k: usize,
+}
+
+impl CompactTelemetryRecord {
+    pub fn to_json_line(&self) -> String {
+        let mut out = String::from("{");
+        out.push_str(&format!("\"t\":{},\"r\":", self.timestamp_ms));
+        escape_json_str(&self.project_root, &mut out);
+        out.push_str(",\"f\":");
+        escape_json_str(&self.file_path, &mut out);
+        out.push_str(",\"o\":");
+        escape_json_str(&self.operation, &mut out);
+        if self.surface != "cli" {
+            out.push_str(",\"s\":");
+            escape_json_str(&self.surface, &mut out);
+        }
+        out.push_str(&format!(
+            ",\"nc\":{},\"ac\":{},\"n1\":{},\"a1\":{},\"n2\":{},\"a2\":{}}}",
+            self.native_chars,
+            self.aice_chars,
+            self.native_cl100k,
+            self.aice_cl100k,
+            self.native_o200k,
+            self.aice_o200k
+        ));
+        out
+    }
 }

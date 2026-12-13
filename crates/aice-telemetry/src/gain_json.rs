@@ -7,6 +7,7 @@ use crate::gain_report::{
     FullGainReport, LanguageBucket, OperationBucket, ProjectDetailReport, ProjectGainSummary,
 };
 use crate::ledger::{CompactionResult, ResetResult};
+use crate::routing::RoutingStats;
 
 pub fn gain_report_to_json(report: &FullGainReport) -> String {
     let mut out = String::from("{\n  \"telemetryPath\": ");
@@ -39,6 +40,8 @@ pub fn gain_report_to_json(report: &FullGainReport) -> String {
     let _ = writeln!(out, "  \"realisticSavedCl100kPct\": {},", fmt_num(report.realistic_saved_cl100k_pct));
     let _ = writeln!(out, "  \"totalPreservedTriviaTokens\": {},", report.total_preserved_trivia_tokens);
     write_econ_fields(&report.economics, "  ", &mut out);
+    out.push_str(",\n  \"routingStats\": ");
+    write_routing_stats(&report.routing_stats, "  ", &mut out);
     out.push_str(",\n  \"byCommand\": ");
     write_by_command(&report.economics.by_command, "  ", &mut out);
     out.push_str(",\n  \"byOperation\": ");
@@ -56,6 +59,8 @@ pub fn project_detail_to_json(telemetry_path: &std::path::Path, unique: bool, de
     let _ = writeln!(out, "{unique},");
     out.push_str("  \"telemetryPath\": ");
     escape_json_str(&telemetry_path.display().to_string(), &mut out);
+    out.push_str(",\n  \"routingStats\": ");
+    write_routing_stats(&detail.summary.routing_stats, "  ", &mut out);
     out.push_str(",\n  \"project\": {\n    \"projectRoot\": ");
     escape_json_str(&detail.project_root, &mut out);
     out.push_str(",\n    \"projectName\": ");
@@ -91,16 +96,45 @@ pub fn reset_result_to_json(res: &ResetResult) -> String {
     escape_json_str(&res.telemetry_path.display().to_string(), &mut out);
     out.push_str(",\n  \"errorsPath\": ");
     escape_json_str(&res.errors_path.display().to_string(), &mut out);
+    out.push_str(",\n  \"routingPath\": ");
+    escape_json_str(&res.routing_path.display().to_string(), &mut out);
     let _ = write!(
         out,
-        ",\n  \"removedGains\": {},\n  \"removedErrors\": {}\n}}\n",
-        res.removed_gains, res.removed_errors
+        ",\n  \"removedGains\": {},\n  \"removedErrors\": {},\n  \"removedRouting\": {}\n}}\n",
+        res.removed_gains, res.removed_errors, res.removed_routing
     );
     out
 }
 
 fn fmt_num(v: f64) -> String {
-    if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
+    if !v.is_finite() {
+        "0".to_string()
+    } else if v.fract() == 0.0 && v.abs() <= (i64::MAX as f64) {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+pub(crate) fn write_routing_stats(r: &RoutingStats, indent: &str, out: &mut String) {
+    let sub = format!("{indent}  ");
+    out.push_str("{\n");
+    let _ = writeln!(out, "{sub}\"directOps\": {},", r.direct_ops);
+    let _ = writeln!(out, "{sub}\"hookRoutedOps\": {},", r.hook_routed_ops);
+    let _ = writeln!(out, "{sub}\"hookBlockedOps\": {},", r.hook_blocked_ops);
+    let _ = writeln!(out, "{sub}\"fallbackOps\": {},", r.fallback_ops);
+    let _ = writeln!(out, "{sub}\"directPct\": {},", fmt_num(r.direct_pct));
+    let _ = writeln!(out, "{sub}\"nonVoluntaryPct\": {},", fmt_num(r.non_voluntary_pct));
+    let _ = writeln!(out, "{sub}\"fallbackPct\": {},", fmt_num(r.fallback_pct));
+    out.push_str(&format!("{sub}\"fallbackReasons\": {{"));
+    for (idx, (reason, count)) in r.fallback_reasons.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        escape_json_str(reason, out);
+        let _ = write!(out, ": {count}");
+    }
+    out.push_str(&format!("}}\n{indent}}}"));
 }
 
 fn write_econ_fields(e: &ProjectSystemicEconomics, indent: &str, out: &mut String) {
@@ -124,6 +158,8 @@ fn write_econ_fields(e: &ProjectSystemicEconomics, indent: &str, out: &mut Strin
     let _ = writeln!(out, "{indent}\"totalCostWeightedTaxCl100k\": {},", e.total_cost_weighted_tax_cl100k);
     let _ = writeln!(out, "{indent}\"netEndToEndSavedCl100k\": {},", e.net_end_to_end_saved_cl100k);
     let _ = writeln!(out, "{indent}\"costWeightedNetDeltaCl100k\": {},", e.cost_weighted_net_delta_cl100k);
+    let _ = writeln!(out, "{indent}\"writeWireSavedCl100k\": {},", e.write_wire_saved_cl100k);
+    let _ = writeln!(out, "{indent}\"costWeightedWriteDeltaCl100k\": {},", e.cost_weighted_write_delta_cl100k);
     let _ = writeln!(out, "{indent}\"spliceErrorRatePct\": {},", fmt_num(e.splice_error_rate_pct));
     let _ = writeln!(out, "{indent}\"singleFileReadCalls\": {},", e.single_file_read_calls);
     let _ = writeln!(out, "{indent}\"singleFileReadLossCalls\": {},", e.single_file_read_loss_calls);
@@ -215,6 +251,8 @@ fn write_project_summary(p: &ProjectGainSummary, indent: &str, out: &mut String)
         fmt_num(p.savings_pct), p.native_o200k, p.aice_o200k, p.saved_o200k, fmt_num(p.o200k_savings_pct)
     );
     write_econ_fields(&p.economics, &sub, out);
+    out.push_str(&format!(",\n{sub}\"routingStats\": "));
+    write_routing_stats(&p.routing_stats, &sub, out);
     let _ = write!(
         out,
         ",\n{sub}\"realisticNativeCl100k\": {},\n{sub}\"realisticSavedCl100k\": {},\n{sub}\"realisticSavingsPct\": {}\n{indent}}}",

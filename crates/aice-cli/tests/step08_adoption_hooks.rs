@@ -164,6 +164,62 @@ fn assert_agy_deny(res: &JsonValue, expected_substr: &str, ctx: &str) {
     );
 }
 
+fn assert_claude_routed(res: &JsonValue, expected_cmd_substr: &str, ctx: &str) {
+    let hso = field(res, "hookSpecificOutput")
+        .and_then(JsonValue::as_object)
+        .unwrap_or_else(|| panic!("{ctx}: Claude routed missing hookSpecificOutput: {res:?}"));
+    assert_eq!(hso.get("hookEventName").and_then(JsonValue::as_str), Some("PreToolUse"), "{ctx}: {res:?}");
+    assert_eq!(hso.get("permissionDecision").and_then(JsonValue::as_str), Some("allow"), "{ctx}: {res:?}");
+    let updated = hso
+        .get("updatedInput")
+        .and_then(JsonValue::as_object)
+        .unwrap_or_else(|| panic!("{ctx}: missing updatedInput: {res:?}"));
+    let cmd = updated
+        .get("CommandLine")
+        .or_else(|| updated.get("command"))
+        .and_then(JsonValue::as_str)
+        .unwrap_or("");
+    assert!(
+        cmd.contains("AICE_HOOK_ROUTED=1") && cmd.contains(expected_cmd_substr),
+        "{ctx}: expected routed command containing `{expected_cmd_substr}`, got {cmd:?}"
+    );
+}
+
+fn assert_agy_routed(res: &JsonValue, expected_cmd_substr: &str, ctx: &str) {
+    assert_eq!(field(res, "decision").and_then(JsonValue::as_str), Some("allow"), "{ctx}: {res:?}");
+    let over = field(res, "overwrite")
+        .and_then(JsonValue::as_object)
+        .unwrap_or_else(|| panic!("{ctx}: agy routed missing overwrite: {res:?}"));
+    let cmd = over
+        .get("CommandLine")
+        .or_else(|| over.get("command"))
+        .and_then(JsonValue::as_str)
+        .unwrap_or("");
+    assert!(
+        cmd.contains("AICE_HOOK_ROUTED=1") && cmd.contains(expected_cmd_substr),
+        "{ctx}: expected routed command containing `{expected_cmd_substr}`, got {cmd:?}"
+    );
+}
+
+fn assert_claude_routed_or_denied(res: &JsonValue, ctx: &str) {
+    let hso = field(res, "hookSpecificOutput")
+        .and_then(JsonValue::as_object)
+        .unwrap_or_else(|| panic!("{ctx}: expected Claude routed/deny hookSpecificOutput, got {res:?}"));
+    match hso.get("permissionDecision").and_then(JsonValue::as_str) {
+        Some("allow") => assert_claude_routed(res, "aice ", ctx),
+        Some("deny") => assert_claude_deny(res, "Use aice read/splice", ctx),
+        other => panic!("{ctx}: unexpected permissionDecision {other:?} in {res:?}"),
+    }
+}
+
+fn assert_agy_routed_or_denied(res: &JsonValue, ctx: &str) {
+    match field(res, "decision").and_then(JsonValue::as_str) {
+        Some("allow") if field(res, "overwrite").is_some() => assert_agy_routed(res, "aice ", ctx),
+        Some("deny") => assert_agy_deny(res, "Use aice read/splice", ctx),
+        other => panic!("{ctx}: expected agy routed or deny, got {other:?} in {res:?}"),
+    }
+}
+
 #[test]
 fn enable_mode_cli_mcp_both_persists_config_and_syncs_single_surface_cards() {
     let root = fresh_dir("enable_modes");
@@ -274,7 +330,7 @@ fn agents_setup_hook_install_status_and_clean_removal() {
     assert!(!fs::read_to_string(home.join(".gemini/settings.json")).unwrap().contains("pre_tool_use.py"));
     assert!(!fs::read_to_string(home.join(".claude/settings.json")).unwrap().contains("pre_tool_use.py"));
 
-    // 2. Opt-in `--hook=nudge` writes 0755 script, wires both claude & agy without duplicating or touching claude mcpServers
+    // 2. Opt-in `--hook=active` (and legacy `--hook=nudge` alias) writes 0755 script, wires both claude & agy without duplicating or touching claude mcpServers
     let s1 = run_aice(&ws, &home, &["agents", "setup", "--hook=nudge", "--json"]);
     assert_eq!(s1.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&s1.stderr));
     assert!(script_path.is_file(), "hook script must exist at {}", script_path.display());
@@ -286,7 +342,7 @@ fn agents_setup_hook_install_status_and_clean_removal() {
     }
 
     // Re-run idempotently: must NOT duplicate AICE entry
-    let s1_again = run_aice(&ws, &home, &["agents", "setup", "--hook=nudge", "--json"]);
+    let s1_again = run_aice(&ws, &home, &["agents", "setup", "--hook=active", "--json"]);
     assert_eq!(s1_again.status.code(), Some(0));
 
     let gem_raw = fs::read_to_string(home.join(".gemini/settings.json")).unwrap();
@@ -298,14 +354,14 @@ fn agents_setup_hook_install_status_and_clean_removal() {
     assert!(!gem_raw.contains("pre_tool_use.py"), "agy hook must live in ~/.gemini/config/hooks.json, not settings.json: {gem_raw}");
     assert!(agy_hooks_raw.contains("rtk-token-optimizer") && agy_hooks_raw.contains("\"aice-guard\""));
     assert_eq!(agy_hooks_raw.matches("pre_tool_use.py").count(), 1, "agy hooks.json must be idempotent: {agy_hooks_raw}");
-    assert!(agy_hooks_raw.contains("--hook=nudge") && agy_hooks_raw.contains("\"timeout\": 5"));
+    assert!(agy_hooks_raw.contains("--hook=active") && agy_hooks_raw.contains("\"timeout\": 5"));
 
     assert!(claude_set_raw.contains("echo user-claude") && claude_set_raw.contains("permissions"));
     assert!(!claude_set_raw.contains("mcpServers"), "CRITICAL: ~/.claude/settings.json must NEVER have mcpServers!");
     assert_eq!(claude_set_raw.matches("pre_tool_use.py").count(), 1, "claude hook must be idempotent: {claude_set_raw}");
     assert!(claude_json_raw.contains("mcpServers") && claude_json_raw.contains("\"aice\""));
 
-    // Status JSON & table expose hookMode="nudge"
+    // Status JSON & table expose hookMode="active"
     let st_json_out = run_aice(&ws, &home, &["agents", "status", "--json"]);
     assert_eq!(st_json_out.status.code(), Some(0));
     let st_json = parse_json(&String::from_utf8_lossy(&st_json_out.stdout)).unwrap();
@@ -313,17 +369,24 @@ fn agents_setup_hook_install_status_and_clean_removal() {
     for id in ["claude", "agy"] {
         let entry = agents.iter().find(|a| field(a, "id").and_then(JsonValue::as_str) == Some(id)).unwrap();
         assert_eq!(field(entry, "hookConfigured").and_then(JsonValue::as_bool), Some(true));
-        assert_eq!(field(entry, "hookMode").and_then(JsonValue::as_str), Some("nudge"));
+        assert_eq!(field(entry, "hookMode").and_then(JsonValue::as_str), Some("active"));
     }
     let st_tbl = String::from_utf8_lossy(&run_aice(&ws, &home, &["agents", "status"]).stdout).into_owned();
-    assert!(st_tbl.contains("Hook") && st_tbl.contains("nudge"), "status table must show Hook column: {st_tbl}");
+    assert!(st_tbl.contains("Hook") && st_tbl.contains("active"), "status table must show Hook column: {st_tbl}");
 
-    // 3. Upgrade to strict cleanly replaces nudge in-place
+    // 3. Legacy `--hook strict` cleanly normalizes to `--hook=active` in-place
     let s2 = run_aice(&ws, &home, &["agents", "setup", "--hook", "strict", "--json"]);
     assert_eq!(s2.status.code(), Some(0));
-    let claude_strict = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
-    assert_eq!(claude_strict.matches("pre_tool_use.py").count(), 1);
-    assert!(claude_strict.contains("--hook=strict") && !claude_strict.contains("--hook=nudge"));
+    let claude_active = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
+    assert_eq!(claude_active.matches("pre_tool_use.py").count(), 1);
+    assert!(claude_active.contains("--hook=active") && !claude_active.contains("--hook=strict") && !claude_active.contains("--hook=nudge"));
+
+    // 3b. `--no-global-rules` suppresses installing global rules files
+    assert!(!home.join(".claude/CLAUDE.md").exists(), "global CLAUDE.md should not exist yet before explicit check");
+    let no_gr = run_aice(&ws, &home, &["agents", "setup", "--hook=active", "--no-global-rules"]);
+    assert_eq!(no_gr.status.code(), Some(0));
+    assert!(!home.join(".claude/CLAUDE.md").exists(), "--no-global-rules must suppress global CLAUDE.md");
+    assert!(!home.join(".gemini/GEMINI.md").exists(), "--no-global-rules must suppress global GEMINI.md");
 
     // 4. Single-agent `--hook=off` removes ONLY claude's hook and keeps script alive for agy
     assert_eq!(run_aice(&ws, &home, &["agents", "setup", "-a", "claude", "--hook=off"]).status.code(), Some(0));
@@ -386,11 +449,11 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
     fs::write(home.join(".gemini/antigravity-cli/mcp/aice/instructions.md"), "# mcp\n").unwrap();
 
     // Install real hook script via CLI
-    assert_eq!(run_aice(&ws_enabled, &home, &["agents", "setup", "--hook=nudge"]).status.code(), Some(0));
+    assert_eq!(run_aice(&ws_enabled, &home, &["agents", "setup", "--hook=active"]).status.code(), Some(0));
     let script = home.join(".aice/hooks/pre_tool_use.py");
     assert!(script.is_file());
 
-    // 1. Missing config or enabled=false -> IMMEDIATELY allow with exact Claude {} (even in strict mode!)
+    // 1. Missing config or enabled=false -> IMMEDIATELY allow with exact Claude {} (even in active mode!)
     for (dir, label) in [(&ws_unconfigured, "missing"), (&ws_disabled, "disabled")] {
         let target = dir.join("src/app.ts");
         let payload = format!(
@@ -398,14 +461,14 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
             target.display(),
             dir.display()
         );
-        let res = run_py_hook(&script, &["--hook=strict"], dir, &payload);
+        let res = run_py_hook(&script, &["--hook=active"], dir, &payload);
         assert_claude_allow(&res, &format!("{label} file read"));
 
         let sh = format!(
             "{{\"tool_name\":\"run_command\",\"tool_input\":{{\"CommandLine\":\"cat src/app.ts\"}},\"cwd\":\"{}\"}}",
             dir.display()
         );
-        let sh_res = run_py_hook(&script, &["--hook=strict"], dir, &sh);
+        let sh_res = run_py_hook(&script, &["--hook=active"], dir, &sh);
         assert_claude_allow(&sh_res, &format!("{label} shell"));
     }
 
@@ -466,29 +529,31 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
         app_ts.display(),
         ws_enabled.display()
     );
-    let leg_res = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, &leg_payload);
+    let leg_res = run_py_hook(&script, &["--hook=active"], &ws_enabled, &leg_payload);
     assert_claude_deny(&leg_res, "Use aice read/splice", "legacy omitted mode");
-    let nudge_shell = format!(
+    let active_shell = format!(
         "{{\"tool_name\":\"run_command\",\"tool_input\":{{\"CommandLine\":\"cat src/app.ts && grep a src/app.ts\"}},\"cwd\":\"{}\"}}",
         ws_enabled.display()
     );
-    let nudge_shell_res = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, &nudge_shell);
-    assert_claude_allow(&nudge_shell_res, "nudge shell must allow");
+    let active_shell_res = run_py_hook(&script, &["--hook=active"], &ws_enabled, &active_shell);
+    assert_claude_routed(&active_shell_res, "aice read --full src/app.ts && AICE_HOOK_ROUTED=1 aice search a src/app.ts", "active shell must auto-route");
 
-    // 4. MCP & both mode workspaces emit exact mode-specific hints
+    // 4. MCP & both mode workspaces emit exact mode-specific hints (and MCP mode denies shell bypasses)
     fs::write(ws_enabled.join("aice.config.json"), "{\"enabled\": true, \"mode\": \"mcp\"}\n").unwrap();
     let mcp_payload = format!(
         "{{\"tool_name\":\"read_file\",\"tool_input\":{{\"file_path\":\"{}\"}},\"cwd\":\"{}\"}}",
         app_ts.display(),
         ws_enabled.display()
     );
-    let mcp_res = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, &mcp_payload);
+    let mcp_res = run_py_hook(&script, &["--hook=active"], &ws_enabled, &mcp_payload);
     assert_claude_deny(&mcp_res, "Use aice_read/aice_splice", "mcp mode hint");
+    let mcp_shell_res = run_py_hook(&script, &["--hook=active"], &ws_enabled, &active_shell);
+    assert_claude_deny(&mcp_shell_res, "Use aice_read/aice_splice", "mcp shell deny");
     fs::write(ws_enabled.join("aice.config.json"), "{\"enabled\": true, \"mode\": \"both\"}\n").unwrap();
-    let both_res = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, &mcp_payload);
+    let both_res = run_py_hook(&script, &["--hook=active"], &ws_enabled, &mcp_payload);
     assert_claude_deny(&both_res, "Use aice read/splice or aice_read/aice_splice", "both mode hint");
 
-    // 5. Strict mode denies shell file-I/O bypasses on workspace files (Claude schema)
+    // 5. Active mode either auto-routes or denies shell file-I/O bypasses on workspace files (never naked allows)
     fs::write(ws_enabled.join("aice.config.json"), "{\"enabled\": true, \"mode\": \"cli\"}\n").unwrap();
     for bypass_cmd in [
         "cat src/app.ts",
@@ -509,8 +574,17 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
             bypass_cmd.replace('"', "\\\""),
             ws_enabled.display()
         );
-        let res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, &payload);
-        assert_claude_deny(&res, "Use aice read/splice", &format!("strict shell bypass `{bypass_cmd}`"));
+        let res = run_py_hook(&script, &["--hook=active"], &ws_enabled, &payload);
+        assert_claude_routed_or_denied(&res, &format!("active shell bypass `{bypass_cmd}`"));
+    }
+    // Shell writes MUST always be denied (never auto-routed)
+    for write_cmd in ["echo x > src/app.ts", "tee src/app.ts"] {
+        let payload = format!(
+            "{{\"tool_name\":\"Bash\",\"tool_input\":{{\"command\":\"{write_cmd}\"}},\"cwd\":\"{}\"}}",
+            ws_enabled.display()
+        );
+        let res = run_py_hook(&script, &["--hook=active"], &ws_enabled, &payload);
+        assert_claude_deny(&res, "Use aice read/splice", &format!("active shell write `{write_cmd}`"));
     }
 
     // 6. Strict mode MUST allow aice commands, piped non-file commands, exempt files, outside paths, --hook=off, and corrupt stdin
@@ -589,12 +663,12 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
     let agy_mcp_res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, agy_mcp);
     assert_agy_allow(&agy_mcp_res, "agy aice MCP call_mcp_tool");
 
-    // agy strict mode denies `run_command` `cat src/app.ts` (no `cwd` key in payload -> uses process cwd!)
+    // agy active mode auto-routes `run_command` `cat src/app.ts` (no `cwd` key in payload -> uses process cwd!), while `--hook=off` allows
     let agy_shell = "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"cat src/app.ts\"}}}";
-    let agy_sh_res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, agy_shell);
-    assert_agy_deny(&agy_sh_res, "Use aice read/splice", "agy strict run_command cat");
-    let agy_sh_nudge = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, agy_shell);
-    assert_agy_allow(&agy_sh_nudge, "agy nudge run_command");
+    let agy_sh_res = run_py_hook(&script, &["--hook=active"], &ws_enabled, agy_shell);
+    assert_agy_routed(&agy_sh_res, "aice read --full src/app.ts", "agy active run_command cat");
+    let agy_sh_off = run_py_hook(&script, &["--hook=off"], &ws_enabled, agy_shell);
+    assert_agy_allow(&agy_sh_off, "agy off run_command");
 
     // Claude Grep, Glob & LS (omitted path defaulting to cwd AND explicit path!) MUST deny in enabled, allow in disabled/outside!
     for (tool, inp) in [
@@ -609,15 +683,24 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
         let r_dis = run_py_hook(&script, &["--hook=strict"], &ws_disabled, &p_dis);
         assert_claude_allow(&r_dis, &format!("Claude {tool} disabled ws"));
     }
-    let ls_explicit_en = format!(
+    let ls_explicit_en_from_neutral = format!(
+        "{{\"tool_name\":\"LS\",\"tool_input\":{{\"path\":\"{}\"}},\"cwd\":\"{}\"}}",
+        ws_enabled.join("src").display(),
+        outside.display()
+    );
+    assert_claude_deny(
+        &run_py_hook(&script, &["--hook=active"], &outside, &ls_explicit_en_from_neutral),
+        "Use aice read/splice",
+        "Claude LS explicit enabled path from neutral cwd",
+    );
+    let ls_explicit_en_from_dis = format!(
         "{{\"tool_name\":\"LS\",\"tool_input\":{{\"path\":\"{}\"}},\"cwd\":\"{}\"}}",
         ws_enabled.join("src").display(),
         ws_disabled.display()
     );
-    assert_claude_deny(
-        &run_py_hook(&script, &["--hook=nudge"], &ws_disabled, &ls_explicit_en),
-        "Use aice read/splice",
-        "Claude LS explicit enabled path from disabled cwd",
+    assert_claude_allow(
+        &run_py_hook(&script, &["--hook=active"], &ws_disabled, &ls_explicit_en_from_dis),
+        "Claude LS from explicitly disabled cwd falls back to allow",
     );
     let ls_explicit_out = format!(
         "{{\"tool_name\":\"LS\",\"tool_input\":{{\"path\":\"{}\"}},\"cwd\":\"{}\"}}",
@@ -675,7 +758,7 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
     fs::write(ws_corrupt_rc.join(".aicerc"), "{ broken json").unwrap();
     fs::write(ws_corrupt_rc.join("inner.ts"), "export const c = 1;\n").unwrap();
 
-    assert_eq!(run_aice(&ws_enabled, &home, &["agents", "setup", "--hook=strict"]).status.code(), Some(0));
+    assert_eq!(run_aice(&ws_enabled, &home, &["agents", "setup", "--hook=active"]).status.code(), Some(0));
     let script = home.join(".aice/hooks/pre_tool_use.py");
 
     // 1. Explicit Cwd / cwd / workdir / working_directory on SHELL_TOOLS (absolute + relative)
@@ -683,32 +766,32 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
         "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cat src/app.ts\",\"Cwd\":\"{}\"}}}}}}",
         ws_enabled.display()
     );
-    assert_agy_deny(
-        &run_py_hook(&script, &["--hook=strict"], &ws_disabled, &agy_cwd_en),
-        "Use aice read/splice",
+    assert_agy_routed(
+        &run_py_hook(&script, &["--hook=active"], &ws_disabled, &agy_cwd_en),
+        "aice read --full src/app.ts",
         "agy run_command explicit Cwd=enabled from disabled process cwd",
     );
     assert_agy_allow(
-        &run_py_hook(&script, &["--hook=nudge"], &ws_disabled, &agy_cwd_en),
-        "agy run_command nudge ignores shell even with Cwd=enabled",
+        &run_py_hook(&script, &["--hook=off"], &ws_disabled, &agy_cwd_en),
+        "agy run_command hook=off ignores shell even with Cwd=enabled",
     );
     let agy_cwd_dis = format!(
         "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cat src/app.ts\",\"Cwd\":\"{}\"}}}}}}",
         ws_disabled.display()
     );
     assert_agy_allow(
-        &run_py_hook(&script, &["--hook=strict"], &ws_enabled, &agy_cwd_dis),
+        &run_py_hook(&script, &["--hook=active"], &ws_enabled, &agy_cwd_dis),
         "agy run_command explicit Cwd=disabled from enabled process cwd",
     );
     let agy_rel_en = "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"rg export\",\"Cwd\":\"ws_enabled\"}}}";
-    assert_agy_deny(
-        &run_py_hook(&script, &["--hook=strict"], &root, agy_rel_en),
-        "Use aice read/splice",
+    assert_agy_routed(
+        &run_py_hook(&script, &["--hook=active"], &root, agy_rel_en),
+        "aice search export",
         "agy run_command relative Cwd=ws_enabled",
     );
     let agy_rel_dis = "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"rg export\",\"Cwd\":\"ws_disabled\"}}}";
     assert_agy_allow(
-        &run_py_hook(&script, &["--hook=strict"], &root, agy_rel_dis),
+        &run_py_hook(&script, &["--hook=active"], &root, agy_rel_dis),
         "agy run_command relative Cwd=ws_disabled",
     );
 
@@ -718,9 +801,9 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
         ws_enabled.display(),
         ws_disabled.display()
     );
-    assert_claude_deny(
-        &run_py_hook(&script, &["--hook=strict"], &ws_disabled, &claude_bash_en),
-        "Use aice read/splice",
+    assert_claude_routed(
+        &run_py_hook(&script, &["--hook=active"], &ws_disabled, &claude_bash_en),
+        "aice read --full src/app.ts",
         "Claude Bash explicit cwd=enabled",
     );
     let claude_bash_dis = format!(
@@ -729,7 +812,7 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
         ws_enabled.display()
     );
     assert_claude_allow(
-        &run_py_hook(&script, &["--hook=strict"], &ws_enabled, &claude_bash_dis),
+        &run_py_hook(&script, &["--hook=active"], &ws_enabled, &claude_bash_dis),
         "Claude Bash explicit cwd=disabled",
     );
     for key in ["workdir", "working_directory"] {
@@ -737,9 +820,9 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
             "{{\"tool_name\":\"Bash\",\"tool_input\":{{\"command\":\"cat src/app.ts\",\"{key}\":\"ws_enabled\"}},\"cwd\":\"{}\"}}",
             root.display()
         );
-        assert_claude_deny(
-            &run_py_hook(&script, &["--hook=strict"], &root, &p_rel_en),
-            "Use aice read/splice",
+        assert_claude_routed(
+            &run_py_hook(&script, &["--hook=active"], &root, &p_rel_en),
+            "aice read --full src/app.ts",
             &format!("Claude Bash relative {key}=ws_enabled"),
         );
         let p_rel_dis = format!(
@@ -747,7 +830,7 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
             root.display()
         );
         assert_claude_allow(
-            &run_py_hook(&script, &["--hook=strict"], &root, &p_rel_dis),
+            &run_py_hook(&script, &["--hook=active"], &root, &p_rel_dis),
             &format!("Claude Bash relative {key}=ws_disabled"),
         );
     }
@@ -760,7 +843,7 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
         ws_aicerc_cli.display()
     );
     assert_claude_deny(
-        &run_py_hook(&script, &["--hook=nudge"], &ws_aicerc_cli, &rc_claude_read),
+        &run_py_hook(&script, &["--hook=active"], &ws_aicerc_cli, &rc_claude_read),
         "Use aice read/splice",
         ".aicerc-only CLI Claude Read",
     );
@@ -769,7 +852,7 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
         rc_cli_file.display()
     );
     assert_agy_deny(
-        &run_py_hook(&script, &["--hook=nudge"], &ws_aicerc_cli, &rc_agy_outline),
+        &run_py_hook(&script, &["--hook=active"], &ws_aicerc_cli, &rc_agy_outline),
         "Use aice read/splice",
         ".aicerc-only CLI agy view_file_outline",
     );
@@ -777,10 +860,10 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
         "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cat src/app.ts\",\"Cwd\":\"{}\"}}}}}}",
         ws_aicerc_cli.display()
     );
-    assert_agy_deny(
-        &run_py_hook(&script, &["--hook=strict"], &ws_disabled, &rc_agy_shell),
-        "Use aice read/splice",
-        ".aicerc-only CLI strict run_command with Cwd",
+    assert_agy_routed(
+        &run_py_hook(&script, &["--hook=active"], &ws_disabled, &rc_agy_shell),
+        "aice read --full src/app.ts",
+        ".aicerc-only CLI active run_command with Cwd",
     );
     let rc_self_read = format!(
         "{{\"tool_name\":\"Read\",\"tool_input\":{{\"file_path\":\"{}\"}},\"cwd\":\"{}\"}}",
@@ -811,14 +894,21 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
     );
 
     // Hostile Cwd + cd transitions & agy view_file_outline/view_code_item on exempt .aicerc
+    let agy_neutral_cd_en = format!(
+        "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cd ws_enabled && cat src/app.ts\",\"Cwd\":\"{}\"}}}}}}",
+        root.display()
+    );
+    assert_agy_routed_or_denied(
+        &run_py_hook(&script, &["--hook=active"], &root, &agy_neutral_cd_en),
+        "agy run_command neutral Cwd then cd ws_enabled",
+    );
     let agy_cwd_cd_en = format!(
         "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cd ../ws_enabled && cat src/app.ts\",\"Cwd\":\"{}\"}}}}}}",
         ws_disabled.display()
     );
-    assert_agy_deny(
-        &run_py_hook(&script, &["--hook=strict"], &root, &agy_cwd_cd_en),
-        "Use aice read/splice",
-        "agy run_command Cwd=disabled then cd ../ws_enabled",
+    assert_agy_allow(
+        &run_py_hook(&script, &["--hook=active"], &root, &agy_cwd_cd_en),
+        "agy run_command Cwd=disabled allows via disabled_project fallback",
     );
     let agy_cwd_cd_dis = format!(
         "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cd ../ws_disabled && cat src/app.ts\",\"Cwd\":\"{}\"}}}}}}",
@@ -866,6 +956,6 @@ fn install_sh_final_tips_mention_single_surface_hook_and_doctor() {
     let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
     let script = fs::read_to_string(repo_root.join("install.sh")).expect("read install.sh");
     assert!(script.contains("aice enable --mode=cli"), "install.sh must mention aice enable --mode=cli");
-    assert!(script.contains("aice agents setup --hook=nudge"), "install.sh must mention aice agents setup --hook=nudge");
+    assert!(script.contains("aice agents setup --hook=active"), "install.sh must mention aice agents setup --hook=active");
     assert!(script.contains("aice doctor"), "install.sh must mention aice doctor");
 }

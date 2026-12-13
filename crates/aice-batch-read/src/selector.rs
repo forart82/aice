@@ -121,7 +121,7 @@ fn parse_line_num(s: &str, require_l_prefix: bool) -> Option<usize> {
 
 fn try_parse_line_range(s: &str) -> Option<TargetSelector> {
     let trimmed = s.trim();
-    if let Some((lhs, rhs)) = trimmed.split_once('-') {
+    if let Some((lhs, rhs)) = trimmed.split_once("..").or_else(|| trimmed.split_once('-')) {
         let start = parse_line_num(lhs.trim(), false)?;
         let end = parse_line_num(rhs.trim(), false)?;
         if start == 0 || end == 0 || start > end {
@@ -129,7 +129,7 @@ fn try_parse_line_range(s: &str) -> Option<TargetSelector> {
         }
         return Some(TargetSelector::LineRange { start, end });
     }
-    if let Some(line) = parse_line_num(trimmed, true) {
+    if let Some(line) = parse_line_num(trimmed, false) {
         if line == 0 {
             return Some(TargetSelector::InvertedLineRange { start: 0, end: 0 });
         }
@@ -142,7 +142,7 @@ fn try_parse_line_range(s: &str) -> Option<TargetSelector> {
 }
 
 fn classify_selector(s: String) -> TargetSelector {
-    if s == "outline" {
+    if s == "outline" || s == "--outline" {
         return TargetSelector::Outline;
     }
     if s == "imports" {

@@ -1,8 +1,10 @@
 use aice_governance::heredoc_targets::is_hunk_fence_line;
 
 pub use crate::hunk_clean::{
-    is_only_hunk_fences_or_blank, strip_gutter_prefix, strip_leading_empty_hunk_fence,
-    strip_numbered_gutter_prefixes, strip_numbered_gutter_prefixes_with_hint,
+    strip_gutter_prefix, strip_numbered_gutter_prefixes, strip_numbered_gutter_prefixes_with_hint,
+};
+pub use crate::hunk_fence::{
+    is_only_hunk_fences_or_blank, strip_leading_empty_hunk_fence,
     strip_stray_overwrite_hunk_fences, strip_trailing_eof_equals, strip_trailing_stray_hunk_fence,
 };
 

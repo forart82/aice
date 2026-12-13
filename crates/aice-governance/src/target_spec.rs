@@ -4,7 +4,10 @@ pub use crate::heredoc_targets::{has_non_drive_colon_slash, has_non_drive_colon_
 pub fn split_target_selector(raw: &str) -> (&str, Option<&str>) {
     let offset = if is_drive_prefix(raw) { 2 } else { 0 };
     let tail = &raw[offset..];
-    if let Some(pos) = tail.find([':', '#']) {
+    for (pos, ch) in tail.char_indices() {
+        if !matches!(ch, ':' | '#') {
+            continue;
+        }
         let split_at = offset + pos;
         if split_at > 0 {
             let file_part = raw[..split_at].trim_end();
@@ -103,7 +106,7 @@ pub fn strip_selector(raw: &str) -> &str {
 }
 
 fn regex_selector_body(sel: &str) -> Option<&str> {
-    if !sel.starts_with('/') || sel.contains("..") {
+    if !sel.starts_with('/') {
         return None;
     }
     let bytes = sel.as_bytes();
@@ -142,12 +145,29 @@ fn is_valid_regex_selector(sel: &str) -> bool {
     regex_selector_body(sel).is_some()
 }
 
+fn is_line_range_with_dots(sel: &str) -> bool {
+    let Some((lhs, rhs)) = sel.split_once("..") else {
+        return false;
+    };
+    if rhs.contains("..") {
+        return false;
+    }
+    let is_line = |p: &str| {
+        let digits = p.strip_prefix(['L', 'l']).unwrap_or(p);
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    };
+    is_line(lhs) && is_line(rhs)
+}
+
 fn is_valid_single_selector(sel: &str) -> bool {
-    if sel.is_empty() || sel.contains("..") {
+    if sel.is_empty() {
         return false;
     }
     if sel.starts_with('/') {
         return is_valid_regex_selector(sel);
+    }
+    if sel.contains("..") {
+        return is_line_range_with_dots(sel);
     }
     if sel.contains('/') {
         return false;
@@ -188,7 +208,7 @@ fn is_valid_php_namespace_selector(sel: &str) -> bool {
 }
 
 pub fn is_valid_selector_tail(sel: &str) -> bool {
-    if sel.is_empty() || sel.contains("..") {
+    if sel.is_empty() {
         return false;
     }
     let bytes = sel.as_bytes();

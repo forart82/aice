@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::bpe::{count_both, count_cl100k, count_lines};
-use crate::env::{detect_caller_agent, std_env};
+use crate::env::{detect_caller_agent_with, std_env};
 use crate::ledger::{
     append_event, is_telemetry_suppressed, resolve_gains_path_with,
     should_exclude_from_global_ledger_with,
@@ -132,10 +132,17 @@ fn meter_rich_payload_inner(
     let native_lines = count_lines(input.raw_baseline);
     let aice_lines = count_lines(input.emitted_payload);
     let saved_lines = native_lines as isize - aice_lines as isize;
-    let saved_cl100k = native_bpe.cl100k as isize - aice_bpe.cl100k as isize;
-    let saved_o200k = native_bpe.o200k as isize - aice_bpe.o200k as isize;
-    let realistic_saved_cl100k = realistic_native_cl100k as isize - aice_bpe.cl100k as isize;
+    let saved_cl100k = native_bpe.cl100k.min(isize::MAX as usize) as isize
+        - aice_bpe.cl100k.min(isize::MAX as usize) as isize;
+    let saved_o200k = native_bpe.o200k.min(isize::MAX as usize) as isize
+        - aice_bpe.o200k.min(isize::MAX as usize) as isize;
+    let realistic_saved_cl100k = realistic_native_cl100k.min(isize::MAX as usize) as isize
+        - aice_bpe.cl100k.min(isize::MAX as usize) as isize;
     let content_hash = sha256_hex(input.raw_baseline.as_bytes());
+    let hook_routed = env_fn("AICE_HOOK_ROUTED").is_some_and(|v| {
+        let t = v.trim();
+        t == "1" || t.eq_ignore_ascii_case("true")
+    });
 
     let mut ledger_path = None;
     if input.record_ledger && !suppressed && !excluded {
@@ -155,7 +162,7 @@ fn meter_rich_payload_inner(
         let agent = input
             .agent
             .map(str::to_string)
-            .unwrap_or_else(|| detect_caller_agent(input.surface_label));
+            .unwrap_or_else(|| detect_caller_agent_with(input.surface_label, env_fn));
         let event = TelemetryEvent {
             timestamp_ms: ts_ms,
             timestamp: epoch_ms_to_iso(ts_ms),
@@ -185,6 +192,7 @@ fn meter_rich_payload_inner(
             preserved_trivia_tokens: input.preserved_trivia_tokens,
             structural_compression_pct: None,
             wasted_input_tokens: input.wasted_input_tokens,
+            hook_routed,
             content_hash: content_hash.clone(),
         };
         let target = resolve_gains_path_with(input.explicit_telemetry_path, env_fn);

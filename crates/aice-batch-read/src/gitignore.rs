@@ -217,20 +217,52 @@ pub fn filter_walk_output(
     out: &mut WalkOutput,
     explicit_targets: &[String],
 ) {
+    filter_walk_output_with_dirs(governed, out, explicit_targets, false);
+}
+
+pub fn filter_walk_output_with_dirs(
+    governed: &Governed,
+    out: &mut WalkOutput,
+    explicit_targets: &[String],
+    dirs_only: bool,
+) {
     let gi = GitIgnoreSet::from_root(governed.project_root());
     if gi.is_empty() {
         return;
     }
-    let explicit: HashSet<String> = explicit_targets
-        .iter()
-        .map(|t| t.replace('\\', "/").trim_start_matches("./").to_string())
-        .collect();
+    let root = governed.project_root();
+    let cwd = governed.cwd();
+    let mut explicit: HashSet<String> = HashSet::new();
+    for t in explicit_targets {
+        let norm = t.replace('\\', "/");
+        let clean = norm.trim_start_matches("./").trim_end_matches('/');
+        if clean.is_empty() || clean == "." {
+            continue;
+        }
+        let p = Path::new(clean);
+        let rel = if p.is_absolute() {
+            to_rel_posix(root, p)
+        } else {
+            to_rel_posix(root, &cwd.join(p))
+        };
+        let rel_clean = rel.trim_end_matches('/');
+        if !rel_clean.is_empty() && rel_clean != "." {
+            explicit.insert(rel_clean.to_string());
+        }
+    }
+    let is_explicit = |rel: &str| {
+        explicit.contains(rel)
+            || explicit.iter().any(|e| {
+                rel.strip_prefix(e.as_str()).is_some_and(|rest| rest.starts_with('/'))
+            })
+    };
     out.files.retain(|f| {
-        let rel = to_rel_posix(governed.project_root(), &f.path);
-        explicit.contains(&rel) || !gi.is_ignored(&f.path, false)
+        let rel = to_rel_posix(root, &f.path);
+        let is_dir = dirs_only || (f.line_count == 0 && f.byte_size == 0 && f.path.is_dir());
+        is_explicit(&rel) || !gi.is_ignored(&f.path, is_dir)
     });
     out.boundary_dirs.retain(|d| {
-        let rel = to_rel_posix(governed.project_root(), d);
-        explicit.contains(&rel) || !gi.is_ignored(d, true)
+        let rel = to_rel_posix(root, d);
+        is_explicit(&rel) || !gi.is_ignored(d, true)
     });
 }

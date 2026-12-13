@@ -1,8 +1,10 @@
 use aice_governance::{AdminAction, AdminGoverned, AdminOp};
+use aice_telemetry::env::{has_telemetry_override_with, std_env};
 use aice_telemetry::{
     AnalyzeOptions, GainQuery, analyze_project, analyze_report_to_json, build_gain_report,
-    format_analyze_report, format_global_gain_dashboard, format_project_gain_detail,
-    gain_report_to_json, project_detail_to_json, reset_result_to_json, reset_telemetry_history,
+    format_analyze_report, format_global_gain_dashboard_with_options,
+    format_project_gain_detail_with_options, gain_report_to_json, project_detail_to_json,
+    reset_result_to_json, reset_telemetry_history,
 };
 
 use crate::admin_flow::seal_simple;
@@ -17,7 +19,7 @@ pub(crate) fn run_telemetry_admin(
             project,
             unique,
             all,
-            interactive: _,
+            interactive,
             json,
             reset,
             yes,
@@ -37,20 +39,22 @@ pub(crate) fn run_telemetry_admin(
                     reset_result_to_json(&res)
                 } else {
                     format!(
-                        "✔ Telemetry history reset (gains_removed={}, errors_removed={})\n",
-                        res.removed_gains, res.removed_errors
+                        "✔ Telemetry history reset (gains_removed={}, errors_removed={}, routing_removed={})\n",
+                        res.removed_gains, res.removed_errors, res.removed_routing
                     )
                 };
                 return Ok(seal_simple(governed, out, String::new(), 0));
             }
 
+            let has_override = has_telemetry_override_with(None, &std_env);
             let query = GainQuery {
                 project: if *all { None } else { project.clone() },
                 unique: *unique,
                 telemetry_path: None,
-                drop_ephemeral: false,
+                drop_ephemeral: !*all && !has_override,
             };
             let report = build_gain_report(&query);
+            let expanded = *interactive || *all;
             let out = if *json {
                 if !*all
                     && project.is_some()
@@ -61,9 +65,9 @@ pub(crate) fn run_telemetry_admin(
                     gain_report_to_json(&report)
                 }
             } else if let Some(detail) = &report.project_detail {
-                format_project_gain_detail(detail)
+                format_project_gain_detail_with_options(detail, expanded)
             } else {
-                format_global_gain_dashboard(&report)
+                format_global_gain_dashboard_with_options(&report, expanded)
             };
             Ok(seal_simple(governed, out, String::new(), 0))
         }

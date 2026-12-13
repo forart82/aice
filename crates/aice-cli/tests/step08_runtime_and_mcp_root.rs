@@ -323,10 +323,17 @@ fn mcp_workspace_root_neutral_symlink_disabled_and_system_root_guards() {
     assert!(resp_is_error(&frames[4]), "escaping symlink in MCP must error: {:?}", frames[4]);
     assert!(!resp_text(&frames[4]).contains("SECRET_OUTSIDE_MCP"));
 
-    // 2. Disabled launch_cwd + different workspaceFolders/rootUri: keep blocking AND explain clearly
+    // 2. Disabled launch_cwd + enabled workspaceFolders/rootUri:
+    //    do NOT wedge the session! Relative targets fail closed with Disabled,
+    //    while explicit targets inside the enabled session root succeed.
     let en_uri = format!("file://{}", real_en.display());
     let init_dis_launch = format!(
         r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"rootUri":"{en_uri}","workspaceFolders":[{{"uri":"{en_uri}"}}]}}}}"#
+    );
+    let explicit_en = real_en.join("src/lib.rs");
+    let explicit_call = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"aice_read","arguments":{{"targets":["{}"]}}}}}}"#,
+        explicit_en.display()
     );
     let (code_d, frames_d, _) = run_mcp(
         &ws_dis,
@@ -334,6 +341,7 @@ fn mcp_workspace_root_neutral_symlink_disabled_and_system_root_guards() {
         &[
             &init_dis_launch,
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"targets":["src/lib.rs"]}}}"#,
+            &explicit_call,
         ],
     );
     assert_eq!(code_d, 0);
@@ -351,16 +359,14 @@ fn mcp_workspace_root_neutral_symlink_disabled_and_system_root_guards() {
         init_instr.contains("aice_read") && init_instr.contains("aice_splice"),
         "instructions must retain tool names: {init_instr}"
     );
-    assert!(
-        init_instr.contains("enabled") && init_instr.contains("aice enable"),
-        "initialize instructions should explain disabled launch_cwd override block: {init_instr}"
-    );
-    assert!(resp_is_error(&frames_d[1]), "disabled launch_cwd must still block: {:?}", frames_d[1]);
+    assert!(resp_is_error(&frames_d[1]), "relative target from disabled launch_cwd must fail closed: {:?}", frames_d[1]);
     let err_txt = resp_text(&frames_d[1]);
     assert!(
-        err_txt.contains("enabled") && err_txt.contains("launch_cwd") && err_txt.contains("aice enable"),
+        err_txt.contains("enabled") && err_txt.contains("aice enable"),
         "disabled launch_cwd tool error should explain why & fix: {err_txt}"
     );
+    assert!(!resp_is_error(&frames_d[2]), "explicit target inside enabled session root must NOT be wedged: {:?}", frames_d[2]);
+    assert!(resp_text(&frames_d[2]).contains("mcp_symlink_ok"), "expected enabled file content: {}", resp_text(&frames_d[2]));
 
     // 3. Hostile falsification: neutral launch + disabled explicit root (direct & symlink) MUST be rejected/blocked
     for bad_dis in [&ws_dis, &link_dis] {
@@ -457,4 +463,118 @@ fn verify_watchdog_defaults_and_wall_clock_ceiling_falsification() {
         check_watchdog_deadline(65_000, 5_000, idle, wall),
         WatchdogVerdict::IdleTimedOut
     );
+}
+
+#[test]
+fn mcp_nonblocking_roots_list_and_multi_root_routing() {
+    let dir = TempDir::new("mcp_multi_roots");
+    let home = dir.path().join("home");
+    let neutral = dir.path().join("neutral");
+    let root_a = dir.path().join("ws_a");
+    let root_b = dir.path().join("ws_b");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&neutral).unwrap();
+    fs::create_dir_all(root_a.join("src")).unwrap();
+    fs::create_dir_all(root_b.join("src")).unwrap();
+    fs::write(root_a.join("aice.config.json"), "{\"enabled\": true}\n").unwrap();
+    fs::write(root_b.join("aice.config.json"), "{\"enabled\": true}\n").unwrap();
+    fs::write(root_a.join("src/a.rs"), "pub fn from_a() -> i32 { 1 }\n").unwrap();
+    fs::write(root_b.join("src/b.rs"), "pub fn from_b() -> i32 { 2 }\n").unwrap();
+
+    let uri_a = format!("file://{}", root_a.display());
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"roots":{"listChanged":true}}}}"#;
+    let initialized = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    let roots_resp = format!(
+        r#"{{"jsonrpc":"2.0","id":900001,"result":{{"roots":[{{"uri":"{uri_a}","name":"a"}}]}}}}"#
+    );
+    let read_a = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/a.rs"}}}"#;
+    let uri_b = format!("file://{}", root_b.display());
+    let roots_changed = r#"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#;
+    let roots_resp2 = format!(
+        r#"{{"jsonrpc":"2.0","id":900002,"result":{{"roots":[{{"uri":"{uri_a}"}},{{"uri":"{uri_b}"}}]}}}}"#
+    );
+    let read_b = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"aice_read","arguments":{{"path":"{}"}}}}}}"#,
+        root_b.join("src/b.rs").display()
+    );
+
+    let (code, frames, _) = run_mcp(
+        &neutral,
+        &home,
+        &[init, initialized, &roots_resp, read_a, roots_changed, &roots_resp2, &read_b],
+    );
+    assert_eq!(code, 0);
+    // Should include: init resp(id=1), roots/list req(id="aice-roots-1"), read_a resp(id=2), roots/list req(id="aice-roots-2"), read_b resp(id=3)
+    fn jstr<'a>(f: &'a JsonValue, k: &str) -> Option<&'a str> {
+        f.as_object().and_then(|o| o.get(k)).and_then(JsonValue::as_str)
+    }
+    fn jfield<'a>(f: &'a JsonValue, k: &str) -> Option<&'a JsonValue> {
+        f.as_object().and_then(|o| o.get(k))
+    }
+    assert!(frames.iter().any(|f| jstr(f, "method") == Some("roots/list")), "expected non-blocking roots/list request: {frames:?}");
+    assert!(!frames.iter().any(|f| jfield(f, "error").is_some()), "roots/list response frames must NOT trigger -32600 errors: {frames:?}");
+    let resp_a = frames.iter().find(|f| jfield(f, "id").and_then(JsonValue::as_i64) == Some(2)).expect("id=2");
+    assert!(!resp_is_error(resp_a), "read_a failed: {resp_a:?}");
+    assert!(resp_text(resp_a).contains("from_a"), "expected from_a in {resp_a:?}");
+    let resp_b = frames.iter().find(|f| jfield(f, "id").and_then(JsonValue::as_i64) == Some(3)).expect("id=3");
+    assert!(!resp_is_error(resp_b), "read_b failed: {resp_b:?}");
+    assert!(resp_text(resp_b).contains("from_b"), "expected from_b in {resp_b:?}");
+}
+
+#[test]
+fn verify_m4_disabled_guard_builtins_after_flags_fd_drain_and_failure_telemetry() {
+    let dir = TempDir::new("verify_m4");
+    dir.write("aice.config.json", "{\"enabled\": false}\n");
+    let tel = dir.path().join("telemetry/gains.jsonl");
+    let err_log = dir.path().join("telemetry/errors.jsonl");
+    let tel_str = tel.to_string_lossy().into_owned();
+
+    // 1. Disabled workspace MUST fail closed with exit 1 and NOT spawn child
+    let dis_marker = dir.path().join("should_not_exist");
+    let dis_cmd = format!("touch {}", dis_marker.display());
+    let dis = run_aice(dir.path(), &["verify", "-c", &dis_cmd], &[("AICE_TELEMETRY_PATH", &tel_str)]);
+    assert_eq!(dis.status.code(), Some(1));
+    assert!(!dis_marker.exists(), "verify must NOT spawn child when enabled=false");
+
+    // Enable workspace
+    dir.write("aice.config.json", "{\"enabled\": true}\n");
+
+    // 2. Builtin `cd` + `export` + `--raw` AFTER `-c` MUST work cleanly (no `exec cd` failure)
+    let builtin_out = run_aice(
+        dir.path(),
+        &["verify", "-c", "cd /tmp && export AICE_B=ok && printf '%s' \"$AICE_B\"", "--raw", "--timeout", "10"],
+        &[("AICE_TELEMETRY_PATH", &tel_str)],
+    );
+    assert_eq!(builtin_out.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&builtin_out.stderr));
+    assert_eq!(String::from_utf8_lossy(&builtin_out.stdout), "ok");
+
+    // 3. Inherited FD background daemon MUST NOT hang verify
+    let t0 = Instant::now();
+    let daemon = run_aice(
+        dir.path(),
+        &["verify", "--raw", "-c", "(sleep 5) & echo daemon_done"],
+        &[("AICE_TELEMETRY_PATH", &tel_str)],
+    );
+    let elapsed = t0.elapsed();
+    assert_eq!(daemon.status.code(), Some(0));
+    assert!(elapsed < Duration::from_secs(3), "verify hung on inherited FD daemon: {elapsed:?}");
+    assert!(String::from_utf8_lossy(&daemon.stdout).contains("daemon_done"));
+
+    // 4. Failing command MUST NOT contaminate gains.jsonl with positive saved_tokens, and MUST log errors.jsonl
+    let before_gains = fs::read_to_string(&tel).unwrap_or_default();
+    let before_lines = before_gains.lines().count();
+    let fail = run_aice(
+        dir.path(),
+        &["verify", "-c", "echo fail_msg && exit 2"],
+        &[("AICE_TELEMETRY_PATH", &tel_str)],
+    );
+    assert_eq!(fail.status.code(), Some(2));
+    let after_gains = fs::read_to_string(&tel).unwrap_or_default();
+    assert_eq!(
+        after_gains.lines().count(),
+        before_lines,
+        "failed verify must NOT append positive savings to gains.jsonl: {after_gains}"
+    );
+    let errs = fs::read_to_string(&err_log).expect("errors.jsonl must exist after verify failure");
+    assert!(errs.contains("\"operation\":\"verify\""), "expected verify failure in errors.jsonl: {errs}");
 }

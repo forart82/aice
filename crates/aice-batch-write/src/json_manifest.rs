@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use aice_governance::{JsonValue, WriteOp, parse_json, split_target_selector};
+use aice_governance::{JsonValue, WriteOp, parse_json, split_target_selector_in_dir};
 
 use crate::manifest::validate_selector;
 use crate::types::BatchSpliceItem;
@@ -50,11 +50,12 @@ fn parse_edit_obj(
     default_file: Option<&PathBuf>,
     op: &WriteOp,
     require_target_sel: bool,
+    cwd: &Path,
 ) -> Result<BatchSpliceItem, String> {
     let raw_path = str_field(map, &["filePath", "file", "path", "file_path", "target"])?;
     let (file_path, inline_sel) = match raw_path {
         Some(ref p) => {
-            let (fp, sel) = split_target_selector(p);
+            let (fp, sel) = split_target_selector_in_dir(p, cwd);
             if fp.is_empty() {
                 return Err("Empty filePath in JSON splice manifest".into());
             }
@@ -118,13 +119,21 @@ fn parse_edit_obj(
 }
 
 pub fn parse_edits_json(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceItem>, String> {
+    parse_edits_json_in_dir(raw, op, Path::new("."))
+}
+
+pub fn parse_edits_json_in_dir(
+    raw: &str,
+    op: &WriteOp,
+    cwd: &Path,
+) -> Result<Vec<BatchSpliceItem>, String> {
     let val = parse_json(raw.trim_start_matches('\u{FEFF}').trim())
         .map_err(|e| format!("Invalid --edits JSON: {e}"))?;
     let (arr, top_file) = match &val {
         JsonValue::Array(a) => (a, None),
         JsonValue::Object(m) => {
             let fp = str_field(m, &["filePath", "file", "path", "file_path", "target"])?
-                .map(|p| PathBuf::from(split_target_selector(&p).0));
+                .map(|p| PathBuf::from(split_target_selector_in_dir(&p, cwd).0));
             match m.get("edits") {
                 Some(JsonValue::Array(a)) => (a, fp),
                 _ => return Err("--edits JSON must be an array or {\"edits\": [...]}".into()),
@@ -143,13 +152,13 @@ pub fn parse_edits_json(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceItem>,
             .ok_or_else(|| "Invalid element in --edits JSON: expected object".to_string())?;
         if let Some(JsonValue::Array(nested_edits)) = map.get("edits") {
             let fp = str_field(map, &["filePath", "file", "path", "file_path", "target"])?
-                .map(|p| PathBuf::from(split_target_selector(&p).0));
+                .map(|p| PathBuf::from(split_target_selector_in_dir(&p, cwd).0));
             for sub in nested_edits {
                 let sub_map = sub.as_object().ok_or_else(|| "Invalid nested edit in --edits JSON".to_string())?;
-                out.push(parse_edit_obj(sub_map, fp.as_ref().or(default_fp), op, true)?);
+                out.push(parse_edit_obj(sub_map, fp.as_ref().or(default_fp), op, true, cwd)?);
             }
         } else {
-            out.push(parse_edit_obj(map, default_fp, op, true)?);
+            out.push(parse_edit_obj(map, default_fp, op, true, cwd)?);
         }
     }
     if out.is_empty() {
@@ -159,6 +168,14 @@ pub fn parse_edits_json(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceItem>,
 }
 
 pub fn parse_batch_json(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceItem>, String> {
+    parse_batch_json_in_dir(raw, op, Path::new("."))
+}
+
+pub fn parse_batch_json_in_dir(
+    raw: &str,
+    op: &WriteOp,
+    cwd: &Path,
+) -> Result<Vec<BatchSpliceItem>, String> {
     let val = parse_json(raw.trim_start_matches('\u{FEFF}').trim())
         .map_err(|e| format!("Invalid --batch JSON: {e}"))?;
     let arr = match &val {
@@ -179,13 +196,13 @@ pub fn parse_batch_json(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceItem>,
             .ok_or_else(|| "Invalid element in --batch JSON: expected object".to_string())?;
         if let Some(JsonValue::Array(nested_edits)) = map.get("edits") {
             let fp = str_field(map, &["filePath", "file", "path", "file_path", "target"])?
-                .map(|p| PathBuf::from(split_target_selector(&p).0));
+                .map(|p| PathBuf::from(split_target_selector_in_dir(&p, cwd).0));
             for sub in nested_edits {
                 let sub_map = sub.as_object().ok_or_else(|| "Invalid nested edit in --batch JSON".to_string())?;
-                out.push(parse_edit_obj(sub_map, fp.as_ref().or(op.path.as_ref()), op, true)?);
+                out.push(parse_edit_obj(sub_map, fp.as_ref().or(op.path.as_ref()), op, true, cwd)?);
             }
         } else {
-            out.push(parse_edit_obj(map, op.path.as_ref(), op, false)?);
+            out.push(parse_edit_obj(map, op.path.as_ref(), op, false, cwd)?);
         }
     }
     if out.is_empty() {

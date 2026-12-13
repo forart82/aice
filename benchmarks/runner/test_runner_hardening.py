@@ -706,6 +706,472 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(tt["aice_splice_failed"], 0, f"Splice succeeded before lint failure: {tt}")
             self.assertEqual(qt["verify_cmds_failed"], 1, f"Lint/test failure after splice must count as verify failure: {qt}")
 
+    def test_real_dogfooding_provision_and_pre_tool_use_fallback_and_rewrites(self) -> None:
+        import os  # noqa: PLC0415
+
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+
+        with tempfile.TemporaryDirectory(prefix="aice_dogfood_") as td:
+            root = Path(td)
+            sibling = root / "sibling_repo"
+            sibling.mkdir()
+            (sibling / "aice.config.json").write_text('{"enabled": true}\n', encoding="utf-8")
+            (sibling / "ref.py").write_text("X = 1\n", encoding="utf-8")
+
+            ws = root / "repo"
+            ws.mkdir()
+            (ws / "src").mkdir()
+            (ws / "src" / "app.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+            (ws / "diagram.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            meta = root / "meta_cli"
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_cli", bpe, aice_bin=aice_bin)
+            self.assertIsNotNone(res.isolated_home)
+            self.assertIsNotNone(res.pre_tool_use_script)
+            self.assertTrue(res.pre_tool_use_script.is_file())
+            self.assertFalse(res.aice_mcp_enabled)
+            self.assertTrue((ws / "aice.config.json").is_file())
+            self.assertTrue((ws / "AGENTS.md").is_file())
+            self.assertTrue((ws / "CLAUDE.md").is_file())
+            self.assertIn("<!-- AICE:START", (ws / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertGreater(res.rule_card_bpe_cl100k, 20)
+
+            guard = ws / ".agents" / "bench_arm_guard.py"
+
+            def run_obs(tool: str, args: dict, extra_payload: dict | None = None) -> dict:
+                env = dict(os.environ)
+                env["AICE_BENCH_ARM"] = "gemini_aice_cli"
+                env["AICE_BENCH_AUDIT_LOG"] = str(res.audit_log_path)
+                env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+                env["AICE_AGENT_HOME"] = str(res.isolated_home)
+                env["AICE_PRE_TOOL_USE_SCRIPT"] = str(res.pre_tool_use_script)
+                payload = {"cwd": str(ws), "toolCall": {"name": tool, "args": args}}
+                if extra_payload:
+                    payload.update(extra_payload)
+                proc = subprocess.run(
+                    ["python3", str(guard)],
+                    input=json.dumps(payload),
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=10,
+                    check=True,
+                )
+                return json.loads(proc.stdout.strip())
+
+            # 1. Real pre_tool_use.py rewrites `cat src/app.py` -> `AICE_HOOK_ROUTED=1 aice read --full ...`
+            rw = run_obs("run_command", {"CommandLine": "cat src/app.py"})
+            self.assertEqual(rw["decision"], "allow")
+            self.assertIn("AICE_HOOK_ROUTED=1 aice read", rw.get("overwrite", {}).get("CommandLine", ""))
+
+            # 2. Real pre_tool_use.py allows multimodal .png fallback
+            fb_png = run_obs("read_file", {"Path": str(ws / "diagram.png")})
+            self.assertEqual(fb_png["decision"], "allow")
+
+            # 3. Real pre_tool_use.py allows cross-repo read fallback
+            fb_xrepo = run_obs("read_file", {"Path": str(sibling / "ref.py")})
+            self.assertEqual(fb_xrepo["decision"], "allow")
+
+            # 4. Real pre_tool_use.py allows read-only subagent fallback
+            fb_sub = run_obs(
+                "read_file",
+                {"Path": str(ws / "src" / "app.py")},
+                extra_payload={"agentName": "teamwork_interviewer"},
+            )
+            self.assertEqual(fb_sub["decision"], "allow")
+
+            # 5. Real pre_tool_use.py blocks new native Gemini tools on workspace text files
+            for ntool, nargs in (
+                ("replace", {"file_path": str(ws / "src" / "app.py")}),
+                ("list_directory", {"path": str(ws / "src")}),
+                ("search_file_content", {"path": str(ws / "src")}),
+                ("read_many_files", {"paths": [str(ws / "src" / "app.py")]}),
+            ):
+                blocked = run_obs(ntool, nargs)
+                self.assertEqual(blocked["decision"], "deny", f"Expected deny for {ntool}")
+
+            # 6. Cross-surface isolation: CLI arm blocks aice MCP
+            mcp_blk = run_obs("call_mcp_tool", {"ServerName": "aice", "ToolName": "aice_read", "Arguments": {}})
+            self.assertEqual(mcp_blk["decision"], "deny")
+
+            # Verify routing.jsonl captured fallback + hook_routed + hook_blocked
+            r_lines = [json.loads(x) for x in res.routing_telemetry_path.read_text(encoding="utf-8").splitlines() if x.strip()]
+            reasons = {x.get("reason") for x in r_lines if x.get("routing") == "fallback"}
+            self.assertTrue({"multimodal_or_binary", "cross_repo_read", "subagent_no_aice"}.issubset(reasons), reasons)
+
+    def test_untracked_only_claude_md_exclusion_and_oracle_diff_audit(self) -> None:
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import oracle  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+
+        with tempfile.TemporaryDirectory(prefix="aice_claude_track_") as td:
+            root = Path(td)
+            # Case A: Fresh repo where CLAUDE.md is NOT tracked in HEAD
+            ws_untracked = root / "untracked_repo"
+            ws_untracked.mkdir()
+            (ws_untracked / "main.py").write_text("print(1)\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=ws_untracked, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws_untracked, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws_untracked, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws_untracked, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws_untracked, check=True)
+
+            arms.provision_arm_workspace(ws_untracked, root / "m_u", "gemini_aice_cli", bpe, aice_bin=aice_bin)
+            excl_u = (ws_untracked / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+            self.assertIn("CLAUDE.md", excl_u)
+            self.assertEqual(oracle._git_changed_files(ws_untracked), [])
+            _, dstats_u = oracle.collect_diff_metrics(ws_untracked)
+            self.assertEqual(dstats_u["diff_files_changed"], 0)
+
+            # Case B: Fixture where CLAUDE.md IS legitimately tracked in HEAD
+            ws_tracked = root / "tracked_repo"
+            ws_tracked.mkdir()
+            (ws_tracked / "main.py").write_text("print(1)\n", encoding="utf-8")
+            (ws_tracked / "CLAUDE.md").write_text("# Project Guide\nKeep tests green.\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=ws_tracked, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws_tracked, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws_tracked, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws_tracked, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws_tracked, check=True)
+
+            arms.provision_arm_workspace(ws_tracked, root / "m_t", "gemini_aice_cli", bpe, aice_bin=aice_bin)
+            excl_t = (ws_tracked / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+            self.assertNotIn("CLAUDE.md", excl_t)
+            # Because `aice enable` updated CLAUDE.md or if agent edits CLAUDE.md, oracle MUST report it!
+            (ws_tracked / "CLAUDE.md").write_text("# Project Guide\nModified!\n", encoding="utf-8")
+            self.assertIn("CLAUDE.md", oracle._git_changed_files(ws_tracked))
+            diff_t, dstats_t = oracle.collect_diff_metrics(ws_tracked)
+            self.assertIn("CLAUDE.md", diff_t)
+            self.assertGreaterEqual(dstats_t["diff_files_changed"], 1)
+
+    def test_driver_handles_hook_routed_env_prefix_compact_iserror_and_new_native_tools(self) -> None:
+        import gemini_driver  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="aice_drv_r3_") as td:
+            p = Path(td)
+            audit = p / "audit.jsonl"
+            routing = p / "routing.jsonl"
+            audit.write_text("", encoding="utf-8")
+            routing.write_text(
+                "\n".join([
+                    json.dumps({"routing": "hook_routed", "tool": "run_command", "reason": "shell_read_rewrite"}),
+                    json.dumps({"routing": "fallback", "tool": "read_file", "reason": "multimodal_or_binary"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            stream = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "AICE_HOOK_ROUTED=1 aice read --full src/a.py"},
+                            "output": "Command exited with code 0.\n1: x = 1\n",
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "call_mcp_tool",
+                        "tool_info": {
+                            "name": "call_mcp_tool",
+                            "parameters": {"ServerName": "aice", "ToolName": "aice_read", "Arguments": {"path": "src/b.py"}},
+                            "output": '{"content":[{"type":"text","text":"bad"}],"isError":true}',
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "read_file",
+                        "tool_info": {
+                            "name": "read_file",
+                            "parameters": {"Path": "/tmp/ws/diagram.png"},
+                            "output": "PNG image",
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "replace",
+                        "tool_info": {
+                            "name": "replace",
+                            "parameters": {"file_path": "/tmp/ws/src/a.py"},
+                            "output": "Updated",
+                        },
+                    },
+                }),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "usage": {}}}),
+            ]
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream, "gemini_aice_both", audit, 0, 0, routing_log_path=routing
+            )
+            su = parsed["surface_usage"]
+            tt = parsed["turns_and_tools"]
+            rs = parsed["routingStats"]
+            self.assertEqual(su["aice_cli_by_subcommand"].get("read"), 1)
+            self.assertEqual(tt["aice_tool_failed"], 1, "Compact {\"isError\":true} must be detected")
+            self.assertEqual(tt["aice_read_failed"], 1)
+            self.assertEqual(su["fallback_file_calls"], 1, "Fallback .png read_file must not be treated as bypass")
+            self.assertEqual(su["native_file_calls"], 1, "Non-fallback `replace` must be flagged as native file call")
+            self.assertGreaterEqual(tt["isolation_violations"], 1)
+            self.assertEqual(rs["directOps"], 0)
+            self.assertEqual(rs["hookRoutedOps"], 1)
+            self.assertEqual(rs["fallbackOps"], 1)
+            self.assertEqual(rs["fallbackReasons"], {"multimodal_or_binary": 1})
+
+    def test_post_hoc_doctor_gain_analyze_parity_against_stream(self) -> None:
+        import os  # noqa: PLC0415
+
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+
+        with tempfile.TemporaryDirectory(prefix="aice_parity_test_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            ws.mkdir()
+            (ws / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            (ws / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            meta = root / "meta"
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_cli", bpe, aice_bin=aice_bin)
+
+            iso_env = dict(os.environ)
+            iso_env["PATH"] = f"{aice_bin.parent}:{iso_env.get('PATH', '')}"
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+
+            # 1. Direct aice read
+            r_direct = subprocess.run(
+                [str(aice_bin), "read", "--full", "app.py"],
+                cwd=ws,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            # 2. Hook-routed command via real observer -> pre_tool_use.py
+            hook_in = json.dumps({"cwd": str(ws), "toolCall": {"name": "run_command", "args": {"CommandLine": "cat app.py"}}})
+            hook_out = json.loads(
+                subprocess.run(
+                    ["python3", str(ws / ".agents" / "bench_arm_guard.py")],
+                    input=hook_in,
+                    env={**iso_env, "AICE_BENCH_ARM": "gemini_aice_cli", "AICE_BENCH_AUDIT_LOG": str(res.audit_log_path)},
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+            )
+            rewritten = hook_out["overwrite"]["CommandLine"]
+            r_routed = subprocess.run(
+                ["sh", "-c", rewritten],
+                cwd=ws,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            # 3. Multimodal .png fallback via real observer -> pre_tool_use.py
+            png_in = json.dumps({"cwd": str(ws), "toolCall": {"name": "read_file", "args": {"Path": str(ws / "logo.png")}}})
+            png_out = json.loads(
+                subprocess.run(
+                    ["python3", str(ws / ".agents" / "bench_arm_guard.py")],
+                    input=png_in,
+                    env={**iso_env, "AICE_BENCH_ARM": "gemini_aice_cli", "AICE_BENCH_AUDIT_LOG": str(res.audit_log_path)},
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+            )
+            self.assertEqual(png_out["decision"], "allow")
+
+            stream_lines = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice read --full app.py"}, "output": "Command exited with code 0.\n" + r_direct.stdout}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": rewritten}, "output": "Command exited with code 0.\n" + r_routed.stdout}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "read_file", "tool_info": {"name": "read_file", "parameters": {"Path": str(ws / "logo.png")}, "output": "PNG"}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "11111111-2222-4333-8444-555555555555", "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20}}}),
+            ]
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines,
+                "gemini_aice_cli",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            tdir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, parsed["conversation_id"])
+            rep = parity.verify_post_hoc_parity(
+                ws,
+                aice_bin,
+                res.telemetry_dir,
+                tdir,
+                parsed,
+                isolated_home=res.isolated_home,
+            )
+            self.assertTrue(rep["parity_ok"], f"Expected 1:1 parity, got mismatches: {rep}")
+            self.assertGreaterEqual(rep["analyze_session_count"], 1)
+            self.assertEqual(rep["gain_routing_stats"]["directOps"], 1)
+            self.assertEqual(rep["gain_routing_stats"]["hookRoutedOps"], 1)
+            self.assertEqual(rep["gain_routing_stats"]["fallbackOps"], 1)
+            self.assertEqual(rep["unlogged_bypasses"], 0)
+
+            # Negative check: an unlogged native file bypass MUST fail parity!
+            bad_parsed = json.loads(json.dumps(parsed))
+            bad_parsed["surface_usage"]["native_file_calls"] = 1
+            bad_rep = parity.verify_post_hoc_parity(
+                ws,
+                aice_bin,
+                res.telemetry_dir,
+                tdir,
+                bad_parsed,
+                isolated_home=res.isolated_home,
+            )
+            self.assertFalse(bad_rep["parity_ok"], "Unlogged bypass MUST fail post-hoc parity")
+
+    def test_isolated_home_install_upgrade_and_uninstall_hygiene(self) -> None:
+        import os  # noqa: PLC0415
+
+        import config  # noqa: PLC0415
+
+        repo_root = config.REPO_ROOT
+        install_sh = repo_root / "install.sh"
+        uninstall_sh = repo_root / "uninstall.sh"
+        self.assertTrue(install_sh.is_file() and uninstall_sh.is_file())
+
+        with tempfile.TemporaryDirectory(prefix="aice_inst_hygiene_") as td:
+            root = Path(td)
+            iso_home = root / "home"
+            proj_dir = root / "projects" / "sample_proj"
+            iso_home.mkdir(parents=True)
+            proj_dir.mkdir(parents=True)
+            (proj_dir / "aice.config.json").write_text('{"enabled": true}\n', encoding="utf-8")
+
+            # Seed legacy agent state before `./install.sh -u`
+            (iso_home / ".gemini" / "config").mkdir(parents=True)
+            (iso_home / ".gemini" / "config" / "hooks.json").write_text(
+                json.dumps({
+                    "aice-guard": {
+                        "PreToolUse": [{
+                            "matcher": ".*",
+                            "hooks": [{"type": "command", "command": f"python3 {iso_home}/.aice/hooks/pre_tool_use.py --hook=nudge", "timeout": 5}],
+                        }]
+                    }
+                }),
+                encoding="utf-8",
+            )
+            (iso_home / ".aice" / "hooks").mkdir(parents=True)
+            (iso_home / ".aice" / "hooks" / "pre_tool_use.py").write_text("# stale v0.0.1\n", encoding="utf-8")
+            (iso_home / ".claude").mkdir(parents=True)
+            (iso_home / ".claude" / "settings.json").write_text(
+                json.dumps({
+                    "hooks": {
+                        "PreToolUse": [{
+                            "matcher": ".*",
+                            "hooks": [{"type": "command", "command": f"python3 {iso_home}/.aice/hooks/pre_tool_use.py --hook=strict"}],
+                        }]
+                    }
+                }),
+                encoding="utf-8",
+            )
+            (iso_home / ".config" / "opencode").mkdir(parents=True)
+            (iso_home / ".config" / "opencode" / "opencode.json").write_text(
+                json.dumps({"mcpServers": {"aice": {"command": "aice", "args": ["mcp"]}}}),
+                encoding="utf-8",
+            )
+
+            env = dict(os.environ)
+            env["HOME"] = str(iso_home)
+            env["AICE_AGENT_HOME"] = str(iso_home)
+            env["AICE_HOME"] = str(iso_home / ".aice")
+            env["CARGO_TARGET_DIR"] = str(config.resolve_aice_bin().parents[1])
+            env.pop("CLAUDE_CONFIG_DIR", None)
+            env.pop("ANTIGRAVITY_APP_DATA_DIR", None)
+
+            inst = subprocess.run(
+                ["bash", str(install_sh), "-u", "--no-update", "-y", "--no-cheatsheet"],
+                cwd=repo_root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(inst.returncode, 0, f"install.sh failed:\n{inst.stdout}\n{inst.stderr}")
+            self.assertTrue((iso_home / ".local" / "bin" / "aice").is_file())
+
+            # Legacy --hook=nudge / --hook=strict MUST be upgraded to --hook=active and pre_tool_use.py refreshed
+            agy_hooks_after = (iso_home / ".gemini" / "config" / "hooks.json").read_text(encoding="utf-8")
+            claude_set_after = (iso_home / ".claude" / "settings.json").read_text(encoding="utf-8")
+            self.assertNotIn("--hook=nudge", agy_hooks_after)
+            self.assertNotIn("--hook=strict", claude_set_after)
+            self.assertIn("--hook=active", agy_hooks_after)
+            self.assertIn("--hook=active", claude_set_after)
+            hook_py = (iso_home / ".aice" / "hooks" / "pre_tool_use.py").read_text(encoding="utf-8")
+            self.assertNotIn("stale v0.0.1", hook_py)
+
+            # OpenCode config MUST use `"mcp"`, NOT invalid `"mcpServers"`
+            oc_cfg = json.loads((iso_home / ".config" / "opencode" / "opencode.json").read_text(encoding="utf-8"))
+            self.assertIn("aice", oc_cfg.get("mcp", {}))
+            self.assertNotIn("mcpServers", oc_cfg)
+
+            # Now run uninstall.sh in isolated HOME and verify ZERO stale hooks/entries/configs remain!
+            uninst = subprocess.run(
+                ["bash", str(uninstall_sh), "-y", "--projects-dir", str(root / "projects")],
+                cwd=repo_root,
+                env={**env, "PATH": f"{iso_home / '.local' / 'bin'}:{env.get('PATH', '')}"},
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(uninst.returncode, 0, f"uninstall.sh failed:\n{uninst.stdout}\n{uninst.stderr}")
+            self.assertFalse((iso_home / ".local" / "bin" / "aice").exists())
+            self.assertFalse((iso_home / ".aice").exists())
+            self.assertFalse((proj_dir / "aice.config.json").exists())
+            self.assertNotIn("pre_tool_use.py", (iso_home / ".gemini" / "config" / "hooks.json").read_text(encoding="utf-8"))
+            self.assertNotIn("pre_tool_use.py", (iso_home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            oc_after = json.loads((iso_home / ".config" / "opencode" / "opencode.json").read_text(encoding="utf-8"))
+            self.assertNotIn("aice", oc_after.get("mcp", {}))
+            self.assertNotIn("aice", oc_after.get("mcpServers", {}))
+
 
 if __name__ == "__main__":
     unittest.main()

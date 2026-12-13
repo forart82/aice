@@ -194,12 +194,16 @@ pub fn sync_project_workspace_rules_for_mode(
     let block = mandatory_rules_for_mode(mode);
     let res = upsert_markdown_directive(&agents_md, Some(block), true, force)
         .unwrap_or(RulesSyncStatus { updated: false, skipped_reason: Some("write error".into()) });
-    for candidate in [&claude_md, &dot_claude_md] {
-        if candidate.is_file() {
-            if std::fs::read_to_string(candidate).is_ok_and(|c| has_agents_md_include(&c)) {
-                let _ = remove_markdown_directive(candidate, true);
-            } else {
-                let _ = upsert_markdown_directive(candidate, Some(block), false, force);
+    if !claude_md.exists() && !dot_claude_md.exists() {
+        let _ = upsert_markdown_directive(&claude_md, Some(block), false, force);
+    } else {
+        for candidate in [&claude_md, &dot_claude_md] {
+            if candidate.is_file() {
+                if std::fs::read_to_string(candidate).is_ok_and(|c| has_agents_md_include(&c)) {
+                    let _ = remove_markdown_directive(candidate, true);
+                } else {
+                    let _ = upsert_markdown_directive(candidate, Some(block), false, force);
+                }
             }
         }
     }

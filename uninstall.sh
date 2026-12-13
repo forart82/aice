@@ -268,15 +268,18 @@ if [[ "$KEEP_AGENTS" -eq 0 ]]; then
     AICE_RUNNER="${SCRIPT_DIR}/target/release/aice"
   fi
 
-strip_claude_mcp_json_fallback() {
+strip_agent_configs_fallback() {
   command -v python3 >/dev/null 2>&1 || return 0
   local agent_home="${AICE_AGENT_HOME:-${HOME}}"
-  local targets=("${agent_home}/.claude.json" "${agent_home}/.claude/settings.json")
+  local claude_cfg=""
   if [[ -z "${AICE_AGENT_HOME:-}" ]] && [[ -n "${CLAUDE_CONFIG_DIR:-}" ]]; then
-    targets+=("${CLAUDE_CONFIG_DIR}/.claude.json" "${CLAUDE_CONFIG_DIR}/settings.json")
+    claude_cfg="${CLAUDE_CONFIG_DIR}"
   fi
-  python3 - "${targets[@]}" <<'PY'
+  python3 - "$agent_home" "$claude_cfg" <<'PY'
 import json, os, stat, sys
+
+home = sys.argv[1]
+claude_cfg = sys.argv[2]
 
 def strip_jsonc(s):
     if s.startswith("\ufeff"):
@@ -309,37 +312,48 @@ def strip_jsonc(s):
         else:
             out.append(ch)
             i += 1
-    return "".join(out)
+    cleaned = "".join(out)
+    # Strip trailing commas outside strings for JSONC tolerance
+    res, j, m, in_s = [], 0, len(cleaned), False
+    while j < m:
+        c = cleaned[j]
+        if in_s:
+            res.append(c)
+            if c == "\\" and j + 1 < m:
+                j += 1
+                res.append(cleaned[j])
+            elif c == '"':
+                in_s = False
+            j += 1
+            continue
+        if c == '"':
+            in_s = True
+            res.append(c)
+            j += 1
+        elif c == ",":
+            k = j + 1
+            while k < m and cleaned[k] in " \t\r\n":
+                k += 1
+            if k < m and cleaned[k] in "}]":
+                j += 1
+                continue
+            res.append(c)
+            j += 1
+        else:
+            res.append(c)
+            j += 1
+    return "".join(res)
 
-for raw_path in sys.argv[1:]:
-    if not os.path.isfile(raw_path):
-        continue
-    path = os.path.realpath(raw_path)
-    try:
-        raw = open(path, "r", encoding="utf-8").read()
-        data = json.loads(strip_jsonc(raw))
-    except Exception:
-        continue
-    if not isinstance(data, dict):
-        continue
-    changed = False
-    servers = data.get("mcpServers")
-    if isinstance(servers, dict) and "aice" in servers:
-        del servers["aice"]
-        changed = True
-        if os.path.basename(path) == "settings.json" and not servers:
-            del data["mcpServers"]
-    if not changed:
-        continue
-    tmp = f"{path}.aice.uninstall.{os.getpid()}.tmp"
+def atomic_write(path, content):
+    real = os.path.realpath(path)
+    tmp = f"{real}.aice.uninstall.{os.getpid()}.tmp"
+    orig_mode = stat.S_IMODE(os.stat(real).st_mode)
     relaxed = False
-    orig_mode = stat.S_IMODE(os.stat(path).st_mode)
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, orig_mode | 0o200)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, indent=2, sort_keys=True)
-                fh.write("\n")
+                fh.write(content)
                 fh.flush()
         except Exception:
             try:
@@ -348,10 +362,10 @@ for raw_path in sys.argv[1:]:
                 pass
             raise
         if not (orig_mode & 0o200):
-            os.chmod(path, orig_mode | 0o200)
+            os.chmod(real, orig_mode | 0o200)
             relaxed = True
-        os.replace(tmp, path)
-        os.chmod(path, orig_mode)
+        os.replace(tmp, real)
+        os.chmod(real, orig_mode)
     except OSError:
         try:
             os.unlink(tmp)
@@ -359,9 +373,191 @@ for raw_path in sys.argv[1:]:
             pass
         if relaxed:
             try:
-                os.chmod(path, orig_mode)
+                os.chmod(real, orig_mode)
             except OSError:
                 pass
+
+def is_aice_hook_entry(entry):
+    if not isinstance(entry, dict):
+        return False
+    cmd = entry.get("command")
+    if isinstance(cmd, str) and ".aice/hooks/pre_tool_use.py" in cmd.replace("\\", "/"):
+        return True
+    hooks = entry.get("hooks")
+    if isinstance(hooks, list):
+        return any(
+            isinstance(h, dict) and isinstance(h.get("command"), str)
+            and ".aice/hooks/pre_tool_use.py" in h["command"].replace("\\", "/")
+            for h in hooks
+        )
+    return False
+
+def clean_json_file(raw_path, prune_mcp=False, is_agy_hooks=False):
+    if not os.path.isfile(raw_path):
+        return
+    try:
+        data = json.loads(strip_jsonc(open(raw_path, "r", encoding="utf-8").read()))
+    except Exception:
+        return
+    if not isinstance(data, dict):
+        return
+    changed = False
+    if is_agy_hooks:
+        for k in list(data.keys()):
+            v = data.get(k)
+            if k == "aice-guard" or (
+                isinstance(v, dict) and isinstance(v.get("PreToolUse"), list)
+                and any(is_aice_hook_entry(e) for e in v["PreToolUse"])
+            ):
+                del data[k]
+                changed = True
+    else:
+        for key in ("mcpServers", "mcp"):
+            m = data.get(key)
+            if isinstance(m, dict) and "aice" in m:
+                del m["aice"]
+                changed = True
+                if prune_mcp and not m:
+                    del data[key]
+        hooks = data.get("hooks")
+        if isinstance(hooks, dict) and isinstance(hooks.get("PreToolUse"), list):
+            kept = [e for e in hooks["PreToolUse"] if not is_aice_hook_entry(e)]
+            if len(kept) != len(hooks["PreToolUse"]):
+                changed = True
+                if kept:
+                    hooks["PreToolUse"] = kept
+                else:
+                    del hooks["PreToolUse"]
+                if not hooks:
+                    del data["hooks"]
+    if changed:
+        atomic_write(raw_path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+
+claude_dirs = [os.path.join(home, ".claude")]
+claude_jsons = [os.path.join(home, ".claude.json")]
+if claude_cfg:
+    claude_dirs.append(claude_cfg)
+    claude_jsons.append(os.path.join(claude_cfg, ".claude.json"))
+
+for cj in claude_jsons:
+    clean_json_file(cj, prune_mcp=False)
+for cd in claude_dirs:
+    clean_json_file(os.path.join(cd, "settings.json"), prune_mcp=True)
+
+clean_json_file(os.path.join(home, ".gemini", "settings.json"), prune_mcp=True)
+clean_json_file(os.path.join(home, ".gemini", "config", "mcp_config.json"), prune_mcp=False)
+clean_json_file(os.path.join(home, ".gemini", "config", "hooks.json"), is_agy_hooks=True)
+clean_json_file(os.path.join(home, ".config", "opencode", "opencode.json"), prune_mcp=True)
+clean_json_file(os.path.join(home, ".cursor", "mcp.json"), prune_mcp=False)
+
+codex_toml = os.path.join(home, ".codex", "config.toml")
+if os.path.isfile(codex_toml):
+    try:
+        raw = open(codex_toml, "r", encoding="utf-8").read()
+        out, in_aice, found = [], False, False
+        for line in raw.splitlines():
+            t = line.strip().split("#", 1)[0].strip()
+            if t == "[mcp_servers.aice]":
+                in_aice, found = True, True
+                continue
+            if in_aice:
+                if t.startswith("[") and t.endswith("]"):
+                    in_aice = False
+                    out.append(line)
+                continue
+            out.append(line)
+        if found:
+            text = "\n".join(out).strip()
+            if not text:
+                os.unlink(codex_toml)
+            else:
+                atomic_write(codex_toml, text + "\n")
+    except Exception:
+        pass
+
+goose_yaml = os.path.join(home, ".config", "goose", "config.yaml")
+if os.path.isfile(goose_yaml):
+    try:
+        raw = open(goose_yaml, "r", encoding="utf-8").read()
+        out, in_ext, in_aice, found = [], False, False, False
+        for line in raw.splitlines():
+            indent = len(line) - len(line.lstrip())
+            t = line.strip()
+            if not t or t.startswith("#"):
+                if not in_aice:
+                    out.append(line)
+                continue
+            if indent == 0:
+                in_aice = False
+                in_ext = t.startswith("extensions:")
+                out.append(line)
+            elif in_ext and indent <= 2 and t.startswith("aice:"):
+                in_aice, found = True, True
+            elif in_aice and indent > 2:
+                continue
+            else:
+                in_aice = False
+                out.append(line)
+        if found:
+            atomic_write(goose_yaml, "\n".join(out).rstrip() + "\n")
+    except Exception:
+        pass
+
+aider_yaml = os.path.join(home, ".aider.conf.yml")
+conv_path = os.path.join(home, ".aider", "CONVENTIONS.md")
+if os.path.isfile(aider_yaml):
+    try:
+        raw = open(aider_yaml, "r", encoding="utf-8").read()
+        lines = raw.splitlines()
+        out, i, found = [], 0, False
+        while i < len(lines):
+            line = lines[i]
+            indent = len(line) - len(line.lstrip())
+            t = line.strip()
+            if indent == 0 and t.startswith("read:"):
+                rest = t[5:].strip()
+                items = []
+                if not rest:
+                    i += 1
+                    while i < len(lines) and (not lines[i].strip() or lines[i].startswith((" ", "\t"))):
+                        st = lines[i].strip()
+                        if st.startswith("-"):
+                            u = st[1:].strip().strip("'\"")
+                            if u == conv_path:
+                                found = True
+                            elif u:
+                                items.append(u)
+                        i += 1
+                else:
+                    if rest.startswith("[") and rest.endswith("]"):
+                        for item in rest[1:-1].split(","):
+                            u = item.strip().strip("'\"")
+                            if u == conv_path:
+                                found = True
+                            elif u:
+                                items.append(u)
+                    else:
+                        u = rest.strip("'\"")
+                        if u == conv_path:
+                            found = True
+                        elif u:
+                            items.append(u)
+                    i += 1
+                if items:
+                    out.append("read:")
+                    for it in items:
+                        out.append(f"  - {it}")
+                continue
+            out.append(line)
+            i += 1
+        if found:
+            text = "\n".join(out).strip()
+            if not text:
+                os.unlink(aider_yaml)
+            else:
+                atomic_write(aider_yaml, text + "\n")
+    except Exception:
+        pass
 PY
 }
 
@@ -371,32 +567,33 @@ PY
       printf '  [dry-run] %s agents remove\n' "$AICE_RUNNER"
     else
       if ! "$AICE_RUNNER" agents remove; then
-        log_warn "aice agents remove returned non-zero status; applying fallback Claude JSON cleanup"
-        strip_claude_mcp_json_fallback
+        log_warn "aice agents remove returned non-zero status; applying fallback agent config cleanup"
+        strip_agent_configs_fallback
       fi
       log_ok "Removed AICE CLI coding agent integrations"
     fi
   else
-    log_info "No aice runner found for 'aice agents remove'; applying fallback Claude JSON cleanup."
+    log_info "No aice runner found for 'aice agents remove'; applying fallback agent config cleanup."
     if [[ "$DRY_RUN" -eq 1 ]]; then
-      printf '  [dry-run] strip mcpServers.aice from Claude config JSON files via python3 fallback\n'
+      printf '  [dry-run] strip AICE MCP/hook entries from agent configs via python3 fallback\n'
     else
-      strip_claude_mcp_json_fallback
+      strip_agent_configs_fallback
     fi
   fi
 
+  AGENT_HOME="${AICE_AGENT_HOME:-${HOME}}"
   GLOBAL_MD_TARGETS=(
-    "${HOME}/.claude/CLAUDE.md"
-    "${HOME}/.gemini/GEMINI.md"
-    "${HOME}/.gemini/config/GEMINI.md"
-    "${HOME}/.gemini/antigravity-cli/GEMINI.md"
-    "${HOME}/.codex/AGENTS.md"
-    "${HOME}/.codex/CODEX.md"
-    "${HOME}/.codex/instructions.md"
-    "${HOME}/.config/opencode/AGENTS.md"
-    "${HOME}/.aider/CONVENTIONS.md"
+    "${AGENT_HOME}/.claude/CLAUDE.md"
+    "${AGENT_HOME}/.gemini/GEMINI.md"
+    "${AGENT_HOME}/.gemini/config/GEMINI.md"
+    "${AGENT_HOME}/.gemini/antigravity-cli/GEMINI.md"
+    "${AGENT_HOME}/.codex/AGENTS.md"
+    "${AGENT_HOME}/.codex/CODEX.md"
+    "${AGENT_HOME}/.codex/instructions.md"
+    "${AGENT_HOME}/.config/opencode/AGENTS.md"
+    "${AGENT_HOME}/.aider/CONVENTIONS.md"
   )
-  if [[ -n "${CLAUDE_CONFIG_DIR:-}" ]]; then
+  if [[ -z "${AICE_AGENT_HOME:-}" ]] && [[ -n "${CLAUDE_CONFIG_DIR:-}" ]]; then
     GLOBAL_MD_TARGETS+=("${CLAUDE_CONFIG_DIR}/CLAUDE.md")
   fi
   if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -407,17 +604,35 @@ PY
     done
   fi
 
-  if [[ -f "${HOME}/.gemini/config/rules/aice.md" ]]; then
-    run_cmd rm -f "${HOME}/.gemini/config/rules/aice.md"
-    log_ok "Removed global Antigravity rule: ${HOME}/.gemini/config/rules/aice.md"
+  if [[ -f "${AGENT_HOME}/.gemini/config/rules/aice.md" ]]; then
+    run_cmd rm -f "${AGENT_HOME}/.gemini/config/rules/aice.md"
+    log_ok "Removed global Antigravity rule: ${AGENT_HOME}/.gemini/config/rules/aice.md"
   fi
-  if [[ -f "${HOME}/.gemini/rules/aice.md" ]]; then
-    run_cmd rm -f "${HOME}/.gemini/rules/aice.md"
-    log_ok "Removed global Gemini rule: ${HOME}/.gemini/rules/aice.md"
+  if [[ -f "${AGENT_HOME}/.gemini/rules/aice.md" ]]; then
+    run_cmd rm -f "${AGENT_HOME}/.gemini/rules/aice.md"
+    log_ok "Removed global Gemini rule: ${AGENT_HOME}/.gemini/rules/aice.md"
   fi
-  if [[ -d "${HOME}/.gemini/antigravity-cli/mcp/aice" ]]; then
-    run_cmd rm -rf "${HOME}/.gemini/antigravity-cli/mcp/aice"
-    log_ok "Removed stale Antigravity MCP directory: ${HOME}/.gemini/antigravity-cli/mcp/aice"
+  for mcp_dir in "${AGENT_HOME}/.gemini/antigravity-cli/mcp/aice" "${AGENT_HOME}/.gemini/antigravity/mcp/aice"; do
+    if [[ -d "$mcp_dir" ]]; then
+      run_cmd rm -rf "$mcp_dir"
+      log_ok "Removed stale Antigravity MCP directory: ${mcp_dir}"
+    fi
+  done
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    for empty_dir in \
+      "${AGENT_HOME}/.gemini/config/rules" \
+      "${AGENT_HOME}/.gemini/config" \
+      "${AGENT_HOME}/.gemini/antigravity-cli/mcp" \
+      "${AGENT_HOME}/.gemini/antigravity/mcp" \
+      "${AGENT_HOME}/.claude" \
+      "${AGENT_HOME}/.codex" \
+      "${AGENT_HOME}/.config/opencode" \
+      "${AGENT_HOME}/.aider" \
+      "${AGENT_HOME}/.config/goose" \
+      "${AGENT_HOME}/.cursor"
+    do
+      rmdir "$empty_dir" 2>/dev/null || true
+    done
   fi
 else
   log_info "Skipping CLI coding agent unwiring (--keep-agents)."
@@ -618,8 +833,12 @@ else
 fi
 
 # ── Step 4: Remove Global Telemetry & State (~/.aice) ─────────────────────────
-AICE_HOME_DIR="${HOME}/.aice"
+AICE_HOME_DIR="${AICE_HOME:-${HOME}/.aice}"
+AGENT_HOOK_HOME="${AICE_AGENT_HOME:-${HOME}}/.aice/hooks"
 if [[ "$KEEP_TELEMETRY" -eq 0 ]]; then
+  if [[ -d "$AGENT_HOOK_HOME" ]]; then
+    run_cmd rm -rf "$AGENT_HOOK_HOME"
+  fi
   if [[ -d "$AICE_HOME_DIR" ]]; then
     log_info "Removing global AICE state & telemetry directory (${AICE_HOME_DIR})..."
     run_cmd rm -rf "$AICE_HOME_DIR"
@@ -628,6 +847,19 @@ if [[ "$KEEP_TELEMETRY" -eq 0 ]]; then
     log_info "No ${AICE_HOME_DIR} directory found."
   fi
 else
+  if [[ -d "$AGENT_HOOK_HOME" ]]; then
+    log_info "Removing hook scripts (${AGENT_HOOK_HOME}) while keeping telemetry (--keep-telemetry)..."
+    run_cmd rm -rf "$AGENT_HOOK_HOME"
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+      rmdir "$(dirname "$AGENT_HOOK_HOME")" 2>/dev/null || true
+    fi
+  fi
+  if [[ -d "${AICE_HOME_DIR}/hooks" ]]; then
+    run_cmd rm -rf "${AICE_HOME_DIR}/hooks"
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+      rmdir "$AICE_HOME_DIR" 2>/dev/null || true
+    fi
+  fi
   log_info "Keeping ${AICE_HOME_DIR} telemetry directory (--keep-telemetry)."
 fi
 

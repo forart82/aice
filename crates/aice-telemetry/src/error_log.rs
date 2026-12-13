@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use aice_governance::{JsonValue, escape_json_str, find_project_root, parse_json};
 
 use crate::env::{
-    canonicalize_or_normalize, detect_caller_agent, is_ephemeral_path,
-    is_ephemeral_workspace_with, is_explicit_project_path_query, resolve_errors_path_with,
-    resolve_project_filter_target, std_env,
+    detect_caller_agent_with, is_ephemeral_path, is_ephemeral_workspace_with,
+    resolve_errors_path_with, std_env,
 };
-use crate::ledger::{append_jsonl_line, is_telemetry_suppressed};
+use crate::ledger::{append_jsonl_line, is_telemetry_suppressed, stream_jsonl_lines};
+use crate::project_filter::{disambiguate_bare_project_filter, matches_project_with_disambiguated};
 use crate::time_hash::{current_epoch_ms, epoch_ms_to_iso, parse_iso_to_epoch_ms};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +69,7 @@ impl TelemetryErrorEvent {
         let val = parse_json(line.trim()).ok()?;
         let map = val.as_object()?;
         let ts_ms = match map.get("timestamp").or_else(|| map.get("t")) {
-            Some(JsonValue::Number(n)) if *n >= 0.0 => *n as u64,
+            Some(JsonValue::Number(n)) if n.is_finite() && *n >= 0.0 => *n as u64,
             Some(JsonValue::String(s)) => parse_iso_to_epoch_ms(s).unwrap_or(0),
             _ => 0,
         };
@@ -149,7 +149,10 @@ pub fn record_error_event_with(
         file_path,
         operation: input.operation.to_string(),
         surface: input.surface.to_string(),
-        agent: input.agent.map(str::to_string).unwrap_or_else(|| detect_caller_agent(input.surface)),
+        agent: input
+            .agent
+            .map(str::to_string)
+            .unwrap_or_else(|| detect_caller_agent_with(input.surface, env_fn)),
         error_message: input.error_message.chars().take(1000).collect(),
         wasted_input_tokens: input.wasted_input_tokens.filter(|&w| w > 0),
     };
@@ -158,55 +161,49 @@ pub fn record_error_event_with(
     Some(event)
 }
 
+pub fn is_benign_non_error_message(error_text: &str) -> bool {
+    let lower = error_text.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || matches!(lower.as_str(), "ok" | "none" | "benign")
+        || lower.starts_with("benign:")
+        || lower.starts_with("benign ")
+        || lower.starts_with("[benign]")
+}
+
 pub fn load_telemetry_errors(
     project_filter: Option<&str>,
     explicit_telemetry_path: Option<&Path>,
 ) -> Vec<TelemetryErrorEvent> {
     let err_path = resolve_errors_path_with(explicit_telemetry_path, &std_env);
-    let Ok(raw) = std::fs::read_to_string(&err_path) else {
-        return Vec::new();
-    };
-    let trimmed_filter = project_filter.map(str::trim).filter(|s| !s.is_empty());
-    let is_path = trimmed_filter.is_some_and(is_explicit_project_path_query);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let target_root = trimmed_filter
-        .filter(|_| is_path)
-        .map(|f| resolve_project_filter_target(Some(f), &cwd));
-    let cand_norm = trimmed_filter.filter(|_| is_path).map(|f| {
-        let p = Path::new(f);
-        let abs = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
-        canonicalize_or_normalize(&abs)
-    });
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        let Some(ev) = TelemetryErrorEvent::from_json_line(line) else {
-            continue;
-        };
-        if let Some(f) = trimmed_filter {
-            if is_path {
-                let ev_raw = Path::new(&ev.project_root);
-                let ev_canon = (!ev.project_root.is_empty()).then(|| canonicalize_or_normalize(ev_raw));
-                let matches = ev_raw == Path::new(f)
-                    || target_root.as_deref() == Some(ev_raw)
-                    || cand_norm.as_deref() == Some(ev_raw)
-                    || (ev_canon.is_some()
-                        && (ev_canon.as_deref() == target_root.as_deref()
-                            || ev_canon.as_deref() == cand_norm.as_deref()));
-                if !matches {
-                    continue;
-                }
-            } else if !ev.project_name.eq_ignore_ascii_case(f)
-                && Path::new(&ev.project_root)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_none_or(|b| !b.eq_ignore_ascii_case(f))
-            {
-                continue;
-            }
+    let mut raw_events = Vec::new();
+    let _ = stream_jsonl_lines(&err_path, |line| {
+        if let Some(ev) = TelemetryErrorEvent::from_json_line(line) {
+            raw_events.push(ev);
         }
-        out.push(ev);
-    }
-    out
+    });
+    let Some(f) = project_filter.map(str::trim).filter(|s| !s.is_empty()) else {
+        return raw_events;
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let disambig = disambiguate_bare_project_filter(
+        f,
+        &cwd,
+        raw_events
+            .iter()
+            .map(|e| (e.project_root.as_str(), e.project_name.as_str(), e.timestamp_ms)),
+    );
+    raw_events
+        .into_iter()
+        .filter(|ev| {
+            matches_project_with_disambiguated(
+                &ev.project_root,
+                &ev.project_name,
+                f,
+                &cwd,
+                disambig.as_deref(),
+            )
+        })
+        .collect()
 }
 
 pub fn load_non_benign_errors_by_project(
@@ -227,23 +224,26 @@ pub fn load_non_benign_errors_by_project(
             continue;
         }
         seen.push(cand.clone());
-        let Ok(raw) = std::fs::read_to_string(&cand) else {
-            continue;
-        };
-        for line in raw.lines() {
+        let _ = stream_jsonl_lines(&cand, |line| {
             let Some(ev) = TelemetryErrorEvent::from_json_line(line) else {
-                continue;
+                return;
             };
-            let lower = ev.error_message.to_ascii_lowercase();
-            if lower.contains("benign") || lower.contains("warning") || lower.contains("notice") {
-                continue;
+            if is_benign_non_error_message(&ev.error_message) {
+                return;
             }
-            if drop_ephemeral && !ev.project_root.is_empty() && is_ephemeral_path(Path::new(&ev.project_root)) {
-                continue;
+            if drop_ephemeral
+                && !ev.project_root.is_empty()
+                && is_ephemeral_path(Path::new(&ev.project_root))
+            {
+                return;
             }
-            let key = if ev.project_root.is_empty() { "<unknown>".to_string() } else { ev.project_root.clone() };
+            let key = if ev.project_root.is_empty() {
+                "<unknown>".to_string()
+            } else {
+                ev.project_root.clone()
+            };
             by_root.entry(key).or_default().push(ev);
-        }
+        });
     }
     by_root
 }

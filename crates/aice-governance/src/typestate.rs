@@ -3,12 +3,15 @@ use std::path::{Path, PathBuf};
 
 use crate::binary_probe::{BinaryProbeResult, probe_file};
 use crate::config::{AiceConfig, find_project_root, load_config_checked};
-use crate::heredoc_targets::{has_non_drive_colon_slash, has_traversal_after_selector_delim};
+use crate::heredoc_targets::has_non_drive_colon_slash;
 use crate::ops::{AdminOp, NonAdminOp, OperationKind};
 use crate::path_guard::{
     AuthorizedPath, OutputSurface, is_path_contained, path_contains_nul, resolve_contained_path,
 };
-use crate::typestate_targets::{probe_write_inline_payloads, resolve_from_cwd, validate_raw_target};
+use crate::typestate_targets::{
+    has_traversal_after_selector_delim_in_dir, probe_write_inline_payloads, resolve_from_cwd,
+    validate_raw_target,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Raw;
@@ -171,7 +174,7 @@ pub fn authorize<Op: NonAdminOp>(
             return Err(GovernanceError::PathOutsideAllowedRoots(abs));
         }
         if (has_non_drive_colon_slash(target) && !abs.exists())
-            || target.to_str().is_some_and(has_traversal_after_selector_delim)
+            || target.to_str().is_some_and(|s| has_traversal_after_selector_delim_in_dir(s, &req.cwd))
         {
             return Err(GovernanceError::PathOutsideAllowedRoots(abs));
         }

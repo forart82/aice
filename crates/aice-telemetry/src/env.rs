@@ -45,6 +45,24 @@ pub fn resolve_errors_path_with(
         .unwrap_or_else(|| PathBuf::from("errors.jsonl"))
 }
 
+pub fn resolve_routing_path_with(
+    explicit: Option<&Path>,
+    env_fn: &dyn Fn(&str) -> Option<String>,
+) -> PathBuf {
+    if let Some(p) = env_fn("AICE_ROUTING_TELEMETRY_PATH") {
+        return PathBuf::from(p);
+    }
+    let gains = resolve_gains_path_with(explicit, env_fn);
+    gains
+        .parent()
+        .map(|d| d.join("routing.jsonl"))
+        .unwrap_or_else(|| PathBuf::from("routing.jsonl"))
+}
+
+pub fn resolve_routing_path() -> PathBuf {
+    resolve_routing_path_with(None, &std_env)
+}
+
 pub fn has_telemetry_override_with(
     explicit: Option<&Path>,
     env_fn: &dyn Fn(&str) -> Option<String>,
@@ -53,27 +71,42 @@ pub fn has_telemetry_override_with(
         || env_fn("AICE_TELEMETRY_PATH").is_some()
         || env_fn("AICE_TELEMETRY_DIR").is_some()
         || env_fn("AICE_HOME").is_some()
+        || env_fn("AICE_ROUTING_TELEMETRY_PATH").is_some()
 }
 
 pub fn is_ephemeral_path(path: &Path) -> bool {
     let norm = path.to_string_lossy().replace('\\', "/");
+    let trim = norm.trim_end_matches('/');
     let sys_tmp = std::env::temp_dir().to_string_lossy().replace('\\', "/");
     let sys_tmp_trim = sys_tmp.trim_end_matches('/');
-    if norm == "/tmp"
-        || norm.starts_with("/tmp/")
-        || norm == "/private/tmp"
-        || norm.starts_with("/private/tmp/")
-        || norm == "/var/tmp"
-        || norm.starts_with("/var/tmp/")
-        || norm == "/private/var/tmp"
-        || norm.starts_with("/private/var/tmp/")
+    if trim == "/tmp"
+        || trim.starts_with("/tmp/")
+        || trim == "/private/tmp"
+        || trim.starts_with("/private/tmp/")
+        || trim == "/var/tmp"
+        || trim.starts_with("/var/tmp/")
+        || trim == "/private/var/tmp"
+        || trim.starts_with("/private/var/tmp/")
         || (!sys_tmp_trim.is_empty()
-            && (norm == sys_tmp_trim || norm.starts_with(&format!("{sys_tmp_trim}/"))))
+            && (trim == sys_tmp_trim || trim.starts_with(&format!("{sys_tmp_trim}/"))))
+    {
+        return true;
+    }
+    if trim.contains("/.worktrees/")
+        || trim.ends_with("/.worktrees")
+        || trim.contains("/.claude/worktrees/")
+        || trim.ends_with("/.claude/worktrees")
+        || trim.contains("/scratch/teamwork")
     {
         return true;
     }
     let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    base.starts_with("swarm-") || norm.contains("/swarm-")
+    base.starts_with("swarm-")
+        || trim.contains("/swarm-")
+        || base.starts_with("aice_bench_")
+        || trim.contains("/aice_bench_")
+        || base.starts_with("aice_golden_")
+        || trim.contains("/aice_golden_")
 }
 
 pub fn is_ephemeral_workspace_with(
@@ -92,48 +125,102 @@ pub fn is_ephemeral_workspace_with(
         .any(is_ephemeral_path)
 }
 
+const ANTIGRAVITY_KEYS: &[&str] = &[
+    "ANTIGRAVITY_CLI",
+    "ANTIGRAVITY_AGENT",
+    "ANTIGRAVITY_AGENT_NAME",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_APP_DATA_DIR",
+    "ANTIGRAVITY_SESSION",
+    "AGY_SESSION",
+    "AGY_CLI",
+    "AGY_CONVERSATION_ID",
+    "AGY_MODEL",
+];
+const CLAUDE_KEYS: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_PROJECT_DIR",
+    "CLAUDE_AGENT_NAME",
+    "CLAUDE_SESSION_ID",
+    "CLAUDE_CODE",
+    "CLAUDE_CONFIG_DIR",
+];
+const CODEX_KEYS: &[&str] = &[
+    "CODEX_SANDBOX",
+    "CODEX_CLI",
+    "CODEX_THREAD_ID",
+    "CODEX_HOME",
+    "OPENAI_CODEX",
+];
+
 pub fn detect_caller_agent_with(surface: &str, env_fn: &dyn Fn(&str) -> Option<String>) -> String {
     if let Some(a) = env_fn("AICE_AGENT") {
         return a;
     }
-    if env_fn("ANTIGRAVITY_CLI").is_some()
-        || env_fn("ANTIGRAVITY_AGENT").is_some()
-        || env_fn("AGY_SESSION").is_some()
-    {
+    if ANTIGRAVITY_KEYS.iter().any(|k| env_fn(k).is_some()) {
         return "antigravity".to_string();
-    }
-    if env_fn("CLAUDECODE").is_some()
-        || env_fn("CLAUDE_CODE_ENTRYPOINT").is_some()
-        || env_fn("CLAUDE_PROJECT_DIR").is_some()
-    {
-        return "claude-code".to_string();
-    }
-    if env_fn("CODEX_SANDBOX").is_some()
-        || env_fn("CODEX_CLI").is_some()
-        || env_fn("OPENAI_CODEX").is_some()
-    {
-        return "codex".to_string();
     }
     if env_fn("GEMINI_CLI").is_some() {
         return "gemini-cli".to_string();
     }
-    if env_fn("OPENCODE").is_some() || env_fn("OPENCODE_CLI").is_some() {
+    if CLAUDE_KEYS.iter().any(|k| env_fn(k).is_some()) {
+        return "claude-code".to_string();
+    }
+    if CODEX_KEYS.iter().any(|k| env_fn(k).is_some()) {
+        return "codex".to_string();
+    }
+    if env_fn("OPENCODE").is_some() || env_fn("OPENCODE_CLI").is_some() || env_fn("OPENCODE_SESSION").is_some() {
         return "opencode".to_string();
     }
-    if env_fn("AIDER").is_some() || env_fn("AIDER_MODEL").is_some() {
+    if env_fn("AIDER").is_some() || env_fn("AIDER_MODEL").is_some() || env_fn("AIDER_DARK_MODE").is_some() {
         return "aider".to_string();
     }
-    if env_fn("GOOSE_PROVIDER").is_some() {
+    if env_fn("GOOSE_PROVIDER").is_some() || env_fn("GOOSE_MODE").is_some() || env_fn("GOOSE_SESSION").is_some() {
         return "goose".to_string();
     }
-    if env_fn("CURSOR_TRACE_ID").is_some() || env_fn("CURSOR_SESSION").is_some() {
+    if env_fn("CURSOR_TRACE_ID").is_some() || env_fn("CURSOR_SESSION").is_some() || env_fn("CURSOR_CLI").is_some() {
         return "cursor".to_string();
     }
     if surface == "mcp" { "mcp".to_string() } else { "cli".to_string() }
 }
 
 pub fn detect_caller_agent(surface: &str) -> String {
-    detect_caller_agent_with(surface, &std_env)
+    if let Some(a) = std_env("AICE_AGENT") {
+        return a;
+    }
+    let vars: Vec<(String, String)> = std::env::vars()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .collect();
+    let has_prefix = |prefixes: &[&str]| -> bool {
+        vars.iter()
+            .any(|(k, _)| prefixes.iter().any(|p| k.starts_with(p)))
+    };
+    if has_prefix(&["ANTIGRAVITY_", "AGY_"]) {
+        return "antigravity".to_string();
+    }
+    if has_prefix(&["GEMINI_CLI"]) {
+        return "gemini-cli".to_string();
+    }
+    if vars.iter().any(|(k, _)| k == "CLAUDECODE") || has_prefix(&["CLAUDE_"]) {
+        return "claude-code".to_string();
+    }
+    if has_prefix(&["CODEX_"]) || vars.iter().any(|(k, _)| k == "OPENAI_CODEX") {
+        return "codex".to_string();
+    }
+    if vars.iter().any(|(k, _)| k == "OPENCODE") || has_prefix(&["OPENCODE_"]) {
+        return "opencode".to_string();
+    }
+    if vars.iter().any(|(k, _)| k == "AIDER") || has_prefix(&["AIDER_"]) {
+        return "aider".to_string();
+    }
+    if has_prefix(&["GOOSE_"]) {
+        return "goose".to_string();
+    }
+    if has_prefix(&["CURSOR_"]) {
+        return "cursor".to_string();
+    }
+    if surface == "mcp" { "mcp".to_string() } else { "cli".to_string() }
 }
 
 pub fn is_explicit_project_path_query(filter: &str) -> bool {

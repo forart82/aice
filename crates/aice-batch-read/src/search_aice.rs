@@ -48,6 +48,7 @@ pub(crate) fn render_search_hit_aice_with_pattern(
 ) -> String {
     let lines: Vec<&str> = src.lines().collect();
     let mut out = format!("{}:\n", hit.rel_path);
+    if lines.is_empty() { return out; }
 
     if matches!(hit.lang, LanguageId::PlainText | LanguageId::Markdown) {
         for (wi, &(ws, we)) in hit.windows.iter().enumerate() {
@@ -63,10 +64,7 @@ pub(crate) fn render_search_hit_aice_with_pattern(
         return out;
     }
 
-    let opts = TranspileOpts {
-        preserve_docs: false,
-        ..TranspileOpts::default()
-    };
+    let opts = TranspileOpts { preserve_docs: false, ..TranspileOpts::default() };
     let full_ctx = parse_full_ctx(hit.lang, src, registry, transpiler, &opts);
     let mut prev_window: Option<(usize, usize)> = None;
 

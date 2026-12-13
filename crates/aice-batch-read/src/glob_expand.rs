@@ -149,6 +149,7 @@ fn walk_glob_candidates(
         targets: targets.clone(),
         target_paths: Vec::new(),
         depth: None,
+        dirs_only: false,
         search: None,
         full: include_hidden,
         max_tokens: None,

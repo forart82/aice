@@ -84,6 +84,7 @@ fn agents_setup_status_and_remove_across_all_seven_agents() {
         all: true,
         agent: None,
         global_rules: true,
+        global_rules_explicit: None,
     });
     assert_eq!(setup_res.agents.len(), 7);
     assert!(setup_res.agents.iter().all(|a| a.mcp_configured && a.error.is_none()));
@@ -111,6 +112,7 @@ fn agents_setup_status_and_remove_across_all_seven_agents() {
         all: false,
         agent: Some("gemini".into()),
         global_rules: false,
+        global_rules_explicit: None,
     });
     assert_eq!(gemini_only.agents.len(), 1);
     assert_eq!(gemini_only.agents[0].id.as_str(), "agy");
@@ -121,6 +123,7 @@ fn agents_setup_status_and_remove_across_all_seven_agents() {
         all: true,
         agent: None,
         global_rules: false,
+        global_rules_explicit: None,
     });
     assert!(removed.agents.iter().all(|a| !a.mcp_configured && !a.prompt_configured));
     let claude_after = std::fs::read_to_string(home.join(".claude.json")).unwrap();

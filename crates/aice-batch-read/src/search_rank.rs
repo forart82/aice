@@ -53,21 +53,10 @@ pub fn score_file_matches(
     let mut best_tier_score = 0.0_f64;
 
     for (idx, line) in lines.iter().enumerate() {
-        let Some(m) = compiled.find_in_line(line) else {
+        let Some(tier_score) = score_single_line(line, raw_query, compiled, ident_mode, is_test) else {
             continue;
         };
-        let whole_word = ident_mode
-            && (is_whole_word_match(line, m.start_byte, m.end_byte)
-                || compiled
-                    .find_all_in_line(line)
-                    .iter()
-                    .any(|hit| is_whole_word_match(line, hit.start_byte, hit.end_byte)));
-        let line_num = idx + 1;
-        matched_lines.push(line_num);
-        let mut tier_score = classify_line_score(line.trim(), raw_query, ident_mode, is_test);
-        if whole_word {
-            tier_score += if is_test { 15.0 } else { 150.0 };
-        }
+        matched_lines.push(idx + 1);
         if tier_score > best_tier_score {
             best_tier_score = tier_score;
         }
@@ -77,6 +66,40 @@ pub fn score_file_matches(
         return None;
     }
 
+    let first_line = *matched_lines.first().unwrap_or(&1);
+    let total = finalize_file_score(rel_path, raw_query, ident_mode, is_test, best_tier_score, first_line);
+    Some((total, matched_lines))
+}
+
+pub(crate) fn score_single_line(
+    line: &str,
+    raw_query: &str,
+    compiled: &CompiledPattern,
+    ident_mode: bool,
+    is_test: bool,
+) -> Option<f64> {
+    let m = compiled.find_in_line(line)?;
+    let whole_word = ident_mode
+        && (is_whole_word_match(line, m.start_byte, m.end_byte)
+            || compiled
+                .find_all_in_line(line)
+                .iter()
+                .any(|hit| is_whole_word_match(line, hit.start_byte, hit.end_byte)));
+    let mut tier_score = classify_line_score(line.trim(), raw_query, ident_mode, is_test);
+    if whole_word {
+        tier_score += if is_test { 15.0 } else { 150.0 };
+    }
+    Some(tier_score)
+}
+
+pub(crate) fn finalize_file_score(
+    rel_path: &str,
+    raw_query: &str,
+    ident_mode: bool,
+    is_test: bool,
+    best_tier_score: f64,
+    first_line: usize,
+) -> f64 {
     let mut total = best_tier_score;
     if ident_mode {
         let fname = rel_path.rsplit('/').next().unwrap_or(rel_path);
@@ -85,9 +108,7 @@ pub fn score_file_matches(
             total += if is_test { 20.0 } else { 1000.0 };
         }
     }
-    let first_line = *matched_lines.first().unwrap_or(&1) as f64;
-    total += 10.0 - (first_line / 100.0).min(9.9);
-    Some((total, matched_lines))
+    total + 10.0 - ((first_line as f64) / 100.0).min(9.9)
 }
 
 fn is_whole_word_match(line: &str, start: usize, end: usize) -> bool {

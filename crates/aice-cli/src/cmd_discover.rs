@@ -11,20 +11,15 @@ use aice_telemetry::TelemetryOpKind;
 use crate::cli::CliParseError;
 
 fn take_opt_val(args: &[String], i: &mut usize, flag: &str) -> Result<String, CliParseError> {
-    if let Some((_, val)) = args[*i].split_once('=') {
-        return Ok(val.to_string());
-    }
-    let next = args
-        .get(*i + 1)
-        .ok_or_else(|| CliParseError::Message(format!("missing value for {flag}")))?;
+    if let Some((_, val)) = args[*i].split_once('=') { return Ok(val.to_string()); }
+    let next = args.get(*i + 1).ok_or_else(|| CliParseError::Message(format!("missing value for {flag}")))?;
     *i += 1;
     Ok(next.clone())
 }
 
 fn parse_usize_opt(args: &[String], i: &mut usize, flag: &str) -> Result<usize, CliParseError> {
     let raw = take_opt_val(args, i, flag)?;
-    raw.parse::<usize>()
-        .map_err(|_| CliParseError::Message(format!("invalid integer '{raw}' for {flag}")))
+    raw.parse::<usize>().map_err(|_| CliParseError::Message(format!("invalid integer '{raw}' for {flag}")))
 }
 
 fn escape_regex_literal(s: &str) -> String {
@@ -53,7 +48,7 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
         } else if !past_dd && arg.starts_with('-') {
             match arg {
                 "-n" | "--line-number" => line_numbers = true,
-                "-l" | "--files-with-matches" => files_with_matches = true,
+                "-l" | "--files-with-matches" | "--files" => files_with_matches = true,
                 "-i" | "--ignore-case" => ignore_case = true,
                 "-F" | "--fixed-strings" => fixed_strings = true,
                 "-E" | "--extended-regexp" | "-H" | "--with-filename" | "-r" | "-R" | "--recursive" => {}
@@ -69,7 +64,7 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
                 "-e" | "--regexp" | "-p" | "--pattern" | "--search" => {
                     search_pat = Some(take_opt_val(args, &mut i, arg)?);
                 }
-                "-f" | "--file" | "--files" => explicit_targets.push(take_opt_val(args, &mut i, arg)?),
+                "-f" | "--file" => explicit_targets.push(take_opt_val(args, &mut i, arg)?),
                 _ if arg.starts_with("--context=") || arg.starts_with("--after-context=") || arg.starts_with("--before-context=") => {
                     let n = parse_usize_opt(args, &mut i, "--context")?;
                     context_lines = Some(context_lines.unwrap_or(0).max(n));
@@ -105,7 +100,7 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
     if fixed_strings {
         pattern = format!("/{}/{}", escape_regex_literal(&pattern), if ignore_case { "i" } else { "" });
     } else if ignore_case {
-        if pattern.starts_with('/') && pattern.len() >= 2 && let Some(end) = pattern.rfind('/') && end > 0 {
+        if let Some(end) = slash_regex_close(&pattern) {
             if !pattern[end + 1..].contains('i') {
                 pattern.push('i');
             }
@@ -115,40 +110,35 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
     }
 
     Ok(SearchOp {
-        pattern,
-        targets: explicit_targets,
-        target_paths: Vec::new(),
-        context_lines,
-        line_numbers,
-        symbol,
-        files_with_matches,
-        full,
-        max_tokens,
-        json,
-        stats,
+        pattern, targets: explicit_targets, target_paths: Vec::new(), context_lines,
+        line_numbers, symbol, files_with_matches, full, max_tokens, json, stats,
     })
 }
 
+fn slash_regex_close(raw: &str) -> Option<usize> {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'/' { return None; }
+    let (mut i, mut in_class, mut escaped) = (1usize, false, false);
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped { escaped = false; }
+        else if b == b'\\' { escaped = true; }
+        else if b == b'[' && !in_class { in_class = true; }
+        else if b == b']' && in_class { in_class = false; }
+        else if b == b'/' && !in_class {
+            return raw[i + 1..].chars().all(|c| matches!(c, 'i' | 'm' | 's' | 'x' | 'u' | 'g')).then_some(i);
+        }
+        i += 1;
+    }
+    None
+}
 fn looks_like_path_target(raw: &str, cwd: &Path) -> bool {
-    raw == "."
-        || raw == ".."
-        || raw.starts_with("./")
-        || raw.starts_with("../")
-        || raw.starts_with('/')
-        || raw.contains('/')
-        || raw.contains('\\')
-        || cwd.join(raw).exists()
+    matches!(raw, "." | "..") || raw.starts_with("./") || raw.starts_with("../")
+        || raw.starts_with('/') || raw.contains(['/', '\\']) || cwd.join(raw).exists()
 }
-
-fn has_glob_magic(s: &str) -> bool {
-    s.contains('*') || s.contains('?') || s.contains('[')
-}
-
+fn has_glob_magic(s: &str) -> bool { s.contains(['*', '?', '[']) }
 fn is_subpath_glob_pattern(raw: &str, cwd: &Path) -> bool {
-    has_glob_magic(raw)
-        && !raw.contains("..")
-        && !Path::new(raw).is_absolute()
-        && !cwd.join(raw).exists()
+    has_glob_magic(raw) && !raw.contains("..") && !Path::new(raw).is_absolute() && !cwd.join(raw).exists()
 }
 
 fn existing_glob_prefix(raw: &str, cwd: &Path) -> Option<String> {
@@ -161,9 +151,17 @@ fn existing_glob_prefix(raw: &str, cwd: &Path) -> Option<String> {
     cwd.join(&candidate).is_dir().then_some(candidate)
 }
 
+fn parse_find_type(v: &str) -> Result<bool, CliParseError> {
+    match v.trim() {
+        "d" | "dir" | "dirs" => Ok(true),
+        "f" | "file" | "files" => Ok(false),
+        other => Err(CliParseError::Message(format!("unsupported -type '{other}' for 'find' (expected: f, d)"))),
+    }
+}
 pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseError> {
     let mut positionals = Vec::new();
-    let (mut depth, mut search, mut opt_pattern, mut full) = (None, None, None, false);
+    let (mut depth, mut dirs_only, mut search, mut opt_pattern, mut full) =
+        (None, false, None, None, false);
     let (mut max_tokens, mut json, mut i, mut past_dd) = (None, false, 0, false);
     let mut exts: Vec<String> = Vec::new();
 
@@ -187,9 +185,8 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
                     let raw = take_opt_val(args, &mut i, arg)?;
                     exts.extend(raw.split(',').map(|s| s.trim().trim_start_matches('.').to_string()).filter(|s| !s.is_empty()));
                 }
-                "-type" => {
-                    let _ = take_opt_val(args, &mut i, "-type")?;
-                }
+                "-type" | "--type" => dirs_only = parse_find_type(&take_opt_val(args, &mut i, arg)?)?,
+                _ if arg.starts_with("--type=") => dirs_only = parse_find_type(&take_opt_val(args, &mut i, "--type")?)?,
                 _ if arg.starts_with("--depth=") || arg.starts_with("--maxdepth=") => {
                     depth = Some(parse_usize_opt(args, &mut i, "--depth")?);
                 }
@@ -260,17 +257,9 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
     };
 
     Ok(FindOp {
-        pattern,
-        targets,
-        target_paths: Vec::new(),
-        depth,
-        search,
-        full,
-        max_tokens,
-        json,
+        pattern, targets, target_paths: Vec::new(), depth, dirs_only, search, full, max_tokens, json,
     })
 }
-
 pub fn run_search(op: SearchOp, cwd: &Path) -> i32 {
     let req = PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli);
     match authorize(req) {
@@ -281,7 +270,6 @@ pub fn run_search(op: SearchOp, cwd: &Path) -> i32 {
         Err(e) => fail_discover(cwd, "<directory>", &e.to_string(), matches!(e, GovernanceError::Disabled)),
     }
 }
-
 pub fn run_find(op: FindOp, cwd: &Path) -> i32 {
     let req = PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli);
     match authorize(req) {
@@ -292,7 +280,6 @@ pub fn run_find(op: FindOp, cwd: &Path) -> i32 {
         Err(e) => fail_discover(cwd, "<workspace-files>", &e.to_string(), matches!(e, GovernanceError::Disabled)),
     }
 }
-
 fn fail_discover(cwd: &Path, label: &str, msg: &str, is_disabled: bool) -> i32 {
     eprintln!("{msg}");
     record_failure_for_cli(cwd, TelemetryOpKind::Context, OutputSurface::Cli, label, msg, None, is_disabled);

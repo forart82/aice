@@ -31,6 +31,7 @@ from config import (
 )
 from gemini_driver import run_gemini_session
 from oracle import collect_diff_metrics, run_oracle_with_quality
+from parity import prepare_session_transcripts_dir, verify_post_hoc_parity
 from report import generate_report
 from validate import discover_cases, validate_all_cases
 
@@ -229,6 +230,16 @@ def _empty_result(
             "rule_card_bpe_cl100k": 0,
             "mcp_schema_bpe_cl100k": 0,
         },
+        "routingStats": {
+            "directOps": 0,
+            "hookRoutedOps": 0,
+            "hookBlockedOps": 0,
+            "fallbackOps": 0,
+            "directPct": 0.0,
+            "nonVoluntaryPct": 0.0,
+            "fallbackPct": 0.0,
+            "fallbackReasons": {},
+        },
         "timing": {"wall_ms": 0.0, "oracle_ms": 0.0},
     }
 
@@ -331,9 +342,34 @@ def execute_case_run(
             quality_trace=parsed.get("quality_trace"),
         )
 
+        parity_report: dict | None = None
+        if arm in ("gemini_aice_cli", "gemini_aice_mcp", "gemini_aice_both"):
+            stream_lines = stream_dump.read_text(encoding="utf-8").splitlines() if stream_dump.is_file() else []
+            transcripts_dir = prepare_session_transcripts_dir(
+                workspace=workspace,
+                run_artifacts=run_artifacts,
+                stream_lines=stream_lines,
+                conversation_id=parsed.get("conversation_id", ""),
+            )
+            parity_report = verify_post_hoc_parity(
+                workspace=workspace,
+                aice_bin=aice_bin,
+                telemetry_dir=arm_prov.telemetry_dir or arm_prov.telemetry_path.parent,
+                transcripts_dir=transcripts_dir,
+                parsed=parsed,
+                isolated_home=arm_prov.isolated_home,
+            )
+            (run_artifacts / "parity.json").write_text(
+                json.dumps(parity_report, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
         if timed_out:
             final_status = "TIMEOUT"
         elif parsed["runner_status"] != "OK":
+            final_status = "FAIL_RUNNER"
+        elif parity_report is not None and not parity_report.get("parity_ok", False):
+            correctness["errors"].append(f"Post-hoc parity mismatch: {parity_report.get('mismatches')}")
             final_status = "FAIL_RUNNER"
         elif correctness["oracle_passed"]:
             final_status = "PASS"
@@ -364,6 +400,8 @@ def execute_case_run(
             "turns_and_tools": parsed["turns_and_tools"],
             "surface_usage": parsed["surface_usage"],
             "provider_usage": parsed["provider_usage"],
+            "routingStats": parsed["routingStats"],
+            "parity": parity_report,
             "timing": {"wall_ms": wall_ms, "oracle_ms": oracle_ms},
         }
 

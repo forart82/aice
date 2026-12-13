@@ -13,6 +13,7 @@ pub mod seal;
 mod search_flow;
 pub mod state;
 mod writer;
+mod write_diff;
 mod write_flow;
 mod write_guard;
 

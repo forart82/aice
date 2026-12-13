@@ -482,6 +482,7 @@ fn meter_and_seal_error_path_telemetry_invariants_and_operation_targets() {
         targets: vec!["src".into()],
         target_paths: vec![],
         depth: None,
+        dirs_only: false,
         search: None,
         full: false,
         max_tokens: None,

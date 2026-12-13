@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use aice_governance::{JsonValue, load_config_checked, parse_json};
 
 use crate::cmd_doctor::{CURRENT_VERSION, CheckStatus, DoctorCheck, make_check};
+use crate::cmd_doctor_hooks::linked_path_target;
 use crate::mcp_framing::{FrameEvent, McpFrameReader};
 use crate::mcp_schemas::{build_initialize_result_for, build_tools_list_result};
 use crate::mcp_server::{MCP_EXPOSED_TOOLS, is_supported_mcp_tool};
@@ -216,43 +217,13 @@ pub(crate) fn check_mcp_smoke() -> DoctorCheck {
     }
 }
 
-fn find_link_in_chain(path: &Path) -> Option<(PathBuf, PathBuf)> {
-    if let Ok(target) = std::fs::read_link(path) {
-        return Some((path.to_path_buf(), target));
-    }
-    let tmp_raw = std::env::temp_dir();
-    let tmp_canon = std::fs::canonicalize(&tmp_raw).ok();
-    let home_raw = std::env::var_os("HOME").map(PathBuf::from);
-    let mut cur = path.to_path_buf();
-    while cur.pop() {
-        if cur == Path::new("/")
-            || cur == tmp_raw
-            || tmp_canon.as_deref() == Some(cur.as_path())
-            || home_raw.as_deref() == Some(cur.as_path())
-        {
-            break;
-        }
-        if let Ok(target) = std::fs::read_link(&cur) {
-            return Some((cur, target));
-        }
-    }
-    None
-}
-
-fn linked_path_target(cwd: &Path, root: &Path) -> Option<(PathBuf, PathBuf)> {
-    if let Some(hit) = find_link_in_chain(cwd).or_else(|| find_link_in_chain(root)) {
-        return Some(hit);
-    }
-    if let Some(pwd_os) = std::env::var_os("PWD") {
-        let pwd = PathBuf::from(pwd_os);
-        if pwd.is_absolute()
-            && let (Ok(pc), Ok(cc)) = (std::fs::canonicalize(&pwd), std::fs::canonicalize(cwd))
-            && pc == cc
-        {
-            return find_link_in_chain(&pwd);
-        }
-    }
-    None
+fn has_package_json_aice(root: &Path) -> bool {
+    let pkg = root.join("package.json");
+    pkg.is_file()
+        && std::fs::read_to_string(&pkg)
+            .ok()
+            .and_then(|s| parse_json(&s).ok())
+            .is_some_and(|v| v.as_object().and_then(|m| m.get("aice")).and_then(JsonValue::as_object).is_some())
 }
 
 pub(crate) fn check_workspace_config(cwd: &Path, root: &Path) -> DoctorCheck {
@@ -260,18 +231,30 @@ pub(crate) fn check_workspace_config(cwd: &Path, root: &Path) -> DoctorCheck {
     if !cwd.is_dir() {
         return make_check(id, name, CheckStatus::Fail, format!("workspace directory does not exist: {}", cwd.display()), Vec::new(), None);
     }
-    let has_cfg = root.join("aice.config.json").is_file();
+    let cfg_label = if root.join("aice.config.json").is_file() {
+        Some("aice.config.json")
+    } else if root.join(".aicerc").is_file() {
+        Some(".aicerc")
+    } else if has_package_json_aice(root) {
+        Some("package.json[\"aice\"]")
+    } else {
+        None
+    };
     let linked = linked_path_target(cwd, root);
     match load_config_checked(root) {
-        Err(e) => make_check(id, name, CheckStatus::Fail, format!("invalid aice.config.json: {e}"), Vec::new(), Some("Fix JSON in aice.config.json or run 'aice enable'")),
+        Err(e) => make_check(id, name, CheckStatus::Fail, format!("invalid {}: {e}", cfg_label.unwrap_or("aice.config.json")), Vec::new(), Some("Fix JSON in workspace AICE config or run 'aice enable'")),
         Ok(cfg) => {
             let (mut warns, mut details, mut fix) = (Vec::new(), Vec::new(), None);
-            if !has_cfg {
-                warns.push(format!("aice.config.json missing (effective enabled: {})", cfg.enabled));
-                fix = Some("aice enable");
-            } else if !cfg.enabled {
-                warns.push("aice.config.json has \"enabled\": false".into());
-                fix = Some("aice enable");
+            match cfg_label {
+                None => {
+                    warns.push(format!("aice.config.json missing (effective enabled: {})", cfg.enabled));
+                    fix = Some("aice enable");
+                }
+                Some(label) if !cfg.enabled => {
+                    warns.push(format!("{label} has \"enabled\": false"));
+                    fix = Some("aice enable");
+                }
+                Some(_) => {}
             }
             if let Some((lp, target)) = linked {
                 warns.push(format!("workspace path is a symbolic link ({} -> {})", lp.display(), target.display()));
@@ -283,7 +266,8 @@ pub(crate) fn check_workspace_config(cwd: &Path, root: &Path) -> DoctorCheck {
             if !warns.is_empty() {
                 make_check(id, name, CheckStatus::Warn, warns.join("; "), details, fix)
             } else {
-                make_check(id, name, CheckStatus::Pass, format!("aice.config.json enabled: true, mode: {} (root: {})", cfg.surface_mode.as_str(), root.display()), details, None)
+                let label = cfg_label.unwrap_or("aice.config.json");
+                make_check(id, name, CheckStatus::Pass, format!("{label} enabled: true, mode: {} (root: {})", cfg.surface_mode.as_str(), root.display()), details, None)
             }
         }
     }
