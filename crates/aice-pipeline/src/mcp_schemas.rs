@@ -77,6 +77,7 @@ AICE exposes strictly 2 stdio tools: `aice_read` (read/outline/search/find) and 
 - For `5+` files/slices, issue `2-4` **parallel** `aice_read` calls in the **SAME turn** (`~2 ms` each on persistent `aice mcp`, 100% inline, zero paging turns). Never loop 1-by-1 across turns or cram 5+ slices into one `> 10 KB` call.
 - Prefer `file:Symbol`, `outline: true`, or `search` over `200+` line `:L` dumps; use `full: true` only on 1-2 files `< 8 KB`.
 - Inputs: `path` (single or space-separated targets like `\"a.rs:foo b.rs:bar\"`), `paths` (array), `search`, `outline`, `filesOnly`, `full`.
+- Binary (.png/.pdf) or outside-repo (../) paths: use native read_file.
 
 ## Atomic Multi-File Edits (`aice_splice`)
 - Batch `2-4` files per `aice_splice` call (split `5+` files across calls to avoid full-batch rollback retries) using `=== file ===` + minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks for partial edits, or `=== file:sym ===` / `:eof` / `:overwrite` for full symbols/appends/new files. Reads return native disk lines with `[L1-LN]` headers.

@@ -387,7 +387,7 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
         MANDATORY_AGENT_RULES_MARKDOWN,
         ALWAYS_ON_AICE_RULE_FILE,
     ] {
-        assert!(doc.contains("(binary/external->native)"), "missing external/binary fallback guidance in: {doc}");
+        assert!(doc.contains("Binary (.png/.pdf) or outside (../): use native read_file."), "missing external/binary fallback guidance in: {doc}");
     }
     for doc in [MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN, ALWAYS_ON_AICE_RULE_FILE] {
         assert!(doc.contains("aice verify \"<test_cmd>\""), "missing explicit verify test_cmd in: {doc}");
@@ -682,12 +682,15 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
     let ext = home.join("ext");
     fs::create_dir_all(repo.join("src/sub")).unwrap();
     fs::create_dir_all(repo.join("docs")).unwrap();
+    fs::create_dir_all(repo.join("assets")).unwrap();
     fs::create_dir_all(&ext).unwrap();
     fs::write(repo.join("aice.config.json"), "{\"enabled\":true,\"mode\":\"cli\"}\n").unwrap();
     fs::write(repo.join("Makefile"), "all:\n\techo ok\n").unwrap();
     fs::write(repo.join("src/app.ts"), "export const x = 1;\n").unwrap();
+    fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
     fs::write(repo.join("src/sub/a.rs"), "pub fn a() {}\n").unwrap();
     fs::write(repo.join("docs/arch.png"), b"\x89PNG").unwrap();
+    fs::write(repo.join("assets/receipt_sample.png"), b"\x89PNG").unwrap();
     fs::write(ext.join("a.txt"), "hello\n").unwrap();
 
     let db_path = home.join("db#test?.db");
@@ -707,17 +710,35 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
         ("AICE_CONVERSATION_DB", db_path.to_str().unwrap()),
     ];
 
-    // Unspaced redir writes into workspace -> deny
+    // Unspaced redir writes into workspace + python3 -c source read / binary write -> deny
     for bad in [
         "echo hi>src/app.ts".to_string(),
         format!("cat {}>src/app.ts", ext.join("a.txt").display()),
         "python3 -c \"open('Makefile','w').write('x')\"".to_string(),
         "python3 -c \"print(open('src/app.ts').read())\"".to_string(),
+        "python3 -c \"open('src/main.rs').read()\"".to_string(),
+        "python3 -c \"open('assets/receipt_sample.png','wb').write(b'x')\"".to_string(),
+        "python3 -c \"open('assets/receipt_sample.png','rb').read(); open('src/main.rs').read()\"".to_string(),
         "grep -w export src/app.ts".to_string(),
     ] {
         let p = format!("{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"{}\"}}}}}}", bad.replace('"', "\\\""));
         assert_eq!(run_hook_py(&script, &[], &repo, &envs, &p).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("deny"), "expected deny for {bad}");
     }
+    let log_before_bin = fs::read_to_string(&rlog).unwrap_or_default().lines().count();
+    for ok_bin in [
+        "python3 -c \"open('assets/receipt_sample.png','rb').read()\"",
+        "python3 -c \"import struct, zlib; d=open('assets/receipt_sample.png','rb').read(); print(struct.unpack('>II', d[16:24]))\"",
+        "node -e \"require('fs').readFileSync('assets/receipt_sample.png')\"",
+    ] {
+        let p = format!("{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"{}\"}}}}}}", ok_bin.replace('"', "\\\""));
+        let res = run_hook_py(&script, &[], &repo, &envs, &p);
+        let obj = res.as_object().unwrap();
+        assert_eq!(obj.get("decision").and_then(JsonValue::as_str), Some("allow"), "expected allow fallback for {ok_bin}");
+        assert!(obj.get("overwrite").is_none(), "binary python3/node inspection must not rewrite: {ok_bin}");
+    }
+    let new_log_lines: Vec<String> = fs::read_to_string(&rlog).unwrap().lines().skip(log_before_bin).map(str::to_string).collect();
+    assert_eq!(new_log_lines.len(), 3);
+    assert!(new_log_lines.iter().all(|l| l.contains("\"routing\":\"fallback\"") && l.contains("\"reason\":\"multimodal_or_binary\"")), "logs={new_log_lines:?}");
 
     // Gemini dir_path external -> allow fallback
     for tool in ["list_directory", "search_file_content"] {

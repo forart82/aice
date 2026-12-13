@@ -108,7 +108,7 @@ def translate_single_cmd(cmd, args, read_redirs, env_assigns, ext_w_pairs=None):
 def classify_path(abs_p, cwd_root, cwd_enabled, is_read):
     if is_exempt_path(abs_p):
         return "exempt", None, None
-    if is_multimodal_or_binary(abs_p):
+    if is_read and is_multimodal_or_binary(abs_p):
         return "binary", None, None
     t_root, t_enabled, t_mode = find_aice_config(abs_p)
     if t_enabled is False:

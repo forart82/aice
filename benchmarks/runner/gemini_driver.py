@@ -198,6 +198,15 @@ def _consume_fallback_event(fallback_events: list[tuple[str, str]], tool_name: s
     return None
 
 
+def _consume_blocked_tool(blocked_tools: list[str], tool_name: str) -> bool:
+    low = tool_name.lower()
+    for idx, t in enumerate(blocked_tools):
+        if t.lower() == low:
+            blocked_tools.pop(idx)
+            return True
+    return False
+
+
 def parse_stream_and_audit(
     stream_lines: list[str],
     arm: str,
@@ -262,6 +271,17 @@ def parse_stream_and_audit(
             (str(rec.get("tool", "")), str(rec.get("fallback_reason", "") or "unknown"))
             for rec in audit_records
             if rec.get("routing") == "fallback"
+        ]
+    hook_blocked_queue: list[str] = [
+        str(rec.get("tool", ""))
+        for rec in routing_records
+        if rec.get("routing") == "hook_blocked"
+    ]
+    if not hook_blocked_queue:
+        hook_blocked_queue = [
+            str(rec.get("tool", ""))
+            for rec in audit_records
+            if rec.get("decision") == "deny" and rec.get("routing") == "hook_blocked"
         ]
 
     last_step_failed = False
@@ -470,6 +490,9 @@ def parse_stream_and_audit(
                         mcp_schema_reads += 1
                     elif _consume_fallback_event(fallback_queue, tname) is not None:
                         fallback_file_calls += 1
+                    elif failed and _consume_blocked_tool(hook_blocked_queue, tname):
+                        # Blocked pre-execution by pre_tool_use.py (`hook_blocked`): not an executed native bypass.
+                        pass
                     else:
                         native_file_calls += 1
                         if tname in NATIVE_EDIT_TOOLS and not failed:
@@ -498,18 +521,26 @@ def parse_stream_and_audit(
             sum_in, sum_cache, sum_out, sum_think, sum_total
         )
 
-    # Check isolation violations from both audit log & observed calls
-    shell_file_bypasses = sum(1 for rec in audit_records if rec.get("is_shell_file_bypass") is True)
+    # Check isolation violations & distinguish hook-blocked attempts from executed bypasses.
+    hook_blocked_calls = sum(
+        1 for rec in audit_records
+        if rec.get("decision") == "deny" and rec.get("routing") == "hook_blocked"
+    )
+    shell_file_bypasses = sum(
+        1 for rec in audit_records
+        if rec.get("is_shell_file_bypass") is True
+        and rec.get("routing") not in ("hook_blocked", "isolation_deny")
+    )
     isolation_violations = sum(1 for rec in audit_records if rec.get("decision") == "deny")
     if arm in ("gemini_native", "gemini_native_coached") and (aice_mcp_calls > 0 or aice_cli_calls > 0 or rtk_shell_calls > 0):
         isolation_violations += 1
     elif arm in ("gemini_rtk", "gemini_rtk_hook") and (aice_mcp_calls > 0 or aice_cli_calls > 0):
         isolation_violations += 1
-    elif arm == "gemini_aice_mcp" and (aice_cli_calls > 0 or rtk_shell_calls > 0 or native_file_calls > 0):
+    elif arm == "gemini_aice_mcp" and (aice_cli_calls > 0 or rtk_shell_calls > 0 or native_file_calls > 0 or shell_file_bypasses > 0):
         isolation_violations += 1
-    elif arm == "gemini_aice_cli" and (aice_mcp_calls > 0 or rtk_shell_calls > 0 or native_file_calls > 0):
+    elif arm == "gemini_aice_cli" and (aice_mcp_calls > 0 or rtk_shell_calls > 0 or native_file_calls > 0 or shell_file_bypasses > 0):
         isolation_violations += 1
-    elif arm == "gemini_aice_both" and (rtk_shell_calls > 0 or native_file_calls > 0):
+    elif arm == "gemini_aice_both" and (rtk_shell_calls > 0 or native_file_calls > 0 or shell_file_bypasses > 0):
         isolation_violations += 1
 
     total_aice = aice_mcp_calls + aice_cli_calls
@@ -537,7 +568,7 @@ def parse_stream_and_audit(
 
     direct_ops = max(stream_direct_ops, r_direct)
     hook_routed_ops = max(stream_hook_routed_ops, r_hook_routed)
-    hook_blocked_ops = r_hook_blocked
+    hook_blocked_ops = max(r_hook_blocked, hook_blocked_calls)
     fallback_ops = r_fallback
     routing_total = direct_ops + hook_routed_ops + hook_blocked_ops + fallback_ops
     non_voluntary = hook_routed_ops + hook_blocked_ops
@@ -567,6 +598,7 @@ def parse_stream_and_audit(
             "shell_cmd_failed": shell_cmd_failed,
             "retry_turns": retry_turns,
             "aice_retry_turns": aice_retry_turns,
+            "hook_blocked_calls": hook_blocked_calls,
             "shell_file_bypasses": shell_file_bypasses,
             "isolation_violations": isolation_violations,
             "by_tool": dict(sorted(by_tool.items())),
@@ -581,6 +613,7 @@ def parse_stream_and_audit(
             "native_file_calls": native_file_calls,
             "fallback_file_calls": fallback_file_calls,
             "native_shell_calls": native_shell_calls,
+            "hook_blocked_calls": hook_blocked_calls,
             "shell_file_bypasses": shell_file_bypasses,
             "aice_mcp_share_pct": mcp_share,
             "aice_cli_share_pct": cli_share,

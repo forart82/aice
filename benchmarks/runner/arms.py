@@ -89,6 +89,25 @@ RTK_CMD_RE = re.compile(
 SHELL_BYPASS_BINS = frozenset({
     "cat", "head", "tail", "nl", "sed", "awk", "perl", "rg", "grep", "egrep", "fgrep", "find", "tree",
 })
+ENV_PREFIX_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)+")
+
+
+def _is_executed_shell_bypass(cmd: str) -> bool:
+    if not cmd or AICE_CMD_RE.search(cmd):
+        return False
+    first_line = cmd.splitlines()[0] if cmd else ""
+    for seg in re.split(r"&&|\|\||;|\n", first_line):
+        head_pipe = seg.split("|", 1)[0].strip()
+        head_pipe = ENV_PREFIX_RE.sub("", head_pipe).strip()
+        if not head_pipe:
+            continue
+        tok = head_pipe.split()[0].rsplit("/", 1)[-1]
+        if tok in SHELL_BYPASS_BINS:
+            return True
+    return bool(re.search(r"(?:^|[;&|(\s])(?:sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+)", first_line))
+SHELL_BYPASS_BINS = frozenset({
+    "cat", "head", "tail", "nl", "sed", "awk", "perl", "rg", "grep", "egrep", "fgrep", "find", "tree",
+})
 INLINE_FILE_IO_RE = re.compile(
     r"\b(?:open\s*\(|read_text|write_text|readFileSync|writeFileSync|Path\s*\()"
 )
@@ -300,6 +319,25 @@ AICE_CMD_RE = re.compile(
 RTK_CMD_RE = re.compile(
     r"(?:^|[;&|(\n]\s*)(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)*(?:[\w./-]+/)?rtk(?:\s|$)"
 )
+SHELL_BYPASS_BINS = frozenset({
+    "cat", "head", "tail", "nl", "sed", "awk", "perl", "rg", "grep", "egrep", "fgrep", "find", "tree",
+})
+ENV_PREFIX_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)+")
+
+
+def _is_executed_shell_bypass(cmd: str) -> bool:
+    if not cmd or AICE_CMD_RE.search(cmd):
+        return False
+    first_line = cmd.splitlines()[0] if cmd else ""
+    for seg in re.split(r"&&|\|\||;|\n", first_line):
+        head_pipe = seg.split("|", 1)[0].strip()
+        head_pipe = ENV_PREFIX_RE.sub("", head_pipe).strip()
+        if not head_pipe:
+            continue
+        tok = head_pipe.split()[0].rsplit("/", 1)[-1]
+        if tok in SHELL_BYPASS_BINS:
+            return True
+    return bool(re.search(r"(?:^|[;&|(\s])(?:sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+)", first_line))
 
 
 def log_event(record: dict) -> None:
@@ -419,7 +457,16 @@ def main() -> None:
     rev = _read_new_routing_event(routing_path, prev_size)
     routing_kind = str(rev.get("routing", "")) if rev else ("hook_routed" if hook_routed else ("hook_blocked" if decision == "deny" else ""))
     fallback_reason = str(rev.get("reason", "")) if (rev and routing_kind == "fallback") else ""
-    is_shell_file_bypass = bool(name == "run_command" and decision == "deny" and not is_aice_cli)
+    hook_blocked = bool(decision == "deny" and routing_kind == "hook_blocked")
+    is_shell_file_bypass = bool(
+        name == "run_command"
+        and decision == "allow"
+        and not is_aice_cli
+        and not is_rtk_cli
+        and not hook_routed
+        and routing_kind != "fallback"
+        and _is_executed_shell_bypass(cmd)
+    )
 
     log_event({
         "arm": ARM,
@@ -428,6 +475,7 @@ def main() -> None:
         "is_aice_cli": is_aice_cli,
         "is_rtk_cli": is_rtk_cli,
         "is_shell_file_bypass": is_shell_file_bypass,
+        "hook_blocked": hook_blocked,
         "rtk_rewritten": False,
         "hook_routed": hook_routed,
         "routing": routing_kind,

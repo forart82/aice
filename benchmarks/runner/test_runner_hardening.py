@@ -1068,6 +1068,152 @@ class RunnerHardeningTests(unittest.TestCase):
             )
             self.assertFalse(bad_rep["parity_ok"], "Unlogged bypass MUST fail post-hoc parity")
 
+    def test_hook_blocked_attempt_keeps_zero_executed_bypasses_and_passes_parity(self) -> None:
+        import os  # noqa: PLC0415
+
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+
+        with tempfile.TemporaryDirectory(prefix="aice_hook_blk_parity_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            ws.mkdir()
+            (ws / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            meta = root / "meta"
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_cli", bpe, aice_bin=aice_bin)
+
+            iso_env = dict(os.environ)
+            iso_env["PATH"] = f"{aice_bin.parent}:{iso_env.get('PATH', '')}"
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+            obs_env = {**iso_env, "AICE_BENCH_ARM": "gemini_aice_cli", "AICE_BENCH_AUDIT_LOG": str(res.audit_log_path)}
+
+            # 1. Direct aice read
+            r_direct = subprocess.run(
+                [str(aice_bin), "read", "--full", "app.py"],
+                cwd=ws,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+
+            # 2. Blocked shell bypass (python3 -c reading governed app.py) -> hook_blocked, NEVER executed!
+            py_cmd = "python3 -c 'from pathlib import Path; print(Path(\"app.py\").read_text())'"
+            py_hook = json.loads(
+                subprocess.run(
+                    ["python3", str(ws / ".agents" / "bench_arm_guard.py")],
+                    input=json.dumps({"cwd": str(ws), "toolCall": {"name": "run_command", "args": {"CommandLine": py_cmd}}}),
+                    env=obs_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+            )
+            self.assertEqual(py_hook["decision"], "deny")
+
+            # 3. Blocked native file tool (`replace`) -> hook_blocked, NEVER executed!
+            rep_hook = json.loads(
+                subprocess.run(
+                    ["python3", str(ws / ".agents" / "bench_arm_guard.py")],
+                    input=json.dumps({"cwd": str(ws), "toolCall": {"name": "replace", "args": {"file_path": str(ws / "app.py")}}}),
+                    env=obs_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+            )
+            self.assertEqual(rep_hook["decision"], "deny")
+
+            stream_lines = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice read --full app.py"}, "output": "Command exited with code 0.\n" + r_direct.stdout}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "ERROR", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": py_cmd}, "error": {"message": py_hook["reason"]}}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "ERROR", "tool_name": "replace", "tool_info": {"name": "replace", "parameters": {"file_path": str(ws / "app.py")}, "error": {"message": rep_hook["reason"]}}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "22222222-3333-4444-8555-666666666666", "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20}}}),
+            ]
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines,
+                "gemini_aice_cli",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            su = parsed["surface_usage"]
+            tt = parsed["turns_and_tools"]
+            rs = parsed["routingStats"]
+            self.assertEqual(su["shell_file_bypasses"], 0, f"Hook-blocked attempt must NOT count as executed shell bypass: {su}")
+            self.assertEqual(su["native_file_calls"], 0, f"Hook-blocked native call must NOT count as executed bypass: {su}")
+            self.assertEqual(su["hook_blocked_calls"], 2)
+            self.assertEqual(tt["isolation_violations"], 2, "Blocked attempts MUST still be reported in isolation_violations")
+            self.assertEqual(rs["hookBlockedOps"], 2)
+
+            tdir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, parsed["conversation_id"])
+            rep = parity.verify_post_hoc_parity(
+                ws,
+                aice_bin,
+                res.telemetry_dir,
+                tdir,
+                parsed,
+                isolated_home=res.isolated_home,
+            )
+            self.assertTrue(rep["parity_ok"], f"Hook-blocked calls must pass 1:1 parity: {rep}")
+            self.assertEqual(rep["unlogged_bypasses"], 0)
+            self.assertEqual(rep["gain_routing_stats"]["hookBlockedOps"], 2)
+
+            # Negative check: an unblocked (decision=allow) executed shell bypass MUST count & fail parity!
+            escaped_audit = root / "escaped_audit.jsonl"
+            escaped_audit.write_text(
+                json.dumps({
+                    "arm": "gemini_aice_cli",
+                    "tool": "run_command",
+                    "is_aice_mcp": False,
+                    "is_aice_cli": False,
+                    "is_rtk_cli": False,
+                    "is_shell_file_bypass": True,
+                    "hook_blocked": False,
+                    "rtk_rewritten": False,
+                    "hook_routed": False,
+                    "routing": "",
+                    "fallback_reason": "",
+                    "command": "cat app.py",
+                    "decision": "allow",
+                    "reason": "",
+                }) + "\n",
+                encoding="utf-8",
+            )
+            bad_parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines[:1] + stream_lines[-2:],
+                "gemini_aice_cli",
+                escaped_audit,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            self.assertEqual(bad_parsed["surface_usage"]["shell_file_bypasses"], 1)
+            self.assertGreaterEqual(bad_parsed["turns_and_tools"]["isolation_violations"], 1)
+            bad_rep = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir, bad_parsed, isolated_home=res.isolated_home
+            )
+            self.assertFalse(bad_rep["parity_ok"])
+            self.assertEqual(bad_rep["unlogged_bypasses"], 1)
+
     def test_isolated_home_install_upgrade_and_uninstall_hygiene(self) -> None:
         import os  # noqa: PLC0415
 

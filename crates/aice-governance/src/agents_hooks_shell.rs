@@ -244,16 +244,17 @@ def extract_operands(cmd, args, read_redirs, write_redirs, is_piped):
     if cmd in ("python", "python3", "node"):
         if any(a in ("-c", "-e") for a in args):
             script = " ".join(args)
-            if any(k in script for k in ("open(", "Path(", "write_text(", "read_text(", "writeFile", "readFile")):
-                is_wr = any(k in script for k in ("'w'", "\"w\"", "'a'", "\"a\"", "'x'", "\"x\"", "write_text", "write_bytes", "writeFile", "os.replace", "os.rename"))
-                skip_modes = {"r", "w", "a", "x", "rb", "wb", "ab", "r+", "w+", "utf-8", "utf8", "ascii"}
-                for m in re.finditer(r"['\"]([^'\"]+)['\"]", script):
-                    cand = m.group(1)
-                    if cand and not cand.startswith("-") and cand not in skip_modes and not any(c.isspace() for c in cand):
-                        if is_wr:
-                            w_paths.append(cand)
-                        else:
-                            r_paths.append(cand)
+            if any(k in script for k in ("open(", "Path(", "write_text(", "write_bytes(", "read_text(", "read_bytes(", "writeFile", "readFile")):
+                is_wr = bool(re.search(r"['\"](?:[wax][bt+]*|r\+[bt]*)['\"]", script)) or any(k in script for k in ("write_text", "write_bytes", "writeFile", "os.replace", "os.rename"))
+                skip_modes = {"r", "w", "a", "x", "rb", "wb", "ab", "xb", "rt", "wt", "r+", "w+", "rb+", "wb+", "utf-8", "utf8", "ascii"}
+                cands = [m.group(1) for m in re.finditer(r"(?:open|Path|readFile|readFileSync|writeFile|writeFileSync|os\.replace|os\.rename)\(\s*(?:[A-Za-z_]\w*\s*=\s*)?['\"]([^'\"]+)['\"]", script)]
+                for m in re.finditer(r"(?<![bBrRuUfF])['\"]([^'\"]+)['\"]", script):
+                    c = m.group(1)
+                    if c not in cands and ("/" in c or "\\" in c or re.match(r"^[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}$", c)):
+                        cands.append(c)
+                for cand in cands:
+                    if cand and not cand.startswith(("-", ">", "<")) and cand not in skip_modes and not any(c.isspace() for c in cand):
+                        (w_paths if is_wr else r_paths).append(cand)
         return r_paths, w_paths
     has_expr, skip, pos, in_place = False, False, [], False
     val_flags = {"-e", "-f", "-m", "-A", "-B", "-C", "-g", "-t", "--file", "--regexp", "--glob", "--type", "--max-count", "--context", "--exclude", "--include", "--exclude-dir", "--include-dir"}
