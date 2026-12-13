@@ -23,11 +23,12 @@ import json, os, re, shlex, sys
 
 DEFAULT_LEVEL = "__DEFAULT_LEVEL__"
 FILE_TOOLS = {
-    "read_file", "view_file", "edit_file", "write_file", "write_to_file",
+    "read_file", "view_file", "view_file_outline", "view_code_item",
+    "edit_file", "write_file", "write_to_file",
     "replace_file_content", "multi_replace_file_content", "sed_file",
     "read", "edit", "write", "multiedit", "notebookedit",
 }
-SEARCH_LIST_TOOLS = {"grep_search", "find_by_name", "list_dir", "grep", "glob"}
+SEARCH_LIST_TOOLS = {"grep_search", "find_by_name", "list_dir", "grep", "glob", "ls"}
 SHELL_TOOLS = {"bash", "run_command", "run_shell_command", "shell", "execute_command", "terminal"}
 IS_AGY_PROTOCOL = False
 BLOCKED_SHELL_CMDS = {"cat", "head", "tail", "sed", "awk", "grep", "rg", "find"}
@@ -36,7 +37,7 @@ HEREDOC_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 
 
 def allow():
-    sys.stdout.write('{"decision": "allow"}\n')
+    sys.stdout.write('{"decision": "allow"}\n' if IS_AGY_PROTOCOL else '{}\n')
     sys.exit(0)
 
 
@@ -47,12 +48,15 @@ def deny(mode, tool_label):
         hint = f"AICE enabled (mode=both): Use aice read/splice or aice_read/aice_splice instead of {tool_label}."
     else:
         hint = f"AICE enabled (mode=cli): Use aice read/splice instead of {tool_label}."
-    out = {"decision": "deny", "reason": hint}
-    if not IS_AGY_PROTOCOL:
-        out["hookSpecificOutput"] = {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": hint,
+    if IS_AGY_PROTOCOL:
+        out = {"decision": "deny", "reason": hint}
+    else:
+        out = {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": hint,
+            }
         }
     sys.stdout.write(json.dumps(out) + "\n")
     sys.exit(0)
@@ -107,17 +111,18 @@ def find_enabled_config(start_path):
     while cur:
         if is_stop_boundary(cur, start_dir):
             break
-        cfg_path = os.path.join(cur, "aice.config.json")
-        if os.path.isfile(cfg_path):
-            try:
-                with open(cfg_path, "r", encoding="utf-8") as fh:
-                    cfg = json.loads(strip_jsonc(fh.read()))
-                if isinstance(cfg, dict) and cfg.get("enabled", True) is True:
-                    mode = str(cfg.get("mode") or "cli").strip().lower()
-                    return os.path.realpath(cur), (mode if mode in ("cli", "mcp", "both") else "cli")
-            except Exception:
+        for cfg_name in ("aice.config.json", ".aicerc"):
+            cfg_path = os.path.join(cur, cfg_name)
+            if os.path.isfile(cfg_path):
+                try:
+                    with open(cfg_path, "r", encoding="utf-8") as fh:
+                        cfg = json.loads(strip_jsonc(fh.read()))
+                    if isinstance(cfg, dict) and cfg.get("enabled", True) is True:
+                        mode = str(cfg.get("mode") or "cli").strip().lower()
+                        return os.path.realpath(cur), (mode if mode in ("cli", "mcp", "both") else "cli")
+                except Exception:
+                    return None, None
                 return None, None
-            return None, None
         parent = os.path.dirname(cur)
         if parent == cur:
             break
@@ -149,14 +154,14 @@ def first_str(inp, keys):
 
 
 def main():
+    global IS_AGY_PROTOCOL
+    IS_AGY_PROTOCOL = False
     level = DEFAULT_LEVEL
     for a in sys.argv[1:]:
         if a.startswith("--hook="):
             level = a.split("=", 1)[1].strip().lower()
         elif a in ("off", "nudge", "strict"):
             level = a
-    if level == "off":
-        allow()
     try:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
@@ -164,7 +169,6 @@ def main():
             allow()
     except Exception:
         allow()
-    global IS_AGY_PROTOCOL
     tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else None
     if tc is not None:
         IS_AGY_PROTOCOL = True
@@ -174,6 +178,8 @@ def main():
         IS_AGY_PROTOCOL = False
         tool = str(payload.get("tool_name") or payload.get("toolName") or payload.get("name") or "").strip()
         inp = payload.get("tool_input") or payload.get("toolInput") or payload.get("input") or payload.get("arguments") or {}
+    if level == "off":
+        allow()
     low_tool = tool.lower()
     if not low_tool or "aice" in low_tool:
         allow()
@@ -181,7 +187,10 @@ def main():
         inp = {}
     if low_tool == "call_mcp_tool" and str(inp.get("ServerName") or inp.get("serverName") or "").lower() == "aice":
         allow()
-    cwd = str(payload.get("cwd") or payload.get("workspace") or os.getcwd())
+    cwd = next(
+        (v.strip() for v in (payload.get("cwd"), payload.get("workspace")) if isinstance(v, str) and v.strip()),
+        os.getcwd(),
+    )
     if low_tool in FILE_TOOLS or low_tool in SEARCH_LIST_TOOLS:
         raw_target = first_str(
             inp,
@@ -205,7 +214,9 @@ def main():
     if level == "strict" and low_tool in SHELL_TOOLS:
         cmd_str = first_str(inp, {"commandline", "command", "cmd"})
         if cmd_str:
-            check_shell_command(tool, cmd_str, cwd)
+            raw_cwd = first_str(inp, {"cwd", "workdir", "workingdirectory"})
+            cmd_cwd = os.path.normpath(os.path.join(cwd, raw_cwd)) if raw_cwd else cwd
+            check_shell_command(tool, cmd_str, cmd_cwd)
     allow()
 
 

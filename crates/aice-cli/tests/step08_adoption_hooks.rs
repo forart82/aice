@@ -67,6 +67,103 @@ fn field<'a>(v: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
     v.as_object().and_then(|m| m.get(key))
 }
 
+fn assert_claude_allow(res: &JsonValue, ctx: &str) {
+    let obj = res
+        .as_object()
+        .unwrap_or_else(|| panic!("{ctx}: expected JSON object, got {res:?}"));
+    assert!(
+        field(res, "decision").is_none(),
+        "{ctx}: Claude allow MUST NOT emit top-level decision: {res:?}"
+    );
+    assert!(
+        obj.is_empty(),
+        "{ctx}: Claude allow MUST be exact empty object {{}}: {res:?}"
+    );
+}
+
+fn assert_claude_deny(res: &JsonValue, expected_substr: &str, ctx: &str) {
+    let obj = res
+        .as_object()
+        .unwrap_or_else(|| panic!("{ctx}: expected JSON object, got {res:?}"));
+    assert!(
+        field(res, "decision").is_none(),
+        "{ctx}: Claude deny MUST NOT emit top-level decision: {res:?}"
+    );
+    assert!(
+        field(res, "reason").is_none(),
+        "{ctx}: Claude deny MUST NOT emit top-level reason: {res:?}"
+    );
+    assert_eq!(
+        obj.len(),
+        1,
+        "{ctx}: Claude deny MUST contain ONLY hookSpecificOutput at top level: {res:?}"
+    );
+    let hso = field(res, "hookSpecificOutput")
+        .and_then(JsonValue::as_object)
+        .unwrap_or_else(|| panic!("{ctx}: Claude deny missing hookSpecificOutput object: {res:?}"));
+    assert_eq!(
+        hso.get("hookEventName").and_then(JsonValue::as_str),
+        Some("PreToolUse"),
+        "{ctx}: hookEventName mismatch: {res:?}"
+    );
+    assert_eq!(
+        hso.get("permissionDecision").and_then(JsonValue::as_str),
+        Some("deny"),
+        "{ctx}: permissionDecision mismatch: {res:?}"
+    );
+    let reason = hso
+        .get("permissionDecisionReason")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("");
+    assert!(!reason.contains('\n'), "{ctx}: hint must be 1 line: {reason:?}");
+    assert!(
+        reason.contains(expected_substr),
+        "{ctx}: expected hint containing `{expected_substr}`, got {reason:?}"
+    );
+}
+
+fn assert_agy_allow(res: &JsonValue, ctx: &str) {
+    let obj = res
+        .as_object()
+        .unwrap_or_else(|| panic!("{ctx}: expected JSON object, got {res:?}"));
+    assert_eq!(
+        field(res, "decision").and_then(JsonValue::as_str),
+        Some("allow"),
+        "{ctx}: agy allow MUST emit decision=allow: {res:?}"
+    );
+    assert!(
+        field(res, "hookSpecificOutput").is_none(),
+        "{ctx}: agy allow MUST NOT emit hookSpecificOutput: {res:?}"
+    );
+    assert_eq!(obj.len(), 1, "{ctx}: agy allow MUST emit only decision key: {res:?}");
+}
+
+fn assert_agy_deny(res: &JsonValue, expected_substr: &str, ctx: &str) {
+    let obj = res
+        .as_object()
+        .unwrap_or_else(|| panic!("{ctx}: expected JSON object, got {res:?}"));
+    assert_eq!(
+        field(res, "decision").and_then(JsonValue::as_str),
+        Some("deny"),
+        "{ctx}: agy deny MUST emit decision=deny: {res:?}"
+    );
+    assert!(
+        field(res, "hookSpecificOutput").is_none(),
+        "{ctx}: agy deny MUST NOT emit hookSpecificOutput: {res:?}"
+    );
+    assert_eq!(
+        obj.len(),
+        2,
+        "{ctx}: agy deny MUST emit only decision and reason keys: {res:?}"
+    );
+    let reason = field(res, "reason").and_then(JsonValue::as_str).unwrap_or("");
+    assert!(!reason.contains('\n'), "{ctx}: hint must be 1 line: {reason:?}");
+    assert!(
+        reason.contains(expected_substr),
+        "{ctx}: expected hint containing `{expected_substr}`, got {reason:?}"
+    );
+}
+
 #[test]
 fn enable_mode_cli_mcp_both_persists_config_and_syncs_single_surface_cards() {
     let root = fresh_dir("enable_modes");
@@ -293,7 +390,7 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
     let script = home.join(".aice/hooks/pre_tool_use.py");
     assert!(script.is_file());
 
-    // 1. Missing config or enabled=false -> IMMEDIATELY allow (even in strict mode!)
+    // 1. Missing config or enabled=false -> IMMEDIATELY allow with exact Claude {} (even in strict mode!)
     for (dir, label) in [(&ws_unconfigured, "missing"), (&ws_disabled, "disabled")] {
         let target = dir.join("src/app.ts");
         let payload = format!(
@@ -302,19 +399,20 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
             dir.display()
         );
         let res = run_py_hook(&script, &["--hook=strict"], dir, &payload);
-        assert_eq!(field(&res, "decision").and_then(JsonValue::as_str), Some("allow"), "{label} file read must allow: {res:?}");
+        assert_claude_allow(&res, &format!("{label} file read"));
 
         let sh = format!(
             "{{\"tool_name\":\"run_command\",\"tool_input\":{{\"CommandLine\":\"cat src/app.ts\"}},\"cwd\":\"{}\"}}",
             dir.display()
         );
         let sh_res = run_py_hook(&script, &["--hook=strict"], dir, &sh);
-        assert_eq!(field(&sh_res, "decision").and_then(JsonValue::as_str), Some("allow"), "{label} shell must allow: {sh_res:?}");
+        assert_claude_allow(&sh_res, &format!("{label} shell"));
     }
 
     // 2. Exempt paths MUST always be allowed even in enabled workspace + strict mode
     for exempt in [
         ws_enabled.join("aice.config.json"),
+        ws_enabled.join(".aicerc"),
         home.join(".gemini/antigravity-cli/mcp/aice/aice_read.json"),
         home.join(".gemini/antigravity-cli/mcp/aice/instructions.md"),
         ws_enabled.join("instructions.md"),
@@ -326,19 +424,16 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
             ws_enabled.display()
         );
         let res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, &payload);
-        assert_eq!(
-            field(&res, "decision").and_then(JsonValue::as_str),
-            Some("allow"),
-            "exempt path {} must allow: {res:?}",
-            exempt.display()
-        );
+        assert_claude_allow(&res, &format!("exempt path {}", exempt.display()));
     }
 
-    // 3. Nudge mode denies all 6 native tools (+ Claude Read/Edit/Write) with 1-line CLI hint, NEVER denies shell or AICE tools
+    // 3. Nudge mode denies native file tools with Claude hookSpecificOutput-only deny, NEVER denies shell or AICE tools
     let app_ts = ws_enabled.join("src/app.ts");
     for tool in [
         "read_file",
         "view_file",
+        "view_file_outline",
+        "view_code_item",
         "edit_file",
         "write_file",
         "replace_file_content",
@@ -354,10 +449,7 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
         );
         // No --hook arg tests baked-in default (nudge)
         let res = run_py_hook(&script, &[], &ws_enabled, &payload);
-        assert_eq!(field(&res, "decision").and_then(JsonValue::as_str), Some("deny"), "nudge must deny {tool}: {res:?}");
-        let reason = field(&res, "reason").and_then(JsonValue::as_str).unwrap_or("");
-        assert!(!reason.contains('\n'), "hint must be 1 line: {reason:?}");
-        assert!(reason.contains("Use aice read/splice"), "CLI hint mismatch: {reason:?}");
+        assert_claude_deny(&res, "Use aice read/splice", &format!("nudge {tool}"));
     }
     for aice_tool in ["aice_read", "aice_splice", "mcp__aice__aice_read"] {
         let payload = format!(
@@ -365,7 +457,7 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
             ws_enabled.display()
         );
         let res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, &payload);
-        assert_eq!(field(&res, "decision").and_then(JsonValue::as_str), Some("allow"), "{aice_tool} must always allow");
+        assert_claude_allow(&res, &format!("aice tool {aice_tool}"));
     }
     // Legacy omitted `mode` in aice.config.json defaults to CLI hint
     fs::write(ws_enabled.join("aice.config.json"), "{\"enabled\": true}\n").unwrap();
@@ -375,20 +467,15 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
         ws_enabled.display()
     );
     let leg_res = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, &leg_payload);
-    assert_eq!(field(&leg_res, "decision").and_then(JsonValue::as_str), Some("deny"));
-    assert!(field(&leg_res, "reason").and_then(JsonValue::as_str).unwrap_or("").contains("Use aice read/splice"));
+    assert_claude_deny(&leg_res, "Use aice read/splice", "legacy omitted mode");
     let nudge_shell = format!(
         "{{\"tool_name\":\"run_command\",\"tool_input\":{{\"CommandLine\":\"cat src/app.ts && grep a src/app.ts\"}},\"cwd\":\"{}\"}}",
         ws_enabled.display()
     );
     let nudge_shell_res = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, &nudge_shell);
-    assert_eq!(
-        field(&nudge_shell_res, "decision").and_then(JsonValue::as_str),
-        Some("allow"),
-        "nudge MUST NEVER block shell commands: {nudge_shell_res:?}"
-    );
+    assert_claude_allow(&nudge_shell_res, "nudge shell must allow");
 
-    // 4. MCP mode workspace emits exact MCP hint `Use aice_read/aice_splice`
+    // 4. MCP & both mode workspaces emit exact mode-specific hints
     fs::write(ws_enabled.join("aice.config.json"), "{\"enabled\": true, \"mode\": \"mcp\"}\n").unwrap();
     let mcp_payload = format!(
         "{{\"tool_name\":\"read_file\",\"tool_input\":{{\"file_path\":\"{}\"}},\"cwd\":\"{}\"}}",
@@ -396,11 +483,12 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
         ws_enabled.display()
     );
     let mcp_res = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, &mcp_payload);
-    assert_eq!(field(&mcp_res, "decision").and_then(JsonValue::as_str), Some("deny"));
-    let mcp_reason = field(&mcp_res, "reason").and_then(JsonValue::as_str).unwrap_or("");
-    assert!(!mcp_reason.contains('\n') && mcp_reason.contains("Use aice_read/aice_splice"), "MCP hint mismatch: {mcp_reason:?}");
+    assert_claude_deny(&mcp_res, "Use aice_read/aice_splice", "mcp mode hint");
+    fs::write(ws_enabled.join("aice.config.json"), "{\"enabled\": true, \"mode\": \"both\"}\n").unwrap();
+    let both_res = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, &mcp_payload);
+    assert_claude_deny(&both_res, "Use aice read/splice or aice_read/aice_splice", "both mode hint");
 
-    // 5. Strict mode denies shell file-I/O bypasses on workspace files
+    // 5. Strict mode denies shell file-I/O bypasses on workspace files (Claude schema)
     fs::write(ws_enabled.join("aice.config.json"), "{\"enabled\": true, \"mode\": \"cli\"}\n").unwrap();
     for bypass_cmd in [
         "cat src/app.ts",
@@ -422,14 +510,10 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
             ws_enabled.display()
         );
         let res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, &payload);
-        assert_eq!(
-            field(&res, "decision").and_then(JsonValue::as_str),
-            Some("deny"),
-            "strict mode must deny shell bypass `{bypass_cmd}`: {res:?}"
-        );
+        assert_claude_deny(&res, "Use aice read/splice", &format!("strict shell bypass `{bypass_cmd}`"));
     }
 
-    // 6. Strict mode MUST allow aice commands, piped non-file commands, exempt files, outside paths, and corrupt stdin
+    // 6. Strict mode MUST allow aice commands, piped non-file commands, exempt files, outside paths, --hook=off, and corrupt stdin
     let outside_cat = format!("cat {}", outside.join("notes.txt").display());
     for ok_cmd in [
         "aice read src/app.ts",
@@ -440,6 +524,7 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
         "cargo test | grep FAILED",
         "git log | head -n 5",
         "cat aice.config.json",
+        "cat .aicerc",
         outside_cat.as_str(),
     ] {
         let mut cmd_json = String::new();
@@ -449,21 +534,36 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
             ws_enabled.display()
         );
         let res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, &payload);
-        assert_eq!(
-            field(&res, "decision").and_then(JsonValue::as_str),
-            Some("allow"),
-            "strict mode must ALLOW `{ok_cmd}`: {res:?}"
-        );
+        assert_claude_allow(&res, &format!("strict allowed shell `{ok_cmd}`"));
     }
 
-    // Corrupt stdin fails open safely
-    let corrupt_res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, "{not valid json");
-    assert_eq!(field(&corrupt_res, "decision").and_then(JsonValue::as_str), Some("allow"));
+    // Corrupt / non-dict / empty stdin fails open safely with clean {}
+    for bad_stdin in ["{not valid json", "[1, 2, 3]", ""] {
+        let corrupt_res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, bad_stdin);
+        assert_claude_allow(&corrupt_res, &format!("corrupt/empty stdin `{bad_stdin}`"));
+    }
 
-    // 7. REAL agy `toolCall` stdin/stdout protocol + search/find/list tools + Claude Grep/Glob
+    // --hook=off MUST still detect protocol before allow()!
+    let off_claude_payload = format!(
+        "{{\"tool_name\":\"Read\",\"tool_input\":{{\"file_path\":\"{}\"}},\"cwd\":\"{}\"}}",
+        app_ts.display(),
+        ws_enabled.display()
+    );
+    let off_claude_res = run_py_hook(&script, &["--hook=off"], &ws_enabled, &off_claude_payload);
+    assert_claude_allow(&off_claude_res, "hook=off Claude payload");
+    let off_agy_payload = format!(
+        "{{\"toolCall\":{{\"name\":\"read_file\",\"args\":{{\"Path\":\"{}\"}}}}}}",
+        app_ts.display()
+    );
+    let off_agy_res = run_py_hook(&script, &["--hook=off"], &ws_enabled, &off_agy_payload);
+    assert_agy_allow(&off_agy_res, "hook=off agy toolCall payload");
+
+    // 7. REAL agy `toolCall` stdin/stdout protocol + view_file_outline / view_code_item + Claude Grep/Glob/LS
     fs::write(ws_enabled.join("aice.config.json"), "{\"enabled\": true, \"mode\": \"cli\"}\n").unwrap();
     for (tool, args_json) in [
         ("view_file", format!("{{\"AbsolutePath\":\"{}\"}}", app_ts.display())),
+        ("view_file_outline", format!("{{\"AbsolutePath\":\"{}\"}}", app_ts.display())),
+        ("view_code_item", format!("{{\"File\":\"{}\",\"NodePaths\":[\"a\"]}}", app_ts.display())),
         ("read_file", format!("{{\"Path\":\"{}\"}}", app_ts.display())),
         ("edit_file", format!("{{\"Path\":\"{}\"}}", app_ts.display())),
         ("grep_search", format!("{{\"SearchPath\":\"{}\",\"Query\":\"export\"}}", ws_enabled.display())),
@@ -472,39 +572,289 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
     ] {
         let agy_payload = format!("{{\"toolCall\":{{\"name\":\"{tool}\",\"args\":{args_json}}}}}");
         let res = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, &agy_payload);
-        assert_eq!(
-            field(&res, "decision").and_then(JsonValue::as_str),
-            Some("deny"),
-            "real agy toolCall `{tool}` MUST deny in nudge mode: {res:?}"
-        );
-        assert!(
-            field(&res, "hookSpecificOutput").is_none(),
-            "agy toolCall response must stay clean agy JSON without Claude hookSpecificOutput: {res:?}"
-        );
+        assert_agy_deny(&res, "Use aice read/splice", &format!("real agy toolCall `{tool}`"));
+    }
+    // agy view_file_outline & view_code_item in disabled workspace MUST allow cleanly
+    let dis_app_ts = ws_disabled.join("src/app.ts");
+    for (tool, args_json) in [
+        ("view_file_outline", format!("{{\"AbsolutePath\":\"{}\"}}", dis_app_ts.display())),
+        ("view_code_item", format!("{{\"File\":\"{}\",\"NodePaths\":[\"b\"]}}", dis_app_ts.display())),
+    ] {
+        let agy_payload = format!("{{\"toolCall\":{{\"name\":\"{tool}\",\"args\":{args_json}}}}}");
+        let res = run_py_hook(&script, &["--hook=strict"], &ws_disabled, &agy_payload);
+        assert_agy_allow(&res, &format!("disabled ws agy `{tool}`"));
     }
     // agy call_mcp_tool for ServerName=aice MUST always allow
     let agy_mcp = "{\"toolCall\":{\"name\":\"call_mcp_tool\",\"args\":{\"ServerName\":\"aice\",\"ToolName\":\"aice_read\",\"Arguments\":{\"paths\":[\"src/app.ts\"]}}}}";
     let agy_mcp_res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, agy_mcp);
-    assert_eq!(field(&agy_mcp_res, "decision").and_then(JsonValue::as_str), Some("allow"), "agy aice MCP must allow: {agy_mcp_res:?}");
+    assert_agy_allow(&agy_mcp_res, "agy aice MCP call_mcp_tool");
 
     // agy strict mode denies `run_command` `cat src/app.ts` (no `cwd` key in payload -> uses process cwd!)
     let agy_shell = "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"cat src/app.ts\"}}}";
     let agy_sh_res = run_py_hook(&script, &["--hook=strict"], &ws_enabled, agy_shell);
-    assert_eq!(field(&agy_sh_res, "decision").and_then(JsonValue::as_str), Some("deny"), "agy strict run_command cat must deny: {agy_sh_res:?}");
+    assert_agy_deny(&agy_sh_res, "Use aice read/splice", "agy strict run_command cat");
     let agy_sh_nudge = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, agy_shell);
-    assert_eq!(field(&agy_sh_nudge, "decision").and_then(JsonValue::as_str), Some("allow"), "agy nudge run_command must allow: {agy_sh_nudge:?}");
+    assert_agy_allow(&agy_sh_nudge, "agy nudge run_command");
 
-    // Claude Grep & Glob (even with omitted path defaulting to cwd!) MUST deny in enabled workspace, allow in disabled!
+    // Claude Grep, Glob & LS (omitted path defaulting to cwd AND explicit path!) MUST deny in enabled, allow in disabled/outside!
     for (tool, inp) in [
         ("Grep", "{\"pattern\":\"export\"}"),
         ("Glob", "{\"pattern\":\"**/*.ts\"}"),
+        ("LS", "{}"),
     ] {
         let p_en = format!("{{\"tool_name\":\"{tool}\",\"tool_input\":{inp},\"cwd\":\"{}\"}}", ws_enabled.display());
         let r_en = run_py_hook(&script, &["--hook=nudge"], &ws_enabled, &p_en);
-        assert_eq!(field(&r_en, "decision").and_then(JsonValue::as_str), Some("deny"), "Claude {tool} in enabled ws must deny: {r_en:?}");
+        assert_claude_deny(&r_en, "Use aice read/splice", &format!("Claude {tool} enabled ws"));
         let p_dis = format!("{{\"tool_name\":\"{tool}\",\"tool_input\":{inp},\"cwd\":\"{}\"}}", ws_disabled.display());
         let r_dis = run_py_hook(&script, &["--hook=strict"], &ws_disabled, &p_dis);
-        assert_eq!(field(&r_dis, "decision").and_then(JsonValue::as_str), Some("allow"), "Claude {tool} in disabled ws must allow: {r_dis:?}");
+        assert_claude_allow(&r_dis, &format!("Claude {tool} disabled ws"));
+    }
+    let ls_explicit_en = format!(
+        "{{\"tool_name\":\"LS\",\"tool_input\":{{\"path\":\"{}\"}},\"cwd\":\"{}\"}}",
+        ws_enabled.join("src").display(),
+        ws_disabled.display()
+    );
+    assert_claude_deny(
+        &run_py_hook(&script, &["--hook=nudge"], &ws_disabled, &ls_explicit_en),
+        "Use aice read/splice",
+        "Claude LS explicit enabled path from disabled cwd",
+    );
+    let ls_explicit_out = format!(
+        "{{\"tool_name\":\"LS\",\"tool_input\":{{\"path\":\"{}\"}},\"cwd\":\"{}\"}}",
+        outside.display(),
+        ws_enabled.display()
+    );
+    assert_claude_allow(
+        &run_py_hook(&script, &["--hook=strict"], &ws_enabled, &ls_explicit_out),
+        "Claude LS explicit outside path",
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
+    let root = fresh_dir("hook_cwd_aicerc");
+    let home = root.join("home");
+    let ws_enabled = root.join("ws_enabled");
+    let ws_disabled = root.join("ws_disabled");
+    let ws_aicerc_cli = root.join("ws_aicerc_cli");
+    let ws_aicerc_mcp = root.join("ws_aicerc_mcp");
+    let ws_aicerc_disabled = root.join("ws_aicerc_disabled");
+    let ws_precedence = root.join("ws_precedence");
+    let ws_nested_off = ws_enabled.join("nested_off");
+    let ws_corrupt_rc = ws_enabled.join("corrupt_rc");
+    for d in [
+        home.clone(),
+        ws_enabled.join("src"),
+        ws_disabled.join("src"),
+        ws_aicerc_cli.join("src"),
+        ws_aicerc_mcp.join("src"),
+        ws_aicerc_disabled.join("src"),
+        ws_precedence.join("src"),
+        ws_nested_off.clone(),
+        ws_corrupt_rc.clone(),
+    ] {
+        fs::create_dir_all(&d).unwrap();
+    }
+    fs::write(ws_enabled.join("aice.config.json"), "{\"enabled\": true, \"mode\": \"cli\"}\n").unwrap();
+    fs::write(ws_enabled.join("src/app.ts"), "export const a = 1;\n").unwrap();
+    fs::write(ws_disabled.join("aice.config.json"), "{\"enabled\": false}\n").unwrap();
+    fs::write(ws_disabled.join("src/app.ts"), "export const b = 2;\n").unwrap();
+    fs::write(ws_aicerc_cli.join(".aicerc"), "// jsonc rc\n{\"enabled\": true, \"mode\": \"cli\"}\n").unwrap();
+    fs::write(ws_aicerc_cli.join("src/app.ts"), "export const rc = 1;\n").unwrap();
+    fs::write(ws_aicerc_mcp.join(".aicerc"), "{\"enabled\": true, \"mode\": \"mcp\"}\n").unwrap();
+    fs::write(ws_aicerc_mcp.join("src/app.ts"), "export const rc2 = 2;\n").unwrap();
+    fs::write(ws_aicerc_disabled.join(".aicerc"), "{\"enabled\": false}\n").unwrap();
+    fs::write(ws_aicerc_disabled.join("src/app.ts"), "export const rc3 = 3;\n").unwrap();
+    fs::write(ws_precedence.join("aice.config.json"), "{\"enabled\": false}\n").unwrap();
+    fs::write(ws_precedence.join(".aicerc"), "{\"enabled\": true, \"mode\": \"cli\"}\n").unwrap();
+    fs::write(ws_precedence.join("src/app.ts"), "export const p = 1;\n").unwrap();
+    fs::write(ws_nested_off.join(".aicerc"), "{\"enabled\": false}\n").unwrap();
+    fs::write(ws_nested_off.join("inner.ts"), "export const n = 1;\n").unwrap();
+    fs::write(ws_corrupt_rc.join(".aicerc"), "{ broken json").unwrap();
+    fs::write(ws_corrupt_rc.join("inner.ts"), "export const c = 1;\n").unwrap();
+
+    assert_eq!(run_aice(&ws_enabled, &home, &["agents", "setup", "--hook=strict"]).status.code(), Some(0));
+    let script = home.join(".aice/hooks/pre_tool_use.py");
+
+    // 1. Explicit Cwd / cwd / workdir / working_directory on SHELL_TOOLS (absolute + relative)
+    let agy_cwd_en = format!(
+        "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cat src/app.ts\",\"Cwd\":\"{}\"}}}}}}",
+        ws_enabled.display()
+    );
+    assert_agy_deny(
+        &run_py_hook(&script, &["--hook=strict"], &ws_disabled, &agy_cwd_en),
+        "Use aice read/splice",
+        "agy run_command explicit Cwd=enabled from disabled process cwd",
+    );
+    assert_agy_allow(
+        &run_py_hook(&script, &["--hook=nudge"], &ws_disabled, &agy_cwd_en),
+        "agy run_command nudge ignores shell even with Cwd=enabled",
+    );
+    let agy_cwd_dis = format!(
+        "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cat src/app.ts\",\"Cwd\":\"{}\"}}}}}}",
+        ws_disabled.display()
+    );
+    assert_agy_allow(
+        &run_py_hook(&script, &["--hook=strict"], &ws_enabled, &agy_cwd_dis),
+        "agy run_command explicit Cwd=disabled from enabled process cwd",
+    );
+    let agy_rel_en = "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"rg export\",\"Cwd\":\"ws_enabled\"}}}";
+    assert_agy_deny(
+        &run_py_hook(&script, &["--hook=strict"], &root, agy_rel_en),
+        "Use aice read/splice",
+        "agy run_command relative Cwd=ws_enabled",
+    );
+    let agy_rel_dis = "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"rg export\",\"Cwd\":\"ws_disabled\"}}}";
+    assert_agy_allow(
+        &run_py_hook(&script, &["--hook=strict"], &root, agy_rel_dis),
+        "agy run_command relative Cwd=ws_disabled",
+    );
+
+    // Claude Bash with cwd / workdir / working_directory
+    let claude_bash_en = format!(
+        "{{\"tool_name\":\"Bash\",\"tool_input\":{{\"command\":\"cat src/app.ts\",\"cwd\":\"{}\"}},\"cwd\":\"{}\"}}",
+        ws_enabled.display(),
+        ws_disabled.display()
+    );
+    assert_claude_deny(
+        &run_py_hook(&script, &["--hook=strict"], &ws_disabled, &claude_bash_en),
+        "Use aice read/splice",
+        "Claude Bash explicit cwd=enabled",
+    );
+    let claude_bash_dis = format!(
+        "{{\"tool_name\":\"Bash\",\"tool_input\":{{\"command\":\"cat src/app.ts\",\"cwd\":\"{}\"}},\"cwd\":\"{}\"}}",
+        ws_disabled.display(),
+        ws_enabled.display()
+    );
+    assert_claude_allow(
+        &run_py_hook(&script, &["--hook=strict"], &ws_enabled, &claude_bash_dis),
+        "Claude Bash explicit cwd=disabled",
+    );
+    for key in ["workdir", "working_directory"] {
+        let p_rel_en = format!(
+            "{{\"tool_name\":\"Bash\",\"tool_input\":{{\"command\":\"cat src/app.ts\",\"{key}\":\"ws_enabled\"}},\"cwd\":\"{}\"}}",
+            root.display()
+        );
+        assert_claude_deny(
+            &run_py_hook(&script, &["--hook=strict"], &root, &p_rel_en),
+            "Use aice read/splice",
+            &format!("Claude Bash relative {key}=ws_enabled"),
+        );
+        let p_rel_dis = format!(
+            "{{\"tool_name\":\"Bash\",\"tool_input\":{{\"command\":\"cat src/app.ts\",\"{key}\":\"ws_disabled\"}},\"cwd\":\"{}\"}}",
+            root.display()
+        );
+        assert_claude_allow(
+            &run_py_hook(&script, &["--hook=strict"], &root, &p_rel_dis),
+            &format!("Claude Bash relative {key}=ws_disabled"),
+        );
+    }
+
+    // 2. `.aicerc`-only enabled repos (CLI & MCP modes), disabled `.aicerc`, precedence, nested disable, corrupt `.aicerc`
+    let rc_cli_file = ws_aicerc_cli.join("src/app.ts");
+    let rc_claude_read = format!(
+        "{{\"tool_name\":\"Read\",\"tool_input\":{{\"file_path\":\"{}\"}},\"cwd\":\"{}\"}}",
+        rc_cli_file.display(),
+        ws_aicerc_cli.display()
+    );
+    assert_claude_deny(
+        &run_py_hook(&script, &["--hook=nudge"], &ws_aicerc_cli, &rc_claude_read),
+        "Use aice read/splice",
+        ".aicerc-only CLI Claude Read",
+    );
+    let rc_agy_outline = format!(
+        "{{\"toolCall\":{{\"name\":\"view_file_outline\",\"args\":{{\"AbsolutePath\":\"{}\"}}}}}}",
+        rc_cli_file.display()
+    );
+    assert_agy_deny(
+        &run_py_hook(&script, &["--hook=nudge"], &ws_aicerc_cli, &rc_agy_outline),
+        "Use aice read/splice",
+        ".aicerc-only CLI agy view_file_outline",
+    );
+    let rc_agy_shell = format!(
+        "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cat src/app.ts\",\"Cwd\":\"{}\"}}}}}}",
+        ws_aicerc_cli.display()
+    );
+    assert_agy_deny(
+        &run_py_hook(&script, &["--hook=strict"], &ws_disabled, &rc_agy_shell),
+        "Use aice read/splice",
+        ".aicerc-only CLI strict run_command with Cwd",
+    );
+    let rc_self_read = format!(
+        "{{\"tool_name\":\"Read\",\"tool_input\":{{\"file_path\":\"{}\"}},\"cwd\":\"{}\"}}",
+        ws_aicerc_cli.join(".aicerc").display(),
+        ws_aicerc_cli.display()
+    );
+    assert_claude_allow(
+        &run_py_hook(&script, &["--hook=strict"], &ws_aicerc_cli, &rc_self_read),
+        ".aicerc itself is exempt",
+    );
+
+    // .aicerc MCP mode & omitted-enabled both mode
+    let rc_mcp_read = format!(
+        "{{\"tool_name\":\"Read\",\"tool_input\":{{\"file_path\":\"{}\"}},\"cwd\":\"{}\"}}",
+        ws_aicerc_mcp.join("src/app.ts").display(),
+        ws_aicerc_mcp.display()
+    );
+    assert_claude_deny(
+        &run_py_hook(&script, &["--hook=nudge"], &ws_aicerc_mcp, &rc_mcp_read),
+        "Use aice_read/aice_splice",
+        ".aicerc-only MCP hint",
+    );
+    fs::write(ws_aicerc_mcp.join(".aicerc"), "{\"mode\": \"both\"}\n").unwrap();
+    assert_claude_deny(
+        &run_py_hook(&script, &["--hook=nudge"], &ws_aicerc_mcp, &rc_mcp_read),
+        "Use aice read/splice or aice_read/aice_splice",
+        ".aicerc omitted enabled defaults true with both hint",
+    );
+
+    // Hostile Cwd + cd transitions & agy view_file_outline/view_code_item on exempt .aicerc
+    let agy_cwd_cd_en = format!(
+        "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cd ../ws_enabled && cat src/app.ts\",\"Cwd\":\"{}\"}}}}}}",
+        ws_disabled.display()
+    );
+    assert_agy_deny(
+        &run_py_hook(&script, &["--hook=strict"], &root, &agy_cwd_cd_en),
+        "Use aice read/splice",
+        "agy run_command Cwd=disabled then cd ../ws_enabled",
+    );
+    let agy_cwd_cd_dis = format!(
+        "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cd ../ws_disabled && cat src/app.ts\",\"Cwd\":\"{}\"}}}}}}",
+        ws_enabled.display()
+    );
+    assert_agy_allow(
+        &run_py_hook(&script, &["--hook=strict"], &root, &agy_cwd_cd_dis),
+        "agy run_command Cwd=enabled then cd ../ws_disabled",
+    );
+    let agy_exempt_outline = format!(
+        "{{\"toolCall\":{{\"name\":\"view_file_outline\",\"args\":{{\"AbsolutePath\":\"{}\"}}}}}}",
+        ws_aicerc_cli.join(".aicerc").display()
+    );
+    assert_agy_allow(
+        &run_py_hook(&script, &["--hook=strict"], &ws_aicerc_cli, &agy_exempt_outline),
+        "agy view_file_outline on exempt .aicerc",
+    );
+
+    // .aicerc disabled, aice.config.json(false) > .aicerc(true) precedence, nested .aicerc(false), corrupt .aicerc
+    for (label, dir, file) in [
+        ("aicerc disabled", &ws_aicerc_disabled, ws_aicerc_disabled.join("src/app.ts")),
+        ("aice.config.json(false) overrides .aicerc(true)", &ws_precedence, ws_precedence.join("src/app.ts")),
+        ("nested .aicerc(false) overrides enabled parent", &ws_nested_off, ws_nested_off.join("inner.ts")),
+        ("corrupt .aicerc fails open safely", &ws_corrupt_rc, ws_corrupt_rc.join("inner.ts")),
+    ] {
+        let p_claude = format!(
+            "{{\"tool_name\":\"Read\",\"tool_input\":{{\"file_path\":\"{}\"}},\"cwd\":\"{}\"}}",
+            file.display(),
+            dir.display()
+        );
+        assert_claude_allow(&run_py_hook(&script, &["--hook=strict"], dir, &p_claude), label);
+        let p_agy = format!(
+            "{{\"toolCall\":{{\"name\":\"read_file\",\"args\":{{\"Path\":\"{}\"}}}}}}",
+            file.display()
+        );
+        assert_agy_allow(&run_py_hook(&script, &["--hook=strict"], dir, &p_agy), label);
     }
 
     let _ = fs::remove_dir_all(&root);
