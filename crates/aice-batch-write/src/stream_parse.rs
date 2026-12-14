@@ -232,11 +232,18 @@ fn build_items(
                 validate_selector(opt_sel)?;
             }
         }
+        let no_rel_mods =
+            mods.insert_after.is_none() && mods.insert_before.is_none() && !mods.delete;
         let (mut symbol, mut body_slice) = (symbol, body_lines.as_slice());
+        if symbol.is_none() && no_rel_mods {
+            if mods.eof {
+                symbol = Some("eof".to_string());
+            } else if mods.overwrite {
+                symbol = Some("overwrite".to_string());
+            }
+        }
         if symbol.is_none()
-            && mods.insert_after.is_none()
-            && mods.insert_before.is_none()
-            && !mods.delete
+            && no_rel_mods
             && let Some(first_idx) = body_slice.iter().position(|l| !l.trim().is_empty())
         {
             let first_t = body_slice[first_idx].trim();
@@ -253,28 +260,12 @@ fn build_items(
         if body.trim().eq_ignore_ascii_case("--delete") || body.trim() == "DELETE" {
             mods.delete = true;
         }
-        let is_bare_file = symbol.is_none()
-            && mods.insert_after.is_none()
-            && mods.insert_before.is_none()
-            && !mods.delete;
-        let final_sym = if is_bare_file && has_hunk_markers(&body) {
-            Some(":hunk".to_string())
-        } else {
-            symbol
-        };
-        let explicit_overwrite = final_sym.as_deref().is_some_and(|s| {
-            matches!(
-                s.trim().to_ascii_lowercase().as_str(),
-                "overwrite" | ":overwrite" | "*"
-            )
-        });
-        let explicit_create_sel = final_sym
-            .as_deref()
-            .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "create" | ":create"));
-        let explicit_eof_create = op.path.is_none()
-            && final_sym.as_deref().is_some_and(|s| {
-                matches!(s.trim().trim_start_matches(':').to_ascii_lowercase().as_str(), "eof" | "end" | "append")
-            });
+        let is_bare_file = symbol.is_none() && mods.insert_after.is_none() && mods.insert_before.is_none() && !mods.delete;
+        let final_sym = if is_bare_file && has_hunk_markers(&body) { Some(":hunk".to_string()) } else { symbol };
+        let sym_lower = final_sym.as_deref().map(|s| s.trim().trim_start_matches(':').to_ascii_lowercase());
+        let explicit_overwrite = matches!(sym_lower.as_deref(), Some("overwrite" | "*"));
+        let explicit_create_sel = matches!(sym_lower.as_deref(), Some("create"));
+        let explicit_eof_create = op.path.is_none() && matches!(sym_lower.as_deref(), Some("eof" | "end" | "append"));
         items.push(BatchSpliceItem {
             requested_display: file_path.display().to_string(),
             file_path,

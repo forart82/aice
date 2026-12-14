@@ -87,20 +87,24 @@ pub fn split_comma_selectors(raw: &str) -> Vec<String> {
                 in_quote = Some(ch);
                 current.push(ch);
             }
-            '/' => {
+            '/' if current.trim().is_empty() => {
+                current.clear();
                 in_regex = true;
                 current.push(ch);
             }
-            ',' => {
-                if !current.is_empty() {
-                    out.push(std::mem::take(&mut current));
+            ',' | '|' => {
+                let tok = current.trim().to_string();
+                current.clear();
+                if !tok.is_empty() {
+                    out.push(tok);
                 }
             }
             _ => current.push(ch),
         }
     }
-    if !current.is_empty() {
-        out.push(current);
+    let tok = current.trim().to_string();
+    if !tok.is_empty() {
+        out.push(tok);
     }
     out
 }

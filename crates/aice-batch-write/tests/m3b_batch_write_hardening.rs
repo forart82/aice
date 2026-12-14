@@ -693,6 +693,66 @@ fn ho24_hunk_followed_by_eof_directive_and_stray_fences_appends_cleanly() {
 }
 
 #[test]
+fn ho10_ho20_trailing_modifiers_after_closing_equals_parse_and_preserve_js_triple_eq() {
+    let ws = TempWs::new("ho10_ho20_after_eq");
+    ws.write("src/lib.rs", "pub fn base() -> i32 { 1 }\n");
+    ws.write("tests/window_test.rs", "pub fn existing_test() {}\n");
+    let big_js: String = (1..=30).map(|i| format!("export const K_{i} = {i};\n")).collect();
+    ws.write("tests/foo.js", &big_js);
+
+    // 1. Multi-file batch: src/lib.rs followed by `=== tests/window_test.rs ===:eof`
+    //    and `=== tests/foo.js ===:overwrite` (with JS `a === b` inside!) and `=== src/new.rs ===:create`
+    let stream = concat!(
+        "=== src/lib.rs:base ===\n",
+        "pub fn base() -> i32 { 2 }\n",
+        "=== tests/window_test.rs ===:eof\n",
+        "pub fn appended_window_test() {}\n",
+        "=== tests/foo.js ===:overwrite\n",
+        "export function eq(a, b) {\n",
+        "  const x = a === b;\n",
+        "  return x;\n",
+        "}\n",
+        "=== src/new.rs ===:create\n",
+        "pub fn created_ok() -> bool { true }\n",
+    );
+    let rep = ws.splice_stream(stream);
+    assert_eq!(rep.exit_code, 0, "trailing modifier batch failed: {}", rep.emitted_output);
+    assert!(ws.read("src/lib.rs").contains("2"));
+    let win = ws.read("tests/window_test.rs");
+    assert!(
+        win.contains("pub fn existing_test() {}") && win.contains("pub fn appended_window_test() {}"),
+        "window_test.rs={win}"
+    );
+    let foo = ws.read("tests/foo.js");
+    assert!(foo.contains("const x = a === b;"), "JS === comparison mangled:\n{foo}");
+    assert_eq!(ws.read("src/new.rs"), "pub fn created_ok() -> bool { true }\n");
+    assert!(!ws.read("src/lib.rs").contains("=== tests/window_test.rs ==="));
+
+    // 2. `=== file ===--force` on >25L file and `=== file:sym ===:delete`
+    ws.write("src/big.rs", &(1..=30).map(|i| format!("pub const B_{i}: i32 = {i};\n")).collect::<String>());
+    let rep_force = ws.splice_stream("=== src/big.rs ===--force\npub fn wiped_with_force() {}\n");
+    assert_eq!(rep_force.exit_code, 0, "===--force failed: {}", rep_force.emitted_output);
+    assert_eq!(ws.read("src/big.rs"), "pub fn wiped_with_force() {}\n");
+
+    ws.write("src/del.rs", "pub fn keep() {}\npub fn drop_me() {}\n");
+    let rep_del = ws.splice_stream("=== src/del.rs:drop_me ===:delete\n");
+    assert_eq!(rep_del.exit_code, 0, "===:delete failed: {}", rep_del.emitted_output);
+    assert!(ws.read("src/del.rs").contains("keep") && !ws.read("src/del.rs").contains("drop_me"));
+
+    // 3. Negative gate: JS code containing `a ===:eof` or `a === b` must NEVER parse as a header
+    let rep_js = ws.splice_stream(
+        "=== tests/foo.js:overwrite ===\nexport const s = \"a ===:eof\";\nexport const ok = (a, b) => a === b;\n",
+    );
+    assert_eq!(rep_js.exit_code, 0, "JS string ===:eof failed: {}", rep_js.emitted_output);
+    assert!(ws.read("tests/foo.js").contains("a ===:eof") && ws.read("tests/foo.js").contains("a === b"));
+
+    // 4. Negative gate: `=== src/new.rs ===:create` on ALREADY EXISTING file must fail
+    let dup_create = ws.splice_stream("=== src/new.rs ===:create\npub fn dup() {}\n");
+    assert_eq!(dup_create.exit_code, 1, ":create on existing file must fail");
+    assert!(dup_create.emitted_output.contains("already exists"), "out={}", dup_create.emitted_output);
+}
+
+#[test]
 fn shard3_f3_numeric_key_maps_with_calls_and_braces_not_stripped() {
     let call_map = "1: getUser(id),\n2: createItem(x),\n";
     assert_eq!(strip_numbered_gutter_prefixes(call_map), call_map);

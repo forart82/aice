@@ -9,6 +9,7 @@ pub(crate) struct HeaderMods {
     pub force: bool,
     pub overwrite: bool,
     pub create: bool,
+    pub eof: bool,
     pub preserve_docs: bool,
     pub clone_from: Option<String>,
     pub insert_after: Option<String>,
@@ -82,14 +83,16 @@ fn strip_mods(raw: &str, mods: &mut HeaderMods) -> String {
             "--create",
             "(create)",
             ":create",
+            ":eof",
             "@replace-docs",
             "@strip-docs",
             "@drop-docs",
         ] {
             if lower.ends_with(suf) && cur.len() > suf.len() {
                 let prefix = &cur[..cur.len() - suf.len()];
-                if matches!(suf, "(delete)" | ":delete" | "(force)" | "(overwrite)" | "(create)")
+                if matches!(suf, "(delete)" | ":delete" | "(force)" | "(overwrite)" | "(create)" | ":eof")
                     || prefix.ends_with(|c: char| c.is_ascii_whitespace())
+                    || (cur.starts_with("===") && prefix.ends_with("==="))
                 {
                     if matches!(suf, "--delete" | "(delete)" | ":delete" | "-d") {
                         mods.delete = true;
@@ -99,6 +102,8 @@ fn strip_mods(raw: &str, mods: &mut HeaderMods) -> String {
                         mods.overwrite = true;
                     } else if matches!(suf, "--create" | "(create)" | ":create") {
                         mods.create = true;
+                    } else if suf == ":eof" {
+                        mods.eof = true;
                     } else {
                         mods.preserve_docs = false;
                     }
@@ -158,7 +163,11 @@ pub(crate) fn parse_header_with_ctx(
     let header = strip_mods(trimmed, &mut mods);
     let eq_l = header.bytes().take_while(|&b| b == b'=').count();
     let eq_r = header.bytes().rev().take_while(|&b| b == b'=').count();
-    if eq_l >= 3 && eq_r >= 3 && header.len() > eq_l + eq_r {
+    if eq_l >= 3
+        && eq_r >= 3
+        && header.len() > eq_l + eq_r
+        && header[eq_l..].starts_with(|c: char| c.is_whitespace())
+    {
         let inner = header[eq_l..header.len() - eq_r]
             .trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
         let target = strip_mods(inner, &mut mods);

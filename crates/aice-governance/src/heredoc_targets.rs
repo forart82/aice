@@ -33,10 +33,14 @@ fn strip_heredoc_modifiers(raw: &str) -> &str {
     let mut cur = raw.trim();
     loop {
         let (prev, lower) = (cur, cur.to_ascii_lowercase());
-        for sfx in ["--delete", "(delete)", ":delete", "-d", "--force", "(force)", "--overwrite", "(overwrite)", ":overwrite", "--create", "(create)", ":create", "@replace-docs", "@strip-docs", "@drop-docs"] {
+        for sfx in [
+            "--delete", "(delete)", ":delete", "-d", "--force", "(force)", "--overwrite", "(overwrite)",
+            ":overwrite", "--create", "(create)", ":create", ":eof", "@replace-docs", "@strip-docs", "@drop-docs",
+        ] {
             if lower.ends_with(sfx) && cur.len() > sfx.len() {
                 let pfx = &cur[..cur.len() - sfx.len()];
-                if matches!(sfx, "(delete)" | ":delete" | "(force)" | "(overwrite)" | "(create)") || pfx.ends_with(|c: char| c.is_ascii_whitespace()) { cur = pfx.trim_end(); break; }
+                let ok_sep = matches!(sfx, "(delete)" | ":delete" | "(force)" | "(overwrite)" | ":overwrite" | "(create)" | ":create" | ":eof");
+                if ok_sep || pfx.ends_with(|c: char| c.is_ascii_whitespace()) || pfx.ends_with("===") { cur = pfx.trim_end(); break; }
             }
         }
         if cur == prev && let Some(s) = strip_clone_suffix(cur) { cur = s; }

@@ -683,3 +683,120 @@ fn cli_read_minus_l_find_path_kind_and_mcp_single_object_ranges() {
         );
     }
 }
+
+#[test]
+fn cli_read_minus_r_mcp_lines_bool_neg_prefix_and_file_keyed_ranges() {
+    let tmp = TempDir::new("sweep4");
+    tmp.write("aice.config.json", "{\"enabled\": true}\n");
+    let lines: Vec<String> = (1..=150).map(|i| format!("let line_{i} = {i};")).collect();
+    tmp.write("src/watermark.js", &format!("{}\n", lines.join("\n")));
+
+    // 1a. CLI: `aice read -r 1-20 <file>`
+    let cli_r = run_aice(tmp.path(), &["read", "-r", "1-20", "src/watermark.js"], &[]);
+    assert!(
+        cli_r.status.success(),
+        "aice read -r 1-20 must succeed: stderr={}",
+        String::from_utf8_lossy(&cli_r.stderr)
+    );
+    let cli_out = String::from_utf8_lossy(&cli_r.stdout);
+    assert!(cli_out.contains("let line_1 = 1;") && cli_out.contains("let line_20 = 20;"), "got:\n{cli_out}");
+    assert!(!cli_out.contains("let line_21 = 21;"), "unexpected line 21:\n{cli_out}");
+
+    // 1b. CLI: `aice search -r "line_149" src` keeps `-r` as regex on search
+    let cli_sr = run_aice(tmp.path(), &["search", "-r", "line_14[89]", "src"], &[]);
+    assert!(
+        cli_sr.status.success(),
+        "aice search -r must keep working: stderr={}",
+        String::from_utf8_lossy(&cli_sr.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&cli_sr.stdout).contains("line_149"),
+        "search -r output missing match"
+    );
+
+    // 2-4. MCP positive + negative cases
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let inited = r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#;
+    let c_lines_bool = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js:L1-L5"],"lines":true}}}"#;
+    let c_lnums_bool = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js:L1-L5"],"lineNumbers":true}}}"#;
+    let c_lines_bool_nopath = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"lines":true}}}"#;
+    let c_range_bool = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js"],"range":true}}}"#;
+    let c_lines_neg = r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js"],"lines":"-120"}}}"#;
+    let c_ranges_neg = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js"],"ranges":["-120"]}}}"#;
+    let c_lines_neg0 = r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js"],"lines":"-0"}}}"#;
+    let c_ranges_neg_abc = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js"],"ranges":["-abc"]}}}"#;
+    let c_file_map = r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":{"src/watermark.js":[115,139]}}}}"#;
+    let c_empty_map = r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":{}}}}"#;
+    let c_bad_map = r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":{"src/watermark.js":[139,115]}}}}"#;
+
+    let (code, frames, stderr) = run_mcp(
+        tmp.path(),
+        &[
+            init,
+            inited,
+            c_lines_bool,
+            c_lnums_bool,
+            c_lines_bool_nopath,
+            c_range_bool,
+            c_lines_neg,
+            c_ranges_neg,
+            c_lines_neg0,
+            c_ranges_neg_abc,
+            c_file_map,
+            c_empty_map,
+            c_bad_map,
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(frames.len(), 12, "frames={frames:?}");
+
+    // id 2 & 3: lines:true / lineNumbers:true with valid paths succeed
+    for idx in [1, 2] {
+        assert!(!resp_is_error(&frames[idx]), "idx {idx} failed: {:?}", frames[idx]);
+        let txt = resp_text(&frames[idx]);
+        assert!(txt.contains("let line_1 = 1;") && txt.contains("let line_5 = 5;"), "idx {idx} txt:\n{txt}");
+        assert!(!txt.contains("let line_6 = 6;"), "idx {idx} leaked line 6");
+    }
+
+    // id 4 & 5: lines:true without path/paths and range:true MUST fail with -32602
+    for idx in [3, 4] {
+        assert!(
+            frames[idx].as_object().and_then(|o| o.get("error")).is_some(),
+            "idx {idx} must return -32602: {:?}",
+            frames[idx]
+        );
+    }
+
+    // id 6 & 7: "-120" -> L1-L120
+    for idx in [5, 6] {
+        assert!(!resp_is_error(&frames[idx]), "idx {idx} failed: {:?}", frames[idx]);
+        let txt = resp_text(&frames[idx]);
+        assert!(txt.contains("let line_1 = 1;") && txt.contains("let line_120 = 120;"), "idx {idx} txt:\n{txt}");
+        assert!(!txt.contains("let line_121 = 121;"), "idx {idx} leaked line 121");
+    }
+
+    // id 8 & 9: "-0" and "-abc" MUST fail with -32602
+    for idx in [7, 8] {
+        assert!(
+            frames[idx].as_object().and_then(|o| o.get("error")).is_some(),
+            "idx {idx} must return -32602: {:?}",
+            frames[idx]
+        );
+    }
+
+    // id 10: file-keyed ranges {"src/watermark.js": [115, 139]}
+    assert!(!resp_is_error(&frames[9]), "file-keyed ranges failed: {:?}", frames[9]);
+    let txt10 = resp_text(&frames[9]);
+    assert!(txt10.contains("let line_115 = 115;") && txt10.contains("let line_139 = 139;"), "txt10:\n{txt10}");
+    assert!(!txt10.contains("let line_114 = 114;") && !txt10.contains("let line_140 = 140;"), "txt10 bounds leaked:\n{txt10}");
+
+    // id 11 & 12: {} and inverted [139, 115] MUST fail with -32602
+    for idx in [10, 11] {
+        assert!(
+            frames[idx].as_object().and_then(|o| o.get("error")).is_some(),
+            "idx {idx} must return -32602: {:?}",
+            frames[idx]
+        );
+    }
+}

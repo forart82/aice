@@ -24,7 +24,7 @@ const KNOWN_READ_KEYS: &[&str] = &[
     "context_lines", "context", "outline", "outlineTarget", "outline_target", "full", "raw", "ir",
     "depth", "maxTokens", "max_tokens", "compact", "types", "includeTypes",
     "include_types", "includeDeps", "include_deps", "deps", "includeCallers",
-    "include_callers", "callers", "stats", "json",
+    "include_callers", "callers", "stats", "json", "lineNumbers", "line_numbers",
 ];
 
 pub fn handle_read(
@@ -33,6 +33,7 @@ pub fn handle_read(
     cwd: &Path,
     framed: bool,
 ) -> Result<(), RpcErr> {
+    let _ = opt_bool(args, &["lineNumbers", "line_numbers"])?;
     let (mut targets, full_override) = collect_read_targets(args, cwd)?;
     let mut symbol = opt_str(args, &["symbol", "selector", "sym"])?;
     if symbol.is_none() {
@@ -137,6 +138,15 @@ pub fn handle_read(
                     "Unknown argument(s) for aice_read: {}. Valid keys: path, paths, symbol, search, filesOnly, outline, full, depth, contextLines, maxTokens.",
                     unknown.join(", ")
                 ),
+            ));
+        }
+        if args.contains_key("lines")
+            || args.contains_key("lineNumbers")
+            || args.contains_key("line_numbers")
+        {
+            return Err((
+                -32602,
+                "aice_read with 'lines'/'lineNumbers' requires 'path' or 'paths'".to_string(),
             ));
         }
         targets.push(".".to_string());

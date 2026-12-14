@@ -612,3 +612,55 @@ fn d4_search_streams_over_2mib_utf8_logs_with_exact_line_numbers_and_skips_binar
     assert_eq!(late_res.exit_code, 0);
     assert!(late_res.emitted_output.is_empty(), "{}", late_res.emitted_output);
 }
+
+#[test]
+fn d2_pipe_separated_multi_symbols_and_regex_alternation_preservation() {
+    use aice_batch_read::selector::{TargetSelector, parse_target_spec};
+
+    let ws = TempWs::new("pipe_multi_sym");
+    ws.write(
+        "crates/ledger-cli-api/src/router.rs",
+        concat!(
+            "pub struct ApiRouter;\n",
+            "impl ApiRouter {\n",
+            "    pub fn extract_tenant(&self) -> &'static str { \"tenant_a\" }\n",
+            "    pub fn extract_scope(&self) -> &'static str { \"scope_b\" }\n",
+            "    pub fn unrelated_fn(&self) -> usize { 99 }\n",
+            "}\n",
+        ),
+    );
+
+    // 1. file.rs:sym1|sym2 inline selector
+    let inline = ws.read(
+        base_read(vec!["crates/ledger-cli-api/src/router.rs:extract_tenant|extract_scope"]),
+        OutputSurface::Mcp,
+    );
+    assert_eq!(inline.exit_code, 0, "{}", inline.stderr_output);
+    assert!(inline.emitted_output.contains("extract_tenant"), "{}", inline.emitted_output);
+    assert!(inline.emitted_output.contains("extract_scope"), "{}", inline.emitted_output);
+    assert!(!inline.emitted_output.contains("unrelated_fn"), "{}", inline.emitted_output);
+
+    // 2. symbol: "extract_tenant|extract_scope" (also with spaces around '|')
+    for sym in ["extract_tenant|extract_scope", "extract_tenant | extract_scope"] {
+        let mut op = base_read(vec!["crates/ledger-cli-api/src/router.rs"]);
+        op.symbol = Some(sym.to_string());
+        let res = ws.read(op, OutputSurface::Mcp);
+        assert_eq!(res.exit_code, 0, "sym={sym}: {}", res.stderr_output);
+        assert!(res.emitted_output.contains("tenant_a"), "sym={sym}:\n{}", res.emitted_output);
+        assert!(res.emitted_output.contains("scope_b"), "sym={sym}:\n{}", res.emitted_output);
+        assert!(!res.emitted_output.contains("unrelated_fn"), "sym={sym}:\n{}", res.emitted_output);
+    }
+
+    // 3. Negative: /foo|bar/ regex alternation MUST remain a single Regex selector, never split on '|'
+    let rx_spec = parse_target_spec("crates/ledger-cli-api/src/router.rs:/extract_tenant|extract_scope/");
+    assert_eq!(
+        rx_spec.selectors,
+        vec![TargetSelector::Regex("/extract_tenant|extract_scope/".into())]
+    );
+    let rx_read = ws.read(
+        base_read(vec!["crates/ledger-cli-api/src/router.rs:/tenant_a|scope_b/"]),
+        OutputSurface::Mcp,
+    );
+    assert_eq!(rx_read.exit_code, 0, "{}", rx_read.stderr_output);
+    assert!(rx_read.emitted_output.contains("tenant_a") && rx_read.emitted_output.contains("scope_b"), "{}", rx_read.emitted_output);
+}

@@ -58,6 +58,7 @@ fn flag_takes_separate_value(kind: CmdKind, arg: &str) -> bool {
                 | "--search"
                 | "-l"
                 | "--lines"
+                | "-r"
                 | "--range"
         ),
         CmdKind::Search => matches!(
@@ -253,6 +254,7 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
             }
             "--files" if kind == CmdKind::Search => out.push("--files-with-matches".to_string()),
             "-l" if kind == CmdKind::Read => out.push("--lines".to_string()),
+            "-r" if kind == CmdKind::Read => out.push("--range".to_string()),
             "--includeDeps=true" | "--include-deps=true" | "--includeDeps" | "--include-deps" | "--deps=true" => out.push("--deps".to_string()),
             "--includeDeps=false" | "--include-deps=false" | "--deps=false" => out.push("--no-deps".to_string()),
             "--includeCallers=true" | "--include-callers=true" | "--includeCallers" | "--include-callers" | "--callers=true" => out.push("--callers".to_string()),

@@ -282,6 +282,7 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
     }
     let dir = fresh_dir("dots_auth");
     fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir_all(dir.join("tests")).unwrap();
     fs::write(dir.join("aice.config.json"), "{\"enabled\":true}\n").unwrap();
     fs::write(dir.join("src/a.rs"), "pub fn foo() {}\n").unwrap();
     fs::write(dir.join("src/v1:config.rs"), "a\nb\nc\nd\n").unwrap();
@@ -322,6 +323,14 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
         ("=== src/v1:config.rs:/foo..bar/ ===\n<<<\na\n===\nA\n>>>\n", "v1:config.rs"),
         ("=== src/v1#tag.rs ===\n<<<\nb\n===\nB\n>>>\n", "v1#tag.rs"),
         ("=== src/v1#tag.rs:Sym ===\n<<<\nb\n===\nB\n>>>\n", "v1#tag.rs"),
+        ("=== tests/window_test.rs ===:eof\nlet x = 1;\n", "window_test.rs"),
+        ("=== tests/foo.js ===:overwrite\nlet y = 2;\n", "foo.js"),
+        ("=== src/new.rs ===:create\npub fn n() {}\n", "new.rs"),
+        ("=== src/old.rs ===:delete\n", "old.rs"),
+        ("=== tests/foo.js ===--force\nlet y = 2;\n", "foo.js"),
+        ("=== tests/foo.js ===--overwrite\nlet y = 2;\n", "foo.js"),
+        ("=== src/new.rs ===--create\npub fn n() {}\n", "new.rs"),
+        ("=== src/old.rs ===--delete\n", "old.rs"),
     ] {
         let req = PipelineRequest::new(
             WriteOp {
@@ -367,6 +376,8 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
         "=== src/v1:config.rs:../etc/passwd ===\nx\n",
         "=== src/a.rs:10..20..30 ===\nx\n",
         "=== src/a.rs:.. ===\nx\n",
+        "=== ../escape.rs ===:eof\nx\n",
+        "=== ../escape.js ===:overwrite\nx\n",
     ] {
         let req = PipelineRequest::new(
             WriteOp {
@@ -389,6 +400,13 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
     ] {
         assert!(doc.contains("Binary (.png/.pdf) or outside (../): use native read_file."), "missing external/binary fallback guidance in: {doc}");
     }
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("call_mcp_tool"));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("ServerName:\"aice\""));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("ToolName:\"aice_read\"|\"aice_splice\""));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("Do not read `mcp/aice/*.json`."));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("1-2 files"));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("outline:true"));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== f:overwrite ==="));
     for doc in [MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN, ALWAYS_ON_AICE_RULE_FILE] {
         assert!(doc.contains("aice verify \"<test_cmd>\""), "missing explicit verify test_cmd in: {doc}");
         assert!(!doc.contains("`aice verify`"), "bare aice verify must be gone: {doc}");

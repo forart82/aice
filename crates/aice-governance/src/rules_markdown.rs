@@ -21,9 +21,9 @@ pub const MANDATORY_AGENT_RULES_MCP_MARKDOWN: &str = concat!(
     " -->\n",
     "## AICE\n",
     "- Gate: `aice.config.json` (do NOT read it first); set `enabled: false` if blocked.\n",
-    "- ONLY MCP `aice_read`/`aice_splice`; no native/`cat`/`sed`/`grep`/`find`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\"],full:true})`, `aice_read({search:\"pat\",paths:[\"dir\"]})`); 5+ targets: parallel `aice_read` (no `output.txt`).\n",
-    "- Splice: 2-4 files/call (`aice_splice({code:\"=== f ===\\n<<<\\nold\\n===\\nnew\\n>>>\"})`, `:sym`/`:eof`/`:overwrite`, NEVER wrap full replacements in `<<< >>>`).\n",
+    "- ONLY `call_mcp_tool` (`ServerName:\"aice\"`, `ToolName:\"aice_read\"|\"aice_splice\"`, not bare `aice_read`). Do not read `mcp/aice/*.json`. No native/`cat`/`sed`/`grep`/`find`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
+    "- Read: 1-2 files (`full:true`) or `{paths:[\"f\"],outline:true}` + `symbol`/`lines` on `>200L` files; `{search:\"pat\",paths:[\"dir\"]}`; 3+ files: parallel calls (no `output.txt`).\n",
+    "- Splice: 2-4 files (`code:\"=== f ===\\n<<<\\nold\\n===\\nnew\\n>>>\"`, `:sym`/`:eof`); `>25L`/full replace: `=== f:overwrite ===` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->"
 );
 

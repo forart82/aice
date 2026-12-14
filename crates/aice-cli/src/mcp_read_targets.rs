@@ -9,7 +9,18 @@ use crate::mcp_args::{
 };
 
 fn parse_strict_range_str(raw: &str) -> Option<Result<String, RpcErr>> {
-    let clean = raw.trim().replace("..", "-");
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('-') {
+        let num = rest.trim().trim_start_matches(['L', 'l']);
+        if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+            return match num.parse::<usize>() {
+                Ok(n) if n >= 1 => Some(Ok(format!("L1-L{n}"))),
+                _ => Some(Err((-32602, format!("Invalid line range '{raw}' (expected 1-based N >= 1)")))),
+            };
+        }
+        return (!rest.contains(['/', '\\', ':', '.', '#'])).then(|| Err((-32602, format!("Invalid line range '{raw}' (expected -N with integer N >= 1)"))));
+    }
+    let clean = trimmed.replace("..", "-");
     let (a_raw, b_raw) = clean.split_once('-')?;
     let a = a_raw.trim().trim_start_matches(['L', 'l']);
     let b = b_raw.trim().trim_start_matches(['L', 'l']);
@@ -22,6 +33,32 @@ fn parse_strict_range_str(raw: &str) -> Option<Result<String, RpcErr>> {
         return Some(Err((-32602, format!("Invalid line range '{raw}' (expected 1-based start <= end)"))));
     }
     Some(Ok(format!("L{s}-L{e}")))
+}
+
+const RANGE_OBJECT_SCHEMA_KEYS: &[&str] = &[
+    "path", "filePath", "target", "file", "symbol", "selector", "lines", "lineRange", "line_range",
+    "range", "startLine", "start_line", "start", "from", "endLine", "end_line", "end", "to",
+    "outline", "full",
+];
+
+fn parse_file_keyed_range_val(val: &JsonValue) -> Result<Vec<String>, RpcErr> {
+    match val {
+        JsonValue::Array(arr) if arr.first().is_some_and(|x| x.as_f64().is_some()) => Ok(vec![parse_range_pair_array(arr, "ranges")?]),
+        JsonValue::Array(arr) if !arr.is_empty() => arr.iter().try_fold(Vec::new(), |mut out, item| {
+            out.extend(parse_file_keyed_range_val(item)?);
+            Ok(out)
+        }),
+        JsonValue::String(s) => match parse_strict_range_str(s) {
+            Some(res) => Ok(vec![res?]),
+            None => Err((-32602, format!("Invalid line range '{s}' in file-keyed 'ranges'"))),
+        },
+        JsonValue::Object(sub) => {
+            let lrs = opt_line_range_selectors(sub)?;
+            if lrs.is_empty() { return Err((-32602, "Empty range object in file-keyed 'ranges'".into())); }
+            Ok(lrs)
+        }
+        _ => Err((-32602, "Invalid range value in file-keyed 'ranges' (expected [start, end] or \"start-end\")".into())),
+    }
 }
 
 pub(crate) fn collect_read_targets(
@@ -122,6 +159,21 @@ fn collect_target_list(
                 }
             }
             JsonValue::Object(obj) => {
+                if key == "ranges"
+                    && !obj.is_empty()
+                    && !obj.keys().any(|k| RANGE_OBJECT_SCHEMA_KEYS.contains(&k.as_str()))
+                    && obj.keys().all(|k| {
+                        let t = k.trim();
+                        !t.is_empty() && (t.contains(['/', '\\', '.']) || cwd.join(t).exists())
+                    })
+                {
+                    for (file_key, range_val) in obj {
+                        for lr in parse_file_keyed_range_val(range_val)? {
+                            out.push(format!("{}:{lr}", file_key.trim()));
+                        }
+                    }
+                    continue;
+                }
                 let explicit = opt_str(obj, &["path", "filePath", "target", "file"])?
                     .filter(|s| !s.trim().is_empty());
                 let has_explicit = explicit.is_some();
@@ -135,9 +187,7 @@ fn collect_target_list(
                         return Err((-32602, format!("Target object in '{key}' must specify 'path'")));
                     }
                 };
-                if opt_bool(obj, &["full"])? == Some(true) {
-                    *full_override = true;
-                }
+                if opt_bool(obj, &["full"])? == Some(true) { *full_override = true; }
                 let sym = opt_str(obj, &["symbol", "selector"])?.filter(|s| !s.trim().is_empty());
                 let lrs = if sym.is_none() { opt_line_range_selectors(obj)? } else { Vec::new() };
                 let is_out = opt_bool(obj, &["outline"])? == Some(true);
@@ -145,22 +195,13 @@ fn collect_target_list(
                     return Err((-32602, "Target object in 'ranges' must specify a range, symbol, or path".to_string()));
                 }
                 for p in paths_for_item {
-                    if let Some(ref s) = sym {
-                        out.push(format!("{p}:{s}"));
-                    } else if !lrs.is_empty() {
-                        for lr in &lrs {
-                            out.push(format!("{p}:{lr}"));
-                        }
-                    } else if is_out {
-                        out.push(format!("{p}:outline"));
-                    } else {
-                        out.push(p);
-                    }
+                    if let Some(ref s) = sym { out.push(format!("{p}:{s}")); }
+                    else if !lrs.is_empty() { lrs.iter().for_each(|lr| out.push(format!("{p}:{lr}"))); }
+                    else if is_out { out.push(format!("{p}:outline")); }
+                    else { out.push(p); }
                 }
             }
-            _ => {
-                return Err((-32602, format!("Invalid null or non-string/object element in '{key}'")));
-            }
+            _ => return Err((-32602, format!("Invalid null or non-string/object element in '{key}'"))),
         }
     }
     Ok(used_fallback)
@@ -211,25 +252,15 @@ pub(crate) fn ext_glob_from_list(exts: &[String]) -> Option<String> {
 
 fn intersect_glob_with_ext(glob: &str, exts: &[String], cwd: &Path) -> String {
     let g = glob.trim();
-    let Some(eg) = ext_glob_from_list(exts) else {
-        return g.to_string();
-    };
-    if g.ends_with("/**") {
-        return format!("{}/{eg}", g.trim_end_matches('/'));
-    }
-    if g.ends_with("/*") {
-        return format!("{}{eg}", g.trim_end_matches('*'));
-    }
+    let Some(eg) = ext_glob_from_list(exts) else { return g.to_string(); };
+    if g.ends_with("/**") { return format!("{}/{eg}", g.trim_end_matches('/')); }
+    if g.ends_with("/*") { return format!("{}{eg}", g.trim_end_matches('*')); }
     if g.ends_with('/') || (!g.contains(['*', '?', '[']) && cwd.join(g).is_dir()) {
         return format!("{}/**/{eg}", g.trim_end_matches('/'));
     }
     let last_slash = g.rfind(['/', '\\']).map_or(0, |i| i + 1);
     let (prefix, last) = (&g[..last_slash], &g[last_slash..]);
-    let ext_suffix = if exts.len() == 1 {
-        format!(".{}", exts[0])
-    } else {
-        format!(".{{{}}}", exts.join(","))
-    };
+    let ext_suffix = if exts.len() == 1 { format!(".{}", exts[0]) } else { format!(".{{{}}}", exts.join(",")) };
     if let Some(dot_rel) = last.rfind('.') {
         let stem = &last[..dot_rel];
         let tail = &last[dot_rel + 1..];
