@@ -41,8 +41,8 @@ pub const MANDATORY_AGENT_RULES_MARKDOWN: &str = concat!(
     " -->\n",
     "## AICE\n",
     "- Gate: `aice.config.json` (do NOT read it first); `aice disable`/`enable`.\n",
-    "- ONLY `aice` (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native/`cat`/`sed`/`grep`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\"],full:true})`, `aice read --full f1:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
+    "- ONLY `aice` CLI or `call_mcp_tool(ServerName:\"aice\",ToolName:\"aice_read\"|\"aice_splice\")`. Do not read `mcp/aice/*.json`. No `cat`/`sed`/`grep`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
+    "- Read: 2-4 targets (`<8KB`) (`aice_read({paths:[\"f1\"],full:true})`, `aice read --full f1:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
     "- Splice: 2-4 files (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'` && `aice verify \"<test_cmd>\"`); `=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->"
 );
@@ -57,8 +57,8 @@ pub const ALWAYS_ON_AICE_RULE_FILE: &str = concat!(
     " -->\n",
     "## AICE\n",
     "- Gate: `aice.config.json` (do NOT read it first); `aice disable`/`enable`.\n",
-    "- ONLY `aice` (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native/`cat`/`sed`/`grep`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\"],full:true})`, `aice read --full f1:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
+    "- ONLY `aice` CLI or `call_mcp_tool(ServerName:\"aice\",ToolName:\"aice_read\"|\"aice_splice\")`. Do not read `mcp/aice/*.json`. No `cat`/`sed`/`grep`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
+    "- Read: 2-4 targets (`<8KB`) (`aice_read({paths:[\"f1\"],full:true})`, `aice read --full f1:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
     "- Splice: 2-4 files (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'` && `aice verify \"<test_cmd>\"`); `=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->\n"
 );

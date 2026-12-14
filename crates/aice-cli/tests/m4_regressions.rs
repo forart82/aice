@@ -800,3 +800,63 @@ fn cli_read_minus_r_mcp_lines_bool_neg_prefix_and_file_keyed_ranges() {
         );
     }
 }
+
+#[test]
+fn cli_read_start_end_and_numeric_s_flags() {
+    let tmp = TempDir::new("read_start_end");
+    tmp.write("aice.config.json", "{\"enabled\": true}\n");
+    let mut lines: Vec<String> = (1..=295).map(|i| format!("val_{i} = {i}")).collect();
+    lines[49] = "def my_symbol():".to_string();
+    lines[50] = "    return 42".to_string();
+    tmp.write("file.py", &format!("{}\n", lines.join("\n")));
+
+    // 1. `aice read file.py -s 205 -e 276`
+    let se = run_aice(tmp.path(), &["read", "file.py", "-s", "205", "-e", "276"], &[]);
+    assert!(se.status.success(), "stderr={}", String::from_utf8_lossy(&se.stderr));
+    let se_out = String::from_utf8_lossy(&se.stdout);
+    assert!(se_out.contains("val_205 = 205") && se_out.contains("val_276 = 276"), "got:\n{se_out}");
+    assert!(!se_out.contains("val_204 = 204") && !se_out.contains("val_277 = 277"), "leaked bounds:\n{se_out}");
+
+    // 2. `--start 10 --end 20` and camelCase/kebab variants + one-sided `--start` / `-e`
+    let long_se = run_aice(tmp.path(), &["read", "--start", "10", "--end", "20", "file.py"], &[]);
+    assert!(long_se.status.success(), "stderr={}", String::from_utf8_lossy(&long_se.stderr));
+    let long_out = String::from_utf8_lossy(&long_se.stdout);
+    assert!(long_out.contains("val_10 = 10") && long_out.contains("val_20 = 20"), "got:\n{long_out}");
+    assert!(!long_out.contains("val_9 = 9") && !long_out.contains("val_21 = 21"), "leaked bounds:\n{long_out}");
+
+    let eq_se = run_aice(tmp.path(), &["read", "--startLine=10", "--end-line=12", "file.py"], &[]);
+    assert!(eq_se.status.success(), "stderr={}", String::from_utf8_lossy(&eq_se.stderr));
+    let eq_out = String::from_utf8_lossy(&eq_se.stdout);
+    assert!(eq_out.contains("val_10 = 10") && eq_out.contains("val_12 = 12") && !eq_out.contains("val_13 = 13"));
+
+    let only_end = run_aice(tmp.path(), &["read", "-e", "5", "file.py"], &[]);
+    assert!(only_end.status.success(), "stderr={}", String::from_utf8_lossy(&only_end.stderr));
+    let end_out = String::from_utf8_lossy(&only_end.stdout);
+    assert!(end_out.contains("val_1 = 1") && end_out.contains("val_5 = 5") && !end_out.contains("val_6 = 6"));
+
+    let only_start = run_aice(tmp.path(), &["read", "--start", "290", "file.py"], &[]);
+    assert!(only_start.status.success(), "stderr={}", String::from_utf8_lossy(&only_start.stderr));
+    assert!(String::from_utf8_lossy(&only_start.stdout).contains("val_290 = 290"));
+
+    // 3. `-s my_symbol` stays symbol lookup; `search -e pat` stays regex
+    let sym = run_aice(tmp.path(), &["read", "-s", "my_symbol", "file.py"], &[]);
+    assert!(sym.status.success(), "stderr={}", String::from_utf8_lossy(&sym.stderr));
+    let sym_out = String::from_utf8_lossy(&sym.stdout);
+    assert!(sym_out.contains("def my_symbol():") && sym_out.contains("return 42"), "sym_out:\n{sym_out}");
+
+    let srch = run_aice(tmp.path(), &["search", "-e", "my_symbol", "file.py"], &[]);
+    assert!(srch.status.success(), "search -e stderr={}", String::from_utf8_lossy(&srch.stderr));
+    assert!(String::from_utf8_lossy(&srch.stdout).contains("my_symbol"));
+
+    // 4. Invalid bounds and symbol+end conflicts MUST fail cleanly
+    for bad in [
+        &["read", "file.py", "-s", "205", "-e", "100"][..],
+        &["read", "file.py", "-e", "0"][..],
+        &["read", "file.py", "-s", "my_symbol", "-e", "10"][..],
+        &["read", "file.py", "-s", "0"][..],
+        &["read", "file.py", "--start", "10", "-s", "my_symbol"][..],
+    ] {
+        let res = run_aice(tmp.path(), bad, &[]);
+        assert!(!res.status.success(), "expected failure for {bad:?}, got stdout={}", String::from_utf8_lossy(&res.stdout));
+    }
+}

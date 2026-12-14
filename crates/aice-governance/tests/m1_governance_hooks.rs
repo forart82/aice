@@ -400,10 +400,12 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
     ] {
         assert!(doc.contains("Binary (.png/.pdf) or outside (../): use native read_file."), "missing external/binary fallback guidance in: {doc}");
     }
-    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("call_mcp_tool"));
-    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("ServerName:\"aice\""));
-    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("ToolName:\"aice_read\"|\"aice_splice\""));
-    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("Do not read `mcp/aice/*.json`."));
+    for doc in [MANDATORY_AGENT_RULES_MCP_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN, ALWAYS_ON_AICE_RULE_FILE] {
+        assert!(doc.contains("call_mcp_tool"), "missing call_mcp_tool in: {doc}");
+        assert!(doc.contains("ServerName:\"aice\""), "missing ServerName:\"aice\" in: {doc}");
+        assert!(doc.contains("ToolName:\"aice_read\"|\"aice_splice\""), "missing ToolName in: {doc}");
+        assert!(doc.contains("Do not read `mcp/aice/*.json`."), "missing mcp/aice/*.json guard in: {doc}");
+    }
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("1-2 files"));
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("outline:true"));
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== f:overwrite ==="));

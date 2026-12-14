@@ -1819,6 +1819,186 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertTrue(rep["parity_ok"], f"Host unknown-tool rejections must pass parity cleanly: {rep}")
             self.assertEqual(rep["mismatches"], [])
 
+    def test_invalid_call_mcp_tool_name_parity(self) -> None:
+        import os  # noqa: PLC0415
+
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+
+        with tempfile.TemporaryDirectory(prefix="aice_mcp_unknown_tool_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            ws.mkdir()
+            (ws / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            meta = root / "meta"
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_mcp", bpe, aice_bin=aice_bin)
+
+            iso_env = dict(os.environ)
+            iso_env["PATH"] = f"{aice_bin.parent}:{iso_env.get('PATH', '')}"
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+
+            # Real aice mcp session: 1 bad tools/call ("call_mcp_tool") + 1 valid aice_read
+            mcp_reqs = "\n".join([
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "call_mcp_tool", "arguments": {}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "aice_read", "arguments": {"path": "app.py", "full": True}}}),
+            ]) + "\n"
+            r_mcp = subprocess.run(
+                [str(aice_bin), "mcp"],
+                input=mcp_reqs,
+                cwd=ws,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            mcp_resps = {json.loads(ln)["id"]: json.loads(ln) for ln in r_mcp.stdout.splitlines() if ln.strip().startswith("{")}
+            bad_out = json.dumps(mcp_resps[2].get("result", {}))
+            ok_out = json.dumps(mcp_resps[3].get("result", {}))
+
+            stream_lines = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "aice", "ToolName": "call_mcp_tool", "Arguments": {}}, "output": bad_out}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "aice", "ToolName": "aice_read", "Arguments": {"full": True, "path": "app.py"}}, "output": ok_out}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "77777777-8888-4999-aaaa-bbbbbbbbbbbb", "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20}}}),
+            ]
+
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines,
+                "gemini_aice_mcp",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            self.assertEqual(parsed["surface_usage"]["aice_mcp_calls"], 1)
+            self.assertEqual(parsed["turns_and_tools"]["aice_tool_failed"], 1)
+            self.assertEqual(parsed["routingStats"]["directOps"], 1)
+
+            tdir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, parsed["conversation_id"])
+            rep = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir, parsed, isolated_home=res.isolated_home
+            )
+            self.assertTrue(rep["parity_ok"], f"Unknown call_mcp_tool ToolName must pass parity cleanly: {rep}")
+            self.assertEqual(rep["mismatches"], [])
+
+    def test_compound_truncated_splice_ok_verify_fail_and_syntax_fail_verify_pass_parity(self) -> None:
+        import os  # noqa: PLC0415
+
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+
+        with tempfile.TemporaryDirectory(prefix="aice_trunc_compound_parity_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            ws.mkdir()
+            pad = "\n".join(f"def helper_{i}():\n    return {i}\n" for i in range(60))
+            (ws / "app.py").write_text(f"{pad}\ndef target():\n    return 1\n", encoding="utf-8")
+            (ws / "test_app.py").write_text(
+                "import unittest\nfrom app import target\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(target(), 2)\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            meta = root / "meta"
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_cli", bpe, aice_bin=aice_bin)
+
+            iso_env = dict(os.environ)
+            iso_env["PATH"] = f"{aice_bin.parent}:{iso_env.get('PATH', '')}"
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+
+            # Step 1 (HO18__cli__r2 pattern): >1KB splice OK && verify fails with non-banner compile/vet failure
+            big_comment_1 = "\n".join(f"# pad {i}" for i in range(60))
+            cmd1 = (
+                "aice splice --stdin << 'EOF'\n"
+                "=== app.py ===\n"
+                "<<<\n"
+                "def target():\n    return 1\n"
+                "===\n"
+                f"{big_comment_1}\ndef target():\n    return 2\n"
+                ">>>\n"
+                "EOF\n"
+                "&& true"
+            )
+            r1_spl = subprocess.run(["sh", "-c", cmd1.replace("&& true", "")], cwd=ws, env=iso_env, capture_output=True, text=True, check=True)
+            out1 = f"Command exited with code 1.\n\nCommand output:\n{r1_spl.stdout}# pkg/vet_compile_err\nvet: app.py:1: syntax\n"
+
+            # Step 2 (HO18__cli__r4 pattern): >1KB splice SyntaxFirewall fail + newline-separated passing verify
+            cmd2 = (
+                "aice splice --stdin << 'EOF'\n"
+                "=== app.py ===\n"
+                "<<<\n"
+                "def target():\n    return 2\n"
+                "===\n"
+                f"{big_comment_1}\ndef target(:\n    return 3\n"
+                ">>>\n"
+                "EOF\n"
+                'aice verify "python3 -m unittest test_app.py"'
+            )
+            r2 = subprocess.run(["sh", "-c", cmd2], cwd=ws, env=iso_env, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0)
+            out2 = f"Command exited with code 0.\n\nCommand output:\n{r2.stdout}{r2.stderr}"
+
+            stream_lines = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": cmd1[:300] + "…"}, "output": out1}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": cmd2[:300] + "…"}, "output": out2}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "88888888-9999-4aaa-bbbb-cccccccccccc", "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20}}}),
+            ]
+
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines,
+                "gemini_aice_cli",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            self.assertEqual(parsed["routingStats"]["directOps"], 2)
+            self.assertEqual(parsed["turns_and_tools"]["aice_splice_failed"], 1)
+            self.assertEqual(parsed["turns_and_tools"]["aice_tool_failed"], 1)
+            self.assertEqual(parsed["quality_trace"]["verify_cmds_failed"], 1)
+            self.assertEqual(parsed["surface_usage"]["inferred_truncated_verifies"], 1)
+
+            tdir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, parsed["conversation_id"])
+            rep = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir, parsed, isolated_home=res.isolated_home
+            )
+            self.assertTrue(rep["parity_ok"], f"Truncated compound splice/verify parity failed: {rep}")
+            self.assertEqual(rep["mismatches"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

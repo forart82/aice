@@ -455,8 +455,10 @@ def parse_stream_and_audit(
                             stream_direct_ops += 1
                 elif tname == "call_mcp_tool" and str(params.get("ServerName", "")).strip('"').lower() == "aice":
                     mcp_tool = str(params.get("ToolName") or "aice_unknown").strip('"')
-                    aice_mcp_calls += 1
-                    aice_mcp_by_tool[mcp_tool] = aice_mcp_by_tool.get(mcp_tool, 0) + 1
+                    is_valid_aice_mcp = mcp_tool in ("aice_read", "aice_splice")
+                    if is_valid_aice_mcp:
+                        aice_mcp_calls += 1
+                        aice_mcp_by_tool[mcp_tool] = aice_mcp_by_tool.get(mcp_tool, 0) + 1
                     if mcp_tool == "aice_splice":
                         aice_splice_calls += 1
                         if failed:
@@ -465,7 +467,7 @@ def parse_stream_and_audit(
                             has_edited = True
                     elif mcp_tool == "aice_read" and failed:
                         aice_read_failed += 1
-                    if failed:
+                    if failed or not is_valid_aice_mcp:
                         aice_tool_failed += 1
                         last_aice_step_failed = True
                     else:
@@ -480,11 +482,10 @@ def parse_stream_and_audit(
                         if hook_routed_rewr:
                             aice_subs = _extract_aice_subcommands(hook_routed_rewr)
                     if aice_subs:
-                        if (
-                            cmd_is_truncated
-                            and "splice" in aice_subs
-                            and SPLICE_OK_RE.search(out_txt + "\n" + err_txt)
-                        ):
+                        combined_pre = out_txt + "\n" + err_txt
+                        splice_ok_in_out = bool(SPLICE_OK_RE.search(combined_pre))
+                        genuine_pre_err = bool(AICE_GENUINE_ERR_RE.search(combined_pre))
+                        if cmd_is_truncated and "splice" in aice_subs and (splice_ok_in_out or genuine_pre_err):
                             existing_v = sum(1 for s in aice_subs if s == "verify")
                             inferred_v = len(AICE_VERIFY_PASS_RE.findall(out_txt)) + len(
                                 AICE_VERIFY_FAIL_RE.findall(out_txt)
@@ -509,6 +510,11 @@ def parse_stream_and_audit(
                         has_aice_verify = "verify" in aice_subs
                         combined_err = out_txt + "\n" + err_txt
                         genuine_aice_err = bool(AICE_GENUINE_ERR_RE.search(combined_err))
+                        splice_succeeded = (
+                            "splice" in aice_subs
+                            and not genuine_aice_err
+                            and bool(SPLICE_OK_RE.search(combined_err))
+                        )
                         is_compound_verify = (
                             not is_verify_only
                             and (
@@ -518,10 +524,8 @@ def parse_stream_and_audit(
                                     and bool(VERIFY_CMD_RE.search(non_hd))
                                 )
                                 or (
-                                    "splice" in aice_subs
-                                    and not genuine_aice_err
-                                    and bool(SPLICE_OK_RE.search(combined_err))
-                                    and bool(VERIFY_OUTPUT_RE.search(combined_err))
+                                    splice_succeeded
+                                    and (failed or bool(VERIFY_OUTPUT_RE.search(combined_err)))
                                 )
                             )
                         )
@@ -577,15 +581,26 @@ def parse_stream_and_audit(
                                     aice_tool_failed += 1
                                     last_aice_step_failed = True
 
-                            if not genuine_aice_err and (not failed or is_compound_verify):
-                                non_verify_ok = sum(1 for s in aice_subs if s != "verify")
-                                verify_total = sum(1 for s in aice_subs if s == "verify")
-                                verify_ok = (
-                                    verify_total
-                                    if not failed
-                                    else min(verify_total, len(AICE_VERIFY_PASS_RE.findall(out_txt)))
-                                )
-                                ok_subs = non_verify_ok + verify_ok
+                            non_verify_ok = (
+                                sum(1 for s in aice_subs if s != "verify")
+                                if (not genuine_aice_err and (not failed or is_compound_verify))
+                                else 0
+                            )
+                            verify_total = sum(1 for s in aice_subs if s == "verify")
+                            verify_ok = 0
+                            if verify_total > 0:
+                                if not failed and (
+                                    not genuine_aice_err
+                                    or bool(
+                                        AICE_VERIFY_PASS_RE.search(out_txt)
+                                        or AICE_VERIFY_RAW_PASS_RE.search(out_txt)
+                                    )
+                                ):
+                                    verify_ok = verify_total
+                                else:
+                                    verify_ok = min(verify_total, len(AICE_VERIFY_PASS_RE.findall(out_txt)))
+                            ok_subs = non_verify_ok + verify_ok
+                            if ok_subs > 0:
                                 if is_hook_routed_cmd:
                                     stream_hook_routed_ops += ok_subs
                                 else:

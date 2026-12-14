@@ -348,7 +348,7 @@ fn m2_claude_depth_12_sorted_mtime_heredoc_wrappers_mcp_and_symlinks() {
     let content = concat!(
         "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[",
         "{\"type\":\"tool_use\",\"id\":\"1\",\"name\":\"Bash\",\"input\":{\"command\":\"aice splice --stdin << 'EOF'\\n=== src/a.rs ===\\ncat fake.rs\\ngrep fake\\nfind .\\nEOF\"}},",
-        "{\"type\":\"tool_use\",\"id\":\"2\",\"name\":\"Bash\",\"input\":{\"command\":\"command cat a.rs | time head -n 5 && nice -n 5 tail -n 3 a.rs && nohup env nl a.rs\"}},",
+        "{\"type\":\"tool_use\",\"id\":\"2\",\"name\":\"Bash\",\"input\":{\"command\":\"command cat a.rs && time head -n 5 a.rs && nice -n 5 tail -n 3 a.rs && nohup env nl a.rs\"}},",
         "{\"type\":\"tool_use\",\"id\":\"3\",\"name\":\"mcp__github__list_issues\",\"input\":{}}",
         "]}}\n"
     );
@@ -768,6 +768,61 @@ fn m2_agy_truncated_double_encoded_command_line_still_classifies_aice_calls() {
     assert_eq!(s.aice_subcommands.get("aice read"), Some(&1), "truncated CommandLine with escaped quotes must unwrap");
     assert_eq!(s.aice_subcommands.get("aice outline"), Some(&1), "normal shell-quoted binary CommandLine must preserve quotes");
     assert_eq!(s.tool_calls_total, 3);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn m2_piped_stdout_filters_without_file_operands_not_flagged_as_native_bypasses() {
+    let root = fresh_dir("piped_filters");
+    let ws = root.join("pipe_ws");
+    let brain = root.join("brain");
+    let uuid = "cccc1111-2222-3333-4444-555566667777";
+    let logs = brain.join(uuid).join(".system_generated/logs");
+    fs::create_dir_all(ws.join("src")).unwrap();
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(ws.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+    // 1. Piped build/test stdout filters (0 file operands) -> 0 nativeFileBypasses
+    let tr_clean = format!(
+        concat!(
+            "{{\"step_index\":0,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"Active Workspaces:\\n- {ws}\"}}\n",
+            "{{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[",
+            "{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"\\\"cargo test --workspace --no-fail-fast 2>&1 | tail -n 60\\\"\"}}}},",
+            "{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"\\\"go test ./... | grep -n FAIL\\\"\"}}}},",
+            "{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"\\\"npm test | head -n 20 | nl\\\"\"}}}}",
+            "]}}\n"
+        ),
+        ws = ws.display()
+    );
+    fs::write(logs.join("transcript.jsonl"), tr_clean).unwrap();
+
+    let files = discover_transcript_files(Some(&brain));
+    let sessions = parse_transcript_sessions(&files, &ws);
+    assert_eq!(sessions.len(), 1);
+    assert!(
+        sessions[0].native_file_bypasses.is_empty(),
+        "piped stdout filters without file operands must produce 0 nativeFileBypasses, got {:?}",
+        sessions[0].native_file_bypasses
+    );
+
+    // 2. Direct file operands (both unpiped and piped) MUST still be flagged as nativeFileBypasses
+    let tr_bypass = format!(
+        concat!(
+            "{{\"step_index\":0,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"Active Workspaces:\\n- {ws}\"}}\n",
+            "{{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[",
+            "{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"\\\"tail -n 60 src/main.rs\\\"\"}}}},",
+            "{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"\\\"echo hi | grep -n FAIL src/lib.rs\\\"\"}}}}",
+            "]}}\n"
+        ),
+        ws = ws.display()
+    );
+    let tr_bypass_file = root.join("bypass.jsonl");
+    fs::write(&tr_bypass_file, tr_bypass).unwrap();
+    let bypass_sessions = parse_transcript_sessions(&[tr_bypass_file], &ws);
+    assert_eq!(bypass_sessions.len(), 1);
+    assert_eq!(bypass_sessions[0].native_file_bypasses.get("tail"), Some(&1));
+    assert_eq!(bypass_sessions[0].native_file_bypasses.get("grep"), Some(&1));
 
     let _ = fs::remove_dir_all(&root);
 }

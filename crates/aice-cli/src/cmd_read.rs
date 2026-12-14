@@ -28,6 +28,14 @@ fn parse_usize_opt(args: &[String], i: &mut usize, flag: &str) -> Result<usize, 
         .map_err(|_| CliParseError::Message(format!("invalid integer '{raw}' for {flag}")))
 }
 
+fn parse_pos_line_opt(args: &[String], i: &mut usize, flag: &str) -> Result<usize, CliParseError> {
+    let n = parse_usize_opt(args, i, flag)?;
+    if n == 0 {
+        return Err(CliParseError::Message(format!("invalid line number '0' for {flag} (expected >= 1)")));
+    }
+    Ok(n)
+}
+
 fn parse_cli_line_range(raw: &str) -> Result<Option<String>, CliParseError> {
     let s = raw.trim();
     if s.is_empty() { return Err(CliParseError::Message("empty line range for --lines/--range".into())); }
@@ -98,6 +106,7 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
     let mut explicit_deps: Option<bool> = None;
     let mut explicit_callers: Option<bool> = None;
     let mut pending_range: Option<String> = None;
+    let (mut start_line, mut end_line): (Option<usize>, Option<usize>) = (None, None);
     let (mut i, mut past_dd) = (0, false);
     while i < args.len() {
         let arg = args[i].as_str();
@@ -119,33 +128,37 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                 "--json" => op.json = true,
                 "--stats" => op.stats = true,
                 "-d" | "--depth" => op.depth = Some(parse_usize_opt(args, &mut i, "-d/--depth")?),
-                "-C" | "--context" => {
-                    op.context_lines = Some(parse_usize_opt(args, &mut i, "-C/--context")?);
+                "-C" | "--context" => op.context_lines = Some(parse_usize_opt(args, &mut i, "-C/--context")?),
+                "--max-tokens" => op.max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
+                "-s" => {
+                    let v = take_opt_val(args, &mut i, "-s/--symbol")?;
+                    if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+                        let n = v.parse::<usize>().map_err(|_| CliParseError::Message(format!("line number overflow '{v}' for -s")))?;
+                        if n == 0 { return Err(CliParseError::Message("invalid start line '0' for -s (expected >= 1)".into())); }
+                        start_line = Some(n);
+                    } else {
+                        op.symbol = Some(v);
+                    }
                 }
-                "--max-tokens" => {
-                    op.max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?);
-                }
-                "-s" | "--symbol" => op.symbol = Some(take_opt_val(args, &mut i, "-s/--symbol")?),
+                "--symbol" => op.symbol = Some(take_opt_val(args, &mut i, "--symbol")?),
+                "--start" | "--start-line" | "--startLine" => start_line = Some(parse_pos_line_opt(args, &mut i, arg)?),
+                "-e" | "--end" | "--end-line" | "--endLine" => end_line = Some(parse_pos_line_opt(args, &mut i, arg)?),
                 "--search" => op.search = Some(take_opt_val(args, &mut i, "--search")?),
                 "-l" | "--lines" | "-r" | "--range" => {
                     let v = take_opt_val(args, &mut i, arg)?;
                     apply_range_or_target_arg(v, arg, &mut pending_range, &mut op.targets)?;
                 }
-                _ if arg.starts_with("--depth=") => {
-                    op.depth = Some(parse_usize_opt(args, &mut i, "--depth")?);
+                _ if arg.starts_with("--depth=") => op.depth = Some(parse_usize_opt(args, &mut i, "--depth")?),
+                _ if arg.starts_with("--context=") => op.context_lines = Some(parse_usize_opt(args, &mut i, "--context")?),
+                _ if arg.starts_with("--max-tokens=") => op.max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
+                _ if arg.starts_with("--symbol=") => op.symbol = Some(take_opt_val(args, &mut i, "--symbol")?),
+                _ if arg.starts_with("--start=") || arg.starts_with("--start-line=") || arg.starts_with("--startLine=") => {
+                    start_line = Some(parse_pos_line_opt(args, &mut i, "--start")?);
                 }
-                _ if arg.starts_with("--context=") => {
-                    op.context_lines = Some(parse_usize_opt(args, &mut i, "--context")?);
+                _ if arg.starts_with("--end=") || arg.starts_with("--end-line=") || arg.starts_with("--endLine=") || arg.starts_with("-e=") => {
+                    end_line = Some(parse_pos_line_opt(args, &mut i, "--end")?);
                 }
-                _ if arg.starts_with("--max-tokens=") => {
-                    op.max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?);
-                }
-                _ if arg.starts_with("--symbol=") => {
-                    op.symbol = Some(take_opt_val(args, &mut i, "--symbol")?);
-                }
-                _ if arg.starts_with("--search=") => {
-                    op.search = Some(take_opt_val(args, &mut i, "--search")?);
-                }
+                _ if arg.starts_with("--search=") => op.search = Some(take_opt_val(args, &mut i, "--search")?),
                 _ if arg.starts_with("--lines=") || arg.starts_with("--range=") => {
                     let flag = if arg.starts_with("--lines=") { "--lines" } else { "--range" };
                     let v = take_opt_val(args, &mut i, flag)?;
@@ -153,28 +166,33 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                 }
                 "--raw" => op.raw = true,
                 "--ir" => op.ir = true,
-                _ => {
-                    return Err(CliParseError::Message(format!(
-                        "unknown option '{arg}' for 'read'"
-                    )));
-                }
+                _ => return Err(CliParseError::Message(format!("unknown option '{arg}' for 'read'"))),
             }
         } else {
             op.targets.push(arg.to_string());
         }
         i += 1;
     }
+    if op.symbol.is_some() && (start_line.is_some() || end_line.is_some()) {
+        return Err(CliParseError::Message("cannot combine --symbol with --start/-e/--end".into()));
+    }
+    if pending_range.is_some() && (start_line.is_some() || end_line.is_some()) {
+        return Err(CliParseError::Message("cannot combine --lines/--range with --start/-e/--end".into()));
+    }
+    match (start_line, end_line) {
+        (Some(s), Some(e)) if e < s => return Err(CliParseError::Message(format!("invalid line range: start {s} > end {e}"))),
+        (Some(s), Some(e)) => pending_range = Some(format!("L{s}-L{e}")),
+        (Some(s), None) => pending_range = Some(format!("L{s}")),
+        (None, Some(e)) => pending_range = Some(format!("L1-L{e}")),
+        (None, None) => {}
+    }
     if let Some(rng) = pending_range {
         for t in &mut op.targets {
-            if split_target_selector(t).1.is_none() {
-                *t = format!("{t}:{rng}");
-            }
+            if split_target_selector(t).1.is_none() { *t = format!("{t}:{rng}"); }
         }
     }
     if op.targets.is_empty() && !op.files_only && op.search.is_none() {
-        return Err(CliParseError::Message(
-            "read requires at least one <target>".to_string(),
-        ));
+        return Err(CliParseError::Message("read requires at least one <target>".to_string()));
     }
     op.include_deps = explicit_deps
         .unwrap_or_else(|| !op.outline && !op.outline_target && op.depth.is_some_and(|d| d > 0));
@@ -220,16 +238,8 @@ fn has_glob_magic(s: &str) -> bool {
 
 fn existing_glob_prefix(raw: &str, cwd: &Path) -> Option<String> {
     let norm = raw.replace('\\', "/");
-    let mut parts = Vec::new();
-    for seg in norm.split('/') {
-        if has_glob_magic(seg) {
-            break;
-        }
-        parts.push(seg);
-    }
-    if parts.is_empty() {
-        return Some(".".to_string());
-    }
+    let parts: Vec<&str> = norm.split('/').take_while(|s| !has_glob_magic(s)).collect();
+    if parts.is_empty() { return Some(".".to_string()); }
     let candidate = parts.join("/");
     cwd.join(&candidate).is_dir().then_some(candidate)
 }
@@ -238,31 +248,18 @@ pub fn run_read(mut op: ReadOp, cwd: &Path) -> i32 {
     for t in &mut op.targets {
         if !cwd.join(t.as_str()).exists() {
             let unq = unquote_target_spec(t);
-            if unq != *t {
-                *t = unq;
-            }
+            if unq != *t { *t = unq; }
         }
     }
     extract_files_only_filter(&mut op, cwd);
-    let op_kind = if op.outline
-        || (op.outline_target && !op.include_deps && !op.include_callers && op.targets.len() <= 1)
-    {
+    let op_kind = if op.outline || (op.outline_target && !op.include_deps && !op.include_callers && op.targets.len() <= 1) {
         TelemetryOpKind::Outline
-    } else if op.files_only
-        || op.search.is_some()
-        || op.targets.len() > 1
-        || op.include_deps
-        || op.include_callers
-    {
+    } else if op.files_only || op.search.is_some() || op.targets.len() > 1 || op.include_deps || op.include_callers {
         TelemetryOpKind::Context
     } else {
         TelemetryOpKind::Read
     };
-    let label = op
-        .targets
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "<read>".to_string());
+    let label = op.targets.first().cloned().unwrap_or_else(|| "<read>".to_string());
     let req = PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli);
     match authorize(req) {
         Ok(gov) => match DefaultPipelineExecutor.execute_read(gov) {
@@ -278,15 +275,7 @@ pub fn run_read(mut op: ReadOp, cwd: &Path) -> i32 {
             let is_disabled = matches!(e, GovernanceError::Disabled);
             let msg = e.to_string();
             eprintln!("{msg}");
-            record_failure_for_cli(
-                cwd,
-                op_kind,
-                OutputSurface::Cli,
-                &label,
-                &msg,
-                None,
-                is_disabled,
-            );
+            record_failure_for_cli(cwd, op_kind, OutputSurface::Cli, &label, &msg, None, is_disabled);
             1
         }
     }
