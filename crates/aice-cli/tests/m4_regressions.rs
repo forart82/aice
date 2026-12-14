@@ -609,3 +609,77 @@ fn cli_read_supports_lines_and_range_flags_and_rejects_unknown_flags() {
         assert!(!rb.stderr.is_empty(), "bad args {bad:?} must emit stderr");
     }
 }
+
+#[test]
+fn cli_read_minus_l_find_path_kind_and_mcp_single_object_ranges() {
+    let dir = TempDir::new("ho_ergonomics");
+    dir.write("aice.config.json", "{\"enabled\": true}\n");
+    let mut big = String::new();
+    for i in 1..=220 {
+        big.push_str(&format!("def item_{i}():\n    return {i}\n"));
+    }
+    dir.write("src/pkg/mod_a.py", &big);
+    dir.write("src/pkg/sub/mod_b.rs", "pub fn sub_fn() {}\n");
+    dir.write("other/ignore.txt", "skip\n");
+
+    // 1. `aice read -l 1-200 <file>` works while `aice search -l` stays files-with-matches
+    let rd_l = run_aice(dir.path(), &["read", "-l", "1-200", "src/pkg/mod_a.py"], &[]);
+    assert_eq!(rd_l.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&rd_l.stderr));
+    let rd_out = String::from_utf8_lossy(&rd_l.stdout);
+    assert!(rd_out.contains("item_1(") && rd_out.contains("item_100(") && !rd_out.contains("item_101("), "rd_out={rd_out}");
+
+    let sr_l = run_aice(dir.path(), &["search", "-l", "sub_fn", "src"], &[]);
+    assert_eq!(sr_l.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&sr_l.stderr));
+    let sr_out = String::from_utf8_lossy(&sr_l.stdout);
+    assert!(sr_out.contains("mod_b.rs") && !sr_out.contains("pub fn sub_fn"), "search -l regressed: {sr_out}");
+
+    // 2. `aice find --path <dir>` & `aice find --kind <d|f>` (and `--path=` / `--kind=`)
+    let fd_path = run_aice(dir.path(), &["find", "--path", "src/pkg", "*.rs"], &[]);
+    assert_eq!(fd_path.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&fd_path.stderr));
+    let fp_out = String::from_utf8_lossy(&fd_path.stdout);
+    assert!(fp_out.contains("mod_b.rs") && !fp_out.contains("mod_a.py") && !fp_out.contains("ignore.txt"), "fp_out={fp_out}");
+
+    let fd_kind_d = run_aice(dir.path(), &["find", "--path=src/pkg", "--kind", "d"], &[]);
+    assert_eq!(fd_kind_d.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&fd_kind_d.stderr));
+    let kd_out = String::from_utf8_lossy(&fd_kind_d.stdout);
+    assert!(kd_out.contains("sub") && !kd_out.contains("mod_a.py"), "kd_out={kd_out}");
+
+    let fd_kind_f = run_aice(dir.path(), &["find", "--path", "src/pkg", "--kind=f"], &[]);
+    assert_eq!(fd_kind_f.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&fd_kind_f.stderr));
+    let kf_out = String::from_utf8_lossy(&fd_kind_f.stdout);
+    assert!(kf_out.contains("mod_a.py") && kf_out.contains("mod_b.rs"), "kf_out={kf_out}");
+
+    assert_eq!(run_aice(dir.path(), &["find", "--kind", "bogus", "src"], &[]).status.code(), Some(1));
+
+    // 3. MCP `aice_read` single-object `ranges: {"start": 120, "end": 139}` and invalid-object rejections
+    let (code, frames, stderr) = run_mcp(
+        dir.path(),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"ranges":{"start":120,"end":139}}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"ranges":{"startLine":10,"endLine":13}}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"ranges":{"start":0,"end":10}}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"ranges":{"start":139,"end":120}}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"ranges":{}}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":{"start":120,"end":139}}}}"#,
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(frames.len(), 6);
+
+    assert!(!resp_is_error(&frames[0]), "id=1 failed: {:?}", frames[0]);
+    let m0 = resp_text(&frames[0]);
+    assert!(m0.contains("item_61(") && m0.contains("item_70(") && !m0.contains("item_59(") && !m0.contains("item_71("), "m0={m0}");
+
+    assert!(!resp_is_error(&frames[1]), "id=2 failed: {:?}", frames[1]);
+    let m1 = resp_text(&frames[1]);
+    assert!(m1.contains("item_6(") && m1.contains("item_7("), "m1={m1}");
+
+    for idx in [2, 3, 4, 5] {
+        assert!(
+            frames[idx].as_object().and_then(|o| o.get("error")).is_some(),
+            "invalid single-object ranges[{idx}] must return -32602: {:?}",
+            frames[idx]
+        );
+    }
+}

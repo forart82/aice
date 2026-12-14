@@ -203,6 +203,17 @@ fn normalize_lines_str(raw: &str) -> Option<String> {
     Some(s.to_string())
 }
 
+fn format_checked_start_end(start: Option<usize>, end: Option<usize>, key: &str) -> Result<Vec<String>, RpcErr> {
+    match (start, end) {
+        (Some(0), _) | (_, Some(0)) => Err((-32602, format!("Invalid '{key}' line 0 (expected >= 1)"))),
+        (Some(s), Some(e)) if e < s => Err((-32602, format!("Invalid '{key}' line range: start={s}, end={e}"))),
+        (Some(s), Some(e)) => Ok(vec![format!("L{s}-L{e}")]),
+        (Some(s), None) => Ok(vec![format!("L{s}-L{s}")]),
+        (None, Some(e)) => Ok(vec![format!("L1-L{e}")]),
+        (None, None) => Ok(Vec::new()),
+    }
+}
+
 fn parse_single_range_item(v: &JsonValue, k: &str) -> Result<Vec<String>, RpcErr> {
     match v {
         JsonValue::String(s) => {
@@ -220,17 +231,15 @@ fn parse_single_range_item(v: &JsonValue, k: &str) -> Result<Vec<String>, RpcErr
             Ok(vec![parse_range_pair_array(arr, k)?])
         }
         JsonValue::Array(arr) if arr.len() == 1 && arr[0].as_f64().is_some() => {
-            let s = parse_pos_usize(&arr[0], k)?;
-            Ok(vec![format!("L{s}-L{s}")])
+            Ok(vec![format!("L{0}-L{0}", parse_pos_usize(&arr[0], k)?)])
         }
         JsonValue::Object(obj) => {
             let start = opt_usize(obj, &["startLine", "start_line", "start", "from"])?;
             let end = opt_usize(obj, &["endLine", "end_line", "end", "to"])?;
-            match (start, end) {
-                (Some(s), Some(e)) => Ok(vec![format!("L{s}-L{e}")]),
-                (Some(s), None) => Ok(vec![format!("L{s}-L{s}")]),
-                (None, Some(e)) => Ok(vec![format!("L1-L{e}")]),
-                (None, None) => opt_line_range_selectors(obj),
+            if start.is_none() && end.is_none() {
+                opt_line_range_selectors(obj)
+            } else {
+                format_checked_start_end(start, end, k)
             }
         }
         JsonValue::Number(_) => {
@@ -278,14 +287,9 @@ pub fn opt_line_range_selectors(map: &BTreeMap<String, JsonValue>) -> Result<Vec
             _ => Err((-32602, format!("Invalid '{k}' line range (expected \"1-50\" or [start, end])"))),
         };
     }
-    let start = opt_usize(map, &["startLine", "start_line", "start"])?;
-    let end = opt_usize(map, &["endLine", "end_line", "end"])?;
-    match (start, end) {
-        (Some(s), Some(e)) => Ok(vec![format!("L{s}-L{e}")]),
-        (Some(s), None) => Ok(vec![format!("L{s}-L{s}")]),
-        (None, Some(e)) => Ok(vec![format!("L1-L{e}")]),
-        (None, None) => Ok(Vec::new()),
-    }
+    let start = opt_usize(map, &["startLine", "start_line", "start", "from"])?;
+    let end = opt_usize(map, &["endLine", "end_line", "end", "to"])?;
+    format_checked_start_end(start, end, "ranges")
 }
 
 pub fn opt_line_range_selector(map: &BTreeMap<String, JsonValue>) -> Result<Option<String>, RpcErr> {

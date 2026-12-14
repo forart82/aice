@@ -105,6 +105,7 @@ fn flag_takes_value(cmd: &str, arg: &str) -> bool {
                 | "-s"
                 | "--symbol"
                 | "--search"
+                | "-l"
                 | "--lines"
                 | "--range"
         ),
@@ -126,7 +127,7 @@ fn flag_takes_value(cmd: &str, arg: &str) -> bool {
         ),
         "find" | "tree" => matches!(
             arg,
-            "-d" | "--depth" | "-L" | "--max-tokens" | "--search" | "-type" | "--type"
+            "-d" | "--depth" | "-L" | "--max-tokens" | "--search" | "-type" | "--type" | "--kind" | "--path"
         ),
         "splice" | "write" => matches!(
             arg,

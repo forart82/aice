@@ -127,7 +127,7 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                 }
                 "-s" | "--symbol" => op.symbol = Some(take_opt_val(args, &mut i, "-s/--symbol")?),
                 "--search" => op.search = Some(take_opt_val(args, &mut i, "--search")?),
-                "--lines" | "--range" => {
+                "-l" | "--lines" | "--range" => {
                     let v = take_opt_val(args, &mut i, arg)?;
                     apply_range_or_target_arg(v, arg, &mut pending_range, &mut op.targets)?;
                 }

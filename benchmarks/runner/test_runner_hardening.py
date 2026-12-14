@@ -1743,6 +1743,82 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(rep["mismatches"], [])
             self.assertEqual(rep["gain_routing_stats"]["directOps"], 2)
 
+    def test_host_unknown_tool_direct_aice_call_does_not_inflate_server_aice_errors(self) -> None:
+        import os  # noqa: PLC0415
+
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+
+        with tempfile.TemporaryDirectory(prefix="aice_host_unknown_tool_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            ws.mkdir()
+            (ws / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            meta = root / "meta"
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_mcp", bpe, aice_bin=aice_bin)
+
+            iso_env = dict(os.environ)
+            iso_env["PATH"] = f"{aice_bin.parent}:{iso_env.get('PATH', '')}"
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+
+            # Real aice read (writes 1 entry to gains.jsonl; errors.jsonl has 0 errors)
+            r_ok = subprocess.run(
+                [str(aice_bin), "read", "--full", "app.py"],
+                cwd=ws,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+
+            # Simulate agy hallucinating direct `aice_read` rejected by host (`unknown tool:` & `INVALID`), never hitting aice mcp!
+            stream_lines = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "ERROR", "tool_name": "aice_read", "tool_info": {"name": "aice_read", "parameters": {"full": True, "paths": ["app.py"]}, "error": {"type": "TOOL_ERROR", "message": 'unknown tool: "aice_read" — check spelling'}}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "INVALID", "tool_name": "aice_splice", "tool_info": {"name": "aice_splice", "parameters": {"code": "x"}, "error": {"message": "invalid direct tool call"}}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "aice", "ToolName": "aice_read", "Arguments": {"full": True, "path": "app.py"}}, "output": r_ok.stdout}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "66666666-7777-4888-8999-aaaaaaaaaaaa", "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 20}}}),
+            ]
+
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines,
+                "gemini_aice_mcp",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            tt = parsed["turns_and_tools"]
+            self.assertEqual(tt["host_tool_call_errors"], 2)
+            self.assertEqual(tt["aice_tool_failed"], 0)
+            self.assertEqual(tt["tool_calls_failed"], 2)
+            self.assertEqual(tt["retry_turns"], 1)
+            self.assertEqual(parsed["routingStats"]["directOps"], 1)
+
+            tdir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, parsed["conversation_id"])
+            rep = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir, parsed, isolated_home=res.isolated_home
+            )
+            self.assertTrue(rep["parity_ok"], f"Host unknown-tool rejections must pass parity cleanly: {rep}")
+            self.assertEqual(rep["mismatches"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

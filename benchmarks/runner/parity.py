@@ -73,7 +73,7 @@ def _export_transcript_from_stream(
         su = ev.get("step_update") or {}
         stype = su.get("step_type")
         state = su.get("state")
-        if stype == "tool" and state in ("DONE", "ERROR"):
+        if stype == "tool" and state in ("DONE", "ERROR", "INVALID"):
             tinfo = su.get("tool_info") or {}
             tname = str(su.get("tool_name") or tinfo.get("name") or "")
             params = tinfo.get("parameters") or {}

@@ -153,15 +153,14 @@ fn existing_glob_prefix(raw: &str, cwd: &Path) -> Option<String> {
 
 fn parse_find_type(v: &str) -> Result<bool, CliParseError> {
     match v.trim() {
-        "d" | "dir" | "dirs" => Ok(true),
+        "d" | "dir" | "dirs" | "directory" | "directories" => Ok(true),
         "f" | "file" | "files" => Ok(false),
-        other => Err(CliParseError::Message(format!("unsupported -type '{other}' for 'find' (expected: f, d)"))),
+        other => Err(CliParseError::Message(format!("unsupported -type/--kind '{other}' for 'find' (expected: f, d)"))),
     }
 }
 pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseError> {
-    let mut positionals = Vec::new();
-    let (mut depth, mut dirs_only, mut search, mut opt_pattern, mut full) =
-        (None, false, None, None, false);
+    let (mut positionals, mut explicit_targets) = (Vec::new(), Vec::new());
+    let (mut depth, mut dirs_only, mut search, mut opt_pattern, mut full) = (None, false, None, None, false);
     let (mut max_tokens, mut json, mut i, mut past_dd) = (None, false, 0, false);
     let mut exts: Vec<String> = Vec::new();
 
@@ -185,8 +184,12 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
                     let raw = take_opt_val(args, &mut i, arg)?;
                     exts.extend(raw.split(',').map(|s| s.trim().trim_start_matches('.').to_string()).filter(|s| !s.is_empty()));
                 }
-                "-type" | "--type" => dirs_only = parse_find_type(&take_opt_val(args, &mut i, arg)?)?,
-                _ if arg.starts_with("--type=") => dirs_only = parse_find_type(&take_opt_val(args, &mut i, "--type")?)?,
+                "-type" | "--type" | "--kind" => dirs_only = parse_find_type(&take_opt_val(args, &mut i, arg)?)?,
+                "--path" => explicit_targets.push(take_opt_val(args, &mut i, "--path")?),
+                _ if arg.starts_with("--type=") || arg.starts_with("--kind=") => {
+                    dirs_only = parse_find_type(&take_opt_val(args, &mut i, "--type")?)?;
+                }
+                _ if arg.starts_with("--path=") => explicit_targets.push(take_opt_val(args, &mut i, "--path")?),
                 _ if arg.starts_with("--depth=") || arg.starts_with("--maxdepth=") => {
                     depth = Some(parse_usize_opt(args, &mut i, "--depth")?);
                 }
@@ -216,7 +219,8 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
     }
 
     let (pattern, targets) = if let Some(pat) = opt_pattern {
-        if positionals.is_empty()
+        explicit_targets.extend(positionals);
+        if explicit_targets.is_empty()
             && has_glob_magic(&pat)
             && !pat.contains("..")
             && !Path::new(&pat).is_absolute()
@@ -224,9 +228,20 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
             && let Some(prefix) = existing_glob_prefix(&pat, cwd)
             && prefix != "."
         {
-            positionals.push(prefix);
+            explicit_targets.push(prefix);
         }
-        (Some(pat), positionals)
+        (Some(pat), explicit_targets)
+    } else if !explicit_targets.is_empty() {
+        let pat = if positionals.len() == 1
+            && search.is_none()
+            && (!looks_like_path_target(&positionals[0], cwd) || is_subpath_glob_pattern(&positionals[0], cwd))
+        {
+            Some(positionals.remove(0))
+        } else {
+            explicit_targets.extend(positionals);
+            None
+        };
+        (pat, explicit_targets)
     } else if search.is_some() || positionals.is_empty() {
         (None, positionals)
     } else if positionals.len() >= 2
@@ -256,13 +271,10 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
         (Some(pat), positionals)
     };
 
-    Ok(FindOp {
-        pattern, targets, target_paths: Vec::new(), depth, dirs_only, search, full, max_tokens, json,
-    })
+    Ok(FindOp { pattern, targets, target_paths: Vec::new(), depth, dirs_only, search, full, max_tokens, json })
 }
 pub fn run_search(op: SearchOp, cwd: &Path) -> i32 {
-    let req = PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli);
-    match authorize(req) {
+    match authorize(PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli)) {
         Ok(gov) => match DefaultPipelineExecutor.execute_search(gov) {
             Ok(res) => StdoutWriter::emit(meter_and_seal(res)),
             Err(e) => fail_discover(cwd, "<directory>", &e.to_string(), false),
@@ -271,8 +283,7 @@ pub fn run_search(op: SearchOp, cwd: &Path) -> i32 {
     }
 }
 pub fn run_find(op: FindOp, cwd: &Path) -> i32 {
-    let req = PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli);
-    match authorize(req) {
+    match authorize(PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli)) {
         Ok(gov) => match DefaultPipelineExecutor.execute_find(gov) {
             Ok(res) => StdoutWriter::emit(meter_and_seal(res)),
             Err(e) => fail_discover(cwd, "<workspace-files>", &e.to_string(), false),

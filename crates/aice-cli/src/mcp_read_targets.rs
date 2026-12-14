@@ -65,6 +65,10 @@ fn collect_target_list(
     let owned_arr;
     let items: &[JsonValue] = match val {
         JsonValue::Array(arr) => arr.as_slice(),
+        JsonValue::Object(_) if key == "ranges" => {
+            owned_arr = vec![val.clone()];
+            &owned_arr
+        }
         JsonValue::String(s) => {
             let trimmed = s.trim_start_matches('\u{FEFF}').trim();
             if trimmed.starts_with('[') {
@@ -120,6 +124,7 @@ fn collect_target_list(
             JsonValue::Object(obj) => {
                 let explicit = opt_str(obj, &["path", "filePath", "target", "file"])?
                     .filter(|s| !s.trim().is_empty());
+                let has_explicit = explicit.is_some();
                 let paths_for_item: Vec<String> = match explicit {
                     Some(p) => vec![p],
                     None if key == "ranges" && !fallback_paths.is_empty() => {
@@ -136,6 +141,9 @@ fn collect_target_list(
                 let sym = opt_str(obj, &["symbol", "selector"])?.filter(|s| !s.trim().is_empty());
                 let lrs = if sym.is_none() { opt_line_range_selectors(obj)? } else { Vec::new() };
                 let is_out = opt_bool(obj, &["outline"])? == Some(true);
+                if key == "ranges" && !has_explicit && sym.is_none() && lrs.is_empty() && !is_out {
+                    return Err((-32602, "Target object in 'ranges' must specify a range, symbol, or path".to_string()));
+                }
                 for p in paths_for_item {
                     if let Some(ref s) = sym {
                         out.push(format!("{p}:{s}"));

@@ -307,6 +307,7 @@ def parse_stream_and_audit(
     retry_turns = 0
     aice_retry_turns = 0
     aice_tool_failed = 0
+    host_tool_call_errors = 0
     aice_splice_calls = 0
     aice_splice_failed = 0
     aice_read_failed = 0
@@ -413,7 +414,7 @@ def parse_stream_and_audit(
                 sum_think += int(u.get("thinking_tokens", 0) or 0)
                 sum_total += int(u.get("total_tokens", 0) or 0)
 
-            elif stype == "tool" and state in ("DONE", "ERROR"):
+            elif stype == "tool" and state in ("DONE", "ERROR", "INVALID"):
                 tinfo = su.get("tool_info") or {}
                 tname = str(su.get("tool_name") or tinfo.get("name") or "unknown")
                 params = tinfo.get("parameters") or {}
@@ -422,7 +423,7 @@ def parse_stream_and_audit(
                 tool_calls_total += 1
                 by_tool[tname] = by_tool.get(tname, 0) + 1
 
-                failed = (state == "ERROR") or _output_indicates_failure(tname, out_txt, err_txt)
+                failed = (state in ("ERROR", "INVALID")) or _output_indicates_failure(tname, out_txt, err_txt)
                 if failed:
                     tool_calls_failed += 1
                     last_step_failed = True
@@ -433,19 +434,25 @@ def parse_stream_and_audit(
                 if tname in ("aice_read", "aice_splice"):
                     aice_mcp_calls += 1
                     aice_mcp_by_tool[tname] = aice_mcp_by_tool.get(tname, 0) + 1
-                    if tname == "aice_splice":
-                        aice_splice_calls += 1
-                        if failed:
-                            aice_splice_failed += 1
-                        else:
-                            has_edited = True
-                    elif failed:
-                        aice_read_failed += 1
-                    if failed:
-                        aice_tool_failed += 1
-                        last_aice_step_failed = True
+                    is_host_tool_error = failed and (
+                        state == "INVALID" or err_txt.strip().lower().startswith("unknown tool:")
+                    )
+                    if is_host_tool_error:
+                        host_tool_call_errors += 1
                     else:
-                        stream_direct_ops += 1
+                        if tname == "aice_splice":
+                            aice_splice_calls += 1
+                            if failed:
+                                aice_splice_failed += 1
+                            else:
+                                has_edited = True
+                        elif failed:
+                            aice_read_failed += 1
+                        if failed:
+                            aice_tool_failed += 1
+                            last_aice_step_failed = True
+                        else:
+                            stream_direct_ops += 1
                 elif tname == "call_mcp_tool" and str(params.get("ServerName", "")).strip('"').lower() == "aice":
                     mcp_tool = str(params.get("ToolName") or "aice_unknown").strip('"')
                     aice_mcp_calls += 1
@@ -709,6 +716,7 @@ def parse_stream_and_audit(
             "tool_calls_total": tool_calls_total,
             "tool_calls_failed": tool_calls_failed,
             "aice_tool_failed": aice_tool_failed,
+            "host_tool_call_errors": host_tool_call_errors,
             "aice_splice_calls": aice_splice_calls,
             "aice_splice_failed": aice_splice_failed,
             "aice_read_failed": aice_read_failed,
