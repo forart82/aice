@@ -860,3 +860,44 @@ fn cli_read_start_end_and_numeric_s_flags() {
         assert!(!res.status.success(), "expected failure for {bad:?}, got stdout={}", String::from_utf8_lossy(&res.stdout));
     }
 }
+
+#[test]
+fn cli_find_empty_positional_pattern_matches_all_while_empty_explicit_path_rejects() {
+    let tmp = TempDir::new("find_empty_pat");
+    tmp.write("aice.config.json", "{\"enabled\": true}\n");
+    tmp.write("src/app.py", "def main(): pass\n");
+    tmp.write("tests/test_app.py", "def test_main(): pass\n");
+    tmp.write("docs/notes.md", "notes\n");
+
+    // 1. `aice find "" src tests` treats `""` as empty match-all pattern across src & tests
+    let out_dirs = run_aice(tmp.path(), &["find", "", "src", "tests"], &[]);
+    assert!(
+        out_dirs.status.success(),
+        "aice find \"\" src tests failed: stderr={}",
+        String::from_utf8_lossy(&out_dirs.stderr)
+    );
+    let txt_dirs = String::from_utf8_lossy(&out_dirs.stdout);
+    assert!(txt_dirs.contains("src/app.py") && txt_dirs.contains("tests/test_app.py"), "got:\n{txt_dirs}");
+    assert!(!txt_dirs.contains("docs/notes.md"), "should scope to src & tests:\n{txt_dirs}");
+
+    // 2. `aice find ""` lists all files across workspace root
+    let out_root = run_aice(tmp.path(), &["find", ""], &[]);
+    assert!(
+        out_root.status.success(),
+        "aice find \"\" failed: stderr={}",
+        String::from_utf8_lossy(&out_root.stderr)
+    );
+    let txt_root = String::from_utf8_lossy(&out_root.stdout);
+    assert!(
+        txt_root.contains("src/app.py") && txt_root.contains("tests/test_app.py") && txt_root.contains("docs/notes.md"),
+        "got:\n{txt_root}"
+    );
+
+    // 3. Explicit empty target `--path ""` MUST still fail cleanly
+    let bad_path = run_aice(tmp.path(), &["find", "--path", ""], &[]);
+    assert!(
+        !bad_path.status.success(),
+        "aice find --path \"\" must reject empty explicit target, got stdout={}",
+        String::from_utf8_lossy(&bad_path.stdout)
+    );
+}

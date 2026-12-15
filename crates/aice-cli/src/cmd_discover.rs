@@ -133,8 +133,9 @@ fn slash_regex_close(raw: &str) -> Option<usize> {
     None
 }
 fn looks_like_path_target(raw: &str, cwd: &Path) -> bool {
-    matches!(raw, "." | "..") || raw.starts_with("./") || raw.starts_with("../")
-        || raw.starts_with('/') || raw.contains(['/', '\\']) || cwd.join(raw).exists()
+    !raw.trim().is_empty()
+        && (matches!(raw, "." | "..") || raw.starts_with("./") || raw.starts_with("../")
+            || raw.starts_with('/') || raw.contains(['/', '\\']) || cwd.join(raw).exists())
 }
 fn has_glob_magic(s: &str) -> bool { s.contains(['*', '?', '[']) }
 fn is_subpath_glob_pattern(raw: &str, cwd: &Path) -> bool {
@@ -271,7 +272,7 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
         (Some(pat), positionals)
     };
 
-    Ok(FindOp { pattern, targets, target_paths: Vec::new(), depth, dirs_only, search, full, max_tokens, json })
+    Ok(FindOp { pattern: pattern.filter(|p| !p.is_empty()), targets, target_paths: Vec::new(), depth, dirs_only, search, full, max_tokens, json })
 }
 pub fn run_search(op: SearchOp, cwd: &Path) -> i32 {
     match authorize(PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli)) {

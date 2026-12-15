@@ -16,7 +16,7 @@ from parity import find_real_agy_transcript
 
 ENV_ASSIGN_PREFIX_RE = r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)*"
 AICE_CLI_SUBCMD_RE = re.compile(
-    rf"(?:^|[;&|(\n]\s*){ENV_ASSIGN_PREFIX_RE}(?:[\w./-]+/)?aice\s+([a-zA-Z0-9_-]+)"
+    rf"(?:^|[;&|(\n]\s*)(?:(?:do|then|else)\s+)?{ENV_ASSIGN_PREFIX_RE}(?:[\w./-]+/)?aice\s+([a-zA-Z0-9_-]+)"
 )
 HOOK_ROUTED_CMD_RE = re.compile(
     r"(?:^|[;&|(\n]\s*)(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)*AICE_HOOK_ROUTED=1\s+(?:[\w./-]+/)?aice\b"
@@ -56,6 +56,27 @@ NATIVE_EDIT_TOOLS = frozenset({
 })
 
 
+SIMPLE_FOR_LOOP_RE = re.compile(
+    r"\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([^;\n]+?)\s*(?:;|\n)\s*do\b([\s\S]*?)\bdone\b"
+)
+QUOTED_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:[^\'\\]|\\.)*\'')
+HELP_OR_VERSION_FLAG_RE = re.compile(r"(?:^|\s)(?:--help|-h|--version|-V)(?=\s|$)")
+LOOPABLE_AICE_SUBCOMMANDS = frozenset({"read", "search", "find", "splice"})
+
+
+def _normalize_aice_subcommand(raw: str) -> str:
+    sub = raw.lower()
+    if sub in ("context", "ctx"):
+        return "read"
+    if sub == "grep":
+        return "search"
+    if sub == "tree":
+        return "find"
+    if sub == "write":
+        return "splice"
+    return sub
+
+
 def _strip_heredocs(cmd: str) -> str:
     """Return shell command text with heredoc body lines removed for accurate command parsing."""
     if "<<" not in cmd:
@@ -76,16 +97,57 @@ def _strip_heredocs(cmd: str) -> str:
 def _extract_aice_subcommands(cmd: str) -> list[str]:
     found: list[str] = []
     for m in AICE_CLI_SUBCMD_RE.finditer(_strip_heredocs(cmd)):
-        sub = m.group(1).lower()
-        if sub in ("context", "ctx"):
-            sub = "read"
-        elif sub == "grep":
-            sub = "search"
-        elif sub == "tree":
-            sub = "find"
-        elif sub == "write":
-            sub = "splice"
-        found.append(sub)
+        raw = m.group(1)
+        if raw.startswith("-"):
+            continue
+        found.append(_normalize_aice_subcommand(raw))
+    return found
+
+
+def _segment_has_help_or_version_flag(segment: str) -> bool:
+    unquoted = QUOTED_LITERAL_RE.sub(" ", segment)
+    return bool(HELP_OR_VERSION_FLAG_RE.search(unquoted))
+
+
+def _extract_non_help_aice_subcommands(cmd_no_heredoc: str) -> list[str]:
+    found: list[str] = []
+    for raw_seg in re.split(r"&&|\|\||;|\n", cmd_no_heredoc):
+        seg = raw_seg.strip()
+        if not seg:
+            continue
+        seg_subs: list[str] = []
+        for m in AICE_CLI_SUBCMD_RE.finditer(seg):
+            raw = m.group(1)
+            if raw.startswith("-"):
+                continue
+            seg_subs.append(_normalize_aice_subcommand(raw))
+        if not seg_subs:
+            continue
+        if _segment_has_help_or_version_flag(seg):
+            continue
+        found.extend(seg_subs)
+    return found
+
+
+def _extract_aice_telemetry_subcommands(cmd: str) -> list[str]:
+    stripped = _strip_heredocs(cmd)
+    found = _extract_non_help_aice_subcommands(stripped)
+    for m in SIMPLE_FOR_LOOP_RE.finditer(stripped):
+        items_raw = m.group(2).strip()
+        if not items_raw or any(ch in items_raw for ch in "$`*?[()]{}"):
+            continue
+        try:
+            items = shlex.split(items_raw)
+        except ValueError:
+            continue
+        if len(items) < 2:
+            continue
+        body_subs = [
+            s for s in _extract_non_help_aice_subcommands(m.group(3))
+            if s in LOOPABLE_AICE_SUBCOMMANDS
+        ]
+        for s in body_subs:
+            found.extend([s] * (len(items) - 1))
     return found
 
 
@@ -476,11 +538,13 @@ def parse_stream_and_audit(
                     raw_cmd = str(params.get("CommandLine") or "")
                     cmd, _, cmd_is_truncated = _resolve_truncated_command(transcript_cmds, raw_cmd)
                     aice_subs = _extract_aice_subcommands(cmd)
+                    telemetry_subs = _extract_aice_telemetry_subcommands(cmd) if aice_subs else []
                     hook_routed_rewr = ""
                     if not aice_subs:
                         hook_routed_rewr = _consume_audit_hook_routed(audit_hook_cmds, raw_cmd)
                         if hook_routed_rewr:
                             aice_subs = _extract_aice_subcommands(hook_routed_rewr)
+                            telemetry_subs = _extract_aice_telemetry_subcommands(hook_routed_rewr)
                     if aice_subs:
                         combined_pre = out_txt + "\n" + err_txt
                         splice_ok_in_out = bool(SPLICE_OK_RE.search(combined_pre))
@@ -495,6 +559,7 @@ def parse_stream_and_audit(
                             if inferred_v > existing_v:
                                 delta_v = inferred_v - existing_v
                                 aice_subs.extend(["verify"] * delta_v)
+                                telemetry_subs.extend(["verify"] * delta_v)
                                 inferred_truncated_verifies += delta_v
                         aice_cli_calls += 1
                         is_hook_routed_cmd = bool(
@@ -530,9 +595,10 @@ def parse_stream_and_audit(
                             )
                         )
                         if is_verify_only:
-                            verify_cmds_total += 1
-                            if has_edited and first_try_verify_ok is None:
-                                first_try_verify_ok = not failed
+                            if telemetry_subs:
+                                verify_cmds_total += 1
+                                if has_edited and first_try_verify_ok is None:
+                                    first_try_verify_ok = not failed
                             if failed:
                                 if genuine_aice_err:
                                     aice_tool_failed += 1
@@ -540,17 +606,18 @@ def parse_stream_and_audit(
                                 else:
                                     verify_cmds_failed += 1
                                     shell_cmd_failed += 1
-                                passed_v = min(len(aice_subs), len(AICE_VERIFY_PASS_RE.findall(out_txt)))
+                                passed_v = min(len(telemetry_subs), len(AICE_VERIFY_PASS_RE.findall(out_txt)))
                                 if passed_v > 0:
                                     if is_hook_routed_cmd:
                                         stream_hook_routed_ops += passed_v
                                     else:
                                         stream_direct_ops += passed_v
                             else:
-                                if is_hook_routed_cmd:
-                                    stream_hook_routed_ops += len(aice_subs)
-                                else:
-                                    stream_direct_ops += len(aice_subs)
+                                if telemetry_subs:
+                                    if is_hook_routed_cmd:
+                                        stream_hook_routed_ops += len(telemetry_subs)
+                                    else:
+                                        stream_direct_ops += len(telemetry_subs)
                         else:
                             splice_errored = genuine_aice_err and bool(AICE_SPLICE_ERR_RE.search(combined_err))
                             if "splice" in aice_subs:
@@ -582,11 +649,11 @@ def parse_stream_and_audit(
                                     last_aice_step_failed = True
 
                             non_verify_ok = (
-                                sum(1 for s in aice_subs if s != "verify")
+                                sum(1 for s in telemetry_subs if s != "verify")
                                 if (not genuine_aice_err and (not failed or is_compound_verify))
                                 else 0
                             )
-                            verify_total = sum(1 for s in aice_subs if s == "verify")
+                            verify_total = sum(1 for s in telemetry_subs if s == "verify")
                             verify_ok = 0
                             if verify_total > 0:
                                 if not failed and (

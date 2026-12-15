@@ -1999,6 +1999,93 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertTrue(rep["parity_ok"], f"Truncated compound splice/verify parity failed: {rep}")
             self.assertEqual(rep["mismatches"], [])
 
+    def test_help_version_flags_and_literal_for_loop_parity(self) -> None:
+        import os  # noqa: PLC0415
+
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+
+        with tempfile.TemporaryDirectory(prefix="aice_help_for_loop_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            ws.mkdir()
+            (ws / "alpha.py").write_text('def alpha():\n    return "--help"\n', encoding="utf-8")
+            (ws / "beta.py").write_text("def beta():\n    return 2\n", encoding="utf-8")
+            (ws / "gamma.py").write_text("def gamma():\n    return 3\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            meta = root / "meta"
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_cli", bpe, aice_bin=aice_bin)
+
+            iso_env = dict(os.environ)
+            iso_env["PATH"] = f"{aice_bin.parent}:{iso_env.get('PATH', '')}"
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+
+            # 1. aice find --help (0 gains entries)
+            cmd_help = "aice find --help"
+            r_help = subprocess.run(["sh", "-c", cmd_help], cwd=ws, env=iso_env, capture_output=True, text=True, check=True)
+
+            # 2. aice search "alpha" alpha.py (real telemetry-logging search)
+            cmd_quoted = 'aice search "alpha" alpha.py'
+            r_quoted = subprocess.run(["sh", "-c", cmd_quoted], cwd=ws, env=iso_env, capture_output=True, text=True, check=True)
+
+            # 3. Literal shell for loop running aice find 3 times (3 gains entries)
+            cmd_loop = 'for s in alpha beta gamma; do echo "=== $s ==="; aice find "$s"; done'
+            r_loop = subprocess.run(["sh", "-c", cmd_loop], cwd=ws, env=iso_env, capture_output=True, text=True, check=True)
+
+            # Unit checks on help/version flags vs quoted verify arg & non-literal loops
+            self.assertEqual(gemini_driver._extract_aice_telemetry_subcommands("aice find --help"), [])
+            self.assertEqual(gemini_driver._extract_aice_telemetry_subcommands("aice read -V"), [])
+            self.assertEqual(gemini_driver._extract_aice_telemetry_subcommands('aice verify "pytest -h"'), ["verify"])
+            self.assertEqual(
+                gemini_driver._extract_aice_telemetry_subcommands(cmd_loop),
+                ["find", "find", "find"],
+            )
+            self.assertEqual(
+                gemini_driver._extract_aice_telemetry_subcommands('for s in $LIST; do aice find "$s"; done'),
+                ["find"],
+            )
+
+            stream_lines = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": cmd_help}, "output": f"Command exited with code 0.\n{r_help.stdout}"}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": cmd_quoted}, "output": f"Command exited with code 0.\n{r_quoted.stdout}"}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": cmd_loop}, "output": f"Command exited with code 0.\n{r_loop.stdout}"}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "99999999-aaaa-4bbb-cccc-dddddddddddd", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+            ]
+
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines,
+                "gemini_aice_cli",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            # 1 (quoted search) + 3 (loop finds) = 4 directOps (help excluded!)
+            self.assertEqual(parsed["routingStats"]["directOps"], 4)
+
+            tdir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, parsed["conversation_id"])
+            rep = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir, parsed, isolated_home=res.isolated_home
+            )
+            self.assertTrue(rep["parity_ok"], f"Help flag / literal for-loop parity failed: {rep}")
+            self.assertEqual(rep["mismatches"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
