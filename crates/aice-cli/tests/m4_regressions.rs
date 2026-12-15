@@ -901,3 +901,52 @@ fn cli_find_empty_positional_pattern_matches_all_while_empty_explicit_path_rejec
         String::from_utf8_lossy(&bad_path.stdout)
     );
 }
+
+#[test]
+fn mcp_read_accepts_colon_line_ranges_and_rejects_malformed_colon_tokens() {
+    let tmp = TempDir::new("mcp_colon_ranges");
+    tmp.write("aice.config.json", "{\"enabled\": true}\n");
+    let lines: Vec<String> = (1..=400).map(|i| format!("var line{i} = {i}")).collect();
+    tmp.write("main.go", &format!("package main\n{}\n", lines.join("\n")));
+
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let inited = r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#;
+    let c_single = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"main.go","lines":"230:380"}}}"#;
+    let c_multi = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"main.go","lines":"1:5,10:15"}}}"#;
+    let c_ranges = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["main.go"],"ranges":["230:380"]}}}"#;
+    let c_bad_alpha = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"main.go","lines":"abc:def"}}}"#;
+    let c_bad_neg = r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"main.go","lines":"-5:10"}}}"#;
+    let c_bad_l = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"main.go","lines":"L5:abc"}}}"#;
+
+    let (code, frames, stderr) = run_mcp(
+        tmp.path(),
+        &[init, inited, c_single, c_multi, c_ranges, c_bad_alpha, c_bad_neg, c_bad_l],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(frames.len(), 7, "frames={frames:?}");
+
+    // id 2 & 4: "230:380"
+    for idx in [1, 3] {
+        assert!(!resp_is_error(&frames[idx]), "idx {idx} failed: {:?}", frames[idx]);
+        let txt = resp_text(&frames[idx]);
+        assert!(txt.contains("var line230 = 230") && txt.contains("var line379 = 379"), "idx {idx} txt:\n{txt}");
+        assert!(!txt.contains("var line228 = 228") && !txt.contains("var line380 = 380"), "idx {idx} bounds leaked");
+    }
+
+    // id 3: "1:5,10:15"
+    assert!(!resp_is_error(&frames[2]), "multi colon lines failed: {:?}", frames[2]);
+    let txt3 = resp_text(&frames[2]);
+    assert!(txt3.contains("package main") && txt3.contains("var line4 = 4"), "txt3:\n{txt3}");
+    assert!(txt3.contains("var line9 = 9") && txt3.contains("var line14 = 14"), "txt3:\n{txt3}");
+    assert!(!txt3.contains("var line6 = 6") && !txt3.contains("var line15 = 15"), "txt3 bounds leaked:\n{txt3}");
+
+    // id 5, 6, 7: malformed colon tokens MUST return -32602
+    for idx in [4, 5, 6] {
+        assert!(
+            frames[idx].as_object().and_then(|o| o.get("error")).is_some(),
+            "idx {idx} must return -32602: {:?}",
+            frames[idx]
+        );
+    }
+}

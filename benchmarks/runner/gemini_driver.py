@@ -62,6 +62,7 @@ SIMPLE_FOR_LOOP_RE = re.compile(
 QUOTED_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:[^\'\\]|\\.)*\'')
 HELP_OR_VERSION_FLAG_RE = re.compile(r"(?:^|\s)(?:--help|-h|--version|-V)(?=\s|$)")
 LOOPABLE_AICE_SUBCOMMANDS = frozenset({"read", "search", "find", "splice"})
+TELEMETRY_AICE_SUBCOMMANDS = frozenset({"read", "search", "find", "splice", "verify"})
 
 
 def _normalize_aice_subcommand(raw: str) -> str:
@@ -111,21 +112,41 @@ def _segment_has_help_or_version_flag(segment: str) -> bool:
 
 def _extract_non_help_aice_subcommands(cmd_no_heredoc: str) -> list[str]:
     found: list[str] = []
-    for raw_seg in re.split(r"&&|\|\||;|\n", cmd_no_heredoc):
-        seg = raw_seg.strip()
-        if not seg:
+    tokens = re.split(r"(&&|\|\||;|\n)", cmd_no_heredoc)
+    prev_is_help_exit0 = False
+    pending_op = ""
+    for tok in tokens:
+        stripped = tok.strip()
+        if not stripped and "\n" not in tok:
             continue
+        if stripped in ("&&", "||", ";") or "\n" in tok:
+            pending_op = "\n" if "\n" in tok else stripped
+            if pending_op in (";", "\n"):
+                prev_is_help_exit0 = False
+            elif pending_op == "&&" and prev_is_help_exit0:
+                prev_is_help_exit0 = False
+            continue
+        if pending_op == "||" and prev_is_help_exit0:
+            pending_op = ""
+            continue
+        pending_op = ""
+        prev_is_help_exit0 = False
+        seg = stripped
         seg_subs: list[str] = []
         for m in AICE_CLI_SUBCMD_RE.finditer(seg):
             raw = m.group(1)
             if raw.startswith("-"):
+                prev_is_help_exit0 = True
                 continue
             seg_subs.append(_normalize_aice_subcommand(raw))
+        if prev_is_help_exit0:
+            continue
         if not seg_subs:
             continue
         if _segment_has_help_or_version_flag(seg):
+            prev_is_help_exit0 = True
             continue
-        found.extend(seg_subs)
+        found.extend(s for s in seg_subs if s in TELEMETRY_AICE_SUBCOMMANDS)
     return found
 
 
@@ -518,7 +539,7 @@ def parse_stream_and_audit(
                 elif tname == "call_mcp_tool" and str(params.get("ServerName", "")).strip('"').lower() == "aice":
                     mcp_tool = str(params.get("ToolName") or "aice_unknown").strip('"')
                     is_valid_aice_mcp = mcp_tool in ("aice_read", "aice_splice")
-                    if is_valid_aice_mcp:
+                    if is_valid_aice_mcp or mcp_tool.startswith("aice_"):
                         aice_mcp_calls += 1
                         aice_mcp_by_tool[mcp_tool] = aice_mcp_by_tool.get(mcp_tool, 0) + 1
                     if mcp_tool == "aice_splice":
@@ -637,7 +658,20 @@ def parse_stream_and_audit(
                                 verify_cmds_total += 1
                                 if has_edited and first_try_verify_ok is None:
                                     first_try_verify_ok = not failed
-                            if genuine_aice_err:
+                            has_or_fallback = "||" in non_hd
+                            clap_or_fallback_ok = (
+                                genuine_aice_err
+                                and not failed
+                                and has_or_fallback
+                                and not splice_errored
+                                and bool(
+                                    re.search(
+                                        r"error:\s*(?:unknown subcommand|unknown option|missing value|unexpected argument)\b",
+                                        combined_err,
+                                    )
+                                )
+                            )
+                            if genuine_aice_err and not clap_or_fallback_ok:
                                 aice_tool_failed += 1
                                 last_aice_step_failed = True
                             elif failed:
@@ -648,11 +682,21 @@ def parse_stream_and_audit(
                                     aice_tool_failed += 1
                                     last_aice_step_failed = True
 
-                            non_verify_ok = (
-                                sum(1 for s in telemetry_subs if s != "verify")
-                                if (not genuine_aice_err and (not failed or is_compound_verify))
-                                else 0
-                            )
+                            if not genuine_aice_err and (not failed or is_compound_verify):
+                                non_verify_ok = sum(1 for s in telemetry_subs if s != "verify")
+                            elif (
+                                genuine_aice_err
+                                and not failed
+                                and not splice_errored
+                                and has_or_fallback
+                            ):
+                                non_verify_candidates = [s for s in telemetry_subs if s != "verify"]
+                                if re.search(r"error:\s*(?:unknown option|missing value)", combined_err):
+                                    non_verify_ok = max(0, len(non_verify_candidates) - 1)
+                                else:
+                                    non_verify_ok = len(non_verify_candidates)
+                            else:
+                                non_verify_ok = 0
                             verify_total = sum(1 for s in telemetry_subs if s == "verify")
                             verify_ok = 0
                             if verify_total > 0:

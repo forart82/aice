@@ -183,43 +183,46 @@ pub(crate) fn parse_range_pair_array(arr: &[JsonValue], key: &str) -> Result<Str
     Ok(format!("L{s}-L{e}"))
 }
 
-fn normalize_lines_str(raw: &str) -> Option<String> {
+fn normalize_lines_str(raw: &str) -> Result<Option<String>, ()> {
     let s = raw.trim();
-    if s.is_empty() { return None; }
-    let clean = s.replace("..", "-");
+    if s.is_empty() { return Ok(None); }
+    let clean = s.replace("..", "-").replace(':', "-");
     if let Some(rest) = clean.strip_prefix('-') {
         let num = rest.trim().trim_start_matches(['L', 'l']);
-        if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
-            return if let Ok(n) = num.parse::<usize>() && n >= 1 { Some(format!("L1-L{n}")) } else { Some(s.to_string()) };
+        if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(n) = num.parse::<usize>() && n >= 1
+        {
+            return Ok(Some(format!("L1-L{n}")));
         }
-        return Some(s.to_string());
+        return Err(());
     }
     if let Some((a, b)) = clean.split_once('-') {
         let a = a.trim().trim_start_matches(['L', 'l']);
         let b = b.trim().trim_start_matches(['L', 'l']);
-        if !a.is_empty() && !b.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit()) {
-            if let (Ok(sa), Ok(sb)) = (a.parse::<usize>(), b.parse::<usize>()) && sa >= 1 && sb >= sa {
-                return Some(format!("L{sa}-L{sb}"));
-            }
-            return Some(s.to_string());
+        if !a.is_empty() && !b.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit())
+            && let (Ok(sa), Ok(sb)) = (a.parse::<usize>(), b.parse::<usize>()) && sa >= 1 && sb >= sa
+        {
+            return Ok(Some(format!("L{sa}-L{sb}")));
         }
+        return Err(());
     }
     let single = clean.trim_start_matches(['L', 'l']);
-    if !single.is_empty() && single.bytes().all(|c| c.is_ascii_digit()) {
-        if let Ok(n) = single.parse::<usize>() && n >= 1 { return Some(format!("L{n}-L{n}")); }
-        return Some(s.to_string());
+    if !single.is_empty() && single.bytes().all(|c| c.is_ascii_digit())
+        && let Ok(n) = single.parse::<usize>() && n >= 1
+    {
+        return Ok(Some(format!("L{n}-L{n}")));
     }
-    Some(s.to_string())
+    Err(())
 }
 
 fn parse_range_str_list(raw: &str, k: &str) -> Result<Vec<String>, RpcErr> {
     let mut out = Vec::new();
     for part in raw.split(',') {
-        let Some(norm) = normalize_lines_str(part) else { continue };
-        if !norm.starts_with('L') {
-            return Err((-32602, format!("Invalid '{k}' line range '{part}' (expected \"1-50\" or [start, end])")));
+        match normalize_lines_str(part) {
+            Ok(Some(norm)) => out.push(norm),
+            Ok(None) => {}
+            Err(()) => return Err((-32602, format!("Invalid '{k}' line range '{part}' (expected \"1-50\" or [start, end])"))),
         }
-        out.push(norm);
     }
     Ok(out)
 }

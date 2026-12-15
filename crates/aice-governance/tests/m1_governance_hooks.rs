@@ -406,9 +406,16 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
         assert!(doc.contains("ToolName:\"aice_read\"|\"aice_splice\""), "missing ToolName in: {doc}");
         assert!(doc.contains("Do not read `mcp/aice/*.json`."), "missing mcp/aice/*.json guard in: {doc}");
     }
-    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("1-2 files"));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("2-4 targets (`<8KB`)"));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("{find:true,depth:2}"));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("lines:\"1-200\""));
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("outline:true"));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("1 call for 2-4 files"));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== f1 ==="));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== f2 ==="));
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== f:overwrite ==="));
+    assert!(MANDATORY_AGENT_RULES_MARKDOWN.contains("{find:true}"));
+    assert!(ALWAYS_ON_AICE_RULE_FILE.contains("{find:true}"));
     for doc in [MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN, ALWAYS_ON_AICE_RULE_FILE] {
         assert!(doc.contains("aice verify \"<test_cmd>\""), "missing explicit verify test_cmd in: {doc}");
         assert!(!doc.contains("`aice verify`"), "bare aice verify must be gone: {doc}");

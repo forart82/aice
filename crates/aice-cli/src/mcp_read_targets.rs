@@ -18,9 +18,9 @@ fn parse_strict_range_str(raw: &str) -> Option<Result<String, RpcErr>> {
                 _ => Some(Err((-32602, format!("Invalid line range '{raw}' (expected 1-based N >= 1)")))),
             };
         }
-        return (!rest.contains(['/', '\\', ':', '.', '#'])).then(|| Err((-32602, format!("Invalid line range '{raw}' (expected -N with integer N >= 1)"))));
+        return (!rest.contains(['/', '\\', '.', '#'])).then(|| Err((-32602, format!("Invalid line range '{raw}' (expected -N with integer N >= 1)"))));
     }
-    let clean = trimmed.replace("..", "-");
+    let clean = trimmed.replace("..", "-").replace(':', "-");
     let (a_raw, b_raw) = clean.split_once('-')?;
     let a = a_raw.trim().trim_start_matches(['L', 'l']);
     let b = b_raw.trim().trim_start_matches(['L', 'l']);
@@ -127,7 +127,7 @@ fn collect_target_list(
             JsonValue::String(s) => {
                 if key == "ranges"
                     && !fallback_paths.is_empty()
-                    && !s.contains([':', '#', '/', '\\'])
+                    && !s.contains(['#', '/', '\\'])
                     && !cwd.join(s.trim()).exists()
                     && let Some(range_res) = parse_strict_range_str(s)
                 {
