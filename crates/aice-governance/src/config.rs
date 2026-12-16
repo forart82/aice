@@ -8,7 +8,7 @@ pub use crate::config_discovery::{
 use crate::config_discovery::{discover_config_checked, parse_jsonc_object_file};
 pub use crate::config_report::{ConfigPatch, ProjectStatusReport};
 use crate::json::JsonValue;
-use crate::rules_sync::{RulesSyncStatus, sync_project_workspace_rules_for_mode};
+use crate::rules_sync::{RulesSyncStatus, sync_project_workspace_rules_with_opts};
 
 pub fn load_config(project_root: &Path) -> AiceConfig {
     discover_config_checked(project_root).unwrap_or_default()
@@ -227,34 +227,29 @@ fn validate_target_dir(dir: &Path) -> Result<PathBuf, String> {
     Ok(dir.to_path_buf())
 }
 
-pub fn set_project_enabled(
-    dir: &Path,
-    enabled: bool,
-    force: bool,
-) -> Result<(ProjectStatusReport, RulesSyncStatus), String> {
-    set_project_enabled_with_mode(dir, enabled, None, force)
+pub fn set_project_enabled(dir: &Path, enabled: bool, force: bool) -> Result<(ProjectStatusReport, RulesSyncStatus), String> {
+    set_project_enabled_with_opts(dir, enabled, None, force, false)
 }
 
-pub fn set_project_enabled_with_mode(
+pub fn set_project_enabled_with_mode(dir: &Path, enabled: bool, mode: Option<AiceSurfaceMode>, force: bool) -> Result<(ProjectStatusReport, RulesSyncStatus), String> {
+    set_project_enabled_with_opts(dir, enabled, mode, force, false)
+}
+
+pub fn set_project_enabled_with_opts(
     dir: &Path,
     enabled: bool,
     mode: Option<AiceSurfaceMode>,
     force: bool,
+    create_claude_md: bool,
 ) -> Result<(ProjectStatusReport, RulesSyncStatus), String> {
     let valid_dir = validate_target_dir(dir)?;
     let root = find_project_root(&valid_dir);
     let existing = load_config_checked(&root)?;
     let chosen_mode = mode.unwrap_or(existing.surface_mode);
-    let cfg = save_config(
-        &root,
-        &ConfigPatch {
-            enabled: Some(enabled),
-            surface_mode: enabled.then_some(chosen_mode),
-            strip_legacy_keys: true,
-        },
-    )?;
-    let sync = sync_project_workspace_rules_for_mode(&root, enabled, cfg.surface_mode, force);
-    Ok((ProjectStatusReport::from_config(&root, &cfg), sync))
+    let cfg = save_config(&root, &ConfigPatch { enabled: Some(enabled), surface_mode: enabled.then_some(chosen_mode), strip_legacy_keys: true })?;
+    let sync = sync_project_workspace_rules_with_opts(&root, enabled, cfg.surface_mode, force, create_claude_md);
+    let rep = ProjectStatusReport::from_config(&root, &cfg);
+    Ok((if enabled { rep.with_sync(&sync) } else { rep }, sync))
 }
 
 pub fn project_status(dir: &Path) -> Result<ProjectStatusReport, String> {

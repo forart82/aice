@@ -959,3 +959,63 @@ fn install_sh_final_tips_mention_single_surface_hook_and_doctor() {
     assert!(script.contains("aice agents setup --hook=active"), "install.sh must mention aice agents setup --hook=active");
     assert!(script.contains("aice doctor"), "install.sh must mention aice doctor");
 }
+
+#[test]
+fn step12_enable_claude_md_policy_and_large_agents_md_cap() {
+    let root = fresh_dir("step12_rollout");
+    let home = root.join("home");
+    let ws = root.join("repo");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(ws.join("src")).unwrap();
+    fs::write(ws.join("src/lib.rs"), "pub fn ok() -> i32 { 1 }\n").unwrap();
+
+    // 1. Default `aice enable` does NOT create untracked CLAUDE.md
+    let en = run_aice(&ws, &home, &["enable", "--json"]);
+    assert_eq!(en.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&en.stderr));
+    assert!(ws.join("AGENTS.md").is_file());
+    assert!(!ws.join("CLAUDE.md").exists(), "default enable must not create CLAUDE.md");
+    let en_j = parse_json(&String::from_utf8_lossy(&en.stdout)).expect("enable json");
+    assert_eq!(field(&en_j, "rulesSynced").and_then(JsonValue::as_bool), Some(true));
+
+    // 2. Explicit `--claude-md` creates CLAUDE.md; `aice disable` cleans empty CLAUDE.md
+    let en_c = run_aice(&ws, &home, &["enable", "--claude-md"]);
+    assert_eq!(en_c.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&en_c.stderr));
+    assert!(ws.join("CLAUDE.md").is_file(), "--claude-md must create CLAUDE.md");
+    assert!(fs::read_to_string(ws.join("CLAUDE.md")).unwrap().contains("<!-- AICE:START"));
+    assert_eq!(run_aice(&ws, &home, &["disable"]).status.code(), Some(0));
+    assert!(!ws.join("CLAUDE.md").exists(), "disable must delete empty CLAUDE.md");
+
+    // 3. Large AGENTS.md (>22KB) without existing directive skips with warning & JSON metadata until --force
+    let big_payload = format!("# Big Protocol\n\n{}\n", "line of protocol text\n".repeat(1200));
+    assert!(big_payload.len() > 22_000);
+    fs::write(ws.join("AGENTS.md"), &big_payload).unwrap();
+    let en_big = run_aice(&ws, &home, &["enable", "--json"]);
+    assert_eq!(en_big.status.code(), Some(0));
+    let stderr_big = String::from_utf8_lossy(&en_big.stderr);
+    assert!(stderr_big.contains("22000B") && stderr_big.contains("--force"), "expected cap warning: {stderr_big}");
+    let big_j = parse_json(&String::from_utf8_lossy(&en_big.stdout)).expect("big json");
+    assert_eq!(field(&big_j, "rulesSynced").and_then(JsonValue::as_bool), Some(false));
+    assert!(field(&big_j, "rulesSkippedReason").and_then(JsonValue::as_str).is_some_and(|s| s.contains("--force")));
+    assert_eq!(fs::read_to_string(ws.join("AGENTS.md")).unwrap(), big_payload, "skipped >22KB file must stay untouched");
+
+    // 4. `aice enable --force --json` injects cleanly preserving 100% of body
+    let en_force = run_aice(&ws, &home, &["enable", "--force", "--json"]);
+    assert_eq!(en_force.status.code(), Some(0));
+    let force_j = parse_json(&String::from_utf8_lossy(&en_force.stdout)).expect("force json");
+    assert_eq!(field(&force_j, "rulesSynced").and_then(JsonValue::as_bool), Some(true));
+    let forced_text = fs::read_to_string(ws.join("AGENTS.md")).unwrap();
+    assert!(forced_text.contains(&format!("<!-- AICE:START v{}", env!("CARGO_PKG_VERSION"))));
+    assert!(forced_text.contains(&"line of protocol text\n".repeat(1200)));
+
+    // 5. Already-directived >22KB AGENTS.md refreshes in-place WITHOUT --force
+    let stale = forced_text.replace(env!("CARGO_PKG_VERSION"), "0.9.10");
+    fs::write(ws.join("AGENTS.md"), &stale).unwrap();
+    let en_refresh = run_aice(&ws, &home, &["enable", "--json"]);
+    assert_eq!(en_refresh.status.code(), Some(0));
+    let ref_j = parse_json(&String::from_utf8_lossy(&en_refresh.stdout)).expect("refresh json");
+    assert_eq!(field(&ref_j, "rulesSynced").and_then(JsonValue::as_bool), Some(true));
+    let refreshed_text = fs::read_to_string(ws.join("AGENTS.md")).unwrap();
+    assert!(refreshed_text.contains(&format!("<!-- AICE:START v{}", env!("CARGO_PKG_VERSION"))));
+
+    let _ = fs::remove_dir_all(&root);
+}

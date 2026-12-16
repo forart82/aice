@@ -1,0 +1,25 @@
+# Step 12_01: Fix `/home/forart/dev` Rollout Gaps, `CLAUDE.md` Default Policy & Host/Docs Hygiene
+- **Type:** Child (Parent: 12)
+- **SSOT Target:** `SPEC.md` §1, §2, §3 & §4 (`v0.9.59` safe rollout on `> 22 KB` `AGENTS.md`, non-polluting `CLAUDE.md` default + `--claude-md` opt-in, accurate `--sync-projects` & `doctor` diagnostics, clean host/README metadata)
+- **TDD (No Mocking Data):**
+  - `crates/aice-governance/tests/rules_and_agents.rs` & `crates/aice-governance/tests/m1_governance_hooks.rs`:
+    - Default `aice enable` / `sync_project_workspace_rules` on a fresh repo WITHOUT `CLAUDE.md` MUST NOT create an untracked `CLAUDE.md`; it updates `CLAUDE.md` / `.claude/CLAUDE.md` ONLY when one already exists (without `@AGENTS.md`).
+    - Explicit `aice enable --claude-md` (`create_claude_md = true`) MUST create/sync `CLAUDE.md` on a fresh repo, and `aice disable` MUST remove empty `CLAUDE.md` cleanly.
+    - Fresh injection into `AGENTS.md > 22 KB` without `--force` MUST still skip with actionable `--force` guidance; updating an ALREADY-DIRECTIVED `AGENTS.md > 22 KB` in-place MUST refresh the version marker safely without requiring `--force` or corrupting body bytes; `--force` on fresh `> 22 KB` MUST inject cleanly without losing a single body line.
+  - `crates/aice-cli/tests/step08_adoption_hooks.rs` & `crates/aice-cli/tests/step08_doctor.rs`:
+    - CLI `aice enable` vs `aice enable --claude-md` end-to-end assertions (no untracked `CLAUDE.md` by default; created with `--claude-md`; `aice enable --json` reports `rulesSynced` / `rulesSkippedReason` when skipped).
+    - `aice doctor --json`: disabled repo with existing clean `AGENTS.md` MUST `PASS` `agents_rules`; disabled repo with stale `AICE:START` MUST `WARN` with `fix: "aice disable"`; enabled repo with `AGENTS.md > 22 KB` missing directive MUST `WARN` with `fix: "aice enable --force"`.
+  - `install.sh --sync-projects` isolated-`HOME` real shell test:
+    - Detects `aice.config.json`, `.aicerc`, and `package.json["aice"]`.
+    - Reports skipped `> 22 KB` `AGENTS.md` repos explicitly (separate counter, warning printed, NOT hidden as refreshed).
+    - `--sync-projects [dir] --force` refreshes `> 22 KB` `AGENTS.md` cleanly without corrupting content.
+    - Prunes legacy `tools.json` residue from Antigravity `mcp/aice/` directories while preserving `aice mcp --generate-schemas` contract.
+  - `benchmarks/runner/test_runner_hardening.py`: verify `arms.py` / `oracle.py` with both default (no untracked `CLAUDE.md` created) and explicit untracked vs tracked `CLAUDE.md`.
+- **BDD / HEBAR (No Mocking Data):**
+  - Full deterministic gate suite (`check_line_limits.py <= 300L`, `clippy -D warnings`, `cargo test --workspace --release --no-fail-fast`, `walker_perf` debug, `anti_bypass_audit`, rebuild & install `~/.local/bin/aice`, `tests/e2e/run_e2e.py`, `test_runner_hardening.py`, `HOLDOUT_LOCK.sha256` `120/120`, `run_bench.py --validate`, Tier A `3/3`, isolated install/upgrade/uninstall & `--sync-projects` check).
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Release `walker_perf` still exceeds 6ms only on the 22k-file local repo walk due to untracked `benchmarks/results/` artifacts; debug `walker_perf` passed `1/1` (`1.63s`).
+  - Default `aice enable` intentionally no longer creates `CLAUDE.md` when absent (preventing ~81 untracked `CLAUDE.md` files on `/home/forart/dev` rollout); Claude Code users on repos without `CLAUDE.md` rely on `~/.claude/settings.json` active `pre_tool_use.py`, optional `aice agents setup --global-rules` (`~/.claude/CLAUDE.md`), or explicit `aice enable --claude-md`.
+  - Host `social-shorts-factory/AGENTS.md` stale `v0.9.58` block was cleaned (restoring `AGENTS.md` to exact `HEAD` diff-free), and unused `~/.gemini/antigravity/mcp/aice/tools.json` was pruned while preserving `aice mcp --generate-schemas`'s `tools.json` contract (`w2_m4_pipeline_cli.rs`).
+- **Verified Result:** `✅ Verified (v0.9.59, installed ~/.local/bin/aice SHA-256 fab4b44f754728ce70ffe4ff69f8ebc9185c5e750c2466c139320c9015a93191): 618/618 <= 300L, bash -n install.sh/uninstall.sh OK, 0 clippy warnings, 829/829 --release (135 suites) + 1/1 walker_perf debug + 6/6 anti-bypass, 215/215 E2E (14.7s), 34/34 runner hardening (incl. isolated install/upgrade/uninstall & --sync-projects 22KB skip/--force/.aicerc/package.json["aice"]/tools.json prune), 120/120 HOLDOUT_LOCK.sha256, 33/33 --validate, 3/3 Tier A (A01–A03), and aice doctor 5 PASS / 1 WARN / 0 FAIL.`

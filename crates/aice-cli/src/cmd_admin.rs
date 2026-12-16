@@ -27,7 +27,8 @@ pub fn parse_admin_subcommand(
 }
 
 fn parse_enable(args: &[String], cwd: &Path) -> Result<AdminOp, CliParseError> {
-    let (mut dir, mut mode, mut force, mut json) = (None, None, false, false);
+    let (mut dir, mut mode, mut force, mut create_claude_md, mut json) =
+        (None, None, false, false, false);
     let (mut i, mut past_dd) = (0, false);
     while i < args.len() {
         let arg = args[i].as_str();
@@ -44,6 +45,7 @@ fn parse_enable(args: &[String], cwd: &Path) -> Result<AdminOp, CliParseError> {
         } else if !past_dd && arg.starts_with('-') {
             match arg {
                 "-f" | "--force" => force = true,
+                "--claude-md" => create_claude_md = true,
                 "--json" => json = true,
                 _ => {
                     return Err(CliParseError::Message(format!(
@@ -65,6 +67,7 @@ fn parse_enable(args: &[String], cwd: &Path) -> Result<AdminOp, CliParseError> {
             dir: dir.unwrap_or_else(|| cwd.to_path_buf()),
             mode,
             force,
+            create_claude_md,
             json,
         },
     })

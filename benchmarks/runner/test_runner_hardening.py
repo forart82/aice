@@ -742,7 +742,7 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertFalse(res.aice_mcp_enabled)
             self.assertTrue((ws / "aice.config.json").is_file())
             self.assertTrue((ws / "AGENTS.md").is_file())
-            self.assertTrue((ws / "CLAUDE.md").is_file())
+            self.assertFalse((ws / "CLAUDE.md").exists(), "default aice enable must not create untracked CLAUDE.md")
             self.assertIn("<!-- AICE:START", (ws / "AGENTS.md").read_text(encoding="utf-8"))
             self.assertGreater(res.rule_card_bpe_cl100k, 20)
 
@@ -831,11 +831,16 @@ class RunnerHardeningTests(unittest.TestCase):
             subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws_untracked, check=True)
 
             arms.provision_arm_workspace(ws_untracked, root / "m_u", "gemini_aice_cli", bpe, aice_bin=aice_bin)
-            excl_u = (ws_untracked / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
-            self.assertIn("CLAUDE.md", excl_u)
+            self.assertFalse((ws_untracked / "CLAUDE.md").exists(), "default enable must not create untracked CLAUDE.md")
             self.assertEqual(oracle._git_changed_files(ws_untracked), [])
             _, dstats_u = oracle.collect_diff_metrics(ws_untracked)
             self.assertEqual(dstats_u["diff_files_changed"], 0)
+            # If an untracked CLAUDE.md IS explicitly created (e.g. via --claude-md), oracle still excludes it cleanly
+            subprocess.run([str(aice_bin), "enable", "--claude-md"], cwd=ws_untracked, check=True, capture_output=True)
+            self.assertTrue((ws_untracked / "CLAUDE.md").is_file())
+            self.assertEqual(oracle._git_changed_files(ws_untracked), [])
+            _, dstats_u2 = oracle.collect_diff_metrics(ws_untracked)
+            self.assertEqual(dstats_u2["diff_files_changed"], 0)
 
             # Case B: Fixture where CLAUDE.md IS legitimately tracked in HEAD
             ws_tracked = root / "tracked_repo"
@@ -1266,10 +1271,13 @@ class RunnerHardeningTests(unittest.TestCase):
             )
 
             env = dict(os.environ)
+            real_home = Path.home()
+            env.setdefault("CARGO_HOME", str(real_home / ".cargo"))
+            env.setdefault("RUSTUP_HOME", str(real_home / ".rustup"))
+            env.setdefault("CARGO_TARGET_DIR", str(real_home / ".cache" / "cargo-target"))
             env["HOME"] = str(iso_home)
             env["AICE_AGENT_HOME"] = str(iso_home)
             env["AICE_HOME"] = str(iso_home / ".aice")
-            env["CARGO_TARGET_DIR"] = str(config.resolve_aice_bin().parents[1])
             env.pop("CLAUDE_CONFIG_DIR", None)
             env.pop("ANTIGRAVITY_APP_DATA_DIR", None)
 
@@ -1317,6 +1325,116 @@ class RunnerHardeningTests(unittest.TestCase):
             oc_after = json.loads((iso_home / ".config" / "opencode" / "opencode.json").read_text(encoding="utf-8"))
             self.assertNotIn("aice", oc_after.get("mcp", {}))
             self.assertNotIn("aice", oc_after.get("mcpServers", {}))
+
+    def test_install_sh_sync_projects_reports_22kb_skips_force_and_config_variants(self) -> None:
+        import os  # noqa: PLC0415
+
+        import config  # noqa: PLC0415
+
+        repo_root = config.REPO_ROOT
+        install_sh = repo_root / "install.sh"
+        with tempfile.TemporaryDirectory(prefix="aice_sync_proj_") as td:
+            root = Path(td)
+            iso_home = root / "home"
+            dev_dir = root / "dev"
+            (iso_home / ".gemini" / "antigravity" / "mcp" / "aice").mkdir(parents=True)
+            # Legacy residue tools.json in Antigravity IDE mcp dir must be pruned
+            (iso_home / ".gemini" / "antigravity" / "mcp" / "aice" / "tools.json").write_text("{}\n", encoding="utf-8")
+
+            # 1. Standard enabled repo
+            p_ok = dev_dir / "proj_ok"
+            p_ok.mkdir(parents=True)
+            (p_ok / "aice.config.json").write_text('{"enabled": true}\n', encoding="utf-8")
+            (p_ok / "AGENTS.md").write_text("# OK\n", encoding="utf-8")
+
+            # 2. >22KB AGENTS.md without existing AICE directive (MUST be reported skipped without --force)
+            p_big = dev_dir / "proj_big"
+            p_big.mkdir(parents=True)
+            (p_big / "aice.config.json").write_text('{"enabled": true}\n', encoding="utf-8")
+            big_text = "# Big Repo\n\n" + ("rule line body\n" * 1700)
+            self.assertGreater(len(big_text), 22_000)
+            (p_big / "AGENTS.md").write_text(big_text, encoding="utf-8")
+
+            # 3. .aicerc repo
+            p_rc = dev_dir / "proj_aicerc"
+            p_rc.mkdir(parents=True)
+            (p_rc / ".aicerc").write_text('{"enabled": true, "mode": "cli"}\n', encoding="utf-8")
+            (p_rc / "AGENTS.md").write_text("# RC\n", encoding="utf-8")
+
+            # 4. package.json["aice"] repo
+            p_pkg = dev_dir / "proj_pkg"
+            p_pkg.mkdir(parents=True)
+            (p_pkg / "package.json").write_text('{"name": "demo", "aice": {"enabled": true}}\n', encoding="utf-8")
+            (p_pkg / "AGENTS.md").write_text("# Pkg\n", encoding="utf-8")
+
+            # 5. Disabled repo with stale marker
+            p_dis = dev_dir / "proj_dis"
+            p_dis.mkdir(parents=True)
+            (p_dis / "aice.config.json").write_text('{"enabled": false}\n', encoding="utf-8")
+            (p_dis / "AGENTS.md").write_text(
+                "# Dis\n\n<!-- AICE:START v0.9.10 -->\nold\n<!-- AICE:END -->\n\nKeep.\n",
+                encoding="utf-8",
+            )
+
+            env = dict(os.environ)
+            real_home = Path.home()
+            env.setdefault("CARGO_HOME", str(real_home / ".cargo"))
+            env.setdefault("RUSTUP_HOME", str(real_home / ".rustup"))
+            env.setdefault("CARGO_TARGET_DIR", str(real_home / ".cache" / "cargo-target"))
+            env["HOME"] = str(iso_home)
+            env["AICE_AGENT_HOME"] = str(iso_home)
+            env["AICE_HOME"] = str(iso_home / ".aice")
+            env.pop("CLAUDE_CONFIG_DIR", None)
+            env.pop("ANTIGRAVITY_APP_DATA_DIR", None)
+
+            # Pass 1: without --force -> proj_big skipped & reported explicitly; .aicerc + package.json["aice"] synced
+            r1 = subprocess.run(
+                ["bash", str(install_sh), "--no-update", "-y", "--no-cheatsheet", "--sync-projects", str(dev_dir)],
+                cwd=repo_root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(r1.returncode, 0, f"install.sh pass 1 failed:\n{r1.stdout}\n{r1.stderr}")
+            combined1 = r1.stdout + "\n" + r1.stderr
+            self.assertIn("proj_big", combined1, f"skipped >22KB repo must be reported explicitly:\n{combined1}")
+            self.assertIn("1 AGENTS.md skipped", combined1, f"skipped count must be explicit:\n{combined1}")
+            self.assertEqual((p_big / "AGENTS.md").read_text(encoding="utf-8"), big_text)
+            self.assertIn("<!-- AICE:START", (p_ok / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertIn("<!-- AICE:START", (p_rc / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertIn("<!-- AICE:START", (p_pkg / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertNotIn("<!-- AICE:START", (p_dis / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertFalse((p_ok / "CLAUDE.md").exists(), "sync must not create untracked CLAUDE.md")
+            self.assertFalse(
+                (iso_home / ".gemini" / "antigravity" / "mcp" / "aice" / "tools.json").exists(),
+                "legacy extra tools.json must be pruned from Antigravity mcp/aice/",
+            )
+
+            # Pass 2: with --force -> proj_big is injected cleanly preserving 100% of body
+            r2 = subprocess.run(
+                [
+                    "bash",
+                    str(install_sh),
+                    "--no-update",
+                    "-y",
+                    "--no-cheatsheet",
+                    "--sync-projects",
+                    str(dev_dir),
+                    "--force",
+                ],
+                cwd=repo_root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(r2.returncode, 0, f"install.sh --force failed:\n{r2.stdout}\n{r2.stderr}")
+            combined2 = r2.stdout + "\n" + r2.stderr
+            self.assertIn("0 AGENTS.md skipped", combined2, f"expected 0 skipped with --force:\n{combined2}")
+            big_after = (p_big / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn("<!-- AICE:START", big_after)
+            self.assertIn("rule line body\n" * 1700, big_after)
 
     def test_stream_truncation_and_chained_verify_partial_pass_parity(self) -> None:
         import os  # noqa: PLC0415

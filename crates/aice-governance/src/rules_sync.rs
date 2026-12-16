@@ -41,7 +41,7 @@ pub fn upsert_markdown_directive(
     };
     let has_bom = existing.starts_with('\u{FEFF}');
     let existing_body = existing.strip_prefix('\u{FEFF}').unwrap_or(&existing);
-    let (raw_stripped, _) = strip_all_markdown_directives(existing_body);
+    let (raw_stripped, had_directive) = strip_all_markdown_directives(existing_body);
     let stripped = strip_orphan_markers_outside_fences(&raw_stripped);
     let next_content = if stripped.is_empty() {
         format!("{directive}\n")
@@ -63,11 +63,11 @@ pub fn upsert_markdown_directive(
     let normalized = apply_eol(next_content, existing_body);
     let next_content = if has_bom { format!("\u{FEFF}{normalized}") } else { normalized };
 
-    if enforce_byte_cap && next_content.len() > MAX_AGENTS_MD_BYTES && !force {
+    if enforce_byte_cap && next_content.len() > MAX_AGENTS_MD_BYTES && !force && !had_directive {
         return Ok(RulesSyncStatus {
             updated: false,
             skipped_reason: Some(format!(
-                "AGENTS.md exceeds {MAX_AGENTS_MD_BYTES}B cap ({}B) without --force",
+                "AGENTS.md exceeds {MAX_AGENTS_MD_BYTES}B cap ({}B) without --force (re-run with --force to inject safely)",
                 next_content.len()
             )),
         });
@@ -168,6 +168,16 @@ pub fn sync_project_workspace_rules_for_mode(
     mode: AiceSurfaceMode,
     force: bool,
 ) -> RulesSyncStatus {
+    sync_project_workspace_rules_with_opts(project_root, enabled, mode, force, false)
+}
+
+pub fn sync_project_workspace_rules_with_opts(
+    project_root: &Path,
+    enabled: bool,
+    mode: AiceSurfaceMode,
+    force: bool,
+    create_claude_md: bool,
+) -> RulesSyncStatus {
     for rel in [
         "GEMINI.md", ".GEMINI.md", "CODEX.md", ".CODEX.md",
         ".codex/AGENTS.md", ".codex/CODEX.md", ".codex/instructions.md",
@@ -195,7 +205,9 @@ pub fn sync_project_workspace_rules_for_mode(
     let res = upsert_markdown_directive(&agents_md, Some(block), true, force)
         .unwrap_or(RulesSyncStatus { updated: false, skipped_reason: Some("write error".into()) });
     if !claude_md.exists() && !dot_claude_md.exists() {
-        let _ = upsert_markdown_directive(&claude_md, Some(block), false, force);
+        if create_claude_md {
+            let _ = upsert_markdown_directive(&claude_md, Some(block), false, force);
+        }
     } else {
         for candidate in [&claude_md, &dot_claude_md] {
             if candidate.is_file() {

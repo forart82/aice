@@ -13,6 +13,7 @@ NO_UPDATE=0
 DRY_RUN=0
 SYNC_PROJECTS=0
 SYNC_PROJECTS_DIR=""
+FORCE_SYNC=0
 
 print_help() {
   cat <<'HELP_EOF'
@@ -24,7 +25,8 @@ Options:
       --no-update             Skip checking the remote git repository for newer versions
       --no-cheatsheet         Skip the Zsh startup cheatsheet prompt/injection
       --no-agents             Skip automatic CLI coding agent configuration (aice agents setup)
-      --sync-projects [dir]   Explicitly refresh existing aice.config.json projects under dir (opt-in)
+      --sync-projects [dir]   Explicitly refresh opted-in AICE projects (.aicerc/aice.config.json/package.json) under dir (opt-in)
+  -f, --force                 Pass --force to aice enable during --sync-projects (for AGENTS.md > 22 KB)
       --dry-run               Print actions that would be performed without mutating the system
   -h, --help                  Display this help message
 HELP_EOF
@@ -64,6 +66,10 @@ while [[ $# -gt 0 ]]; do
     --sync-projects=*)
       SYNC_PROJECTS=1
       SYNC_PROJECTS_DIR="${1#*=}"
+      shift
+      ;;
+    -f|--force)
+      FORCE_SYNC=1
       shift
       ;;
     --dry-run)
@@ -595,7 +601,10 @@ sync_opted_projects() {
   local base_home="${AICE_AGENT_HOME:-${HOME}}"
   local dev_dir="${raw_dir:-${base_home}/dev}"
   local refreshed_count=0
+  local skipped_rules_count=0
   local disabled_cleaned_count=0
+  local failed_count=0
+  local skipped_names=()
 
   if [[ -d "$dev_dir" ]]; then
     dev_dir="$(cd "$dev_dir" && pwd)"
@@ -606,7 +615,7 @@ sync_opted_projects() {
       name="$(basename "$proj_path")"
       [[ "$name" == .* ]] && continue
       case "$name" in
-        node_modules|android-env|zshrc) continue ;;
+        node_modules|android-env|zshrc|third_party) continue ;;
       esac
       local lower_name
       lower_name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
@@ -616,22 +625,62 @@ sync_opted_projects() {
       if [[ -f "${proj_path}/Cargo.toml" && -f "${proj_path}/crates/aice-cli/src/main.rs" ]]; then
         continue
       fi
-      [[ -f "${proj_path}/aice.config.json" ]] || continue
+
+      local has_aice_cfg=0
+      if [[ -f "${proj_path}/aice.config.json" || -f "${proj_path}/.aicerc" ]]; then
+        has_aice_cfg=1
+      elif [[ -f "${proj_path}/package.json" ]] && tr '\n' ' ' < "${proj_path}/package.json" 2>/dev/null | grep -Eq '"aice"[[:space:]]*:[[:space:]]*\{'; then
+        has_aice_cfg=1
+      fi
+      [[ "$has_aice_cfg" -eq 1 ]] || continue
 
       local cfg_json=""
       if ! cfg_json="$("$AICE_BIN" config --json "$proj_path" 2>/dev/null)"; then
+        failed_count=$((failed_count + 1))
+        log_warn "Failed to read AICE config in ${name} (invalid JSON?)"
         continue
       fi
+
+      local err_file
+      err_file="$(mktemp "${TMPDIR:-/tmp}/aice-sync-err.XXXXXX")"
       if printf '%s' "$cfg_json" | grep -Eq '"enabled"[[:space:]]*:[[:space:]]*false'; then
-        (cd "$proj_path" && "$AICE_BIN" disable >/dev/null 2>&1 || true)
-        disabled_cleaned_count=$((disabled_cleaned_count + 1))
+        if (cd "$proj_path" && "$AICE_BIN" disable >/dev/null 2>"$err_file"); then
+          disabled_cleaned_count=$((disabled_cleaned_count + 1))
+        else
+          local err_msg=""
+          err_msg="$(tr '\n' ' ' < "$err_file" | sed 's/[[:space:]]*$//')"
+          failed_count=$((failed_count + 1))
+          log_warn "Failed to disable ${name}: ${err_msg:-exit non-zero}"
+        fi
       else
-        (cd "$proj_path" && "$AICE_BIN" enable >/dev/null 2>&1 || true)
-        refreshed_count=$((refreshed_count + 1))
+        local enable_args=("enable")
+        if [[ "$FORCE_SYNC" -eq 1 ]]; then
+          enable_args+=("--force")
+        fi
+        if (cd "$proj_path" && "$AICE_BIN" "${enable_args[@]}" >/dev/null 2>"$err_file"); then
+          local err_msg=""
+          err_msg="$(tr '\n' ' ' < "$err_file" | sed 's/[[:space:]]*$//')"
+          if [[ -n "$err_msg" ]] && printf '%s' "$err_msg" | grep -qi 'warning:\|exceeds'; then
+            skipped_rules_count=$((skipped_rules_count + 1))
+            skipped_names+=("$name")
+            log_warn "Skipped AGENTS.md in ${name}: ${err_msg}"
+          else
+            refreshed_count=$((refreshed_count + 1))
+          fi
+        else
+          local err_msg=""
+          err_msg="$(tr '\n' ' ' < "$err_file" | sed 's/[[:space:]]*$//')"
+          failed_count=$((failed_count + 1))
+          log_warn "Failed to sync ${name}: ${err_msg:-exit non-zero}"
+        fi
       fi
+      rm -f "$err_file"
     done
   fi
-  log_ok "Synchronized explicit aice.config.json projects in ${dev_dir} (${refreshed_count} enabled refreshed, ${disabled_cleaned_count} disabled cleaned)"
+  if [[ "$skipped_rules_count" -gt 0 ]]; then
+    log_warn "AGENTS.md >22KB skipped (${skipped_rules_count}): ${skipped_names[*]} — re-run with '--sync-projects ${dev_dir} --force' to inject safely."
+  fi
+  log_ok "Synchronized opted-in AICE projects in ${dev_dir} (${refreshed_count} enabled refreshed, ${skipped_rules_count} AGENTS.md skipped, ${disabled_cleaned_count} disabled cleaned, ${failed_count} failed)"
 }
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -639,13 +688,13 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     AGENT_HOME="${AICE_AGENT_HOME:-${HOME}}"
     printf '  [dry-run] %s agents setup\n' "$AICE_BIN"
     if [[ -d "${AGENT_HOME}/.gemini" ]] || command -v agy >/dev/null 2>&1 || command -v gemini >/dev/null 2>&1; then
-      printf '  [dry-run] %s mcp --generate-schemas %s/.gemini/antigravity-cli/mcp/aice\n' "$AICE_BIN" "$AGENT_HOME"
+      printf '  [dry-run] %s mcp --generate-schemas %s/.gemini/antigravity-cli/mcp/aice (prune tools.json)\n' "$AICE_BIN" "$AGENT_HOME"
     fi
     if [[ -d "${AGENT_HOME}/.gemini/antigravity" ]]; then
-      printf '  [dry-run] %s mcp --generate-schemas %s/.gemini/antigravity/mcp/aice\n' "$AICE_BIN" "$AGENT_HOME"
+      printf '  [dry-run] %s mcp --generate-schemas %s/.gemini/antigravity/mcp/aice (prune tools.json)\n' "$AICE_BIN" "$AGENT_HOME"
     fi
     if [[ "$SYNC_PROJECTS" -eq 1 ]] || [[ -n "${AICE_PROJECTS_DIR:-}" ]]; then
-      printf '  [dry-run] refresh explicit aice.config.json projects in %s\n' "${SYNC_PROJECTS_DIR:-${AICE_PROJECTS_DIR:-~/dev}}"
+      printf '  [dry-run] refresh opted-in AICE projects in %s (force=%s)\n' "${SYNC_PROJECTS_DIR:-${AICE_PROJECTS_DIR:-~/dev}}" "$FORCE_SYNC"
     fi
   fi
   printf '  [dry-run] %s --version\n' "$AICE_BIN"
@@ -662,12 +711,14 @@ else
       MCP_SCHEMA_DIR="${AGENT_HOME}/.gemini/antigravity-cli/mcp/aice"
       log_info "Regenerating MCP tool schemas + instructions.md in ${MCP_SCHEMA_DIR}..."
       "$AICE_BIN" mcp --generate-schemas "$MCP_SCHEMA_DIR"
+      rm -f "${MCP_SCHEMA_DIR}/tools.json"
     fi
 
     if [[ -d "${AGENT_HOME}/.gemini/antigravity" ]]; then
       AGY_IDE_MCP_SCHEMA_DIR="${AGENT_HOME}/.gemini/antigravity/mcp/aice"
       log_info "Regenerating MCP tool schemas + instructions.md in ${AGY_IDE_MCP_SCHEMA_DIR}..."
       "$AICE_BIN" mcp --generate-schemas "$AGY_IDE_MCP_SCHEMA_DIR"
+      rm -f "${AGY_IDE_MCP_SCHEMA_DIR}/tools.json"
     fi
 
     if [[ "$SYNC_PROJECTS" -eq 1 ]] || [[ -n "${AICE_PROJECTS_DIR:-}" ]]; then

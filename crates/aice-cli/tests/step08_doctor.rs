@@ -649,3 +649,49 @@ fn doctor_missing_hook_script_warns_and_unconfigured_claude_does_not_mask_agy() 
     assert_eq!(str_field(ag2, "status"), "WARN", "missing pre_tool_use.py must WARN: {ag2:?}");
     assert!(str_field(ag2, "summary").contains("script missing"), "got {ag2:?}");
 }
+
+#[test]
+fn doctor_agents_md_disabled_clean_stale_and_over_22kb_cap() {
+    let env = DoctorEnv::new("step12_doctor_agents");
+    let path_env = format!("{}:/usr/bin:/bin", env.bin_dir.display());
+
+    // 1. Disabled repo with clean existing AGENTS.md (no AICE marker) -> PASS
+    env.write_ws("aice.config.json", "{\"enabled\": false}\n");
+    env.write_ws("AGENTS.md", "# Project Rules\n\nKeep code clean.\n");
+    let doc1 = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_env).stdout,
+    ))
+    .expect("json");
+    assert_eq!(
+        str_field(check_by_id(&doc1, "agents_rules"), "status"),
+        "PASS",
+        "disabled repo with clean AGENTS.md must PASS: {doc1:?}"
+    );
+
+    // 2. Disabled repo with stale AICE:START marker -> WARN + fix `aice disable`
+    env.write_ws(
+        "AGENTS.md",
+        "# Project Rules\n\n<!-- AICE:START v0.9.58 -->\nold\n<!-- AICE:END -->\n",
+    );
+    let doc2 = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_env).stdout,
+    ))
+    .expect("json");
+    let ar2 = check_by_id(&doc2, "agents_rules");
+    assert_eq!(str_field(ar2, "status"), "WARN");
+    assert!(str_field(ar2, "fix").contains("aice disable"), "stale disabled marker must suggest aice disable: {ar2:?}");
+
+    // 3. Enabled repo with >22KB AGENTS.md missing directive -> WARN + fix `aice enable --force`
+    env.write_ws("aice.config.json", "{\"enabled\": true}\n");
+    env.write_ws("AGENTS.md", &format!("# Large\n\n{}\n", "x".repeat(23_000)));
+    let doc3 = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_env).stdout,
+    ))
+    .expect("json");
+    let ar3 = check_by_id(&doc3, "agents_rules");
+    assert_eq!(str_field(ar3, "status"), "WARN");
+    assert!(
+        str_field(ar3, "fix").contains("aice enable --force"),
+        "over-22KB enabled AGENTS.md must suggest aice enable --force: {ar3:?}"
+    );
+}

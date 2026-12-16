@@ -70,7 +70,8 @@ ARGS:
 
 OPTIONS:
   --mode <MODE>          Single-surface rule mode: cli, mcp, both (default: cli)
-  -f, --force            Overwrite AGENTS.md even if > 22 KB cap
+  -f, --force            Inject AICE directive into AGENTS.md even if > 22 KB cap
+  --claude-md            Also create CLAUDE.md if absent (default updates existing CLAUDE.md only)
   --json                 Emit JSON status report
   -h, --help             Show this help and exit
 ";

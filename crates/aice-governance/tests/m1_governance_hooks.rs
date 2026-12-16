@@ -236,20 +236,27 @@ fn monorepo_root_discovery_save_config_aicerc_and_claude_md_lifecycle() {
     fs::write(non_aice.join("crates/sub/Cargo.toml"), "[package]\nname=\"sub\"\n").unwrap();
     assert_eq!(find_project_root(&non_aice.join("crates/sub/src/lib.rs")), non_aice.join("crates/sub"));
 
-    // save_config updates .aicerc in-place without creating aice.config.json, and creates+cleans CLAUDE.md
+    // save_config updates .aicerc in-place without creating aice.config.json; default enable does NOT create CLAUDE.md
     let rc_repo = fresh_dir("aicerc_save");
     fs::write(rc_repo.join(".aicerc"), "{\"enabled\":true,\"mode\":\"mcp\",\"owner\":\"core\"}\n").unwrap();
     let (st_en, _) = set_project_enabled(&rc_repo, true, false).unwrap();
     assert!(st_en.enabled);
     assert!(!rc_repo.join("aice.config.json").exists(), "must not create shadowing aice.config.json");
     assert!(rc_repo.join("AGENTS.md").is_file());
-    assert!(rc_repo.join("CLAUDE.md").is_file(), "fresh repo enable must create CLAUDE.md");
+    assert!(!rc_repo.join("CLAUDE.md").exists(), "default fresh repo enable must NOT create untracked CLAUDE.md");
+
+    // Existing CLAUDE.md IS updated in-place on enable, and emptied CLAUDE.md IS removed on disable
+    fs::write(rc_repo.join("CLAUDE.md"), "# Local Claude\n").unwrap();
+    let (st_en2, _) = set_project_enabled(&rc_repo, true, false).unwrap();
+    assert!(st_en2.enabled);
+    let claude_after = fs::read_to_string(rc_repo.join("CLAUDE.md")).unwrap();
+    assert!(claude_after.contains("<!-- AICE:START") && claude_after.contains("# Local Claude"));
 
     let (st_dis, _) = set_project_enabled(&rc_repo, false, false).unwrap();
     assert!(!st_dis.enabled);
     assert!(!rc_repo.join("aice.config.json").exists());
     assert!(!rc_repo.join("AGENTS.md").exists());
-    assert!(!rc_repo.join("CLAUDE.md").exists(), "disable must remove empty CLAUDE.md cleanly");
+    assert_eq!(fs::read_to_string(rc_repo.join("CLAUDE.md")).unwrap().trim(), "# Local Claude");
     let rc_cfg = load_config_checked(&rc_repo).unwrap();
     assert!(!rc_cfg.enabled);
     assert_eq!(rc_cfg.extra_fields.get("owner").and_then(JsonValue::as_str), Some("core"));

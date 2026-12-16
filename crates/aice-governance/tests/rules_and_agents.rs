@@ -52,7 +52,7 @@ fn workspace_rules_sync_respects_fences_cap_and_purges_legacy_files() {
     assert!(!ws.join(".agents/rules/aice.md").exists());
     assert_eq!(std::fs::read_to_string(ws.join("GEMINI.md")).unwrap().trim(), "Keep me");
 
-    // 22KB cap enforcement unless force=true
+    // 22KB cap enforcement unless force=true or already directived
     let big_body = format!("# Big\n\n{}\n", "x".repeat(MAX_AGENTS_MD_BYTES));
     std::fs::write(ws.join("AGENTS.md"), &big_body).unwrap();
     let skipped = sync_project_workspace_rules(&ws, true, false);
@@ -63,6 +63,28 @@ fn workspace_rules_sync_respects_fences_cap_and_purges_legacy_files() {
     let forced = sync_project_workspace_rules(&ws, true, true);
     assert!(forced.updated);
     assert!(has_markdown_directive(&ws.join("AGENTS.md")));
+    let after_force = std::fs::read_to_string(ws.join("AGENTS.md")).unwrap();
+    assert!(after_force.contains(&"x".repeat(MAX_AGENTS_MD_BYTES)), "forced >22KB sync must preserve 100% of body");
+
+    // In-place refresh of ALREADY-directived >22KB AGENTS.md works WITHOUT force=true
+    let stale_big = format!(
+        "# Big\n\n<!-- AICE:START v0.9.10 -->\nold\n<!-- AICE:END -->\n\n{}\n",
+        "x".repeat(MAX_AGENTS_MD_BYTES)
+    );
+    std::fs::write(ws.join("AGENTS.md"), &stale_big).unwrap();
+    let refreshed = sync_project_workspace_rules(&ws, true, false);
+    assert!(refreshed.updated, "already-directived >22KB AGENTS.md must refresh in-place without --force: {refreshed:?}");
+    let refreshed_text = std::fs::read_to_string(ws.join("AGENTS.md")).unwrap();
+    assert!(refreshed_text.contains(&expected_start), "must refresh to current version");
+    assert!(refreshed_text.contains(&"x".repeat(MAX_AGENTS_MD_BYTES)), "must preserve body verbatim");
+
+    // Default sync on fresh repo without CLAUDE.md MUST NOT create untracked CLAUDE.md
+    let fresh_no_claude = fresh_dir("no_claude_default");
+    let st_fresh = sync_project_workspace_rules(&fresh_no_claude, true, false);
+    assert!(st_fresh.updated);
+    assert!(fresh_no_claude.join("AGENTS.md").is_file());
+    assert!(!fresh_no_claude.join("CLAUDE.md").exists(), "default sync must not create CLAUDE.md when absent");
+    let _ = std::fs::remove_dir_all(&fresh_no_claude);
 
     let _ = std::fs::remove_dir_all(&ws);
 }

@@ -1,7 +1,7 @@
 use aice_governance::{
     AdminAction, AdminGoverned, AdminOp, AgentSetupOptions, HookMode, SupportedAgentId,
     format_agents_status_table, get_agents_status, project_status, remove_agents,
-    set_project_enabled, set_project_enabled_with_mode, setup_agents_with_hook,
+    set_project_enabled, set_project_enabled_with_opts, setup_agents_with_hook,
     write_mcp_schema_files,
 };
 use aice_telemetry::TelemetryOpKind;
@@ -36,10 +36,12 @@ pub(crate) fn run(
             dir,
             mode,
             force,
+            create_claude_md,
             json,
         } => {
-            let (report, sync) = set_project_enabled_with_mode(dir, true, *mode, *force)
-                .map_err(PipelineError::Execution)?;
+            let (report, sync) =
+                set_project_enabled_with_opts(dir, true, *mode, *force, *create_claude_md)
+                    .map_err(PipelineError::Execution)?;
             let out = if *json {
                 report.to_json_string()
             } else {

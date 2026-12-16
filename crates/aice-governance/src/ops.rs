@@ -250,7 +250,7 @@ pub enum AdminAction {
     Version,
     Help,
     HelpTopic(String),
-    Enable { dir: PathBuf, mode: Option<AiceSurfaceMode>, force: bool, json: bool },
+    Enable { dir: PathBuf, mode: Option<AiceSurfaceMode>, force: bool, create_claude_md: bool, json: bool },
     Disable { dir: PathBuf, json: bool },
     Config { dir: PathBuf, enable: bool, disable: bool, force: bool, json: bool },
     Agents { action: String, agent: Option<String>, all: bool, global_rules: bool, global_rules_explicit: Option<bool>, hook: Option<HookMode>, json: bool },

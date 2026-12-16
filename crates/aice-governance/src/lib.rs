@@ -37,7 +37,8 @@ pub use binary_probe::{
 };
 pub use config::{
     ConfigPatch, ProjectStatusReport, load_config, load_config_checked, project_status,
-    save_config, set_project_enabled, set_project_enabled_with_mode, write_mcp_schema_files,
+    save_config, set_project_enabled, set_project_enabled_with_mode,
+    set_project_enabled_with_opts, write_mcp_schema_files,
 };
 pub use config_discovery::{
     AiceConfig, AiceMode, AiceSurfaceMode, find_project_root, strip_jsonc_comments,
@@ -53,7 +54,7 @@ pub use rules_sync::{
     ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN,
     MANDATORY_AGENT_RULES_MCP_MARKDOWN, MAX_AGENTS_MD_BYTES, RulesSyncStatus,
     mandatory_rules_for_mode, sync_agents_rules, sync_project_workspace_rules,
-    sync_project_workspace_rules_for_mode,
+    sync_project_workspace_rules_for_mode, sync_project_workspace_rules_with_opts,
 };
 pub use target_spec::{
     has_non_drive_colon_slash, has_non_drive_colon_slash_str, has_regex_selector_part,
