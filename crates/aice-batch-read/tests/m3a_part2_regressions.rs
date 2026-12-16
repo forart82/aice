@@ -614,10 +614,11 @@ fn d4_search_streams_over_2mib_utf8_logs_with_exact_line_numbers_and_skips_binar
 }
 
 #[test]
-fn d2_pipe_separated_multi_symbols_and_regex_alternation_preservation() {
+fn d2_cpp_pipe_and_slash_operator_selectors_and_regex_alternation_preserved() {
     use aice_batch_read::selector::{TargetSelector, parse_target_spec};
+    use aice_lang_registry::SymbolSelector;
 
-    let ws = TempWs::new("pipe_multi_sym");
+    let ws = TempWs::new("cpp_operator_pipe");
     ws.write(
         "crates/ledger-cli-api/src/router.rs",
         concat!(
@@ -629,29 +630,64 @@ fn d2_pipe_separated_multi_symbols_and_regex_alternation_preservation() {
             "}\n",
         ),
     );
+    ws.write(
+        "src/flags.cpp",
+        concat!(
+            "struct Flags {\n",
+            "    int bits;\n",
+            "};\n",
+            "Flags operator|(Flags a, Flags b) {\n",
+            "    return Flags{a.bits | b.bits};\n",
+            "}\n",
+            "bool operator||(Flags a, Flags b) {\n",
+            "    return (a.bits != 0) || (b.bits != 0);\n",
+            "}\n",
+            "Flags operator/(Flags a, int d) {\n",
+            "    return Flags{a.bits / d};\n",
+            "}\n",
+        ),
+    );
 
-    // 1. file.rs:sym1|sym2 inline selector
-    let inline = ws.read(
-        base_read(vec!["crates/ledger-cli-api/src/router.rs:extract_tenant|extract_scope"]),
+    // 1. C++ `operator|` and `operator||` MUST remain single symbol selectors (never split on '|'),
+    //    and mid-token '/' in `split_comma_selectors` must NOT start a regex (line 90 guard kept!)
+    for op_sym in ["operator|", "operator||"] {
+        let spec = parse_target_spec(&format!("src/flags.cpp:{op_sym}"));
+        assert_eq!(
+            spec.selectors,
+            vec![TargetSelector::Symbol(SymbolSelector {
+                name: op_sym.to_string(),
+                ordinal: None,
+            })],
+            "selector corrupted for {op_sym}"
+        );
+    }
+    assert_eq!(
+        aice_batch_read::selector::split_comma_selectors("operator/,operator|"),
+        vec!["operator/".to_string(), "operator|".to_string()]
+    );
+
+    // 2. Comma-separated multi-symbols (including C++ operator| + operator||) still split cleanly on ','
+    let multi_cpp = parse_target_spec("src/flags.cpp:operator|,operator||");
+    assert_eq!(multi_cpp.selectors.len(), 2, "comma multi-selector failed: {:?}", multi_cpp.selectors);
+    let inline_comma = ws.read(
+        base_read(vec!["crates/ledger-cli-api/src/router.rs:extract_tenant,extract_scope"]),
         OutputSurface::Mcp,
     );
-    assert_eq!(inline.exit_code, 0, "{}", inline.stderr_output);
-    assert!(inline.emitted_output.contains("extract_tenant"), "{}", inline.emitted_output);
-    assert!(inline.emitted_output.contains("extract_scope"), "{}", inline.emitted_output);
-    assert!(!inline.emitted_output.contains("unrelated_fn"), "{}", inline.emitted_output);
+    assert_eq!(inline_comma.exit_code, 0, "{}", inline_comma.stderr_output);
+    assert!(inline_comma.emitted_output.contains("extract_tenant"), "{}", inline_comma.emitted_output);
+    assert!(inline_comma.emitted_output.contains("extract_scope"), "{}", inline_comma.emitted_output);
+    assert!(!inline_comma.emitted_output.contains("unrelated_fn"), "{}", inline_comma.emitted_output);
 
-    // 2. symbol: "extract_tenant|extract_scope" (also with spaces around '|')
-    for sym in ["extract_tenant|extract_scope", "extract_tenant | extract_scope"] {
-        let mut op = base_read(vec!["crates/ledger-cli-api/src/router.rs"]);
-        op.symbol = Some(sym.to_string());
-        let res = ws.read(op, OutputSurface::Mcp);
-        assert_eq!(res.exit_code, 0, "sym={sym}: {}", res.stderr_output);
-        assert!(res.emitted_output.contains("tenant_a"), "sym={sym}:\n{}", res.emitted_output);
-        assert!(res.emitted_output.contains("scope_b"), "sym={sym}:\n{}", res.emitted_output);
-        assert!(!res.emitted_output.contains("unrelated_fn"), "sym={sym}:\n{}", res.emitted_output);
-    }
+    // 3. Real end-to-end C++ read for `operator|` resolves the function cleanly
+    let cpp_pipe_read = ws.read(
+        base_read(vec!["src/flags.cpp:operator|"]),
+        OutputSurface::Cli,
+    );
+    assert_eq!(cpp_pipe_read.exit_code, 0, "{}", cpp_pipe_read.stderr_output);
+    assert!(cpp_pipe_read.emitted_output.contains("operator|"), "{}", cpp_pipe_read.emitted_output);
+    assert!(cpp_pipe_read.emitted_output.contains("a.bits | b.bits"), "{}", cpp_pipe_read.emitted_output);
 
-    // 3. Negative: /foo|bar/ regex alternation MUST remain a single Regex selector, never split on '|'
+    // 4. Negative: /foo|bar/ regex alternation MUST remain a single Regex selector, never split on '|'
     let rx_spec = parse_target_spec("crates/ledger-cli-api/src/router.rs:/extract_tenant|extract_scope/");
     assert_eq!(
         rx_spec.selectors,

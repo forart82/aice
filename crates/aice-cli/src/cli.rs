@@ -105,17 +105,8 @@ fn flag_takes_value(cmd: &str, arg: &str) -> bool {
                 | "-s"
                 | "--symbol"
                 | "--search"
-                | "-l"
                 | "--lines"
-                | "-r"
                 | "--range"
-                | "--start"
-                | "--start-line"
-                | "--startLine"
-                | "-e"
-                | "--end"
-                | "--end-line"
-                | "--endLine"
         ),
         "search" | "grep" => matches!(
             arg,

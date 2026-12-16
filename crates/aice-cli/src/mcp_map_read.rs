@@ -24,7 +24,7 @@ const KNOWN_READ_KEYS: &[&str] = &[
     "context_lines", "context", "outline", "outlineTarget", "outline_target", "full", "raw", "ir",
     "depth", "maxTokens", "max_tokens", "compact", "types", "includeTypes",
     "include_types", "includeDeps", "include_deps", "deps", "includeCallers",
-    "include_callers", "callers", "stats", "json", "lineNumbers", "line_numbers",
+    "include_callers", "callers", "stats", "json",
 ];
 
 pub fn handle_read(
@@ -33,7 +33,20 @@ pub fn handle_read(
     cwd: &Path,
     framed: bool,
 ) -> Result<(), RpcErr> {
-    let _ = opt_bool(args, &["lineNumbers", "line_numbers"])?;
+    let unknown: Vec<&str> = args
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !KNOWN_READ_KEYS.contains(k))
+        .collect();
+    if !unknown.is_empty() {
+        return Err((
+            -32602,
+            format!(
+                "Unknown argument(s) for aice_read: {}. Valid keys: path, paths, symbol, lines, search, filesOnly, outline, full, depth, contextLines, maxTokens.",
+                unknown.join(", ")
+            ),
+        ));
+    }
     let (mut targets, full_override) = collect_read_targets(args, cwd)?;
     let mut symbol = opt_str(args, &["symbol", "selector", "sym"])?;
     if symbol.is_none() {
@@ -126,27 +139,10 @@ pub fn handle_read(
     let json = opt_bool(args, &["json"])?.unwrap_or(false);
 
     if targets.is_empty() && !files_only && search.is_none() {
-        let unknown: Vec<&str> = args
-            .keys()
-            .map(String::as_str)
-            .filter(|k| !KNOWN_READ_KEYS.contains(k))
-            .collect();
-        if !unknown.is_empty() {
+        if args.contains_key("lines") {
             return Err((
                 -32602,
-                format!(
-                    "Unknown argument(s) for aice_read: {}. Valid keys: path, paths, symbol, search, filesOnly, outline, full, depth, contextLines, maxTokens.",
-                    unknown.join(", ")
-                ),
-            ));
-        }
-        if args.contains_key("lines")
-            || args.contains_key("lineNumbers")
-            || args.contains_key("line_numbers")
-        {
-            return Err((
-                -32602,
-                "aice_read with 'lines'/'lineNumbers' requires 'path' or 'paths'".to_string(),
+                "aice_read with 'lines' requires 'path' or 'paths'".to_string(),
             ));
         }
         targets.push(".".to_string());

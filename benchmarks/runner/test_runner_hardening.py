@@ -2177,8 +2177,10 @@ class RunnerHardeningTests(unittest.TestCase):
                 routing_log_path=res.routing_telemetry_path,
             )
             # `aice_mcp_calls` counts `aice_find` + `aice_read` = 2 (matching analyze aiceToolCalls),
+            # `aice_tool_failed` counts BOTH `aice_find` (MCP) AND `aice map || aice find src/` (CLI parse error!) = 2,
             # while `directOps` counts only valid `aice_read` + `|| aice find src/` = 2.
             self.assertEqual(parsed["surface_usage"]["aice_mcp_calls"], 2)
+            self.assertEqual(parsed["turns_and_tools"]["aice_tool_failed"], 2)
             self.assertEqual(parsed["routingStats"]["directOps"], 2)
 
             tdir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, parsed["conversation_id"])
@@ -2187,6 +2189,128 @@ class RunnerHardeningTests(unittest.TestCase):
             )
             self.assertTrue(rep["parity_ok"], f"Both-mode aice_find / || fallback parity failed: {rep}")
             self.assertEqual(rep["mismatches"], [])
+
+    def test_runner_honesty_or_errors_host_errors_in_report_and_shell_bypass_detection(self) -> None:
+        import arms  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import report  # noqa: PLC0415
+        import stats  # noqa: PLC0415
+
+        # 1. `||` CLI parse error MUST be counted in `aice_tool_failed` (never suppressed!)
+        with tempfile.TemporaryDirectory(prefix="aice_honesty_or_") as td:
+            audit_path = Path(td) / "audit.jsonl"
+            audit_path.write_text("", encoding="utf-8")
+            stream_or = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "aice read --bogus app.py || aice read app.py"},
+                            "output": "Command exited with code 0.\nerror: unknown option '--bogus' for 'read'\ndef f(): return 1\n",
+                        },
+                    },
+                }),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 20, "cache_read_tokens": 0, "output_tokens": 5}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "11111111-2222-4333-8444-555555555555", "usage": {"input_tokens": 20, "cache_read_tokens": 0, "output_tokens": 5}}}),
+            ]
+            parsed_or = gemini_driver.parse_stream_and_audit(stream_or, "gemini_aice_cli", audit_path, 100, 0)
+            self.assertEqual(
+                parsed_or["turns_and_tools"]["aice_tool_failed"],
+                1,
+                "CLI parse error before || MUST NOT be suppressed",
+            )
+            self.assertEqual(parsed_or["routingStats"]["directOps"], 1)
+
+            # 2. `host_tool_call_errors` MUST be surfaced in REPORT.md and prevent Claim 3 PROVEN
+            def _mk_row(arm: str, host_errs: int) -> dict:
+                return {
+                    "provenance": {
+                        "tier": "C",
+                        "case_id": "HO99_fake",
+                        "arm": arm,
+                        "repeat_idx": 1,
+                        "git_commit": "abc123",
+                        "git_dirty": False,
+                        "aice_binary_sha256": "deadbeef" * 8,
+                        "model": "gemini-4-hydrogen-medium",
+                    },
+                    "status": "PASS",
+                    "correctness": {"compiler_ok": True, "tests_passed": 1, "tests_total": 1, "silent_corruptions": 0, "rollback_ok": True, "passthrough_count": 0},
+                    "provider_usage": {"uncached_input_tokens": 1000, "cache_read_tokens": 0, "output_tokens": 100, "thinking_tokens": 0, "total_tokens": 1100, "billable_quota_Q": 1400.0},
+                    "turns_and_tools": {
+                        "llm_turns": 3,
+                        "tool_calls_total": 4,
+                        "tool_calls_failed": host_errs,
+                        "aice_tool_failed": 0,
+                        "host_tool_call_errors": host_errs,
+                        "aice_splice_calls": 1,
+                        "aice_splice_failed": 0,
+                        "aice_read_failed": 0,
+                        "native_tool_failed": 0,
+                        "shell_cmd_failed": 0,
+                        "retry_turns": 1 if host_errs else 0,
+                        "aice_retry_turns": 1 if host_errs else 0,
+                        "isolation_violations": 0,
+                    },
+                    "surface_usage": {
+                        "aice_mcp_calls": 2,
+                        "aice_mcp_by_tool": {"aice_read": 2},
+                        "aice_cli_calls": 0,
+                        "aice_cli_by_subcommand": {},
+                        "rtk_shell_calls": 0,
+                        "mcp_schema_reads": 0,
+                        "native_file_calls": 0,
+                        "aice_mcp_share_pct": 100.0,
+                        "aice_cli_share_pct": 0.0,
+                    },
+                    "timing": {"wall_ms": 1000.0, "oracle_ms": 50.0},
+                    "quality": {"lint_ok": True, "lint_warnings": 0, "first_try_verify_ok": True, "hidden_tests_passed": 1, "hidden_tests_total": 1, "diff_churn_loc": 5, "syntax_firewall_blocks": 0},
+                }
+
+            raw_jsonl = Path(td) / "raw_runs.jsonl"
+            rows = [_mk_row("gemini_native", 0), _mk_row("gemini_aice_mcp", 2)]
+            raw_jsonl.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            out_md = Path(td) / "REPORT.md"
+            md = report.generate_report(raw_jsonl, {"git_commit": "abc123", "git_dirty": False, "aice_version": "0.9.59", "aice_binary_sha256": "deadbeef" * 8}, out_md)
+            self.assertIn("Host Tool Err", md, "REPORT.md Section 4 must expose Host Tool Err column")
+            self.assertIn("host=2", md, "REPORT.md Scorecard must surface host_tool_call_errors")
+            self.assertIn("0 (0/2)", md, "REPORT.md tables must surface host_tool_call_errors")
+
+            by_case = {"HO99_fake": {"gemini_native": [rows[0]], "gemini_aice_mcp": [rows[1]]}}
+            claims = dict((c, v) for c, v, _ in stats.evaluate_seven_claims(rows, by_case, "gemini_aice_mcp", "gemini_native"))
+            self.assertNotEqual(claims["3. Zero AICE Errors"], "PROVEN", "host_tool_call_errors > 0 must prevent Claim 3 PROVEN")
+
+        # 3. `AICE_OBSERVER_SCRIPT` & `ARM_GUARD_SCRIPT` must have no duplicate SHELL_BYPASS_BINS
+        #    and `_is_executed_shell_bypass` must catch python3 -c / node -e / > / >> / multi-line bypasses
+        self.assertEqual(arms.ARM_GUARD_SCRIPT.count("SHELL_BYPASS_BINS ="), 1, "Duplicate SHELL_BYPASS_BINS in ARM_GUARD_SCRIPT")
+        self.assertEqual(arms.ARM_GUARD_SCRIPT.count("ENV_PREFIX_RE ="), 1, "Duplicate ENV_PREFIX_RE in ARM_GUARD_SCRIPT")
+        obs_ns: dict = {}
+        exec(compile(arms.AICE_OBSERVER_SCRIPT, "observer.py", "exec"), obs_ns)
+        fn = obs_ns["_is_executed_shell_bypass"]
+        for bad_cmd in [
+            'python3 -c \'open("src/app.py", "w").write("x")\'',
+            'node -e "require(\'fs\').writeFileSync(\'src/a.js\', \'1\')"',
+            'echo "hack" > src/app.py',
+            'printf "line\\n" >> src/app.py',
+            'echo start\ncat src/app.py',
+            'echo start\npython3 -c \'print(open("src/app.py").read())\'',
+            'python3 - <<\'EOF\'\nfrom pathlib import Path\nPath("src/a.py").write_text("x")\nEOF',
+            'aice read src/a.py && cat src/b.py',
+        ]:
+            self.assertTrue(fn(bad_cmd), f"Expected shell bypass detection for: {bad_cmd!r}")
+        for ok_cmd in [
+            'pytest -q 2>&1',
+            'cargo test --workspace >/dev/null 2>&1',
+            'go test ./... > /tmp/go_test.log 2>&1',
+            'pytest -q | head -n 20',
+            'python3 -m unittest discover -s tests',
+            'aice splice --stdin << \'EOF\'\n=== src/app.py ===\n<<<\nopen("x")\n===\nopen("y")\n>>>\nEOF\n&& aice verify "pytest -q"',
+        ]:
+            self.assertFalse(fn(ok_cmd), f"Unexpected false-positive shell bypass for: {ok_cmd!r}")
 
 
 if __name__ == "__main__":

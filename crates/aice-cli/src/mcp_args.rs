@@ -187,15 +187,6 @@ fn normalize_lines_str(raw: &str) -> Result<Option<String>, ()> {
     let s = raw.trim();
     if s.is_empty() { return Ok(None); }
     let clean = s.replace("..", "-").replace(':', "-");
-    if let Some(rest) = clean.strip_prefix('-') {
-        let num = rest.trim().trim_start_matches(['L', 'l']);
-        if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit())
-            && let Ok(n) = num.parse::<usize>() && n >= 1
-        {
-            return Ok(Some(format!("L1-L{n}")));
-        }
-        return Err(());
-    }
     if let Some((a, b)) = clean.split_once('-') {
         let a = a.trim().trim_start_matches(['L', 'l']);
         let b = b.trim().trim_start_matches(['L', 'l']);
@@ -258,7 +249,6 @@ pub fn opt_line_range_selectors(map: &BTreeMap<String, JsonValue>) -> Result<Vec
         let Some(v) = map.get(k) else { continue };
         return match v {
             JsonValue::Null => Ok(Vec::new()),
-            JsonValue::Bool(_) if k == "lines" => Ok(Vec::new()),
             JsonValue::String(s) => parse_range_str_list(s, k),
             JsonValue::Array(arr) => {
                 if arr.is_empty() { return Ok(Vec::new()); }

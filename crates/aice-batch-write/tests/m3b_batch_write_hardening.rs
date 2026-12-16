@@ -615,7 +615,7 @@ fn shard3_f2_colon_and_hash_filenames_resolve_in_dir_and_splice() {
 }
 
 #[test]
-fn ho24_hunk_followed_by_eof_directive_and_stray_fences_appends_cleanly() {
+fn ho24_hunk_followed_by_eof_preserves_legitimate_markdown_and_doctest_fences() {
     let ws = TempWs::new("ho24_hunk_eof");
     ws.write(
         "internal/triage/detector_test.go",
@@ -629,8 +629,11 @@ fn ho24_hunk_followed_by_eof_directive_and_stray_fences_appends_cleanly() {
             "}\n",
         ),
     );
+    ws.write("README.md", "# Title\n\nOld intro.\n");
+    ws.write("docs/repl.txt", "Session 1\n");
 
-    let stream = concat!(
+    // 1. Clean hunk + `:eof` append on Go succeeds cleanly
+    let stream_go = concat!(
         "=== internal/triage/detector_test.go ===\n",
         "<<<\n",
         "import (\n",
@@ -641,14 +644,12 @@ fn ho24_hunk_followed_by_eof_directive_and_stray_fences_appends_cleanly() {
         "\t\"testing\"\n",
         ">>>\n",
         ":eof\n",
-        "<<<\n",
-        "===\n\n",
         "func TestDetectorConcurrentRecordRace(t *testing.T) {\n",
         "\tvar wg sync.WaitGroup\n",
         "\twg.Wait()\n",
         "}\n",
     );
-    let rep = ws.splice_stream(stream);
+    let rep = ws.splice_stream(stream_go);
     assert_eq!(rep.exit_code, 0, "HO24 hunk + :eof failed: {}", rep.emitted_output);
     let after = ws.read("internal/triage/detector_test.go");
     assert!(after.contains("\t\"sync\"\n\t\"testing\""), "import not updated:\n{after}");
@@ -656,13 +657,65 @@ fn ho24_hunk_followed_by_eof_directive_and_stray_fences_appends_cleanly() {
         after.contains("func TestDetectorConcurrentRecordRace(t *testing.T)"),
         "EOF test not appended:\n{after}"
     );
+    assert!(!after.contains(":eof"), "directive leaked into file:\n{after}");
+
+    // 2. Hunk + `:eof` on Markdown MUST preserve legitimate `===` heading underline verbatim
+    let rep_md = ws.splice_stream(concat!(
+        "=== README.md ===\n",
+        "<<<\n",
+        "Old intro.\n",
+        "===\n",
+        "New intro.\n",
+        ">>>\n",
+        ":eof\n",
+        "Appendix\n",
+        "===\n",
+    ));
+    assert_eq!(rep_md.exit_code, 0, "Markdown hunk + :eof failed: {}", rep_md.emitted_output);
+    let md_after = ws.read("README.md");
     assert!(
-        !after.contains(":eof") && !after.contains("<<<") && !after.contains("===") && !after.contains(">>>"),
-        "stray directive/fence leaked into file:\n{after}"
+        md_after.contains("New intro.") && md_after.contains("Appendix\n==="),
+        "Markdown === underline was stripped:\n{md_after}"
     );
 
-    // Negative gate 1: standalone empty-search `<<<\n===\n...` WITHOUT `:eof` MUST STILL fail!
+    // 3. Hunk + `:eof` with leading/trailing `>>>` doctest prompt lines MUST preserve `>>>` verbatim
+    let rep_txt = ws.splice_stream(concat!(
+        "=== docs/repl.txt ===\n",
+        "<<<\n",
+        "Session 1\n",
+        "===\n",
+        "Session 2\n",
+        ">>>\n",
+        ":eof\n",
+        ">>>\n",
+        "print(42)\n",
+        ">>>\n",
+    ));
+    assert_eq!(rep_txt.exit_code, 0, "PlainText hunk + :eof with >>> failed: {}", rep_txt.emitted_output);
+    let txt_after = ws.read("docs/repl.txt");
+    assert!(
+        txt_after.contains(">>>\nprint(42)\n>>>"),
+        "Leading/trailing >>> doctest markers were stripped:\n{txt_after}"
+    );
+
+    // 4. Negative gate: stray `<<<\n===` after `:eof` in Go MUST NOT be silently stripped (SyntaxFirewall rejects)
     let snap = ws.read("internal/triage/detector_test.go");
+    let bad_fences = ws.splice_stream(concat!(
+        "=== internal/triage/detector_test.go ===\n",
+        "<<<\n",
+        "func TestDetectorBasic(t *testing.T) {\n",
+        "===\n",
+        "func TestDetectorBasic(t *testing.T) {\n",
+        ">>>\n",
+        ":eof\n",
+        "<<<\n",
+        "===\n",
+        "func TestStrayFence(t *testing.T) {}\n",
+    ));
+    assert_eq!(bad_fences.exit_code, 1, "stray <<< / === after :eof on Go must NOT be silently stripped");
+    assert_eq!(ws.read("internal/triage/detector_test.go"), snap);
+
+    // 5. Negative gate: standalone empty-search `<<<\n===\n...` WITHOUT `:eof` MUST STILL fail!
     let bad_empty = ws.splice_stream(concat!(
         "=== internal/triage/detector_test.go ===\n",
         "<<<\n",
@@ -674,7 +727,7 @@ fn ho24_hunk_followed_by_eof_directive_and_stray_fences_appends_cleanly() {
     assert!(bad_empty.emitted_output.contains("empty search block"), "out={}", bad_empty.emitted_output);
     assert_eq!(ws.read("internal/triage/detector_test.go"), snap);
 
-    // Negative gate 2: second empty-search `<<<\n===\n...` after closed hunk WITHOUT `:eof` MUST STILL fail!
+    // 6. Negative gate: second empty-search `<<<\n===\n...` after closed hunk WITHOUT `:eof` MUST STILL fail!
     let bad_second = ws.splice_stream(concat!(
         "=== internal/triage/detector_test.go ===\n",
         "<<<\n",

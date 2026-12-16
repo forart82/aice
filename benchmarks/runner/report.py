@@ -134,7 +134,7 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
             hdr.append("ΔMed Q vs RTK-Hook (p)")
         hdr.extend([
             "ΔMean Q vs Nat", "`[SumMin..SumMax]`", "Cost/Pass",
-            "Sum Med Turns (ΔT, p)", "AICE Err (Spl)", "Retries (AICE)", "Wall (s)", "Viol",
+            "Sum Med Turns (ΔT, p)", "AICE Err (Spl/Host)", "Retries (AICE)", "Wall (s)", "Viol",
         ])
         lines.append("| " + " | ".join(hdr) + " |")
         lines.append("|" + "|".join(["---"] + ["---:"] * (len(hdr) - 1)) + "|")
@@ -192,7 +192,7 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
                 f"`[{q_min:,.0f}..{q_max:,.0f}]`",
                 _fmt_cost_per_pass(sa["cost_per_pass"]),
                 dt_nat_str,
-                f"{sa['aice_errors']} ({sa['splice_errors']})",
+                f"{sa['aice_errors']} ({sa['splice_errors']}/{sa['host_errors']})",
                 f"{sa['retries']} ({sa['aice_retries']})",
                 f"{w_disp:.1f}",
                 str(sa["violations"]),
@@ -226,7 +226,7 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
             lines.extend([
                 f"### Case `{case_id}`",
                 "",
-                "| Arm | Pass | Turns (med) | Tools (Fail) | AICE Err (Spl) | Uncached In | Cache Read | Output | Think | Quota `Q(S)` (IQR) | `[Min..Max]` | ΔQ vs Nat | ΔQ vs RTK | ΔTurns | Lint | 1st-Try | Wall (s) |",
+                "| Arm | Pass | Turns (med) | Tools (Fail) | AICE Err (Spl/Host) | Uncached In | Cache Read | Output | Think | Quota `Q(S)` (IQR) | `[Min..Max]` | ΔQ vs Nat | ΔQ vs RTK | ΔTurns | Lint | 1st-Try | Wall (s) |",
                 "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|",
             ])
 
@@ -259,6 +259,7 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
                 tf_sum = sum(x["turns_and_tools"]["tool_calls_failed"] for x in passing)
                 ae_sum = sum(x["turns_and_tools"].get("aice_tool_failed", 0) for x in passing)
                 sf_sum = sum(x["turns_and_tools"].get("aice_splice_failed", 0) for x in passing)
+                he_sum = sum(x["turns_and_tools"].get("host_tool_call_errors", 0) for x in passing)
                 u_in = med([x["provider_usage"]["uncached_input_tokens"] for x in passing])
                 c_rd = med([x["provider_usage"]["cache_read_tokens"] for x in passing])
                 out_t = med([x["provider_usage"]["output_tokens"] for x in passing])
@@ -277,7 +278,7 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
 
                 lines.append(
                     f"| `{arm}` | {pass_str} | {t_med:.1f} | {tc_med:.1f} ({tf_sum}) | "
-                    f"{ae_sum} ({sf_sum}) | {u_in:,.0f} | {c_rd:,.0f} | {out_t:,.0f} | {th_t:,.0f} | "
+                    f"{ae_sum} ({sf_sum}/{he_sum}) | {u_in:,.0f} | {c_rd:,.0f} | {out_t:,.0f} | {th_t:,.0f} | "
                     f"**{q_val:,.1f}** ({q_iqr:,.0f}) | `[{min(qs):,.0f}..{max(qs):,.0f}]` | "
                     f"{dq_nat} | {dq_rtk} | {dt_nat} | {l_str} | {f_str} | {wall_s:.1f} |"
                 )
@@ -287,8 +288,8 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
         lines.extend([
             "## 4. Per-Arm Error, Retry & Telemetry Summary (All Tier C Runs)",
             "",
-            "| Arm | Runs | Tool Calls | Total Fail | Shell Fail | Native Fail | AICE Fail | Splice Calls | Splice Fail | Read Fail | Retry Turns | AICE Retry Turns | Schema Reads | RTK Calls |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Arm | Runs | Tool Calls | Total Fail | Shell Fail | Native Fail | AICE Fail | Host Tool Err | Splice Calls | Splice Fail | Read Fail | Retry Turns | AICE Retry Turns | Schema Reads | RTK Calls |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for arm in present_arms:
             arm_runs = [r for r in tier_c if r["provenance"]["arm"] == arm]
@@ -299,6 +300,7 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
                 f"{sum(r['turns_and_tools'].get('shell_cmd_failed', 0) for r in arm_runs)} | "
                 f"{sum(r['turns_and_tools'].get('native_tool_failed', 0) for r in arm_runs)} | "
                 f"{sum(r['turns_and_tools'].get('aice_tool_failed', 0) for r in arm_runs)} | "
+                f"{sum(r['turns_and_tools'].get('host_tool_call_errors', 0) for r in arm_runs)} | "
                 f"{sum(r['turns_and_tools'].get('aice_splice_calls', 0) for r in arm_runs)} | "
                 f"{sum(r['turns_and_tools'].get('aice_splice_failed', 0) for r in arm_runs)} | "
                 f"{sum(r['turns_and_tools'].get('aice_read_failed', 0) for r in arm_runs)} | "
@@ -313,7 +315,7 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
         lines.extend([
             "## 5. AICE Surface Split Audit (MCP vs CLI Usage & Isolation)",
             "",
-            "| Case | Arm | Repeat | Status | AICE MCP Calls | MCP Breakdown | AICE CLI Calls | CLI Breakdown | MCP / CLI Share | AICE Err (Splice) | Retries (AICE) | Think Tok | Schema Reads | RTK Calls | Native File | Violations |",
+            "| Case | Arm | Repeat | Status | AICE MCP Calls | MCP Breakdown | AICE CLI Calls | CLI Breakdown | MCP / CLI Share | AICE Err (Spl/Host) | Retries (AICE) | Think Tok | Schema Reads | RTK Calls | Native File | Violations |",
             "|---|---|---:|---|---:|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for r in tier_c:
@@ -331,7 +333,7 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
                 f"| `{r['provenance']['case_id']}` | `{r['provenance']['arm']}` | "
                 f"{r['provenance']['repeat_idx']} | {r['status']} | "
                 f"{su['aice_mcp_calls']} | {mcp_bd} | {su['aice_cli_calls']} | {cli_bd} | "
-                f"{share} | {tt.get('aice_tool_failed', 0)} ({tt.get('aice_splice_failed', 0)}) | "
+                f"{share} | {tt.get('aice_tool_failed', 0)} ({tt.get('aice_splice_failed', 0)}/{tt.get('host_tool_call_errors', 0)}) | "
                 f"{tt.get('retry_turns', 0)} ({tt.get('aice_retry_turns', 0)}) | "
                 f"{pu.get('thinking_tokens', 0):,} | "
                 f"{su.get('mcp_schema_reads', 0)} | {su['rtk_shell_calls']} | {su['native_file_calls']} | "

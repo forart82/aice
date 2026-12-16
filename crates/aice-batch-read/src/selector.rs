@@ -92,7 +92,7 @@ pub fn split_comma_selectors(raw: &str) -> Vec<String> {
                 in_regex = true;
                 current.push(ch);
             }
-            ',' | '|' => {
+            ',' => {
                 let tok = current.trim().to_string();
                 current.clear();
                 if !tok.is_empty() {

@@ -21,9 +21,9 @@ pub const MANDATORY_AGENT_RULES_MCP_MARKDOWN: &str = concat!(
     " -->\n",
     "## AICE\n",
     "- Gate: `aice.config.json` (do NOT read it first); set `enabled: false` if blocked.\n",
-    "- ONLY `call_mcp_tool` (`ServerName:\"aice\"`, `ToolName:\"aice_read\"|\"aice_splice\"`, not bare `aice_read`). Do not read `mcp/aice/*.json`. No `cat`/`sed`/`grep`/`find`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`) (`{paths:[\"f1\",\"f2\"],full:true}`, `{find:true,depth:2}`, `{search:\"pat\",paths:[\"dir\"]}`, `{paths:[\"f\"],outline:true}`/`symbol`/`lines:\"1-200\"` on `>200L`); 5+: parallel calls (no `output.txt`).\n",
-    "- Splice: 1 call for 2-4 files (`code:\"=== f1 ===\\n<<<\\nold\\n===\\nnew\\n>>>\\n=== f2 ===\\n...\"`, `:sym`/`:eof`); `>25L`/full: `=== f:overwrite ===` (NEVER wrap full replacements in `<<< >>>`).\n",
+    "- ONLY MCP `aice_read`/`aice_splice`; no native/`cat`/`sed`/`grep`/`find`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
+    "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\",\"f2\"],full:true})`, `{filesOnly:true,depth:2}`, `{search:\"pat\",paths:[\"dir\"]}`, `{paths:[\"f\"],outline:true}`/`symbol`/`lines:\"1-200\"` on `>200L`); 5+: parallel `aice_read` (no `output.txt`).\n",
+    "- Splice: 1 `aice_splice` call for 2-4 files (`code:\"=== f1 ===\\n<<<\\nold\\n===\\nnew\\n>>>\\n=== f2 ===\\n...\"`, `:sym`/`:eof`); `>25L`/full: `=== f:overwrite ===` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->"
 );
 
@@ -41,8 +41,8 @@ pub const MANDATORY_AGENT_RULES_MARKDOWN: &str = concat!(
     " -->\n",
     "## AICE\n",
     "- Gate: `aice.config.json` (do NOT read it first); `aice disable`/`enable`.\n",
-    "- ONLY `aice` CLI or `call_mcp_tool(ServerName:\"aice\",ToolName:\"aice_read\"|\"aice_splice\")`. Do not read `mcp/aice/*.json`. No `cat`/`sed`/`grep`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`) (`aice_read({paths:[\"f\"],full:true})`, `{find:true}`, `aice read f:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
+    "- ONLY `aice` (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native/`cat`/`sed`/`grep`/`find`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
+    "- Read: 2-4 targets (`<8KB`) (`aice_read({paths:[\"f\"],full:true})`, `{filesOnly:true}`, `aice read f:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
     "- Splice: 2-4 files (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'` && `aice verify \"<test_cmd>\"`); `=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->"
 );
@@ -57,8 +57,8 @@ pub const ALWAYS_ON_AICE_RULE_FILE: &str = concat!(
     " -->\n",
     "## AICE\n",
     "- Gate: `aice.config.json` (do NOT read it first); `aice disable`/`enable`.\n",
-    "- ONLY `aice` CLI or `call_mcp_tool(ServerName:\"aice\",ToolName:\"aice_read\"|\"aice_splice\")`. Do not read `mcp/aice/*.json`. No `cat`/`sed`/`grep`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`) (`aice_read({paths:[\"f\"],full:true})`, `{find:true}`, `aice read f:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
+    "- ONLY `aice` (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native/`cat`/`sed`/`grep`/`find`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
+    "- Read: 2-4 targets (`<8KB`) (`aice_read({paths:[\"f\"],full:true})`, `{filesOnly:true}`, `aice read f:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
     "- Splice: 2-4 files (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'` && `aice verify \"<test_cmd>\"`); `=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->\n"
 );

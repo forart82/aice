@@ -28,12 +28,14 @@ fn parse_usize_opt(args: &[String], i: &mut usize, flag: &str) -> Result<usize, 
         .map_err(|_| CliParseError::Message(format!("invalid integer '{raw}' for {flag}")))
 }
 
-fn parse_pos_line_opt(args: &[String], i: &mut usize, flag: &str) -> Result<usize, CliParseError> {
-    let n = parse_usize_opt(args, i, flag)?;
-    if n == 0 {
-        return Err(CliParseError::Message(format!("invalid line number '0' for {flag} (expected >= 1)")));
+fn parse_symbol_opt(args: &[String], i: &mut usize, flag: &str) -> Result<String, CliParseError> {
+    let v = take_opt_val(args, i, flag)?;
+    if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(CliParseError::Message(format!(
+            "invalid symbol '{v}' for {flag} (use --lines/--range or file:L{v} for line numbers)"
+        )));
     }
-    Ok(n)
+    Ok(v)
 }
 
 fn parse_cli_line_range(raw: &str) -> Result<Option<String>, CliParseError> {
@@ -106,7 +108,6 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
     let mut explicit_deps: Option<bool> = None;
     let mut explicit_callers: Option<bool> = None;
     let mut pending_range: Option<String> = None;
-    let (mut start_line, mut end_line): (Option<usize>, Option<usize>) = (None, None);
     let (mut i, mut past_dd) = (0, false);
     while i < args.len() {
         let arg = args[i].as_str();
@@ -130,34 +131,16 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                 "-d" | "--depth" => op.depth = Some(parse_usize_opt(args, &mut i, "-d/--depth")?),
                 "-C" | "--context" => op.context_lines = Some(parse_usize_opt(args, &mut i, "-C/--context")?),
                 "--max-tokens" => op.max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
-                "-s" => {
-                    let v = take_opt_val(args, &mut i, "-s/--symbol")?;
-                    if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
-                        let n = v.parse::<usize>().map_err(|_| CliParseError::Message(format!("line number overflow '{v}' for -s")))?;
-                        if n == 0 { return Err(CliParseError::Message("invalid start line '0' for -s (expected >= 1)".into())); }
-                        start_line = Some(n);
-                    } else {
-                        op.symbol = Some(v);
-                    }
-                }
-                "--symbol" => op.symbol = Some(take_opt_val(args, &mut i, "--symbol")?),
-                "--start" | "--start-line" | "--startLine" => start_line = Some(parse_pos_line_opt(args, &mut i, arg)?),
-                "-e" | "--end" | "--end-line" | "--endLine" => end_line = Some(parse_pos_line_opt(args, &mut i, arg)?),
+                "-s" | "--symbol" => op.symbol = Some(parse_symbol_opt(args, &mut i, "-s/--symbol")?),
                 "--search" => op.search = Some(take_opt_val(args, &mut i, "--search")?),
-                "-l" | "--lines" | "-r" | "--range" => {
+                "--lines" | "--range" => {
                     let v = take_opt_val(args, &mut i, arg)?;
                     apply_range_or_target_arg(v, arg, &mut pending_range, &mut op.targets)?;
                 }
                 _ if arg.starts_with("--depth=") => op.depth = Some(parse_usize_opt(args, &mut i, "--depth")?),
                 _ if arg.starts_with("--context=") => op.context_lines = Some(parse_usize_opt(args, &mut i, "--context")?),
                 _ if arg.starts_with("--max-tokens=") => op.max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
-                _ if arg.starts_with("--symbol=") => op.symbol = Some(take_opt_val(args, &mut i, "--symbol")?),
-                _ if arg.starts_with("--start=") || arg.starts_with("--start-line=") || arg.starts_with("--startLine=") => {
-                    start_line = Some(parse_pos_line_opt(args, &mut i, "--start")?);
-                }
-                _ if arg.starts_with("--end=") || arg.starts_with("--end-line=") || arg.starts_with("--endLine=") || arg.starts_with("-e=") => {
-                    end_line = Some(parse_pos_line_opt(args, &mut i, "--end")?);
-                }
+                _ if arg.starts_with("--symbol=") => op.symbol = Some(parse_symbol_opt(args, &mut i, "--symbol")?),
                 _ if arg.starts_with("--search=") => op.search = Some(take_opt_val(args, &mut i, "--search")?),
                 _ if arg.starts_with("--lines=") || arg.starts_with("--range=") => {
                     let flag = if arg.starts_with("--lines=") { "--lines" } else { "--range" };
@@ -172,19 +155,6 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
             op.targets.push(arg.to_string());
         }
         i += 1;
-    }
-    if op.symbol.is_some() && (start_line.is_some() || end_line.is_some()) {
-        return Err(CliParseError::Message("cannot combine --symbol with --start/-e/--end".into()));
-    }
-    if pending_range.is_some() && (start_line.is_some() || end_line.is_some()) {
-        return Err(CliParseError::Message("cannot combine --lines/--range with --start/-e/--end".into()));
-    }
-    match (start_line, end_line) {
-        (Some(s), Some(e)) if e < s => return Err(CliParseError::Message(format!("invalid line range: start {s} > end {e}"))),
-        (Some(s), Some(e)) => pending_range = Some(format!("L{s}-L{e}")),
-        (Some(s), None) => pending_range = Some(format!("L{s}")),
-        (None, Some(e)) => pending_range = Some(format!("L1-L{e}")),
-        (None, None) => {}
     }
     if let Some(rng) = pending_range {
         for t in &mut op.targets {

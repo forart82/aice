@@ -90,9 +90,11 @@ fn infer_cli_parse_op(args: &[String]) -> Option<TelemetryOpKind> {
         }
         return match arg.as_str() {
             "read" | "context" | "ctx" => Some(TelemetryOpKind::Read),
-            "search" | "grep" | "find" | "tree" => Some(TelemetryOpKind::Context),
+            "search" | "grep" | "find" | "tree" | "verify" => Some(TelemetryOpKind::Context),
             "splice" | "write" => Some(TelemetryOpKind::Splice),
-            _ => None,
+            "enable" | "disable" | "config" | "status" | "agents" | "gain" | "gains" | "stats"
+            | "telemetry" | "analyze" | "doctor" | "mcp" | "benchmark" | "bench" => None,
+            _ => Some(TelemetryOpKind::Context),
         };
     }
     None

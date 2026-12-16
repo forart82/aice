@@ -127,6 +127,7 @@ def summarize_arm_standalone(
         "cases_total": total_cases,
         "cost_per_pass": cost_per_pass,
         "aice_errors": sum(r["turns_and_tools"].get("aice_tool_failed", 0) for r in all_runs),
+        "host_errors": sum(r["turns_and_tools"].get("host_tool_call_errors", 0) for r in all_runs),
         "splice_errors": sum(r["turns_and_tools"].get("aice_splice_failed", 0) for r in all_runs),
         "retries": sum(r["turns_and_tools"].get("retry_turns", 0) for r in all_runs),
         "aice_retries": sum(r["turns_and_tools"].get("aice_retry_turns", 0) for r in all_runs),
@@ -283,13 +284,17 @@ def evaluate_seven_claims(
     )
 
     # 3. Does not create AICE errors
-    if cand_sa["runs_total"] > 0 and cand_sa["aice_errors"] == 0 and cand_sa["aice_retries"] == 0:
+    total_aice_err = cand_sa["aice_errors"] + cand_sa["host_errors"]
+    if cand_sa["runs_total"] > 0 and total_aice_err == 0 and cand_sa["aice_retries"] == 0:
         c3_status = "PROVEN"
-    elif cand_sa["runs_total"] > 0 and cand_sa["aice_errors"] <= max(1, int(cand_sa["runs_total"] * 0.05)):
+    elif cand_sa["runs_total"] > 0 and total_aice_err <= max(1, int(cand_sa["runs_total"] * 0.05)):
         c3_status = "MIXED"
     else:
         c3_status = "NOT PROVEN"
-    c3_ev = f"aice_err={cand_sa['aice_errors']} (splice={cand_sa['splice_errors']}), aice_retries={cand_sa['aice_retries']}"
+    c3_ev = (
+        f"aice_err={cand_sa['aice_errors']} (splice={cand_sa['splice_errors']}, host={cand_sa['host_errors']}), "
+        f"aice_retries={cand_sa['aice_retries']}"
+    )
 
     # 4. Saves tokens / billable quota
     dq = pair["delta_med_q_pct"]

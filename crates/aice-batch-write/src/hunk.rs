@@ -170,25 +170,15 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
             && matches!(trimmed.to_ascii_lowercase().as_str(), ":eof" | ":end" | ":append")
         {
             let mut k = i + 1;
-            while k < lines.len() {
-                let kt = lines[k].trim();
-                if kt.is_empty() || is_marker(kt, b'<') || is_marker(kt, b'=') || is_marker(kt, b'>') {
-                    k += 1;
-                } else {
-                    break;
-                }
+            while k < lines.len() && lines[k].trim().is_empty() {
+                k += 1;
             }
             let mut end = lines.len();
-            while end > k {
-                let et = lines[end - 1].trim();
-                if et.is_empty() || is_marker(et, b'>') || is_marker(et, b'=') || is_marker(et, b'<') {
-                    end -= 1;
-                } else {
-                    break;
-                }
+            while end > k && lines[end - 1].trim().is_empty() {
+                end -= 1;
             }
-            if k >= end || !lines[k..end].iter().any(|l| !l.trim().is_empty()) {
-                return Err("Cannot append empty payload after :eof (provide non-empty lines after ':eof' without empty <<< / === / >>> fences)".into());
+            if k >= end {
+                return Err("Cannot append empty payload after :eof (provide non-empty lines after ':eof')".into());
             }
             append_lines.clear();
             append_lines.extend_from_slice(&lines[k..end]);

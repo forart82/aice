@@ -522,6 +522,7 @@ def parse_stream_and_audit(
                     )
                     if is_host_tool_error:
                         host_tool_call_errors += 1
+                        last_aice_step_failed = True
                     else:
                         if tname == "aice_splice":
                             aice_splice_calls += 1
@@ -659,19 +660,7 @@ def parse_stream_and_audit(
                                 if has_edited and first_try_verify_ok is None:
                                     first_try_verify_ok = not failed
                             has_or_fallback = "||" in non_hd
-                            clap_or_fallback_ok = (
-                                genuine_aice_err
-                                and not failed
-                                and has_or_fallback
-                                and not splice_errored
-                                and bool(
-                                    re.search(
-                                        r"error:\s*(?:unknown subcommand|unknown option|missing value|unexpected argument)\b",
-                                        combined_err,
-                                    )
-                                )
-                            )
-                            if genuine_aice_err and not clap_or_fallback_ok:
+                            if genuine_aice_err:
                                 aice_tool_failed += 1
                                 last_aice_step_failed = True
                             elif failed:

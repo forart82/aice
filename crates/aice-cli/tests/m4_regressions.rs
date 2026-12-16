@@ -611,7 +611,7 @@ fn cli_read_supports_lines_and_range_flags_and_rejects_unknown_flags() {
 }
 
 #[test]
-fn cli_read_minus_l_find_path_kind_and_mcp_single_object_ranges() {
+fn cli_find_path_kind_and_mcp_single_object_ranges() {
     let dir = TempDir::new("ho_ergonomics");
     dir.write("aice.config.json", "{\"enabled\": true}\n");
     let mut big = String::new();
@@ -622,18 +622,21 @@ fn cli_read_minus_l_find_path_kind_and_mcp_single_object_ranges() {
     dir.write("src/pkg/sub/mod_b.rs", "pub fn sub_fn() {}\n");
     dir.write("other/ignore.txt", "skip\n");
 
-    // 1. `aice read -l 1-200 <file>` works while `aice search -l` stays files-with-matches
-    let rd_l = run_aice(dir.path(), &["read", "-l", "1-200", "src/pkg/mod_a.py"], &[]);
-    assert_eq!(rd_l.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&rd_l.stderr));
-    let rd_out = String::from_utf8_lossy(&rd_l.stdout);
+    // 1. Canonical `--lines` works on `aice read`, undocumented `-l` is rejected on `read`, while `aice search -l` stays files-with-matches
+    let rd_lines = run_aice(dir.path(), &["read", "--lines", "1-200", "src/pkg/mod_a.py"], &[]);
+    assert_eq!(rd_lines.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&rd_lines.stderr));
+    let rd_out = String::from_utf8_lossy(&rd_lines.stdout);
     assert!(rd_out.contains("item_1(") && rd_out.contains("item_100(") && !rd_out.contains("item_101("), "rd_out={rd_out}");
+
+    let rd_l = run_aice(dir.path(), &["read", "-l", "1-200", "src/pkg/mod_a.py"], &[]);
+    assert_eq!(rd_l.status.code(), Some(1), "undocumented `read -l` must be rejected");
 
     let sr_l = run_aice(dir.path(), &["search", "-l", "sub_fn", "src"], &[]);
     assert_eq!(sr_l.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&sr_l.stderr));
     let sr_out = String::from_utf8_lossy(&sr_l.stdout);
     assert!(sr_out.contains("mod_b.rs") && !sr_out.contains("pub fn sub_fn"), "search -l regressed: {sr_out}");
 
-    // 2. `aice find --path <dir>` & `aice find --kind <d|f>` (and `--path=` / `--kind=`)
+    // 2. `aice find --path <dir>` & `aice find --kind <d|f>` (and `--path=` / `--kind=` / `-type directory`)
     let fd_path = run_aice(dir.path(), &["find", "--path", "src/pkg", "*.rs"], &[]);
     assert_eq!(fd_path.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&fd_path.stderr));
     let fp_out = String::from_utf8_lossy(&fd_path.stdout);
@@ -649,9 +652,13 @@ fn cli_read_minus_l_find_path_kind_and_mcp_single_object_ranges() {
     let kf_out = String::from_utf8_lossy(&fd_kind_f.stdout);
     assert!(kf_out.contains("mod_a.py") && kf_out.contains("mod_b.rs"), "kf_out={kf_out}");
 
+    let fd_type_dir = run_aice(dir.path(), &["find", "-type", "directory", "src/pkg"], &[]);
+    assert_eq!(fd_type_dir.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&fd_type_dir.stderr));
+    assert!(String::from_utf8_lossy(&fd_type_dir.stdout).contains("sub"));
+
     assert_eq!(run_aice(dir.path(), &["find", "--kind", "bogus", "src"], &[]).status.code(), Some(1));
 
-    // 3. MCP `aice_read` single-object `ranges: {"start": 120, "end": 139}` and invalid-object rejections
+    // 3. MCP `aice_read` single-object `ranges: {"start": 120, "end": 139}` and `start >= 1` rejections
     let (code, frames, stderr) = run_mcp(
         dir.path(),
         &[
@@ -685,160 +692,86 @@ fn cli_read_minus_l_find_path_kind_and_mcp_single_object_ranges() {
 }
 
 #[test]
-fn cli_read_minus_r_mcp_lines_bool_neg_prefix_and_file_keyed_ranges() {
-    let tmp = TempDir::new("sweep4");
+fn cli_read_and_mcp_reject_removed_overfit_hacks_cleanly() {
+    let tmp = TempDir::new("cleanup_overfits");
     tmp.write("aice.config.json", "{\"enabled\": true}\n");
     let lines: Vec<String> = (1..=150).map(|i| format!("let line_{i} = {i};")).collect();
     tmp.write("src/watermark.js", &format!("{}\n", lines.join("\n")));
 
-    // 1a. CLI: `aice read -r 1-20 <file>`
+    // 1a. CLI: undocumented `-r` on `aice read` is rejected, while `aice read --range` and `aice search -r` work
     let cli_r = run_aice(tmp.path(), &["read", "-r", "1-20", "src/watermark.js"], &[]);
-    assert!(
-        cli_r.status.success(),
-        "aice read -r 1-20 must succeed: stderr={}",
-        String::from_utf8_lossy(&cli_r.stderr)
-    );
-    let cli_out = String::from_utf8_lossy(&cli_r.stdout);
-    assert!(cli_out.contains("let line_1 = 1;") && cli_out.contains("let line_20 = 20;"), "got:\n{cli_out}");
-    assert!(!cli_out.contains("let line_21 = 21;"), "unexpected line 21:\n{cli_out}");
+    assert_eq!(cli_r.status.code(), Some(1), "undocumented `aice read -r` must be rejected");
 
-    // 1b. CLI: `aice search -r "line_149" src` keeps `-r` as regex on search
+    let cli_range = run_aice(tmp.path(), &["read", "--range", "1-20", "src/watermark.js"], &[]);
+    assert!(cli_range.status.success(), "stderr={}", String::from_utf8_lossy(&cli_range.stderr));
+    let cli_out = String::from_utf8_lossy(&cli_range.stdout);
+    assert!(cli_out.contains("let line_1 = 1;") && cli_out.contains("let line_20 = 20;") && !cli_out.contains("let line_21 = 21;"));
+
     let cli_sr = run_aice(tmp.path(), &["search", "-r", "line_14[89]", "src"], &[]);
-    assert!(
-        cli_sr.status.success(),
-        "aice search -r must keep working: stderr={}",
-        String::from_utf8_lossy(&cli_sr.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&cli_sr.stdout).contains("line_149"),
-        "search -r output missing match"
-    );
+    assert!(cli_sr.status.success(), "aice search -r must keep working: stderr={}", String::from_utf8_lossy(&cli_sr.stderr));
+    assert!(String::from_utf8_lossy(&cli_sr.stdout).contains("line_149"));
 
-    // 2-4. MCP positive + negative cases
+    // 2. MCP: reject `lines: true/false`, `lineNumbers`/`line_numbers`, `find: true`, `-120`, and file-keyed `ranges` dict
     let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
     let inited = r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#;
-    let c_lines_bool = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js:L1-L5"],"lines":true}}}"#;
-    let c_lnums_bool = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js:L1-L5"],"lineNumbers":true}}}"#;
-    let c_lines_bool_nopath = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"lines":true}}}"#;
-    let c_range_bool = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js"],"range":true}}}"#;
-    let c_lines_neg = r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js"],"lines":"-120"}}}"#;
-    let c_ranges_neg = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js"],"ranges":["-120"]}}}"#;
-    let c_lines_neg0 = r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js"],"lines":"-0"}}}"#;
-    let c_ranges_neg_abc = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js"],"ranges":["-abc"]}}}"#;
-    let c_file_map = r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":{"src/watermark.js":[115,139]}}}}"#;
-    let c_empty_map = r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":{}}}}"#;
-    let c_bad_map = r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":{"src/watermark.js":[139,115]}}}}"#;
+    let tools_list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
+    let bad_calls = [
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js:L1-L5"],"lines":true}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js:L1-L5"],"lines":false}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js:L1-L5"],"lineNumbers":true}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js:L1-L5"],"line_numbers":true}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aice_read","arguments":{"find":true,"depth":2}}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js"],"lines":"-120"}}}"#,
+        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/watermark.js"],"ranges":["-120"]}}}"#,
+        r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":{"src/watermark.js":[115,139]}}}}"#,
+        r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":{}}}}"#,
+    ];
+    let good_files_only = r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"aice_read","arguments":{"filesOnly":true,"depth":2}}}"#;
 
-    let (code, frames, stderr) = run_mcp(
-        tmp.path(),
-        &[
-            init,
-            inited,
-            c_lines_bool,
-            c_lnums_bool,
-            c_lines_bool_nopath,
-            c_range_bool,
-            c_lines_neg,
-            c_ranges_neg,
-            c_lines_neg0,
-            c_ranges_neg_abc,
-            c_file_map,
-            c_empty_map,
-            c_bad_map,
-        ],
-        &[],
-    );
+    let mut reqs = vec![init, inited, tools_list];
+    reqs.extend(bad_calls);
+    reqs.push(good_files_only);
+
+    let (code, frames, stderr) = run_mcp(tmp.path(), &reqs, &[]);
     assert_eq!(code, 0, "stderr={stderr}");
     assert_eq!(frames.len(), 12, "frames={frames:?}");
 
-    // id 2 & 3: lines:true / lineNumbers:true with valid paths succeed
-    for idx in [1, 2] {
-        assert!(!resp_is_error(&frames[idx]), "idx {idx} failed: {:?}", frames[idx]);
-        let txt = resp_text(&frames[idx]);
-        assert!(txt.contains("let line_1 = 1;") && txt.contains("let line_5 = 5;"), "idx {idx} txt:\n{txt}");
-        assert!(!txt.contains("let line_6 = 6;"), "idx {idx} leaked line 6");
-    }
+    // tools/list schema honestly advertises `lines` and does NOT advertise `find` or `lineNumbers`
+    let read_props = frames[1]
+        .as_object().unwrap()
+        .get("result").unwrap().as_object().unwrap()
+        .get("tools").unwrap().as_array().unwrap()[0]
+        .as_object().unwrap()
+        .get("inputSchema").unwrap().as_object().unwrap()
+        .get("properties").unwrap().as_object().unwrap();
+    assert!(read_props.contains_key("lines"), "aice_read schema must advertise 'lines'");
+    assert!(read_props.contains_key("filesOnly"), "aice_read schema must advertise 'filesOnly'");
+    assert!(!read_props.contains_key("find"), "aice_read schema must NOT advertise 'find'");
+    assert!(!read_props.contains_key("lineNumbers"), "aice_read schema must NOT advertise 'lineNumbers'");
 
-    // id 4 & 5: lines:true without path/paths and range:true MUST fail with -32602
-    for idx in [3, 4] {
+    // Every bad overfit call (ids 3..=11 -> frames[2..=10]) MUST return JSON-RPC -32602 error
+    for (idx, frame) in frames.iter().enumerate().take(11).skip(2) {
         assert!(
-            frames[idx].as_object().and_then(|o| o.get("error")).is_some(),
-            "idx {idx} must return -32602: {:?}",
-            frames[idx]
+            frame.as_object().and_then(|o| o.get("error")).is_some(),
+            "overfit call frames[{idx}] must return -32602 error: {frame:?}"
         );
     }
 
-    // id 6 & 7: "-120" -> L1-L120
-    for idx in [5, 6] {
-        assert!(!resp_is_error(&frames[idx]), "idx {idx} failed: {:?}", frames[idx]);
-        let txt = resp_text(&frames[idx]);
-        assert!(txt.contains("let line_1 = 1;") && txt.contains("let line_120 = 120;"), "idx {idx} txt:\n{txt}");
-        assert!(!txt.contains("let line_121 = 121;"), "idx {idx} leaked line 121");
-    }
-
-    // id 8 & 9: "-0" and "-abc" MUST fail with -32602
-    for idx in [7, 8] {
-        assert!(
-            frames[idx].as_object().and_then(|o| o.get("error")).is_some(),
-            "idx {idx} must return -32602: {:?}",
-            frames[idx]
-        );
-    }
-
-    // id 10: file-keyed ranges {"src/watermark.js": [115, 139]}
-    assert!(!resp_is_error(&frames[9]), "file-keyed ranges failed: {:?}", frames[9]);
-    let txt10 = resp_text(&frames[9]);
-    assert!(txt10.contains("let line_115 = 115;") && txt10.contains("let line_139 = 139;"), "txt10:\n{txt10}");
-    assert!(!txt10.contains("let line_114 = 114;") && !txt10.contains("let line_140 = 140;"), "txt10 bounds leaked:\n{txt10}");
-
-    // id 11 & 12: {} and inverted [139, 115] MUST fail with -32602
-    for idx in [10, 11] {
-        assert!(
-            frames[idx].as_object().and_then(|o| o.get("error")).is_some(),
-            "idx {idx} must return -32602: {:?}",
-            frames[idx]
-        );
-    }
+    // Valid `{filesOnly: true, depth: 2}` succeeds cleanly
+    assert!(!resp_is_error(&frames[11]), "filesOnly failed: {:?}", frames[11]);
+    assert!(resp_text(&frames[11]).contains("watermark.js"));
 }
 
 #[test]
-fn cli_read_start_end_and_numeric_s_flags() {
-    let tmp = TempDir::new("read_start_end");
+fn cli_read_minus_s_stays_strictly_symbol_and_unknown_subcommand_logs_error_telemetry() {
+    let tmp = TempDir::new("read_strict_s");
     tmp.write("aice.config.json", "{\"enabled\": true}\n");
     let mut lines: Vec<String> = (1..=295).map(|i| format!("val_{i} = {i}")).collect();
     lines[49] = "def my_symbol():".to_string();
     lines[50] = "    return 42".to_string();
     tmp.write("file.py", &format!("{}\n", lines.join("\n")));
 
-    // 1. `aice read file.py -s 205 -e 276`
-    let se = run_aice(tmp.path(), &["read", "file.py", "-s", "205", "-e", "276"], &[]);
-    assert!(se.status.success(), "stderr={}", String::from_utf8_lossy(&se.stderr));
-    let se_out = String::from_utf8_lossy(&se.stdout);
-    assert!(se_out.contains("val_205 = 205") && se_out.contains("val_276 = 276"), "got:\n{se_out}");
-    assert!(!se_out.contains("val_204 = 204") && !se_out.contains("val_277 = 277"), "leaked bounds:\n{se_out}");
-
-    // 2. `--start 10 --end 20` and camelCase/kebab variants + one-sided `--start` / `-e`
-    let long_se = run_aice(tmp.path(), &["read", "--start", "10", "--end", "20", "file.py"], &[]);
-    assert!(long_se.status.success(), "stderr={}", String::from_utf8_lossy(&long_se.stderr));
-    let long_out = String::from_utf8_lossy(&long_se.stdout);
-    assert!(long_out.contains("val_10 = 10") && long_out.contains("val_20 = 20"), "got:\n{long_out}");
-    assert!(!long_out.contains("val_9 = 9") && !long_out.contains("val_21 = 21"), "leaked bounds:\n{long_out}");
-
-    let eq_se = run_aice(tmp.path(), &["read", "--startLine=10", "--end-line=12", "file.py"], &[]);
-    assert!(eq_se.status.success(), "stderr={}", String::from_utf8_lossy(&eq_se.stderr));
-    let eq_out = String::from_utf8_lossy(&eq_se.stdout);
-    assert!(eq_out.contains("val_10 = 10") && eq_out.contains("val_12 = 12") && !eq_out.contains("val_13 = 13"));
-
-    let only_end = run_aice(tmp.path(), &["read", "-e", "5", "file.py"], &[]);
-    assert!(only_end.status.success(), "stderr={}", String::from_utf8_lossy(&only_end.stderr));
-    let end_out = String::from_utf8_lossy(&only_end.stdout);
-    assert!(end_out.contains("val_1 = 1") && end_out.contains("val_5 = 5") && !end_out.contains("val_6 = 6"));
-
-    let only_start = run_aice(tmp.path(), &["read", "--start", "290", "file.py"], &[]);
-    assert!(only_start.status.success(), "stderr={}", String::from_utf8_lossy(&only_start.stderr));
-    assert!(String::from_utf8_lossy(&only_start.stdout).contains("val_290 = 290"));
-
-    // 3. `-s my_symbol` stays symbol lookup; `search -e pat` stays regex
+    // 1. `-s my_symbol` works cleanly as symbol lookup; `search -e pat` stays regex
     let sym = run_aice(tmp.path(), &["read", "-s", "my_symbol", "file.py"], &[]);
     assert!(sym.status.success(), "stderr={}", String::from_utf8_lossy(&sym.stderr));
     let sym_out = String::from_utf8_lossy(&sym.stdout);
@@ -848,17 +781,42 @@ fn cli_read_start_end_and_numeric_s_flags() {
     assert!(srch.status.success(), "search -e stderr={}", String::from_utf8_lossy(&srch.stderr));
     assert!(String::from_utf8_lossy(&srch.stdout).contains("my_symbol"));
 
-    // 4. Invalid bounds and symbol+end conflicts MUST fail cleanly
+    // 2. Numeric `-s 205` / `-s 0` MUST be rejected (no silent line-number overload),
+    //    and undocumented `-e` / `--start` / `--end` sprawl on `read` MUST be rejected
     for bad in [
-        &["read", "file.py", "-s", "205", "-e", "100"][..],
-        &["read", "file.py", "-e", "0"][..],
-        &["read", "file.py", "-s", "my_symbol", "-e", "10"][..],
+        &["read", "file.py", "-s", "205"][..],
+        &["read", "file.py", "--symbol", "205"][..],
         &["read", "file.py", "-s", "0"][..],
-        &["read", "file.py", "--start", "10", "-s", "my_symbol"][..],
+        &["read", "file.py", "-s", "205", "-e", "276"][..],
+        &["read", "--start", "10", "--end", "20", "file.py"][..],
+        &["read", "--startLine=10", "--end-line=12", "file.py"][..],
+        &["read", "-e", "5", "file.py"][..],
     ] {
         let res = run_aice(tmp.path(), bad, &[]);
-        assert!(!res.status.success(), "expected failure for {bad:?}, got stdout={}", String::from_utf8_lossy(&res.stdout));
+        assert!(
+            !res.status.success(),
+            "expected failure for {bad:?}, got stdout={}",
+            String::from_utf8_lossy(&res.stdout)
+        );
     }
+
+    // 3. Unknown subcommand (`aice map`) logs honestly to errors.jsonl when project enabled
+    let err_log = tmp.path().join(".aice_test_errors.jsonl");
+    let gains_log = tmp.path().join(".aice_test_gains.jsonl");
+    let map_res = run_aice(
+        tmp.path(),
+        &["map"],
+        &[
+            ("AICE_TELEMETRY_ERRORS_PATH", err_log.to_str().unwrap()),
+            ("AICE_TELEMETRY_PATH", gains_log.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(map_res.status.code(), Some(1));
+    let errs = std::fs::read_to_string(&err_log).unwrap_or_default();
+    assert!(
+        errs.contains("unknown subcommand 'map'"),
+        "unknown subcommand must be logged honestly to errors.jsonl, got: {errs}"
+    );
 }
 
 #[test]

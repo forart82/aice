@@ -11,14 +11,8 @@ use crate::mcp_args::{
 fn parse_strict_range_str(raw: &str) -> Option<Result<String, RpcErr>> {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix('-') {
-        let num = rest.trim().trim_start_matches(['L', 'l']);
-        if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
-            return match num.parse::<usize>() {
-                Ok(n) if n >= 1 => Some(Ok(format!("L1-L{n}"))),
-                _ => Some(Err((-32602, format!("Invalid line range '{raw}' (expected 1-based N >= 1)")))),
-            };
-        }
-        return (!rest.contains(['/', '\\', '.', '#'])).then(|| Err((-32602, format!("Invalid line range '{raw}' (expected -N with integer N >= 1)"))));
+        return (!rest.contains(['/', '\\', '.', '#']))
+            .then(|| Err((-32602, format!("Invalid line range '{raw}' (expected 1-based start-end)"))));
     }
     let clean = trimmed.replace("..", "-").replace(':', "-");
     let (a_raw, b_raw) = clean.split_once('-')?;
@@ -33,32 +27,6 @@ fn parse_strict_range_str(raw: &str) -> Option<Result<String, RpcErr>> {
         return Some(Err((-32602, format!("Invalid line range '{raw}' (expected 1-based start <= end)"))));
     }
     Some(Ok(format!("L{s}-L{e}")))
-}
-
-const RANGE_OBJECT_SCHEMA_KEYS: &[&str] = &[
-    "path", "filePath", "target", "file", "symbol", "selector", "lines", "lineRange", "line_range",
-    "range", "startLine", "start_line", "start", "from", "endLine", "end_line", "end", "to",
-    "outline", "full",
-];
-
-fn parse_file_keyed_range_val(val: &JsonValue) -> Result<Vec<String>, RpcErr> {
-    match val {
-        JsonValue::Array(arr) if arr.first().is_some_and(|x| x.as_f64().is_some()) => Ok(vec![parse_range_pair_array(arr, "ranges")?]),
-        JsonValue::Array(arr) if !arr.is_empty() => arr.iter().try_fold(Vec::new(), |mut out, item| {
-            out.extend(parse_file_keyed_range_val(item)?);
-            Ok(out)
-        }),
-        JsonValue::String(s) => match parse_strict_range_str(s) {
-            Some(res) => Ok(vec![res?]),
-            None => Err((-32602, format!("Invalid line range '{s}' in file-keyed 'ranges'"))),
-        },
-        JsonValue::Object(sub) => {
-            let lrs = opt_line_range_selectors(sub)?;
-            if lrs.is_empty() { return Err((-32602, "Empty range object in file-keyed 'ranges'".into())); }
-            Ok(lrs)
-        }
-        _ => Err((-32602, "Invalid range value in file-keyed 'ranges' (expected [start, end] or \"start-end\")".into())),
-    }
 }
 
 pub(crate) fn collect_read_targets(
@@ -159,21 +127,6 @@ fn collect_target_list(
                 }
             }
             JsonValue::Object(obj) => {
-                if key == "ranges"
-                    && !obj.is_empty()
-                    && !obj.keys().any(|k| RANGE_OBJECT_SCHEMA_KEYS.contains(&k.as_str()))
-                    && obj.keys().all(|k| {
-                        let t = k.trim();
-                        !t.is_empty() && (t.contains(['/', '\\', '.']) || cwd.join(t).exists())
-                    })
-                {
-                    for (file_key, range_val) in obj {
-                        for lr in parse_file_keyed_range_val(range_val)? {
-                            out.push(format!("{}:{lr}", file_key.trim()));
-                        }
-                    }
-                    continue;
-                }
                 let explicit = opt_str(obj, &["path", "filePath", "target", "file"])?
                     .filter(|s| !s.trim().is_empty());
                 let has_explicit = explicit.is_some();

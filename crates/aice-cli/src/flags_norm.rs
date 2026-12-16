@@ -45,9 +45,7 @@ fn flag_takes_separate_value(kind: CmdKind, arg: &str) -> bool {
             "-d" | "--depth" | "-L" | "--maxDepth" | "--max-depth"
                 | "-C" | "--context" | "-c" | "--context-lines" | "--contextLines"
                 | "--max-tokens" | "--maxTokens" | "-s" | "--symbol" | "--search"
-                | "-l" | "--lines" | "-r" | "--range"
-                | "--start" | "--start-line" | "--startLine"
-                | "-e" | "--end" | "--end-line" | "--endLine"
+                | "--lines" | "--range"
         ),
         CmdKind::Search => matches!(
             arg,
@@ -215,18 +213,6 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
             }
         }
 
-        if kind == CmdKind::Read
-            && let Some(val) = arg.strip_prefix("--start-line=").or_else(|| arg.strip_prefix("--startLine="))
-        {
-            out.push(format!("--start={val}"));
-            continue;
-        }
-        if kind == CmdKind::Read
-            && let Some(val) = arg.strip_prefix("--end-line=").or_else(|| arg.strip_prefix("--endLine=")).or_else(|| arg.strip_prefix("-e="))
-        {
-            out.push(format!("--end={val}"));
-            continue;
-        }
         if let Some(val) = arg.strip_prefix("--maxTokens=") {
             out.push("--max-tokens".to_string());
             out.push(val.to_string());
@@ -253,10 +239,6 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
                 }
             }
             "--files" if kind == CmdKind::Search => out.push("--files-with-matches".to_string()),
-            "-l" if kind == CmdKind::Read => out.push("--lines".to_string()),
-            "-r" if kind == CmdKind::Read => out.push("--range".to_string()),
-            "--start-line" | "--startLine" if kind == CmdKind::Read => out.push("--start".to_string()),
-            "-e" | "--end-line" | "--endLine" if kind == CmdKind::Read => out.push("--end".to_string()),
             "--includeDeps=true" | "--include-deps=true" | "--includeDeps" | "--include-deps" | "--deps=true" => out.push("--deps".to_string()),
             "--includeDeps=false" | "--include-deps=false" | "--deps=false" => out.push("--no-deps".to_string()),
             "--includeCallers=true" | "--include-callers=true" | "--includeCallers" | "--include-callers" | "--callers=true" => out.push("--callers".to_string()),
