@@ -1,0 +1,12 @@
+# Step 12_04: Final SSOT Sync, Verified Rollout Command & Plain-Truth Sign-Off
+- **Type:** Child (Parent: 12)
+- **SSOT Target:** `SPEC.md` §3 & §4 + verified `/home/forart/dev` rollout inventory (`97` eligible git repos: `80` `<= 22 KB` + `17` `> 22 KB`; `22` excluded dirs)
+- **TDD (No Mocking Data):**
+  - Dry-run verified exact rollout bash command against `/home/forart/dev` (`97` eligible git repos matched; `22` excluded: `aice` source repo, `.aipl`, `node_modules`, `third_party`, `android-env`, `zshrc`, plus 16 non-git dirs; `0` files mutated).
+  - Post-edit clean-tree verification (`git status --short` clean, `Cargo.toml` version `0.9.59`, `HOLDOUT_LOCK.sha256` `120/120 OK`, `tools/check_line_limits.py` `618/618 <= 300L`).
+- **BDD / HEBAR (No Mocking Data):** `N/A — SSOT sync & rollout command dry-run (end-to-end proofs recorded in 12_01, 12_02, 12_03)`
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Did NOT push `main`, create tag `v0.9.59`, or mass-enable `/home/forart/dev` repos (stopped cleanly per user constraint pending explicit confirmation).
+  - Live Claude Code `2.1.329` hook smoke & benchmark (`0%` weekly quota until `2026-12-17 19:16 CET`), physical Windows WSL2 9p / `glibc 2.35`, and release `walker_perf` on the 22k-file local repo (`benchmarks/results/` untracked artifacts) remain disclosed verbatim.
+- **Verified Result:** `✅ Verified`
