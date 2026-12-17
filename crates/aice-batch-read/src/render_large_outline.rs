@@ -6,6 +6,7 @@ use aice_lang_registry::{AdapterLookup, LanguageId};
 
 use crate::budget::{count_lines_exact, truncate_to_token_budget};
 use crate::matcher::ResolvedTarget;
+use crate::read_enrich::header_includes_lang;
 use crate::render_large_stream::{LineReadStop, for_each_utf8_line};
 use crate::render_selector::{SelectorCtx, render_selector_part};
 use crate::render_single::{SingleRenderResult, binary_skip_result, err_result};
@@ -72,7 +73,12 @@ pub(crate) fn stream_outline_or_ast_target(
         .filter(|_| has_outline_content)
         .map(|ov| render_outline_aice_with_src(ov, lang, &src, &target.rel_path, false))
         .unwrap_or_default();
-    let mut header = format!("// file: {} [L1-L{total_lines}]\n", target.rel_path);
+    let header_has_lang = header_includes_lang(lang, op);
+    let mut header = if header_has_lang && lang != LanguageId::PlainText {
+        format!("// file: {} [L1-L{total_lines}] ({})\n", target.rel_path, lang.canonical_name())
+    } else {
+        format!("// file: {} [L1-L{total_lines}]\n", target.rel_path)
+    };
     if let Some(note) = &target.fuzzy_note {
         header.push_str(note);
     }
@@ -92,7 +98,7 @@ pub(crate) fn stream_outline_or_ast_target(
         compact: op.compact,
         include_types: op.include_types,
         preserve_docs: true,
-        emit_module_header: true,
+        emit_module_header: !header_has_lang,
     };
     let ctx = SelectorCtx {
         target, src: &src, total_lines, lang, tree: tree.as_ref(),

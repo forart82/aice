@@ -8,16 +8,20 @@ pub mod budget;
 pub mod budget_fill;
 pub(crate) mod budget_fill_cand;
 pub mod coalesce;
+pub mod context_frame;
 pub mod discovery;
 pub mod discovery_format;
+pub(crate) mod enrich_ctx;
 pub mod gitignore;
 pub mod glob;
 pub(crate) mod glob_expand;
+pub(crate) mod idiom_fold;
 pub(crate) mod inline_cap;
 pub mod intra_transpile;
 pub(crate) mod intra_wrap;
 pub mod matcher;
 pub(crate) mod outline_fmt;
+pub(crate) mod read_enrich;
 pub mod regex_compile;
 pub mod regex_mini;
 pub mod regex_parse;
@@ -31,8 +35,10 @@ pub mod renderer;
 pub mod search;
 pub mod search_aice;
 pub(crate) mod search_aice_check;
+pub mod search_enrich;
 pub(crate) mod search_glob;
 pub mod search_json;
+pub(crate) mod search_json_hits;
 pub(crate) mod search_large;
 pub mod search_rank;
 pub(crate) mod search_validate;
@@ -42,9 +48,14 @@ pub mod topo_order;
 pub mod transpile;
 pub mod transpile_helpers;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use aice_governance::{AuthorizedPath, Governed, OperationKind, OperationTargets, ReadOp};
+
+/// Session-scoped Tier-B idiom tracking map (`idiom_name -> (content_hash, bytes_emitted_since_seen)`).
+/// Shared with persistent MCP sessions (`McpSessionState.seen_idioms`).
+pub type SeenIdiomsMap = HashMap<String, (u64, usize)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchReadPack {
@@ -125,6 +136,24 @@ fn target_matches_authorized(
 /// Wave 1+ contract: takes `&Governed` (never `&AdminGoverned`).
 /// Resolves all read targets strictly from `governed.authorized_paths()`.
 pub fn execute_batch_read(governed: &Governed, op: &ReadOp) -> Result<BatchReadPack, String> {
+    execute_batch_read_with_session(governed, op, None)
+}
+
+/// Alias for `execute_batch_read_with_session` used by persistent MCP sessions.
+pub fn read_batch_with_session(
+    governed: &Governed,
+    op: &ReadOp,
+    seen_idioms: Option<&mut SeenIdiomsMap>,
+) -> Result<BatchReadPack, String> {
+    execute_batch_read_with_session(governed, op, seen_idioms)
+}
+
+/// Executes a governed batch read while threading optional persistent Tier-B idiom session state.
+pub fn execute_batch_read_with_session(
+    governed: &Governed,
+    op: &ReadOp,
+    seen_idioms: Option<&mut SeenIdiomsMap>,
+) -> Result<BatchReadPack, String> {
     let expected = op.target_paths_in_dir(governed.cwd());
     let has_raw = !op.targets.is_empty() || !op.target_paths.is_empty();
     verify_authorized_targets(governed, OperationKind::Read, &expected, has_raw)?;
@@ -133,7 +162,7 @@ pub fn execute_batch_read(governed: &Governed, op: &ReadOp) -> Result<BatchReadP
         return discovery::execute_files_only(governed, op);
     }
     if op.search.is_some() {
-        return search::execute_read_search(governed, op);
+        return search::execute_read_search_with_session(governed, op, seen_idioms);
     }
 
     let specs: Vec<_> = op
@@ -148,5 +177,5 @@ pub fn execute_batch_read(governed: &Governed, op: &ReadOp) -> Result<BatchReadP
     } else {
         specs[0].file_path.clone()
     };
-    Ok(renderer::render_pack(governed, &specs, op, label))
+    Ok(renderer::render_pack_with_session(governed, &specs, op, label, seen_idioms))
 }

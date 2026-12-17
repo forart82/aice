@@ -112,7 +112,8 @@ fn ir_opt_in_still_emits_full_aice_ir() {
     let mut op = base_read_op(vec!["src/math.ts"]);
     op.ir = true;
     let out = ws.run_read(op);
-    assert!(out.contains("module typescript"), "out={out}");
+    assert!(out.contains("(typescript)"), "out={out}");
+    assert!(!out.contains("module typescript"), "redundant module header should be omitted: out={out}");
     assert!(out.contains("pub fn add("), "out={out}");
 }
 

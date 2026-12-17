@@ -6,7 +6,7 @@ use std::time::Instant;
 use aice_batch_read::discovery::format_find_pack;
 use aice_batch_read::gitignore::GitIgnoreSet;
 use aice_batch_read::search::execute_search;
-use aice_batch_read::topo_cache::{clear_dep_cache, dep_cache_stats};
+use aice_batch_read::topo_cache::dep_cache_stats_for_root;
 use aice_batch_read::{BatchReadPack, execute_batch_read};
 use aice_find_engine::{FindWalkOpts, walk_governed_with_opts};
 use aice_governance::{
@@ -488,7 +488,7 @@ fn f28_markdown_search_fast_path_no_latency_cliff() {
     let pack = ws.run_search(search_op("boss", vec!["GAME_DESIGN.md"]));
     let elapsed_ms = t0.elapsed().as_millis();
     assert_eq!(pack.exit_code, 0, "stderr: {}", pack.stderr_output);
-    assert!(pack.emitted_output.contains("GAME_DESIGN.md:"), "out:\n{}", pack.emitted_output);
+    assert!(pack.emitted_output.contains("GAME_DESIGN.md"), "out:\n{}", pack.emitted_output);
     assert!(pack.emitted_output.contains("dungeon boss spawns"), "out:\n{}", pack.emitted_output);
     let max_ms: u128 = if cfg!(debug_assertions) { 3_000 } else { 500 };
     assert!(elapsed_ms < max_ms, "512KB MD search took {elapsed_ms}ms (expected <{max_ms}ms)");
@@ -547,7 +547,6 @@ fn f29_dotfile_parity_and_gitignore_parent_dir_negation() {
 
 #[test]
 fn f31_topo_cache_warm_hits_and_edit_invalidation() {
-    clear_dep_cache();
     let ws = TempWs::new("f31_topo_cache");
     ws.write("src/main.ts", "import { runA } from './a';\nexport const m = runA();\n");
     ws.write("src/a.ts", "import { runB } from './b';\nexport function runA() { return runB(); }\n");
@@ -564,13 +563,13 @@ fn f31_topo_cache_warm_hits_and_edit_invalidation() {
     let cold = ws.run_read(op.clone());
     assert_eq!(cold.exit_code, 0, "stderr: {}", cold.stderr_output);
     assert!(cold.multi_files.iter().any(|p| p == "src/b.ts"), "cold: {:?}", cold.multi_files);
-    let (h1, m1) = dep_cache_stats();
+    let (h1, m1) = dep_cache_stats_for_root(&ws.root);
     assert!(m1 >= 24, "expected cold misses >= 24, got ({h1}, {m1})");
 
     let warm = ws.run_read(op.clone());
     assert_eq!(warm.exit_code, 0);
     assert!(warm.multi_files.iter().any(|p| p == "src/b.ts"), "warm: {:?}", warm.multi_files);
-    let (h2, m2) = dep_cache_stats();
+    let (h2, m2) = dep_cache_stats_for_root(&ws.root);
     assert!(h2 >= h1 + 24, "expected warm cache hits, before=({h1},{m1}) after=({h2},{m2})");
     assert_eq!(m2, m1, "warm repeat should not re-parse unchanged files");
 
@@ -590,6 +589,6 @@ fn f31_topo_cache_warm_hits_and_edit_invalidation() {
         "expected invalidated dep src/c.ts, got {:?}",
         after_edit.multi_files
     );
-    let (_, m3) = dep_cache_stats();
+    let (_, m3) = dep_cache_stats_for_root(&ws.root);
     assert_eq!(m3, m2 + 1, "only edited file should re-parse: m2={m2}, m3={m3}");
 }

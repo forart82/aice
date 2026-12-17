@@ -50,7 +50,10 @@ pub fn transpile_full_aice(
             TranspileOutcome::Transpiled(module) => {
                 let printed = print_aice_with_opts(&module, opts);
                 if !printed.trim().is_empty() {
-                    return printed;
+                    if aice_aice_ir::ir_quality_guard(src, &printed) {
+                        return printed;
+                    }
+                    return src.to_string();
                 }
             }
             TranspileOutcome::UnsupportedPassthrough { raw_text, .. } => return raw_text,
@@ -82,7 +85,7 @@ pub fn transpile_slice_aice(req: &SliceTranspileReq<'_>) -> String {
         {
             let printed = print_aice_with_opts(&sub, req.opts);
             let body = printed.strip_prefix("module markdown").unwrap_or(&printed);
-            if !body.trim().is_empty() {
+            if !body.trim().is_empty() && aice_aice_ir::ir_quality_guard(&req.slice.content, &printed) {
                 return printed;
             }
         }
@@ -117,7 +120,10 @@ pub fn transpile_slice_aice(req: &SliceTranspileReq<'_>) -> String {
         }) {
             let printed = print_aice_with_opts(&sub, req.opts);
             if !printed.trim().is_empty() {
-                return printed;
+                if aice_aice_ir::ir_quality_guard(&req.slice.content, &printed) {
+                    return printed;
+                }
+                return req.slice.content.clone();
             }
         }
     }
@@ -137,6 +143,7 @@ pub fn transpile_slice_aice(req: &SliceTranspileReq<'_>) -> String {
         if let Some(printed) =
             try_clean_aice(req.lang, &cand, req.registry, req.transpiler, req.opts)
             && preserves_call_args_text(&req.slice.content, &printed)
+            && aice_aice_ir::ir_quality_guard(&req.slice.content, &printed)
         {
             return printed;
         }

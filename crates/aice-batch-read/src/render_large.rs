@@ -9,14 +9,17 @@ use aice_governance::binary_probe::{
     BinaryProbeResult, DEFAULT_BINARY_PROBE_BYTES, DEFAULT_MAX_TEXT_FILE_BYTES,
     probe_bytes_with_partial,
 };
-use aice_lang_registry::{AstSlice, detect_language};
+use aice_lang_registry::{AstSlice, LanguageId, detect_language};
 
 use crate::matcher::ResolvedTarget;
+use crate::read_enrich::header_includes_lang;
 use crate::render_large_outline::{stream_bounded_prefix, stream_outline_or_ast_target};
 use crate::render_large_stream::stream_regex_target;
 use crate::render_single::{SingleRenderResult, binary_skip_result, err_result};
 use crate::selector::TargetSelector;
 use crate::transpile::{SliceTranspileReq, transpile_slice_aice};
+
+pub(crate) const MAX_STREAM_LINE_BYTES: usize = 512 * 1024;
 
 pub(crate) fn render_oversized_target(
     target: &ResolvedTarget,
@@ -99,6 +102,16 @@ pub(crate) fn render_oversized_target(
             None,
         );
     }
+    let min_start = target
+        .spec
+        .selectors
+        .iter()
+        .filter_map(|s| match s {
+            TargetSelector::LineRange { start, .. } => Some((*start).max(1)),
+            _ => None,
+        })
+        .min()
+        .unwrap_or(1);
     let max_end = target
         .spec
         .selectors
@@ -108,25 +121,40 @@ pub(crate) fn render_oversized_target(
             _ => None,
         })
         .max()
-        .unwrap_or(1);
+        .unwrap_or(min_start)
+        .max(min_start);
 
     let stream_file = match File::open(&target.canonical) {
         Ok(f) => f,
         Err(e) => return err_result(format!("Failed reading {}: {e}", target.rel_path), None),
     };
-    let lines = match read_lines_prefix(stream_file, max_end) {
-        Ok(Some(v)) => v,
-        Ok(None) => return binary_skip_result(&target.rel_path, file_len),
+    let window = match read_lines_prefix(stream_file, min_start, max_end) {
+        Ok(StreamRead::Window(w)) => w,
+        Ok(StreamRead::Binary) => return binary_skip_result(&target.rel_path, file_len),
+        Ok(StreamRead::LineTooLong(ln)) => {
+            return err_result(
+                format!(
+                    "Line {ln} in {} exceeds 512 KiB streaming guard",
+                    target.rel_path
+                ),
+                None,
+            );
+        }
         Err(e) => return err_result(format!("Failed reading {}: {e}", target.rel_path), None),
     };
 
+    let header_has_lang = header_includes_lang(lang, op);
     let opts = TranspileOpts {
         compact: op.compact,
         include_types: op.include_types,
         preserve_docs: true,
-        emit_module_header: true,
+        emit_module_header: !header_has_lang,
     };
-    let mut header = format!("// file: {}\n", target.rel_path);
+    let mut header = if header_has_lang && lang != LanguageId::PlainText {
+        format!("// file: {} ({})\n", target.rel_path, lang.canonical_name())
+    } else {
+        format!("// file: {}\n", target.rel_path)
+    };
     if let Some(note) = &target.fuzzy_note {
         header.push_str(note);
     }
@@ -134,7 +162,7 @@ pub(crate) fn render_oversized_target(
     let mut realistic_parts = Vec::new();
     for sel in &target.spec.selectors {
         if let TargetSelector::LineRange { start, end } = sel {
-            let slice = slice_streamed_lines(&lines, *start, *end);
+            let slice = slice_streamed_lines(&window, *start, *end);
             realistic_parts.push(slice.content.clone());
             emitted.push_str(&format!("// slice: L{}-L{}\n", slice.start_line, slice.end_line));
             if op.ir && !op.raw {
@@ -182,35 +210,73 @@ fn read_probe(file: &mut File, dst: &mut [u8]) -> std::io::Result<usize> {
     Ok(pos)
 }
 
-fn read_lines_prefix(file: File, max_end: usize) -> std::io::Result<Option<Vec<String>>> {
+struct StreamWindow {
+    start_line: usize,
+    total_read: usize,
+    lines: Vec<String>,
+    last_line: Option<String>,
+}
+
+enum StreamRead {
+    Window(StreamWindow),
+    Binary,
+    LineTooLong(usize),
+}
+
+fn read_lines_prefix(file: File, min_start: usize, max_end: usize) -> std::io::Result<StreamRead> {
     let mut reader = BufReader::new(file);
-    let mut out = Vec::with_capacity(max_end.min(4096));
+    let min_s = min_start.max(1);
+    let max_e = max_end.max(min_s);
+    let mut out = Vec::with_capacity((max_e - min_s + 1).min(4096));
     let mut buf = Vec::new();
-    while out.len() < max_end {
+    let mut cur_line = 0usize;
+    let mut last_line = None;
+    let cap = (MAX_STREAM_LINE_BYTES + 1) as u64;
+
+    while cur_line < max_e {
         buf.clear();
-        let n = reader.read_until(b'\n', &mut buf)?;
+        let n = reader.by_ref().take(cap).read_until(b'\n', &mut buf)?;
         if n == 0 {
             break;
         }
+        cur_line += 1;
+        if buf.len() > MAX_STREAM_LINE_BYTES {
+            return Ok(StreamRead::LineTooLong(cur_line));
+        }
         if buf.contains(&0) {
-            return Ok(None);
+            return Ok(StreamRead::Binary);
         }
         let Ok(s) = std::str::from_utf8(&buf) else {
-            return Ok(None);
+            return Ok(StreamRead::Binary);
         };
         let line = s.strip_suffix('\n').unwrap_or(s);
         let line = line.strip_suffix('\r').unwrap_or(line);
-        out.push(line.to_string());
+        if cur_line >= min_s {
+            out.push(line.to_string());
+        } else {
+            last_line = Some(line.to_string());
+        }
     }
-    Ok(Some(out))
+    Ok(StreamRead::Window(StreamWindow {
+        start_line: min_s,
+        total_read: cur_line,
+        lines: out,
+        last_line,
+    }))
 }
 
-fn slice_streamed_lines(lines: &[String], start: usize, end: usize) -> AstSlice {
-    if lines.is_empty() {
+fn slice_streamed_lines(win: &StreamWindow, start: usize, end: usize) -> AstSlice {
+    if win.total_read == 0 {
         return AstSlice { start_line: 1, end_line: 1, content: String::new() };
     }
-    let s = start.clamp(1, lines.len());
-    let e = end.clamp(s, lines.len());
-    let content = format!("{}\n", lines[(s - 1)..e].join("\n"));
-    AstSlice { start_line: s, end_line: e, content }
+    if win.lines.is_empty() {
+        let ln = win.total_read;
+        let content = win.last_line.as_deref().map_or_else(String::new, |l| format!("{l}\n"));
+        return AstSlice { start_line: ln, end_line: ln, content };
+    }
+    let last_avail = win.start_line + win.lines.len() - 1;
+    let s = start.clamp(win.start_line, last_avail);
+    let e = end.clamp(s, last_avail);
+    let slice = &win.lines[(s - win.start_line)..=(e - win.start_line)];
+    AstSlice { start_line: s, end_line: e, content: format!("{}\n", slice.join("\n")) }
 }

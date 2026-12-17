@@ -232,9 +232,9 @@ fn f44_partial_method_ts_and_nested_python_loop_line_slices_preserve_body() {
             py_nested.emitted_output
         );
     }
-    // Subsequent complete functions stay in AICE IR
+    // Subsequent complete functions stay in AICE IR (language stated in unified // file: header)
     assert!(
-        py_nested.emitted_output.contains("module python")
+        py_nested.emitted_output.contains("(python)")
             && py_nested.emitted_output.contains("pub fn main()"),
         "expected complete subsequent functions in AICE IR:\n{}",
         py_nested.emitted_output

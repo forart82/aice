@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use aice_ast_engine::EngineRegistry;
 use aice_governance::Governed;
+use aice_lang_registry::{AdapterLookup, LanguageId};
 
 use crate::BatchReadPack;
 use crate::glob_expand::is_glob_pattern;
@@ -181,4 +183,35 @@ pub(crate) fn error_pack_with_mode(
         preserved_trivia_tokens: 0,
         wasted_input_tokens: None,
     }
+}
+
+pub(crate) fn filter_lines_by_symbol(
+    registry: &EngineRegistry,
+    lang: LanguageId,
+    src: &str,
+    sym_name: &str,
+    matched_lines: &[usize],
+) -> Vec<usize> {
+    let Some(adapter) = registry.adapter(lang) else {
+        return Vec::new();
+    };
+    let Ok(tree) = adapter.parse_cst(src) else {
+        return Vec::new();
+    };
+    let syms = adapter.extract_symbols(&tree, src);
+    let q_low = sym_name.to_ascii_lowercase();
+    let matching_spans: Vec<(usize, usize)> = syms
+        .into_iter()
+        .filter(|s| {
+            s.name.eq_ignore_ascii_case(&q_low)
+                || s.qualified_name.eq_ignore_ascii_case(&q_low)
+                || s.qualified_name.to_ascii_lowercase().contains(&q_low)
+        })
+        .map(|s| (s.start_line, s.end_line))
+        .collect();
+    matched_lines
+        .iter()
+        .copied()
+        .filter(|&ln| matching_spans.iter().any(|&(s, e)| ln >= s && ln <= e))
+        .collect()
 }

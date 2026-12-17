@@ -1,14 +1,17 @@
 use aice_aice_ir::DefaultAiceTranspiler;
 use aice_aice_ir::ir::TranspileOpts;
 use aice_ast_engine::EngineRegistry;
-use aice_governance::{OutputSurface, ReadOp};
 use aice_governance::binary_probe::DEFAULT_MAX_TEXT_FILE_BYTES;
+use aice_governance::{OutputSurface, ReadOp};
 use aice_lang_registry::{AdapterLookup, LanguageId, SymbolNode, detect_language};
 
+use crate::SeenIdiomsMap;
 use crate::budget::count_lines_exact;
+use crate::enrich_ctx::WorkspaceEnrichCtx;
 use crate::matcher::ResolvedTarget;
+use crate::read_enrich::{ReadTargetMeta, build_read_header, header_includes_lang};
 use crate::render_large::render_oversized_target;
-use crate::render_selector::{SelectorCtx, render_selector_part};
+use crate::render_selector::{SelectorCtx, SelectorOut, render_selector_part_enriched};
 use crate::selector::TargetSelector;
 use crate::transpile::{
     parse_for_read, render_outline_aice_for_surface, render_outline_aice_with_src,
@@ -34,32 +37,37 @@ pub fn render_resolved_target(
     op: &ReadOp,
     surface: OutputSurface,
 ) -> SingleRenderResult {
+    render_resolved_target_enriched(target, registry, transpiler, op, surface, true, None, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_resolved_target_enriched(
+    target: &ResolvedTarget,
+    registry: &EngineRegistry,
+    transpiler: &DefaultAiceTranspiler,
+    op: &ReadOp,
+    surface: OutputSurface,
+    is_single_target: bool,
+    enrich: Option<&mut WorkspaceEnrichCtx>,
+    mut session_seen: Option<&mut SeenIdiomsMap>,
+) -> SingleRenderResult {
     if target.is_binary {
         let bytes = std::fs::metadata(&target.canonical).map_or(0, |m| m.len());
-        return SingleRenderResult {
-            header: String::new(),
-            raw_baseline: String::new(),
-            realistic_native: None,
-            emitted: format!("// [binary file skipped: {} ({bytes} bytes)]\n", target.rel_path),
-            outline_text: String::new(),
-            lang: LanguageId::PlainText,
-            error: None,
-            wasted_payload: None,
-        };
+        return binary_skip_result(&target.rel_path, bytes);
     }
 
-    let meta = match std::fs::metadata(&target.canonical) {
+    let meta_fs = match std::fs::metadata(&target.canonical) {
         Ok(m) => m,
         Err(e) => return err_result(format!("Failed to stat {}: {e}", target.rel_path), None),
     };
-    if meta.len() > DEFAULT_MAX_TEXT_FILE_BYTES {
-        return render_oversized_target(target, meta.len(), registry, transpiler, op);
+    if meta_fs.len() > DEFAULT_MAX_TEXT_FILE_BYTES {
+        return render_oversized_target(target, meta_fs.len(), registry, transpiler, op);
     }
     let src = match std::fs::read_to_string(&target.canonical) {
         Ok(s) if !s.as_bytes().contains(&0) => s,
-        Ok(_) => return binary_skip_result(&target.rel_path, meta.len()),
+        Ok(_) => return binary_skip_result(&target.rel_path, meta_fs.len()),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-            return binary_skip_result(&target.rel_path, meta.len());
+            return binary_skip_result(&target.rel_path, meta_fs.len());
         }
         Err(e) => return err_result(format!("Failed reading {}: {e}", target.rel_path), None),
     };
@@ -96,11 +104,13 @@ pub fn render_resolved_target(
     } else {
         parse_for_read(registry, &target.canonical, &src)
     };
+    let use_ir = op.ir && !op.raw;
+    let header_has_lang = header_includes_lang(lang, op);
     let opts = TranspileOpts {
         compact: op.compact,
         include_types: op.include_types,
         preserve_docs: true,
-        emit_module_header: true,
+        emit_module_header: !header_has_lang,
     };
     let total_lines = count_lines_exact(&src);
     let syms: Vec<SymbolNode> = tree
@@ -119,47 +129,28 @@ pub fn render_resolved_target(
         .map(|ov| render_outline_aice_with_src(ov, lang, &src, &target.rel_path, false))
         .unwrap_or_default();
 
-    let mut header = if lang != LanguageId::PlainText
-        && total_lines > 3
-        && op.max_tokens.is_none()
-        && !op.raw
-        && !op.ir
-    {
-        format!("// file: {} [L1-L{total_lines}]\n", target.rel_path)
-    } else {
-        format!("// file: {}\n", target.rel_path)
-    };
-    if let Some(note) = &target.fuzzy_note {
-        header.push_str(note);
-    }
-    let mut emitted = header.clone();
-
     let is_reexport_only = outline_view.as_ref().is_some_and(|ov| ov.entries.is_empty())
         && !extract_ts_reexport_outline(lang, &src).is_empty();
     let is_full_only = target.spec.selectors.len() == 1
         && matches!(target.spec.selectors[0], TargetSelector::Full);
     let force_outline = op.outline || (op.outline_target && !target.is_expanded);
     if force_outline {
+        let meta = ReadTargetMeta::default();
+        let header = build_read_header(target, lang, total_lines, &syms, &meta, op, is_single_target, enrich);
+        let mut emitted = header.clone();
         if let Some(ov) = outline_view.as_ref() {
-            emitted.push_str(&render_outline_aice_with_src(
-                ov, lang, &src, &target.rel_path, false,
-            ));
-        } else if op.ir && !op.raw {
+            emitted.push_str(&render_outline_aice_with_src(ov, lang, &src, &target.rel_path, false));
+        } else if use_ir {
             emitted.push_str(&transpile_full_aice(transpiler, tree.as_ref(), lang, &src, &opts));
         } else {
             emitted.push_str(&src);
         }
         return SingleRenderResult {
-            header,
-            raw_baseline: src,
-            realistic_native: None,
-            emitted,
-            outline_text,
-            lang,
-            error: None,
-            wasted_payload: None,
+            header, raw_baseline: src, realistic_native: None, emitted, outline_text, lang,
+            error: None, wasted_payload: None,
         };
     }
+
     let want_auto_outline = is_full_only
         && !op.full
         && !op.raw
@@ -167,60 +158,55 @@ pub fn render_resolved_target(
         && lang != LanguageId::PlainText
         && has_outline_content;
     if want_auto_outline && let Some(ov) = outline_view.as_ref() {
+        let meta = ReadTargetMeta::default();
+        let header = build_read_header(target, lang, total_lines, &syms, &meta, op, is_single_target, enrich);
+        let mut emitted = header.clone();
         let is_mcp = matches!(surface, OutputSurface::Mcp);
-        let auto_out =
-            render_outline_aice_for_surface(ov, lang, &src, &target.rel_path, true, is_mcp);
+        let auto_out = render_outline_aice_for_surface(ov, lang, &src, &target.rel_path, true, is_mcp);
         if is_reexport_only {
             emitted.push_str(&auto_out);
-        } else if op.ir {
+        } else if use_ir {
             let full_aice = transpile_full_aice(transpiler, tree.as_ref(), lang, &src, &opts);
-            let use_auto =
-                auto_out.len() * 100 < full_aice.len() * 80 && auto_out.len() < src.len();
+            let use_auto = auto_out.len() * 100 < full_aice.len() * 80 && auto_out.len() < src.len();
             emitted.push_str(if use_auto { &auto_out } else { &full_aice });
         } else {
             let use_auto = auto_out.len() * 100 < src.len() * 80;
             emitted.push_str(if use_auto { &auto_out } else { &src });
         }
-        if !emitted.ends_with('\n') {
-            emitted.push('\n');
-        }
+        if !emitted.ends_with('\n') { emitted.push('\n'); }
         return SingleRenderResult {
-            header,
-            raw_baseline: src,
-            realistic_native: None,
-            emitted,
-            outline_text,
-            lang,
-            error: None,
-            wasted_payload: None,
+            header, raw_baseline: src, realistic_native: None, emitted, outline_text, lang,
+            error: None, wasted_payload: None,
         };
     }
 
     let ctx = SelectorCtx {
-        target,
-        src: &src,
-        total_lines,
-        lang,
-        tree: tree.as_ref(),
-        syms: &syms,
-        registry,
-        transpiler,
-        opts: &opts,
-        op,
+        target, src: &src, total_lines, lang, tree: tree.as_ref(), syms: &syms,
+        registry, transpiler, opts: &opts, op,
     };
+    let idioms_ref = enrich.as_deref().map(|e| &e.idioms).cloned();
+    let mut body = String::new();
     let mut realistic_parts = Vec::new();
+    let mut target_meta = ReadTargetMeta::default();
     for sel in &target.spec.selectors {
-        if let Err(msg) = render_selector_part(sel, &ctx, &mut emitted, &mut realistic_parts) {
+        let mut out = SelectorOut {
+            emitted: &mut body,
+            realistic_parts: &mut realistic_parts,
+            meta: &mut target_meta,
+            idioms: idioms_ref.as_ref(),
+            session_seen: session_seen.as_deref_mut(),
+        };
+        if let Err(msg) = render_selector_part_enriched(sel, &ctx, &mut out) {
             return err_result(msg, Some(src));
         }
-        if !emitted.ends_with('\n') {
-            emitted.push('\n');
-        }
+        if !body.ends_with('\n') { body.push('\n'); }
     }
+    if !body.ends_with('\n') { body.push('\n'); }
 
-    if !emitted.ends_with('\n') {
-        emitted.push('\n');
-    }
+    let header = build_read_header(
+        target, lang, total_lines, &syms, &target_meta, op, is_single_target, enrich,
+    );
+    let emitted = format!("{header}{body}");
     let has_full_or_outline = target
         .spec
         .selectors
@@ -232,14 +218,8 @@ pub fn render_resolved_target(
         Some(realistic_parts.join("\n"))
     };
     SingleRenderResult {
-        header,
-        raw_baseline: src,
-        realistic_native,
-        emitted,
-        outline_text,
-        lang,
-        error: None,
-        wasted_payload: None,
+        header, raw_baseline: src, realistic_native, emitted, outline_text, lang,
+        error: None, wasted_payload: None,
     }
 }
 

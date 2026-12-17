@@ -7,7 +7,7 @@ use aice_lang_registry::{LanguageId, detect_language};
 
 use crate::regex_compile::CompiledPattern;
 use crate::render_large_stream::{LineReadStop, for_each_utf8_line};
-use crate::search_aice::render_search_hit_aice_with_pattern;
+use crate::search_aice::render_search_hit_body;
 use crate::search_rank::{
     SearchHit, build_rg_baseline, build_windows, finalize_file_score, is_identifier_query,
     is_test_or_mock_path, score_single_line,
@@ -34,7 +34,7 @@ impl SearchSource {
         }
     }
 
-    pub(crate) fn render_chunk(
+    pub(crate) fn render_body(
         &self,
         hit: &SearchHit,
         registry: &EngineRegistry,
@@ -44,11 +44,11 @@ impl SearchSource {
         compiled: Option<&CompiledPattern>,
     ) -> String {
         match self {
-            Self::Full(src) => render_search_hit_aice_with_pattern(
+            Self::Full(src) => render_search_hit_body(
                 hit, src, registry, transpiler, line_numbers, full_mode, compiled,
             ),
             Self::Sparse { lines, .. } => {
-                let mut out = format!("{}:\n", hit.rel_path);
+                let mut out = String::new();
                 for (wi, &(ws, we)) in hit.windows.iter().enumerate() {
                     if wi > 0 {
                         out.push_str("  ..\n");
@@ -62,6 +62,38 @@ impl SearchSource {
                 out
             }
         }
+    }
+
+    pub(crate) fn render_raw_body(&self, hit: &SearchHit) -> String {
+        let mut out = String::new();
+        match self {
+            Self::Full(src) => {
+                let lines: Vec<&str> = src.lines().collect();
+                for (wi, &(ws, we)) in hit.windows.iter().enumerate() {
+                    if wi > 0 {
+                        out.push_str("  ..\n");
+                    }
+                    for ln in ws..=we {
+                        if let Some(txt) = lines.get(ln.saturating_sub(1)) {
+                            out.push_str(&format!("  L{ln}: {txt}\n"));
+                        }
+                    }
+                }
+            }
+            Self::Sparse { lines, .. } => {
+                for (wi, &(ws, we)) in hit.windows.iter().enumerate() {
+                    if wi > 0 {
+                        out.push_str("  ..\n");
+                    }
+                    for ln in ws..=we {
+                        if let Some(txt) = lines.get(&ln) {
+                            out.push_str(&format!("  L{ln}: {txt}\n"));
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 }
 

@@ -1,12 +1,10 @@
-use aice_aice_ir::DefaultAiceTranspiler;
-use aice_ast_engine::EngineRegistry;
 use aice_governance::escape_json_str;
 use aice_lang_registry::LanguageId;
 
 use crate::budget::{count_cl100k_exact, truncate_to_token_budget};
-use crate::regex_compile::CompiledPattern;
 use crate::search::SearchParams;
-use crate::search_large::SearchSource;
+use crate::search_enrich::EnrichedSearchHit;
+use crate::search_json_hits::push_hits_json;
 use crate::search_rank::SearchHit;
 
 pub(crate) struct SearchBundleOutcome {
@@ -16,14 +14,11 @@ pub(crate) struct SearchBundleOutcome {
 
 pub(crate) fn build_budgeted_bundle(
     hits: &[SearchHit],
-    sources: &[SearchSource],
-    registry: &EngineRegistry,
-    transpiler: &DefaultAiceTranspiler,
+    enriched: &[EnrichedSearchHit],
     params: &SearchParams<'_>,
-    compiled: &CompiledPattern,
     max_tokens: usize,
 ) -> SearchBundleOutcome {
-    if hits.is_empty() {
+    if hits.is_empty() || enriched.is_empty() {
         return SearchBundleOutcome { bundle: String::new(), included_indices: Vec::new() };
     }
     if max_tokens == 0 {
@@ -40,35 +35,50 @@ pub(crate) fn build_budgeted_bundle(
 
     let mut bundle = String::new();
     let mut included_indices = Vec::new();
-    let max_files = if params.full { hits.len() } else { hits.len().min(20) };
-    for (idx, (hit, src)) in hits.iter().zip(sources.iter()).take(max_files).enumerate() {
-        let chunk = src.render_chunk(
-            hit,
-            registry,
-            transpiler,
-            params.line_numbers,
-            params.full,
-            Some(compiled),
-        );
-        if idx > 0 && count_cl100k_exact(&format!("{bundle}{chunk}")) > max_tokens {
+    let max_files = enriched.len();
+    for (idx, eh) in enriched.iter().enumerate() {
+        let hit = &hits[eh.hit_idx];
+        let chunk = eh.rendered.as_str();
+        let sep = if idx > 0 && !bundle.ends_with("\n\n") { "\n" } else { "" };
+        if idx > 0 && count_cl100k_exact(&format!("{bundle}{sep}{chunk}")) > max_tokens {
             let rem = hits.len().saturating_sub(idx);
             let bundle = append_search_hint(bundle, rem, params.pattern, &hit.rel_path, max_tokens);
             return SearchBundleOutcome { bundle, included_indices };
         }
-        if idx == 0 && count_cl100k_exact(&chunk) > max_tokens {
+        if idx == 0 && count_cl100k_exact(chunk) > max_tokens {
             let rem = hits.len().saturating_sub(1);
             let hint = (rem > 0)
                 .then(|| pick_search_hint_line(rem, params.pattern, &hits[1].rel_path, max_tokens))
                 .flatten();
-            let (trimmed, _) = truncate_to_token_budget(&chunk, max_tokens, hint.as_deref());
+            let stripped = strip_optional_frame_lines(chunk);
+            let compact = compact_primary_chunk(eh);
+            let cand = if count_cl100k_exact(&stripped) <= max_tokens {
+                stripped
+            } else if count_cl100k_exact(&compact) <= max_tokens {
+                compact
+            } else if count_cl100k_exact(&stripped) < count_cl100k_exact(chunk) {
+                stripped
+            } else {
+                compact
+            };
+            if count_cl100k_exact(&cand) <= max_tokens {
+                let with_hint = if rem > 0 {
+                    append_search_hint(cand, rem, params.pattern, &hits[1].rel_path, max_tokens)
+                } else {
+                    cand
+                };
+                return SearchBundleOutcome { bundle: with_hint, included_indices: vec![eh.hit_idx] };
+            }
+            let (trimmed, _) = truncate_to_token_budget(&cand, max_tokens, hint.as_deref());
             if has_search_hit_content(&hit.rel_path, hit.lang, &trimmed) {
-                return SearchBundleOutcome { bundle: trimmed, included_indices: vec![0] };
+                return SearchBundleOutcome { bundle: trimmed, included_indices: vec![eh.hit_idx] };
             }
             let notice = pick_omitted_search_notice(hits.len(), params.pattern, &hit.rel_path, max_tokens);
             return SearchBundleOutcome { bundle: notice, included_indices: Vec::new() };
         }
-        bundle.push_str(&chunk);
-        included_indices.push(idx);
+        bundle.push_str(sep);
+        bundle.push_str(chunk);
+        included_indices.push(eh.hit_idx);
     }
     if hits.len() > max_files {
         let rem = hits.len() - max_files;
@@ -82,6 +92,30 @@ pub(crate) fn build_budgeted_bundle(
         return SearchBundleOutcome { bundle, included_indices };
     }
     SearchBundleOutcome { bundle, included_indices }
+}
+
+fn strip_optional_frame_lines(chunk: &str) -> String {
+    let mut out = String::with_capacity(chunk.len());
+    for (i, line) in chunk.lines().enumerate() {
+        let t = line.trim();
+        if i > 0
+            && (t.starts_with("// git")
+                || t.starts_with("//   ")
+                || t.starts_with("// uses:")
+                || t.starts_with("// used-by:")
+                || t.starts_with("// also-in")
+                || t.starts_with("// idioms:"))
+        {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+fn compact_primary_chunk(eh: &EnrichedSearchHit) -> String {
+    format!("// #{} {}\n{}", eh.rank, eh.frame.path, eh.code)
 }
 
 fn is_slice_line_marker(t: &str) -> bool {
@@ -99,18 +133,30 @@ fn is_slice_line_marker(t: &str) -> bool {
 }
 
 fn has_search_hit_content(rel_path: &str, lang: LanguageId, text: &str) -> bool {
-    let expected_hdr = format!("{rel_path}:");
+    let expected_raw_hdr = format!("{rel_path}:");
     let mut lines = text.lines();
     let Some(first) = lines.next() else {
         return false;
     };
-    if first.trim() != expected_hdr {
+    let ft = first.trim();
+    let header_ok = ft == expected_raw_hdr || (ft.starts_with("// #") && ft.contains(rel_path));
+    if !header_ok {
         return false;
     }
     let is_code_aice = lang != LanguageId::PlainText;
     lines.any(|l| {
         let t = l.trim();
-        if t.is_empty() || t == ".." || t.starts_with("// ...") || t.starts_with("// +") {
+        if t.is_empty()
+            || t == ".."
+            || t.starts_with("// ...")
+            || t.starts_with("// +")
+            || t.starts_with("// git")
+            || t.starts_with("//   ")
+            || t.starts_with("// uses:")
+            || t.starts_with("// used-by:")
+            || t.starts_with("// also-in")
+            || t.starts_with("// idioms:")
+        {
             return false;
         }
         if is_code_aice && (l.starts_with("  module ") || l.starts_with("  lang ") || is_slice_line_marker(t)) {
@@ -145,13 +191,13 @@ pub(crate) fn budget_files_with_matches(
 ) -> (String, Vec<String>) {
     if json {
         let Some(_) = explicit_max_tokens else {
-            return (format_search_json(pattern, sorted_paths, "", true), sorted_paths.to_vec());
+            return (format_search_json(pattern, sorted_paths, &[], "", true), sorted_paths.to_vec());
         };
         let mut lo = 0usize;
         let mut hi = sorted_paths.len();
         while lo < hi {
             let mid = lo + (hi - lo).div_ceil(2);
-            let cand = format_search_json(pattern, &sorted_paths[..mid], "", true);
+            let cand = format_search_json(pattern, &sorted_paths[..mid], &[], "", true);
             if count_cl100k_exact(&cand) <= budget {
                 lo = mid;
             } else {
@@ -159,7 +205,7 @@ pub(crate) fn budget_files_with_matches(
             }
         }
         let kept = sorted_paths[..lo].to_vec();
-        return (format_search_json(pattern, &kept, "", true), kept);
+        return (format_search_json(pattern, &kept, &[], "", true), kept);
     }
     let joined = format!("{}\n", sorted_paths.join("\n"));
     if explicit_max_tokens.is_none() || count_cl100k_exact(&joined) <= budget {
@@ -217,6 +263,7 @@ fn append_search_hint(
 pub(crate) fn format_search_json(
     pattern: &str,
     files: &[String],
+    hits: &[EnrichedSearchHit],
     formatted_bundle: &str,
     files_with_matches: bool,
 ) -> String {
@@ -237,6 +284,8 @@ pub(crate) fn format_search_json(
     }
     out.push(']');
     if !files_with_matches {
+        out.push_str(",\n  \"hits\": ");
+        push_hits_json(hits, &mut out);
         out.push_str(",\n  \"formattedBundle\": ");
         escape_json_str(formatted_bundle.trim_end_matches('\n'), &mut out);
     }
