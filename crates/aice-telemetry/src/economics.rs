@@ -8,6 +8,7 @@ pub use crate::economics_reconcile::{
     RepeatReadTracker, RuleBreakEvenMetrics, calc_pct, compute_rule_break_even_metrics,
     mcp_schema_budget_cl100k, rule_overhead_budget_cl100k,
 };
+use crate::economics_turns::compute_turn_economics;
 use crate::error_log::TelemetryErrorEvent;
 use crate::record::{CanonicalTelemetryCommand, TelemetryEvent};
 
@@ -43,6 +44,12 @@ pub struct ProjectSystemicEconomics {
     pub realistic_saved_cl100k: isize,
     pub write_wire_saved_cl100k: isize,
     pub cost_weighted_write_delta_cl100k: isize,
+    pub eliminated_followup_read_turns: usize,
+    pub partial_commit_turns_saved: usize,
+    pub inline_context_turns_saved: usize,
+    pub estimated_turns_saved: isize,
+    pub single_call_token_overhead_cl100k: usize,
+    pub turn_efficiency_verdict: &'static str,
 }
 
 pub fn compute_project_systemic_economics(
@@ -243,6 +250,8 @@ pub fn compute_project_systemic_economics(
         "TOKEN-CONSUMING"
     };
 
+    let turn_econ = compute_turn_economics(&sorted, &failures, seq_pag_turns, healthy_splice);
+
     ProjectSystemicEconomics {
         by_command,
         wrapper_tax_cl100k: wrapper_tax,
@@ -274,5 +283,11 @@ pub fn compute_project_systemic_economics(
         realistic_saved_cl100k: real_saved_sum,
         write_wire_saved_cl100k: write_wire_saved,
         cost_weighted_write_delta_cl100k: write_non_err_cw_delta,
+        eliminated_followup_read_turns: turn_econ.eliminated_followup_read_turns,
+        partial_commit_turns_saved: turn_econ.partial_commit_turns_saved,
+        inline_context_turns_saved: turn_econ.inline_context_turns_saved,
+        estimated_turns_saved: turn_econ.estimated_turns_saved,
+        single_call_token_overhead_cl100k: turn_econ.single_call_token_overhead_cl100k,
+        turn_efficiency_verdict: turn_econ.turn_efficiency_verdict,
     }
 }

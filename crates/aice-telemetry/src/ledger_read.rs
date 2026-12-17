@@ -1,0 +1,119 @@
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+
+use crate::env::{is_ephemeral_path, resolve_routing_path_with, std_env};
+use crate::ledger::resolve_gains_path;
+use crate::record::TelemetryEvent;
+use crate::routing::{RoutingEvent, RoutingHealthSummary, compute_routing_stats};
+
+pub(crate) fn stream_jsonl_lines(path: &Path, mut on_line: impl FnMut(&str)) -> std::io::Result<()> {
+    let file = File::open(path)?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut buf = Vec::with_capacity(4096);
+    loop {
+        buf.clear();
+        let n = reader.read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            continue;
+        };
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            on_line(trimmed);
+        }
+    }
+    Ok(())
+}
+
+pub fn load_telemetry_events(ledger_path: &Path, drop_ephemeral: bool) -> Vec<TelemetryEvent> {
+    let mut events = Vec::new();
+    let _ = stream_jsonl_lines(ledger_path, |trimmed| {
+        if let Some(ev) = TelemetryEvent::from_json_line(trimmed)
+            && !(drop_ephemeral && is_ephemeral_path(Path::new(&ev.project_root)))
+        {
+            events.push(ev);
+        }
+    });
+    events
+}
+
+pub fn load_routing_events(routing_path: &Path, drop_ephemeral: bool) -> Vec<RoutingEvent> {
+    let mut events = Vec::new();
+    let _ = stream_jsonl_lines(routing_path, |trimmed| {
+        if let Some(ev) = RoutingEvent::from_json_line(trimmed)
+            && !(drop_ephemeral
+                && !ev.project_root.is_empty()
+                && is_ephemeral_path(Path::new(&ev.project_root)))
+        {
+            events.push(ev);
+        }
+    });
+    events
+}
+
+pub fn load_routing_events_for_ledger(
+    ledger_path: &Path,
+    drop_ephemeral: bool,
+) -> Vec<RoutingEvent> {
+    let mut candidates = Vec::new();
+    if let Some(env_r) = std_env("AICE_ROUTING_TELEMETRY_PATH") {
+        candidates.push(PathBuf::from(env_r));
+    }
+    if let Some(parent) = ledger_path.parent() {
+        candidates.push(parent.join("routing.jsonl"));
+    }
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for cand in candidates {
+        if seen.contains(&cand) || !cand.is_file() {
+            continue;
+        }
+        seen.push(cand.clone());
+        out.extend(load_routing_events(&cand, drop_ephemeral));
+    }
+    out
+}
+
+pub fn check_routing_ledger_health() -> RoutingHealthSummary {
+    let gains_path = resolve_gains_path();
+    let routing_path = resolve_routing_path_with(None, &std_env);
+    let mut anc = routing_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    while !anc.exists() && anc.pop() {}
+    let parent_writable = anc.is_dir()
+        && std::fs::read_dir(&anc).is_ok()
+        && std::fs::metadata(&anc).is_ok_and(|m| !m.permissions().readonly());
+    let exists = routing_path.is_file();
+    let (readable, writable, routing_events) = if exists {
+        let r = File::open(&routing_path).is_ok();
+        let w = std::fs::metadata(&routing_path).is_ok_and(|m| !m.permissions().readonly());
+        let evs = if r { load_routing_events(&routing_path, false) } else { Vec::new() };
+        (r, w, evs)
+    } else if routing_path.exists() {
+        (false, false, Vec::new())
+    } else {
+        (parent_writable, parent_writable, Vec::new())
+    };
+    let gains_events = if gains_path.is_file() {
+        load_telemetry_events(&gains_path, false)
+    } else {
+        Vec::new()
+    };
+    let event_count = routing_events.len();
+    let stats = compute_routing_stats(&gains_events, &routing_events);
+    RoutingHealthSummary {
+        routing_path,
+        exists,
+        parent_writable,
+        readable,
+        writable,
+        event_count,
+        stats,
+    }
+}

@@ -1364,3 +1364,178 @@ fn f60_concurrent_16_thread_64_op_jsonl_append_has_zero_corruption_or_drops() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn concurrent_append_and_compaction_has_zero_loss_or_corruption() {
+    use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    use aice_telemetry::TelemetryEvent;
+
+    let tmp = unique_temp_dir("compact_race");
+    let gains = tmp.join("gains.jsonl");
+    let proj = PathBuf::from("/home/test/real_compact_race_ws");
+    let ephem_proj = PathBuf::from("/tmp/ephemeral_compact_race_ws");
+
+    // Seed initial rows (2 real + 2 ephemeral) so compactor has immediate work from iteration 0.
+    let env_empty = |_: &str| -> Option<String> { None };
+    for seed_idx in 0..2 {
+        let label = format!("src/seed_{seed_idx}.rs");
+        meter_rich_payload_with(
+            &TelemetryRichInput {
+                project_root: &proj,
+                file_label: &label,
+                op_kind: TelemetryOpKind::Read,
+                surface_label: "cli",
+                raw_baseline: "pub fn seed() -> i32 { 1 }\n",
+                emitted_payload: "fn seed() -> i32 = 1",
+                realistic_native_payload: None,
+                multi_files: &[],
+                language: Some("Rust"),
+                agent: Some("cli"),
+                is_search_mode: false,
+                preserved_trivia_tokens: 0,
+                wasted_input_tokens: None,
+                explicit_telemetry_path: Some(&gains),
+                record_ledger: true,
+                should_meter_bpe: false,
+            },
+            &env_empty,
+        );
+    }
+
+    const WRITERS: usize = 8;
+    const OPS_PER_WRITER: usize = 40;
+    const COMPACTORS: usize = 2;
+    const EXPECTED_REAL_WRITES: usize = WRITERS * OPS_PER_WRITER;
+
+    let barrier = Arc::new(Barrier::new(WRITERS + COMPACTORS));
+    let writers_done = Arc::new(AtomicBool::new(false));
+    let mut writer_handles = Vec::with_capacity(WRITERS);
+
+    for tid in 0..WRITERS {
+        let b = Arc::clone(&barrier);
+        let g_path = gains.clone();
+        let p_root = proj.clone();
+        let e_root = ephem_proj.clone();
+        writer_handles.push(thread::spawn(move || {
+            let env_none = |_: &str| -> Option<String> { None };
+            b.wait();
+            for op in 0..OPS_PER_WRITER {
+                let label = format!("src/real_w{tid:02}_op{op:03}.rs");
+                let res = meter_rich_payload_with(
+                    &TelemetryRichInput {
+                        project_root: &p_root,
+                        file_label: &label,
+                        op_kind: TelemetryOpKind::Read,
+                        surface_label: "cli",
+                        raw_baseline: "pub fn work(v: usize) -> usize { v + 1 }\n",
+                        emitted_payload: "fn work(v: usize) -> usize = v + 1",
+                        realistic_native_payload: None,
+                        multi_files: &[],
+                        language: Some("Rust"),
+                        agent: Some("cli"),
+                        is_search_mode: false,
+                        preserved_trivia_tokens: 0,
+                        wasted_input_tokens: None,
+                        explicit_telemetry_path: Some(&g_path),
+                        record_ledger: true,
+                        should_meter_bpe: false,
+                    },
+                    &env_none,
+                );
+                assert!(res.summary.ledger_path.is_some(), "expected write recorded for {label}");
+                // Interleave ephemeral rows so compaction actually drops rows while rewriting.
+                if op % 5 == 0 {
+                    let ephem_label = format!("src/ephem_w{tid:02}_op{op:03}.rs");
+                    let _ = meter_rich_payload_with(
+                        &TelemetryRichInput {
+                            project_root: &e_root,
+                            file_label: &ephem_label,
+                            op_kind: TelemetryOpKind::Read,
+                            surface_label: "cli",
+                            raw_baseline: "pub fn ephem() {}\n",
+                            emitted_payload: "fn ephem()",
+                            realistic_native_payload: None,
+                            multi_files: &[],
+                            language: Some("Rust"),
+                            agent: Some("cli"),
+                            is_search_mode: false,
+                            preserved_trivia_tokens: 0,
+                            wasted_input_tokens: None,
+                            explicit_telemetry_path: Some(&g_path),
+                            record_ledger: true,
+                            should_meter_bpe: false,
+                        },
+                        &env_none,
+                    );
+                }
+            }
+        }));
+    }
+
+    let mut compactor_handles = Vec::with_capacity(COMPACTORS);
+    for _ in 0..COMPACTORS {
+        let b = Arc::clone(&barrier);
+        let g_path = gains.clone();
+        let done = Arc::clone(&writers_done);
+        compactor_handles.push(thread::spawn(move || {
+            let mut runs = 0usize;
+            b.wait();
+            while !done.load(Ordering::Acquire) || runs < 4 {
+                let res = compact_telemetry_ledger(Some(&g_path))
+                    .expect("concurrent compaction must never error");
+                assert_eq!(res.dropped_invalid, 0, "compaction observed corrupted JSONL line");
+                runs += 1;
+                thread::yield_now();
+                if runs >= 40 && !done.load(Ordering::Acquire) {
+                    thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            runs
+        }));
+    }
+
+    for h in writer_handles {
+        h.join().expect("writer thread panicked");
+    }
+    writers_done.store(true, Ordering::Release);
+    let mut total_compactions = 0usize;
+    for h in compactor_handles {
+        total_compactions += h.join().expect("compactor thread panicked");
+    }
+    assert!(total_compactions >= COMPACTORS, "expected compactions to actually run");
+
+    let final_compact = compact_telemetry_ledger(Some(&gains)).expect("final compact");
+    assert_eq!(final_compact.dropped_invalid, 0, "zero invalid lines allowed");
+
+    let raw = fs::read_to_string(&gains).expect("read compacted gains.jsonl");
+    assert!(raw.ends_with('\n'), "gains.jsonl must end with newline");
+    let lines: Vec<&str> = raw.strip_suffix('\n').unwrap().split('\n').collect();
+    let mut seen_labels = BTreeSet::new();
+    for (idx, line) in lines.iter().enumerate() {
+        assert!(!line.trim().is_empty(), "blank line at {idx}");
+        assert!(parse_json(line).is_ok(), "malformed JSON at {idx}: {line}");
+        let ev = TelemetryEvent::from_json_line(line)
+            .unwrap_or_else(|| panic!("failed TelemetryEvent parse at {idx}: {line}"));
+        assert_eq!(ev.project_root, proj.to_string_lossy(), "ephemeral row survived final compaction");
+        assert!(seen_labels.insert(ev.file_path.clone()), "duplicate row detected: {}", ev.file_path);
+    }
+
+    let expected_total = EXPECTED_REAL_WRITES + 2;
+    assert_eq!(
+        seen_labels.len(),
+        expected_total,
+        "ZERO-LOSS VIOLATION: expected {expected_total} real rows, found {} after {total_compactions} concurrent compactions",
+        seen_labels.len()
+    );
+    for tid in 0..WRITERS {
+        for op in 0..OPS_PER_WRITER {
+            let expected = format!("src/real_w{tid:02}_op{op:03}.rs");
+            assert!(seen_labels.contains(&expected), "lost appended row {expected}");
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}

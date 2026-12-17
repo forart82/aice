@@ -2,15 +2,23 @@ use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use crate::env::resolve_gains_path_with;
 use crate::env::{
     is_ephemeral_path, is_ephemeral_workspace_with, resolve_errors_path_with,
     resolve_routing_path_with, std_env,
 };
+pub(crate) use crate::ledger_read::stream_jsonl_lines;
+pub use crate::ledger_read::{
+    check_routing_ledger_health, load_routing_events, load_routing_events_for_ledger,
+    load_telemetry_events,
+};
 use crate::record::TelemetryEvent;
 pub use crate::record_codec::CompactTelemetryRecord;
-use crate::routing::{RoutingEvent, RoutingHealthSummary, compute_routing_stats};
+use crate::routing::RoutingEvent;
+
+static COMPACT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
     static SUPPRESSION_DEPTH: Cell<usize> = const { Cell::new(0) };
@@ -71,22 +79,61 @@ pub fn should_exclude_from_global_ledger_with(
     is_ephemeral_workspace_with(None, Some(project_root), None, explicit_telemetry, env_fn)
 }
 
-pub(crate) fn append_jsonl_line(path: &Path, mut json_line: String) -> std::io::Result<()> {
+struct FileLockGuard {
+    file: File,
+    locked: bool,
+}
+
+impl Drop for FileLockGuard {
+    fn drop(&mut self) {
+        if self.locked {
+            let _ = self.file.unlock();
+        }
+    }
+}
+
+fn lock_open_file(file: &File) -> std::io::Result<bool> {
+    loop {
+        match file.lock() {
+            Ok(()) => return Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn acquire_ledger_lock(path: &Path) -> std::io::Result<FileLockGuard> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
+    let mut lock_os = path.as_os_str().to_os_string();
+    lock_os.push(".lock");
+    let lock_path = PathBuf::from(lock_os);
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    let locked = lock_open_file(&file)?;
+    Ok(FileLockGuard { file, locked })
+}
+
+fn unique_compact_tmp_path(path: &Path) -> PathBuf {
+    let seq = COMPACT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut os = path.as_os_str().to_os_string();
+    os.push(format!(".{}.{seq}.tmp", std::process::id()));
+    PathBuf::from(os)
+}
+
+pub(crate) fn append_jsonl_line(path: &Path, mut json_line: String) -> std::io::Result<()> {
+    let _sidecar_lock = acquire_ledger_lock(path)?;
     json_line.push('\n');
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    let locked = loop {
-        match file.lock() {
-            Ok(()) => break true,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => break false,
-            Err(e) => return Err(e),
-        }
-    };
+    let locked = lock_open_file(&file)?;
     let write_res = file.write_all(json_line.as_bytes());
     if locked {
         let _ = file.unlock();
@@ -108,122 +155,37 @@ pub fn append_routing_event(path: &Path, event: &RoutingEvent) -> std::io::Resul
     append_jsonl_line(path, event.to_json_line())
 }
 
-pub(crate) fn stream_jsonl_lines(path: &Path, mut on_line: impl FnMut(&str)) -> std::io::Result<()> {
-    let file = File::open(path)?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
-    let mut buf = Vec::with_capacity(4096);
-    loop {
-        buf.clear();
-        let n = reader.read_until(b'\n', &mut buf)?;
-        if n == 0 {
-            break;
-        }
-        let Ok(line) = std::str::from_utf8(&buf) else {
-            continue;
-        };
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            on_line(trimmed);
-        }
+fn empty_compaction(telemetry_path: PathBuf) -> CompactionResult {
+    CompactionResult {
+        telemetry_path,
+        total_lines: 0,
+        kept_rows: 0,
+        dropped_ephemeral: 0,
+        dropped_invalid: 0,
     }
-    Ok(())
-}
-
-pub fn load_telemetry_events(ledger_path: &Path, drop_ephemeral: bool) -> Vec<TelemetryEvent> {
-    let mut events = Vec::new();
-    let _ = stream_jsonl_lines(ledger_path, |trimmed| {
-        if let Some(ev) = TelemetryEvent::from_json_line(trimmed)
-            && !(drop_ephemeral && is_ephemeral_path(Path::new(&ev.project_root)))
-        {
-            events.push(ev);
-        }
-    });
-    events
-}
-
-pub fn load_routing_events(routing_path: &Path, drop_ephemeral: bool) -> Vec<RoutingEvent> {
-    let mut events = Vec::new();
-    let _ = stream_jsonl_lines(routing_path, |trimmed| {
-        if let Some(ev) = RoutingEvent::from_json_line(trimmed)
-            && !(drop_ephemeral
-                && !ev.project_root.is_empty()
-                && is_ephemeral_path(Path::new(&ev.project_root)))
-        {
-            events.push(ev);
-        }
-    });
-    events
-}
-
-pub fn load_routing_events_for_ledger(
-    ledger_path: &Path,
-    drop_ephemeral: bool,
-) -> Vec<RoutingEvent> {
-    let mut candidates = Vec::new();
-    if let Some(env_r) = std_env("AICE_ROUTING_TELEMETRY_PATH") {
-        candidates.push(PathBuf::from(env_r));
-    }
-    if let Some(parent) = ledger_path.parent() {
-        candidates.push(parent.join("routing.jsonl"));
-    }
-    let mut seen = Vec::new();
-    let mut out = Vec::new();
-    for cand in candidates {
-        if seen.contains(&cand) || !cand.is_file() {
-            continue;
-        }
-        seen.push(cand.clone());
-        out.extend(load_routing_events(&cand, drop_ephemeral));
-    }
-    out
-}
-
-pub fn check_routing_ledger_health() -> RoutingHealthSummary {
-    let gains_path = resolve_gains_path();
-    let routing_path = resolve_routing_path_with(None, &std_env);
-    let mut anc = routing_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
-    while !anc.exists() && anc.pop() {}
-    let parent_writable = anc.is_dir()
-        && std::fs::read_dir(&anc).is_ok()
-        && std::fs::metadata(&anc).is_ok_and(|m| !m.permissions().readonly());
-    let exists = routing_path.is_file();
-    let (readable, writable, routing_events) = if exists {
-        let r = File::open(&routing_path).is_ok();
-        let w = std::fs::metadata(&routing_path).is_ok_and(|m| !m.permissions().readonly());
-        let evs = if r { load_routing_events(&routing_path, false) } else { Vec::new() };
-        (r, w, evs)
-    } else if routing_path.exists() {
-        (false, false, Vec::new())
-    } else {
-        (parent_writable, parent_writable, Vec::new())
-    };
-    let gains_events = if gains_path.is_file() { load_telemetry_events(&gains_path, false) } else { Vec::new() };
-    let event_count = routing_events.len();
-    let stats = compute_routing_stats(&gains_events, &routing_events);
-    RoutingHealthSummary { routing_path, exists, parent_writable, readable, writable, event_count, stats }
 }
 
 pub fn compact_telemetry_ledger(explicit_path: Option<&Path>) -> std::io::Result<CompactionResult> {
     let path = resolve_gains_path_with(explicit_path, &std_env);
     if !path.is_file() {
-        return Ok(CompactionResult {
-            telemetry_path: path,
-            total_lines: 0,
-            kept_rows: 0,
-            dropped_ephemeral: 0,
-            dropped_invalid: 0,
-        });
+        return Ok(empty_compaction(path));
     }
-    let tmp_path = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
+    let _sidecar_lock = acquire_ledger_lock(&path)?;
+    if !path.is_file() {
+        return Ok(empty_compaction(path));
+    }
+    let source = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .or_else(|_| File::open(&path))?;
+    let src_locked = lock_open_file(&source)?;
+    let tmp_path = unique_compact_tmp_path(&path);
     let mut out = File::create(&tmp_path)?;
     let (mut total_lines, mut kept_rows, mut dropped_ephemeral, mut dropped_invalid) = (0, 0, 0, 0);
     let mut write_err: Option<std::io::Error> = None;
 
-    let mut reader = BufReader::with_capacity(64 * 1024, File::open(&path)?);
+    let mut reader = BufReader::with_capacity(64 * 1024, source);
     let mut buf = Vec::with_capacity(4096);
     loop {
         buf.clear();
@@ -252,6 +214,11 @@ pub fn compact_telemetry_ledger(explicit_path: Option<&Path>) -> std::io::Result
             None => dropped_invalid += 1,
         }
     }
+    let source = reader.into_inner();
+    if src_locked {
+        let _ = source.unlock();
+    }
+    drop(source);
     if let Some(e) = write_err {
         drop(out);
         let _ = std::fs::remove_file(&tmp_path);
@@ -263,11 +230,26 @@ pub fn compact_telemetry_ledger(explicit_path: Option<&Path>) -> std::io::Result
         let _ = std::fs::remove_file(&tmp_path);
         return Err(e);
     }
-    Ok(CompactionResult { telemetry_path: path, total_lines, kept_rows, dropped_ephemeral, dropped_invalid })
+    Ok(CompactionResult {
+        telemetry_path: path,
+        total_lines,
+        kept_rows,
+        dropped_ephemeral,
+        dropped_invalid,
+    })
 }
 
 fn remove_if_exists(path: &Path) -> std::io::Result<bool> {
-    if path.exists() { std::fs::remove_file(path)?; Ok(true) } else { Ok(false) }
+    if !path.exists() {
+        return Ok(false);
+    }
+    let _sidecar_lock = acquire_ledger_lock(path)?;
+    if path.exists() {
+        std::fs::remove_file(path)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 pub fn reset_telemetry_history(explicit_path: Option<&Path>) -> std::io::Result<ResetResult> {
@@ -277,5 +259,12 @@ pub fn reset_telemetry_history(explicit_path: Option<&Path>) -> std::io::Result<
     let removed_gains = remove_if_exists(&telemetry_path)?;
     let removed_errors = remove_if_exists(&errors_path)?;
     let removed_routing = remove_if_exists(&routing_path)?;
-    Ok(ResetResult { telemetry_path, errors_path, routing_path, removed_gains, removed_errors, removed_routing })
+    Ok(ResetResult {
+        telemetry_path,
+        errors_path,
+        routing_path,
+        removed_gains,
+        removed_errors,
+        removed_routing,
+    })
 }

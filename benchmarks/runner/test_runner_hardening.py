@@ -2430,6 +2430,209 @@ class RunnerHardeningTests(unittest.TestCase):
         ]:
             self.assertFalse(fn(ok_cmd), f"Unexpected false-positive shell bypass for: {ok_cmd!r}")
 
+    def test_turn_first_seven_claim_scorecard_and_metadata_overhead_disclosure(self) -> None:
+        import report  # noqa: PLC0415
+        import stats  # noqa: PLC0415
+
+        def _row(
+            cid: str,
+            arm: str,
+            q: float,
+            turns: int,
+            uncached_in: int,
+            tool_calls: int,
+            first_try: bool,
+        ) -> dict:
+            return {
+                "provenance": {
+                    "tier": "C",
+                    "case_id": cid,
+                    "arm": arm,
+                    "repeat_idx": 1,
+                    "git_commit": "abc123def",
+                    "git_dirty": False,
+                    "aice_binary_sha256": "deadbeef" * 8,
+                    "model": "gemini-4-hydrogen-medium",
+                },
+                "status": "PASS",
+                "correctness": {
+                    "compiler_ok": True,
+                    "tests_passed": 10,
+                    "tests_total": 10,
+                    "silent_corruptions": 0,
+                    "rollback_ok": True,
+                    "passthrough_count": 0,
+                },
+                "provider_usage": {
+                    "uncached_input_tokens": uncached_in,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 200,
+                    "thinking_tokens": 0,
+                    "total_tokens": uncached_in + 200,
+                    "billable_quota_Q": q,
+                },
+                "turns_and_tools": {
+                    "llm_turns": turns,
+                    "tool_calls_total": tool_calls,
+                    "tool_calls_failed": 0,
+                    "aice_tool_failed": 0,
+                    "host_tool_call_errors": 0,
+                    "aice_splice_calls": 1,
+                    "aice_splice_failed": 0,
+                    "aice_read_failed": 0,
+                    "native_tool_failed": 0,
+                    "shell_cmd_failed": 0,
+                    "retry_turns": 0,
+                    "aice_retry_turns": 0,
+                    "isolation_violations": 0,
+                },
+                "surface_usage": {
+                    "aice_mcp_calls": 0,
+                    "aice_mcp_by_tool": {},
+                    "aice_cli_calls": tool_calls if "aice" in arm else 0,
+                    "aice_cli_by_subcommand": {"search": 1, "splice": 1} if "aice" in arm else {},
+                    "rtk_shell_calls": 0,
+                    "mcp_schema_reads": 0,
+                    "native_file_calls": 0 if "aice" in arm else tool_calls,
+                    "aice_mcp_share_pct": 0.0,
+                    "aice_cli_share_pct": 100.0 if "aice" in arm else 0.0,
+                },
+                "timing": {"wall_ms": 5000.0, "oracle_ms": 100.0},
+                "quality": {
+                    "lint_ok": True,
+                    "lint_warnings": 0,
+                    "first_try_verify_ok": first_try,
+                    "hidden_tests_passed": 6,
+                    "hidden_tests_total": 6,
+                    "diff_churn_loc": 20,
+                    "syntax_firewall_blocks": 0,
+                },
+            }
+
+        rows = [
+            # HO26: richer metadata (+300t/call), REDUCES turns (4 vs 7), saves Q(S)
+            _row("HO26_symfony_php_twig", "gemini_native", 8500.0, 7, 4200, 7, False),
+            _row("HO26_symfony_php_twig", "gemini_aice_cli", 6000.0, 4, 3600, 4, True),
+            # HO22: leaner per call, REDUCES turns (5 vs 7), saves Q(S)
+            _row("HO22_monorepo", "gemini_native", 9000.0, 7, 4900, 7, True),
+            _row("HO22_monorepo", "gemini_aice_cli", 6500.0, 5, 3000, 5, True),
+            # HO06: richer metadata (+400t/call), ZERO turn reduction (3 vs 3), costs MORE Q(S)
+            _row("HO06_tiny_neg_control", "gemini_native", 1200.0, 3, 1200, 3, True),
+            _row("HO06_tiny_neg_control", "gemini_aice_cli", 1800.0, 3, 2400, 3, True),
+        ]
+        by_case: dict[str, dict[str, list[dict]]] = {}
+        for r in rows:
+            by_case.setdefault(r["provenance"]["case_id"], {}).setdefault(r["provenance"]["arm"], []).append(r)
+
+        pair = stats.paired_comparison(by_case, "gemini_native", "gemini_aice_cli")
+        self.assertEqual(pair["cases_saved_turns"], 2)
+        self.assertEqual(pair["cases_extra_turns"], 0)
+        no_gain = pair["metadata_overhead_no_turn_gain_cases"]
+        self.assertEqual([c["case_id"] for c in no_gain], ["HO06_tiny_neg_control"])
+        self.assertAlmostEqual(no_gain[0]["delta_in_per_call"], 400.0, places=1)
+        self.assertEqual(no_gain[0]["delta_turns"], 0.0)
+        with_gain = pair["metadata_overhead_with_turn_gain_cases"]
+        self.assertEqual([c["case_id"] for c in with_gain], ["HO26_symfony_php_twig"])
+
+        claims = stats.evaluate_seven_claims(rows, by_case, "gemini_aice_cli", "gemini_native")
+        self.assertEqual(len(claims), 7)
+        # Tier-1 Turn Reduction & Reliability claims must appear before Tier-2 Billable Quota
+        names = [c[0] for c in claims]
+        self.assertLess(names.index("5. Saves LLM Turns"), names.index("4. Saves Billable Quota"))
+        self.assertLess(names.index("2. No Extra Turns"), names.index("4. Saves Billable Quota"))
+        self.assertLess(names.index("1. Works / Zero Corruptions"), names.index("4. Saves Billable Quota"))
+        claim_map = {c[0]: (c[1], c[2]) for c in claims}
+        self.assertIn("[Tier-1 Turn Reduction]", claim_map["5. Saves LLM Turns"][1])
+        self.assertIn("[Tier-1 Turn Reduction]", claim_map["2. No Extra Turns"][1])
+        self.assertIn("[Tier-1 Reliability]", claim_map["1. Works / Zero Corruptions"][1])
+        self.assertIn("1st-try=", claim_map["1. Works / Zero Corruptions"][1])
+        self.assertIn("[Tier-2 Billable Quota]", claim_map["4. Saves Billable Quota"][1])
+        self.assertIn("Cost/Pass=", claim_map["4. Saves Billable Quota"][1])
+        self.assertIn("HO06_tiny_neg_control", claim_map["4. Saves Billable Quota"][1])
+        self.assertIn("HO06_tiny_neg_control", claim_map["5. Saves LLM Turns"][1])
+
+        summary = stats.build_scorecard_summary(rows, by_case, "gemini_aice_cli", "gemini_native")
+        self.assertEqual(summary["tier1_turn_reduction"]["cases_extra_turns"], 0)
+        self.assertEqual(summary["tier1_turn_reduction"]["delta_med_turns"], -5.0)
+        self.assertEqual(summary["metadata_overhead_no_turn_gain_cases"][0]["case_id"], "HO06_tiny_neg_control")
+
+        with tempfile.TemporaryDirectory(prefix="aice_scorecard_") as td:
+            raw_jsonl = Path(td) / "raw_runs.jsonl"
+            raw_jsonl.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            out_md = Path(td) / "REPORT.md"
+            md = report.generate_report(
+                raw_jsonl,
+                {"model": "gemini-4-hydrogen-medium", "git_commit": "abc123def", "git_dirty": False, "aice_binary_sha256": "deadbeef" * 8},
+                out_md,
+            )
+            self.assertIn("7-Claim Honesty Scorecard", md)
+            self.assertIn("Tier-1 Turn Reduction", md)
+            self.assertIn("Tier-2 Billable Quota", md)
+            self.assertIn("HO06_tiny_neg_control", md)
+
+        # Hostile regression check: candidate that adds extra turns + higher tokens MUST NOT get PROVEN
+        bad_rows = [
+            _row("HO99_reg", "gemini_native", 2000.0, 3, 1500, 3, True),
+            _row("HO99_reg", "gemini_aice_cli", 3200.0, 5, 3000, 5, False),
+        ]
+        bad_by_case = {"HO99_reg": {"gemini_native": [bad_rows[0]], "gemini_aice_cli": [bad_rows[1]]}}
+        bad_claims = {c: (v, ev) for c, v, ev in stats.evaluate_seven_claims(bad_rows, bad_by_case, "gemini_aice_cli", "gemini_native")}
+        self.assertEqual(bad_claims["2. No Extra Turns"][0], "NOT PROVEN")
+        self.assertEqual(bad_claims["5. Saves LLM Turns"][0], "NOT PROVEN")
+        self.assertIn("+2.0", bad_claims["5. Saves LLM Turns"][1])
+        self.assertIn("HO99_reg", bad_claims["4. Saves Billable Quota"][1])
+
+        # Null-safety check: explicit None values in provider_usage must not crash _single_call_tokens / paired_comparison
+        null_base = _row("HO98_null", "gemini_native", 1000.0, 2, 1000, 2, True)
+        null_cand = _row("HO98_null", "gemini_aice_cli", 1400.0, 2, 1400, 2, True)
+        null_base["provider_usage"]["uncached_input_tokens"] = None
+        null_cand["provider_usage"]["uncached_input_tokens"] = None
+        null_cand["provider_usage"]["total_tokens"] = None
+        null_pair = stats.paired_comparison(
+            {"HO98_null": {"gemini_native": [null_base], "gemini_aice_cli": [null_cand]}},
+            "gemini_native",
+            "gemini_aice_cli",
+        )
+        self.assertEqual(null_pair["k_common"], 1)
+        self.assertEqual(
+            [c["case_id"] for c in null_pair["metadata_overhead_no_turn_gain_cases"]],
+            ["HO98_null"],
+        )
+
+    def test_ho26_symfony_php_twig_locked_valid_and_pre_fix_fails_cleanly(self) -> None:
+        import run_bench  # noqa: PLC0415
+        import validate  # noqa: PLC0415
+
+        ho26 = RUNNER_DIR.parent / "cases" / "HO26_symfony_php_twig"
+        self.assertEqual(validate.validate_case_dir(ho26), [])
+        # Clean proof lock check (with synthetic clean provenance) must verify all locked holdouts incl. HO26
+        lock_file = RUNNER_DIR.parent / "HOLDOUT_LOCK.sha256"
+        self.assertIn("HO26_symfony_php_twig/verify.py", lock_file.read_text(encoding="utf-8"))
+        run_bench.assert_clean_proof_gate({"git_dirty": False}, lock_path=lock_file)
+
+        with tempfile.TemporaryDirectory(prefix="aice_ho26_unit_") as td:
+            ws = Path(td) / "repo"
+            subprocess.run(["python3", str(ho26 / "setup.py"), str(ws)], check=True, capture_output=True, text=True)
+            for rel in (
+                "composer.json",
+                "src/Controller/OrderController.php",
+                "src/Controller/AdminOrderController.php",
+                "templates/order/show.html.twig",
+                "templates/order/invoice.html.twig",
+                "sql/orders_schema.sql",
+                "sql/order_queries.sql",
+                "tests/OrderControllerTest.php",
+            ):
+                self.assertTrue((ws / rel).is_file(), f"HO26 missing expected file: {rel}")
+            pre = subprocess.run(["python3", str(ho26 / "verify.py"), str(ws)], capture_output=True, text=True)
+            self.assertNotEqual(pre.returncode, 0, "HO26 initial unsolved state must fail verify.py")
+            pre_json = json.loads(pre.stdout.strip().splitlines()[-1])
+            self.assertFalse(pre_json["oracle_passed"])
+            self.assertTrue(pre_json["lint_ok"])
+            self.assertEqual(pre_json["lint_warnings"], 0)
+            self.assertEqual(pre_json["visible_tests_total"], 12)
+            self.assertEqual(pre_json["hidden_tests_total"], 7)
+
 
 if __name__ == "__main__":
     unittest.main()

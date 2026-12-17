@@ -38,12 +38,15 @@ pub fn format_analyze_report(r: &ProjectAnalyzeReport) -> String {
     let e = &r.end_to_end_economics;
     let _ = writeln!(
         out,
-        "End-to-End: payloadSaved={} | tax={} | net={} | cwNet={} | verdict={}",
+        "End-to-End: payloadSaved={} | tax={} | net={} | cwNet={} | verdict={} | estTurnsSaved={:+} | singleCallOverhead=+{}t | turnVerdict={}",
         e.realistic_payload_saved_tokens,
         e.total_systemic_tax_tokens,
         e.net_end_to_end_tokens,
         e.cost_weighted_net_tokens,
-        e.verdict
+        e.verdict,
+        e.estimated_turns_saved,
+        e.single_call_token_overhead_cl100k,
+        e.turn_efficiency_verdict
     );
     let _ = writeln!(
         out,
@@ -168,6 +171,10 @@ pub fn analyze_report_to_json(r: &ProjectAnalyzeReport) -> String {
     let _ = writeln!(out, "    \"spliceErrorRatePct\": {},", e.splice_error_rate_pct);
     out.push_str("    \"verdict\": ");
     escape_json_str(e.verdict, &mut out);
+    let _ = writeln!(out, ",\n    \"estimatedTurnsSaved\": {},", e.estimated_turns_saved);
+    let _ = writeln!(out, "    \"singleCallTokenOverheadCl100k\": {},", e.single_call_token_overhead_cl100k);
+    out.push_str("    \"turnEfficiencyVerdict\": ");
+    escape_json_str(e.turn_efficiency_verdict, &mut out);
     out.push_str("\n  }\n}\n");
     out
 }

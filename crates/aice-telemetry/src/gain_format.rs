@@ -87,6 +87,18 @@ pub fn format_global_gain_dashboard_with_options(
         report.economics.cost_weighted_net_delta_cl100k,
         report.economics.end_to_end_verdict
     );
+    let _ = writeln!(
+        out,
+        "Turn Efficiency: estSaved={:+} turns (followup={}, inline={}, partial={}, pag=-{}, retry=-{}) | singleCallOverhead=+{}t | TurnVerdict: {}",
+        report.economics.estimated_turns_saved,
+        report.economics.eliminated_followup_read_turns,
+        report.economics.inline_context_turns_saved,
+        report.economics.partial_commit_turns_saved,
+        report.economics.sequential_pagination_turns,
+        report.economics.failed_retry_turns,
+        report.economics.single_call_token_overhead_cl100k,
+        report.economics.turn_efficiency_verdict
+    );
     let _ = writeln!(out, "{}", format_routing_summary_line(&report.routing_stats));
     out.push_str(&format_honest_command_table(&report.economics.by_command));
     if interactive {
@@ -146,6 +158,13 @@ pub fn format_project_gain_detail_with_options(
         out,
         "cl100k_base: native={} | aice={} | saved={} ({:.1}%) | Verdict: {}",
         s.native_cl100k, s.aice_cl100k, s.saved_cl100k, s.savings_pct, s.economics.end_to_end_verdict
+    );
+    let _ = writeln!(
+        out,
+        "Turn Efficiency: estSaved={:+} turns | singleCallOverhead=+{}t | TurnVerdict: {}",
+        s.economics.estimated_turns_saved,
+        s.economics.single_call_token_overhead_cl100k,
+        s.economics.turn_efficiency_verdict
     );
     let _ = writeln!(out, "{}", format_routing_summary_line(&s.routing_stats));
     out.push_str(&format_honest_command_table(&s.economics.by_command));

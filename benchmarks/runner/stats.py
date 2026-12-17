@@ -44,6 +44,33 @@ def fmt_p(p: float | None) -> str:
     return "n/a" if p is None else f"{p:.4f}"
 
 
+def fmt_cost_per_pass(val: float) -> str:
+    return "∞" if math.isinf(val) else f"{val:,.1f}"
+
+
+def _single_call_tokens(run: dict) -> float:
+    pu = run.get("provider_usage") or {}
+    tt = run.get("turns_and_tools") or {}
+    raw_tok = pu.get("uncached_input_tokens")
+    if raw_tok is None:
+        raw_tok = pu.get("total_tokens")
+    if raw_tok is None:
+        raw_tok = pu.get("billable_quota_Q")
+    tok = float(raw_tok) if raw_tok is not None else 0.0
+    calls = int(tt.get("tool_calls_total") or tt.get("llm_turns") or 1)
+    return tok / max(1, calls)
+
+
+def format_metadata_overhead_disclosure(cases: list[dict[str, Any]]) -> str:
+    if not cases:
+        return "overhead_without_turn_gain=0"
+    details = ", ".join(
+        f"{c['case_id']}: +{c['delta_in_per_call']:.0f}t/call, ΔT={c['delta_turns']:+.1f}, ΔQ={fmt_pct(c['delta_q_pct'])}"
+        for c in cases
+    )
+    return f"overhead_without_turn_gain={len(cases)} [{details}]"
+
+
 def paired_permutation_p(
     deltas: list[float],
     seed: int = 42,
@@ -170,8 +197,12 @@ def paired_comparison(
     cand_wall_med = 0.0
 
     wins_q = 0
+    cases_saved_turns = 0
+    cases_equal_turns = 0
     cases_extra_turns = 0
     worst_turn_delta = 0.0
+    metadata_overhead_no_turn_gain_cases: list[dict[str, Any]] = []
+    metadata_overhead_with_turn_gain_cases: list[dict[str, Any]] = []
 
     for cid in sorted(by_case):
         b_pass = [r for r in by_case[cid].get(baseline_arm, []) if r["status"] == "PASS"]
@@ -187,6 +218,8 @@ def paired_comparison(
         b_qm, c_qm = med(bq), med(cq)
         b_qn, c_qn = mean(bq), mean(cq)
         b_tm, c_tm = med(bt), med(ct)
+        b_in_call = med([_single_call_tokens(r) for r in b_pass])
+        c_in_call = med([_single_call_tokens(r) for r in c_pass])
 
         base_q_med += b_qm
         cand_q_med += c_qm
@@ -209,10 +242,28 @@ def paired_comparison(
 
         dt = c_tm - b_tm  # positive = candidate used MORE turns
         t_deltas_med.append(dt)
-        if dt > 0:
+        if dt < 0:
+            cases_saved_turns += 1
+        elif dt == 0:
+            cases_equal_turns += 1
+        else:
             cases_extra_turns += 1
-        if dt > worst_turn_delta:
-            worst_turn_delta = dt
+        worst_turn_delta = max(worst_turn_delta, dt)
+
+        delta_in_call = c_in_call - b_in_call
+        if delta_in_call > 0.0:
+            entry = {
+                "case_id": cid,
+                "delta_turns": dt,
+                "delta_in_per_call": round(delta_in_call, 1),
+                "base_in_per_call": round(b_in_call, 1),
+                "cand_in_per_call": round(c_in_call, 1),
+                "delta_q_pct": pct_reduction(b_qm, c_qm),
+            }
+            if dt >= 0.0:
+                metadata_overhead_no_turn_gain_cases.append(entry)
+            else:
+                metadata_overhead_with_turn_gain_cases.append(entry)
 
     return {
         "baseline_arm": baseline_arm,
@@ -234,8 +285,12 @@ def paired_comparison(
         "cand_sum_med_turns": cand_t_med,
         "delta_med_turns": cand_t_med - base_t_med,
         "p_turns_med": paired_permutation_p(t_deltas_med),
+        "cases_saved_turns": cases_saved_turns,
+        "cases_equal_turns": cases_equal_turns,
         "cases_extra_turns": cases_extra_turns,
         "worst_case_turn_delta": worst_turn_delta,
+        "metadata_overhead_no_turn_gain_cases": metadata_overhead_no_turn_gain_cases,
+        "metadata_overhead_with_turn_gain_cases": metadata_overhead_with_turn_gain_cases,
         "cand_sum_med_out": cand_out_med,
         "cand_sum_med_think": cand_think_med,
         "cand_sum_med_wall_s": cand_wall_med,
@@ -248,12 +303,21 @@ def evaluate_seven_claims(
     cand_arm: str,
     baseline_arm: str = "gemini_native",
 ) -> list[tuple[str, str, str]]:
-    """Auto-evaluate the 7 honesty claims without spin or clamping."""
+    """Auto-evaluate the Turn-First 7-Claim Honesty Scorecard (Tier-1 Turns/Reliability, Tier-2 Q(S))."""
     cand_sa = summarize_arm_standalone(by_case, cand_arm)
     base_sa = summarize_arm_standalone(by_case, baseline_arm)
     pair = paired_comparison(by_case, baseline_arm, cand_arm)
+    overhead_note = format_metadata_overhead_disclosure(
+        pair["metadata_overhead_no_turn_gain_cases"]
+    )
+    lc_c = "n/a" if cand_sa["lint_clean_pct"] is None else f"{cand_sa['lint_clean_pct']:.0f}%"
+    lc_b = "n/a" if base_sa["lint_clean_pct"] is None else f"{base_sa['lint_clean_pct']:.0f}%"
+    ft_c = "n/a" if cand_sa["first_try_pct"] is None else f"{cand_sa['first_try_pct']:.0f}%"
+    ft_b = "n/a" if base_sa["first_try_pct"] is None else f"{base_sa['first_try_pct']:.0f}%"
+    cpp_c = fmt_cost_per_pass(cand_sa["cost_per_pass"])
+    cpp_b = fmt_cost_per_pass(base_sa["cost_per_pass"])
 
-    # 1. Works / doesn't fail
+    # 1. Works / doesn't fail (Tier-1 Reliability)
     if (
         cand_sa["runs_total"] > 0
         and cand_sa["silent_corruptions"] == 0
@@ -267,11 +331,12 @@ def evaluate_seven_claims(
     else:
         c1_status = "NOT PROVEN"
     c1_ev = (
-        f"pass={cand_sa['runs_passed']}/{cand_sa['runs_total']} ({cand_sa['pass_rate']*100:.1f}% vs "
-        f"{base_sa['pass_rate']*100:.1f}%), corruptions={cand_sa['silent_corruptions']}, viol={cand_sa['violations']}"
+        f"[Tier-1 Reliability] pass={cand_sa['runs_passed']}/{cand_sa['runs_total']} ({cand_sa['pass_rate']*100:.1f}% vs "
+        f"{base_sa['pass_rate']*100:.1f}%), 1st-try={ft_c} vs {ft_b}, "
+        f"corruptions={cand_sa['silent_corruptions']}, viol={cand_sa['violations']}"
     )
 
-    # 2. Does not create extra turns
+    # 2. Does not create extra turns (Tier-1 Turn Reduction)
     if pair["k_common"] > 0 and pair["cases_extra_turns"] == 0 and pair["delta_med_turns"] <= 0:
         c2_status = "PROVEN"
     elif pair["k_common"] > 0 and pair["delta_med_turns"] <= 0:
@@ -279,11 +344,11 @@ def evaluate_seven_claims(
     else:
         c2_status = "NOT PROVEN"
     c2_ev = (
-        f"ΔTurns={pair['delta_med_turns']:+.1f}, cases_with_extra_turns="
+        f"[Tier-1 Turn Reduction] ΔTurns={pair['delta_med_turns']:+.1f}, cases_with_extra_turns="
         f"{pair['cases_extra_turns']}/{pair['k_common']}, worst_case={pair['worst_case_turn_delta']:+.1f}T"
     )
 
-    # 3. Does not create AICE errors
+    # 3. Does not create AICE errors (Tier-1 Reliability)
     total_aice_err = cand_sa["aice_errors"] + cand_sa["host_errors"]
     if cand_sa["runs_total"] > 0 and total_aice_err == 0 and cand_sa["aice_retries"] == 0:
         c3_status = "PROVEN"
@@ -292,11 +357,11 @@ def evaluate_seven_claims(
     else:
         c3_status = "NOT PROVEN"
     c3_ev = (
-        f"aice_err={cand_sa['aice_errors']} (splice={cand_sa['splice_errors']}, host={cand_sa['host_errors']}), "
+        f"[Tier-1 Reliability] aice_err={cand_sa['aice_errors']} (splice={cand_sa['splice_errors']}, host={cand_sa['host_errors']}), "
         f"aice_retries={cand_sa['aice_retries']}"
     )
 
-    # 4. Saves tokens / billable quota
+    # 4. Saves tokens / billable quota (Tier-2 Billable Quota)
     dq = pair["delta_med_q_pct"]
     pq = pair["p_q_med"]
     if dq is not None and dq > 0 and pq is not None and pq < 0.05 and pair["k_common"] == pair["k_total"]:
@@ -306,11 +371,12 @@ def evaluate_seven_claims(
     else:
         c4_status = "NOT PROVEN"
     c4_ev = (
-        f"ΔMed Q={fmt_pct(dq)} (mean={fmt_pct(pair['delta_mean_q_pct'])}, p={fmt_p(pq)}, "
-        f"wins={pair['wins_q']}/{pair['k_common']}, K={pair['k_common']}/{pair['k_total']})"
+        f"[Tier-2 Billable Quota] ΔMed Q={fmt_pct(dq)} (mean={fmt_pct(pair['delta_mean_q_pct'])}, p={fmt_p(pq)}, "
+        f"wins={pair['wins_q']}/{pair['k_common']}, K={pair['k_common']}/{pair['k_total']}), "
+        f"Cost/Pass={cpp_c} vs {cpp_b}; {overhead_note}"
     )
 
-    # 5. Saves turns
+    # 5. Saves turns (Tier-1 Turn Reduction)
     dt = pair["delta_med_turns"]
     pt = pair["p_turns_med"]
     if pair["k_common"] > 0 and dt < 0 and pt is not None and pt < 0.05:
@@ -319,9 +385,12 @@ def evaluate_seven_claims(
         c5_status = "MIXED"
     else:
         c5_status = "NOT PROVEN"
-    c5_ev = f"ΔMed Turns={dt:+.1f} ({pair['cand_sum_med_turns']:.1f} vs {pair['base_sum_med_turns']:.1f}, p={fmt_p(pt)})"
+    c5_ev = (
+        f"[Tier-1 Turn Reduction] ΔMed Turns={dt:+.1f} ({pair['cand_sum_med_turns']:.1f} vs {pair['base_sum_med_turns']:.1f}, "
+        f"saved={pair['cases_saved_turns']}/{pair['k_common']}, p={fmt_p(pt)}); {overhead_note}"
+    )
 
-    # 6. Helps AI write better code
+    # 6. Helps AI write better code (Tier-1 Reliability)
     better_signals = 0
     worse_signals = 0
     if cand_sa["pass_rate"] > base_sa["pass_rate"] + 0.001:
@@ -346,16 +415,12 @@ def evaluate_seven_claims(
         c6_status = "MIXED (PARITY)"
     else:
         c6_status = "NOT PROVEN"
-    lc_c = "n/a" if cand_sa["lint_clean_pct"] is None else f"{cand_sa['lint_clean_pct']:.0f}%"
-    lc_b = "n/a" if base_sa["lint_clean_pct"] is None else f"{base_sa['lint_clean_pct']:.0f}%"
-    ft_c = "n/a" if cand_sa["first_try_pct"] is None else f"{cand_sa['first_try_pct']:.0f}%"
-    ft_b = "n/a" if base_sa["first_try_pct"] is None else f"{base_sa['first_try_pct']:.0f}%"
     c6_ev = (
-        f"pass={cand_sa['pass_rate']*100:.1f}% vs {base_sa['pass_rate']*100:.1f}%, "
+        f"[Tier-1 Reliability] pass={cand_sa['pass_rate']*100:.1f}% vs {base_sa['pass_rate']*100:.1f}%, "
         f"lint={lc_c} vs {lc_b}, 1st-try={ft_c} vs {ft_b}, fw_blocks={cand_sa['syntax_firewall_blocks']}"
     )
 
-    # 7. Single-commit clean reproducibility
+    # 7. Single-commit clean reproducibility (Tier-2 Provenance)
     commits = {r["provenance"].get("git_commit") for r in rows}
     bins = {r["provenance"].get("aice_binary_sha256") for r in rows}
     dirty_any = any(bool(r["provenance"].get("git_dirty", True)) for r in rows)
@@ -363,14 +428,61 @@ def evaluate_seven_claims(
         c7_status = "PROVEN"
     else:
         c7_status = "NOT PROVEN"
-    c7_ev = f"commits={len(commits)}, binaries={len(bins)}, any_dirty={dirty_any}"
+    c7_ev = f"[Tier-2 Provenance] commits={len(commits)}, binaries={len(bins)}, any_dirty={dirty_any}"
 
+    # Tier-1 (Turn Reduction + Reliability) first, followed by Tier-2 (Billable Quota + Provenance)
     return [
-        ("1. Works / Zero Corruptions", c1_status, c1_ev),
-        ("2. No Extra Turns", c2_status, c2_ev),
-        ("3. Zero AICE Errors", c3_status, c3_ev),
-        ("4. Saves Billable Quota", c4_status, c4_ev),
         ("5. Saves LLM Turns", c5_status, c5_ev),
+        ("2. No Extra Turns", c2_status, c2_ev),
+        ("1. Works / Zero Corruptions", c1_status, c1_ev),
+        ("3. Zero AICE Errors", c3_status, c3_ev),
         ("6. Better Code Quality", c6_status, c6_ev),
+        ("4. Saves Billable Quota", c4_status, c4_ev),
         ("7. Single-Commit Clean Proof", c7_status, c7_ev),
     ]
+
+
+def build_scorecard_summary(
+    rows: list[dict],
+    by_case: dict[str, dict[str, list[dict]]],
+    cand_arm: str,
+    baseline_arm: str = "gemini_native",
+) -> dict[str, Any]:
+    """Structured Turn-First scorecard separating Tier-1 Turns/Reliability and Tier-2 Billable Quota."""
+    cand_sa = summarize_arm_standalone(by_case, cand_arm)
+    base_sa = summarize_arm_standalone(by_case, baseline_arm)
+    pair = paired_comparison(by_case, baseline_arm, cand_arm)
+    claims = evaluate_seven_claims(rows, by_case, cand_arm, baseline_arm)
+    return {
+        "cand_arm": cand_arm,
+        "baseline_arm": baseline_arm,
+        "tier1_turn_reduction": {
+            "delta_med_turns": pair["delta_med_turns"],
+            "p_turns_med": pair["p_turns_med"],
+            "cases_saved_turns": pair["cases_saved_turns"],
+            "cases_equal_turns": pair["cases_equal_turns"],
+            "cases_extra_turns": pair["cases_extra_turns"],
+            "worst_case_turn_delta": pair["worst_case_turn_delta"],
+            "k_common": pair["k_common"],
+        },
+        "tier1_reliability": {
+            "pass_rate": cand_sa["pass_rate"],
+            "baseline_pass_rate": base_sa["pass_rate"],
+            "first_try_pct": cand_sa["first_try_pct"],
+            "baseline_first_try_pct": base_sa["first_try_pct"],
+            "aice_errors": cand_sa["aice_errors"] + cand_sa["host_errors"],
+            "silent_corruptions": cand_sa["silent_corruptions"],
+        },
+        "tier2_billable_quota": {
+            "delta_med_q_pct": pair["delta_med_q_pct"],
+            "delta_mean_q_pct": pair["delta_mean_q_pct"],
+            "p_q_med": pair["p_q_med"],
+            "cost_per_pass": cand_sa["cost_per_pass"],
+            "baseline_cost_per_pass": base_sa["cost_per_pass"],
+            "wins_q": pair["wins_q"],
+            "k_common": pair["k_common"],
+        },
+        "metadata_overhead_no_turn_gain_cases": pair["metadata_overhead_no_turn_gain_cases"],
+        "metadata_overhead_with_turn_gain_cases": pair["metadata_overhead_with_turn_gain_cases"],
+        "claims": claims,
+    }
