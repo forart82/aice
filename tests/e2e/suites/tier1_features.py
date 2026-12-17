@@ -894,7 +894,12 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             raw = sb.read_text("src/sample.py")
             rd = self.adapter.read_file(sb, "src/sample.py", ir=True, env_overrides={"PATH": ""})
             assert_exit_code(rd, 0, "python read PATH=''")
-            assert_is_aice_transformed(rd.stdout, "python", raw, "python read")
+            # Rule 4 per-block BPE <= 1.10x guard: bloated `@dataclass class LedgerEntry` falls back
+            # to verbatim native while compact sibling `apply_delta` stays in AICE IR (`[ir:read-only]`).
+            assert_stdout_contains(rd, "(python) [ir:read-only]", "python mixed IR header")
+            assert_stdout_contains(rd, "class LedgerEntry:", "bloated dataclass native fallback")
+            assert_stdout_contains(rd, "pub fn apply_delta(", "compact sibling stays AICE IR")
+            assert_stdout_not_contains(rd, "def apply_delta(", "compact sibling must not emit raw def")
 
             sp = self.adapter.splice_single(
                 sb,
@@ -1029,7 +1034,11 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             raw = sb.read_text("docs/README.md")
             rd = self.adapter.read_file(sb, "docs/README.md", ir=True)
             assert_exit_code(rd, 0, "md read")
-            assert_is_aice_transformed(rd.stdout, "markdown", raw, "md read")
+            # Rule 4 BPE <= 1.10x guard: short Markdown IR expands >1.10x, so AICE emits verbatim native without `[ir:read-only]`.
+            assert_stdout_contains(rd, "(markdown)", "md lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "native fallback omits [ir:read-only]")
+            assert_stdout_contains(rd, "# Service Overview", "md heading preserved")
+            assert_stdout_contains(rd, "## Endpoints", "md section preserved")
 
             sp = self.adapter.splice_heredoc(
                 sb,
@@ -1170,6 +1179,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
         search_block: str,
         replace_block: str,
         expected_disk_substr: str,
+        rule4_native_header: str | None = None,
     ) -> None:
         with Sandbox() as sb:
             sb.seed_config("enabled")
@@ -1178,7 +1188,14 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
 
             rd = self.adapter.read_file(sb, dest, ir=True)
             assert_exit_code(rd, 0, f"{dialect} read")
-            assert_is_aice_transformed(rd.stdout, dialect, raw, f"{dialect} read")
+            if rule4_native_header is not None:
+                # Rule 4 BPE <= 1.10x guard: short fixture whose IR expands >1.10x legitimately
+                # falls back to verbatim native source without `[ir:read-only]`.
+                assert_stdout_contains(rd, rule4_native_header, f"{dialect} header")
+                assert_stdout_not_contains(rd, "[ir:read-only]", f"{dialect} native fallback header")
+                assert_stdout_contains(rd, search_block.strip(), f"{dialect} verbatim content")
+            else:
+                assert_is_aice_transformed(rd.stdout, dialect, raw, f"{dialect} read")
             assert_no_ast_fallback_marker(rd, f"{dialect} read")
 
             sp = self.adapter.splice_heredoc(
@@ -1193,7 +1210,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
         case_id="T1-F06-01",
         tier=1,
         feature="F06",
-        title="ANSI SQL: read emits AICE SQL IR and splice updates CTE query",
+        title="ANSI SQL: read enforces Rule 4 BPE guard and splice updates CTE query",
         tags=("r6", "ansi-sql"),
     )
     def test_ansi_sql_read_and_splice(self) -> None:
@@ -1204,6 +1221,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
             search_block="  WHERE balance > 0",
             replace_block="  WHERE balance >= 10",
             expected_disk_substr="WHERE balance >= 10",
+            rule4_native_header="(sql)",
         )
 
     @e2e_case(
@@ -1227,7 +1245,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
         case_id="T1-F06-03",
         tier=1,
         feature="F06",
-        title="MySQL / MariaDB: read emits AICE IR for DELIMITER proc and splice updates DML",
+        title="MySQL / MariaDB: read enforces Rule 4 BPE guard on DELIMITER proc and splice updates DML",
         tags=("r6", "mysql"),
     )
     def test_mysql_read_and_splice(self) -> None:
@@ -1238,6 +1256,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
             search_block="    balance = balance + VALUES(balance);",
             replace_block="    balance = balance + VALUES(balance),\n    owner_name = VALUES(owner_name);",
             expected_disk_substr="owner_name = VALUES(owner_name);",
+            rule4_native_header="(mysql)",
         )
 
     @e2e_case(
@@ -1295,7 +1314,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
         case_id="T1-F06-07",
         tier=1,
         feature="F06",
-        title="GraphQL (.graphql): read emits AICE GQL IR and splice updates type Query",
+        title="GraphQL (.graphql): read enforces Rule 4 BPE guard and splice updates type Query",
         tags=("r6", "graphql"),
     )
     def test_graphql_read_and_splice(self) -> None:
@@ -1306,13 +1325,14 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
             search_block="type Query {\n  account(id: ID!): Account\n}",
             replace_block="type Query {\n  account(id: ID!): Account\n  accounts: [Account!]!\n}",
             expected_disk_substr="accounts: [Account!]!",
+            rule4_native_header="(graphql)",
         )
 
     @e2e_case(
         case_id="T1-F06-08",
         tier=1,
         feature="F06",
-        title="Cypher / Neo4j (.cypher): read emits AICE Cypher IR and splice updates query",
+        title="Cypher / Neo4j (.cypher): read enforces Rule 4 BPE guard and splice updates query",
         tags=("r6", "cypher"),
     )
     def test_cypher_read_and_splice(self) -> None:
@@ -1323,6 +1343,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
             search_block="LIMIT 25;",
             replace_block="LIMIT 50;",
             expected_disk_substr="LIMIT 50;",
+            rule4_native_header="(cypher)",
         )
 
     @e2e_case(

@@ -220,8 +220,12 @@ fn w3_m5_sql_cte_slice_projects_aice_ir() {
     let out = tw.run_with_empty_path(&["read", "--ir", "src/q.sql:active_cls"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr_str(&out));
     let txt = stdout_str(&out);
-    assert!(txt.contains("(sql"), "expected sql header:\n{txt}");
-    assert!(txt.contains("query \"sql\" \"select\":"), "expected query header:\n{txt}");
-    assert!(txt.contains("with \"active_cls\"|"), "expected CTE AICE IR:\n{txt}");
-    assert!(!txt.contains("// aice L"), "unexpected raw SQL fallback:\n{txt}");
+    // Rule 4 BPE <= 1.10x guard: short SQL CTE IR (`query "sql" "select":\n  with "active_cls"| ...`)
+    // expands >1.10x in cl100k_base tokens, so AICE projects the exact [L1-L5] symbol slice
+    // and honestly falls back to verbatim native SQL without `[ir:read-only]`.
+    assert!(txt.contains("[L1-L5] (sql, query active_cls)"), "expected SQL CTE slice header:\n{txt}");
+    assert!(!txt.contains("[ir:read-only]"), "native fallback must omit [ir:read-only]:\n{txt}");
+    assert!(txt.contains("WITH active_cls AS ("), "expected verbatim native CTE:\n{txt}");
+    assert!(txt.contains("WHERE active = 1"), "expected full CTE body:\n{txt}");
+    assert!(!txt.contains("SELECT * FROM active_cls;"), "must slice strictly to CTE bounds:\n{txt}");
 }

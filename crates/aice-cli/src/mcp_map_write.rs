@@ -9,7 +9,9 @@ use aice_governance::{
 use aice_pipeline::{DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, meter_and_seal};
 use aice_telemetry::{TelemetryOpKind, with_suppressed_telemetry};
 
-use crate::cmd_write_quotes::{normalize_quoted_heredoc_headers, unquote_target_spec};
+use crate::cmd_write_quotes::{
+    format_governance_err, format_pre_tx_err, normalize_quoted_heredoc_headers, unquote_target_spec,
+};
 use crate::mcp_args::{RpcErr, format_unknown_keys, opt_bool, opt_str, with_valid_keys};
 use crate::{record_batch_error_only, record_write_failure};
 
@@ -163,9 +165,10 @@ pub fn handle_write(
     match authorize(req) {
         Ok(gov) => {
             if let Some(msg) = conflict_err {
+                let err_msg = format_pre_tx_err(&label, &msg);
                 emit_write_err(
-                    cwd, op_kind, &label, &msg, wasted.as_deref(), dry_run, is_batch, false, id,
-                    framed,
+                    cwd, op_kind, &label, &err_msg, wasted.as_deref(), dry_run, is_batch, false,
+                    id, framed,
                 );
                 return Ok(());
             }
@@ -189,24 +192,30 @@ pub fn handle_write(
                     }
                     let _ = StdoutWriter::emit_mcp_tool_result(metered, id, framed);
                 }
-                Err(e) => emit_write_err(
-                    cwd, op_kind, &label, &e.to_string(), wasted.as_deref(), dry_run, is_batch,
-                    false, id, framed,
-                ),
+                Err(e) => {
+                    let err_msg = format_pre_tx_err(&label, &e.to_string());
+                    emit_write_err(
+                        cwd, op_kind, &label, &err_msg, wasted.as_deref(), dry_run, is_batch,
+                        false, id, framed,
+                    );
+                }
             }
         }
-        Err(e) => emit_write_err(
-            cwd,
-            op_kind,
-            &label,
-            &e.to_string(),
-            wasted.as_deref(),
-            dry_run,
-            is_batch,
-            matches!(e, GovernanceError::Disabled),
-            id,
-            framed,
-        ),
+        Err(e) => {
+            let err_msg = format_governance_err(&e, &label, cwd);
+            emit_write_err(
+                cwd,
+                op_kind,
+                &label,
+                &err_msg,
+                wasted.as_deref(),
+                dry_run,
+                is_batch,
+                matches!(e, GovernanceError::Disabled),
+                id,
+                framed,
+            );
+        }
     }
     Ok(())
 }

@@ -330,26 +330,33 @@ fn run_suite_04(seen: &mut BTreeSet<String>) {
             }
             "READ-09" => assert!(txt.contains("notes.txt") && txt.contains("[a+b]*(c?)")),
             "READ-10" => {
+                // Rule 4 per-block cl100k_base BPE <= 1.10x guard:
+                // - Compact blocks stay in AICE IR (and file headers carry `[ir:read-only]`)
+                // - Bloated blocks (>1.10x BPE) legitimately fall back to verbatim native
                 let expected = [
-                    ("worker.py", &["(python)", "pub class TaskJob", "pub fn run_job("][..]),
-                    ("engine.rs", &["(rust)", "pub class Engine", "pub fn step("]),
-                    ("server.go", &["(go)", "pub type Config", "pub fn StartServer("]),
-                    ("config.toml", &["(toml)", "data toml:", "section \"package\""]),
-                    ("widget.dart", &["(dart)", "pub class StatusBadge", "pub fn renderText()"]),
-                    ("jobs.rb", &["(ruby)", "pub class Runner", "pub fn execute("]),
-                    ("schema_ansi.sql", &["(sql)", "table \"accounts\"", "query \"sql\" \"select\""]),
-                    ("schema.prisma", &["(prisma)", "datasource \"db\"", "model \"Account\""]),
-                    ("api.graphql", &["(graphql)", "gql \"object\" \"Account\"", "query \"graphql\" \"gql\" \"GetAccount\""]),
-                    ("graph.cypher", &["(cypher)", "cypher:", "clause \"MATCH\""]),
+                    // worker.py is mixed: bloated `@dataclass class TaskJob` falls back to native,
+                    // while compact sibling `pub fn run_job` stays in AICE IR.
+                    ("worker.py", &["(python) [ir:read-only]", "class TaskJob:", "pub fn run_job("][..]),
+                    ("engine.rs", &["(rust) [ir:read-only]", "pub class Engine", "pub fn step("]),
+                    ("server.go", &["(go) [ir:read-only]", "pub type Config", "pub fn StartServer("]),
+                    ("config.toml", &["(toml) [ir:read-only]", "data toml:", "section \"package\""]),
+                    ("jobs.rb", &["(ruby) [ir:read-only]", "pub class Runner", "pub fn execute("]),
+                    ("schema.prisma", &["(prisma) [ir:read-only]", "datasource \"db\"", "model \"Account\""]),
+                    // Bloated >1.10x BPE blocks fall back cleanly to verbatim native (no [ir:read-only])
+                    ("widget.dart", &["(dart)", "class StatusBadge", "String renderText()"]),
+                    ("schema_ansi.sql", &["(sql)", "CREATE TABLE accounts", "WITH active_accounts AS"]),
+                    ("api.graphql", &["(graphql)", "type Account", "query GetAccount("]),
+                    ("graph.cypher", &["(cypher)", "MATCH (u:Account", "ORDER BY inv.total DESC"]),
                 ];
                 for (f, toks) in expected {
                     assert!(txt.contains(f), "{id} missing {f}");
                     for tok in toks {
-                        assert!(txt.contains(tok), "{id} missing AICE IR token {tok:?} for {f}: {txt}");
+                        assert!(txt.contains(tok), "{id} missing expected token {tok:?} for {f}: {txt}");
                     }
                 }
-                assert!(!txt.contains("CREATE TABLE accounts"), "{id} emitted raw SQL");
-                assert!(!txt.contains("def run_job("), "{id} emitted raw Python");
+                assert!(!txt.contains("def run_job("), "{id} emitted raw Python for compact sibling run_job");
+                assert!(!txt.contains("(sql) [ir:read-only]"), "{id} must omit [ir:read-only] on full native fallback SQL");
+                assert!(!txt.contains("(dart) [ir:read-only]"), "{id} must omit [ir:read-only] on full native fallback Dart");
             }
             "READ-11" => assert!(txt.contains("App") && txt.contains("inc") && txt.contains("reset")),
             "READ-12" => {
@@ -382,37 +389,43 @@ fn run_suite_04(seen: &mut BTreeSet<String>) {
                 assert!(!txt.contains("typedef struct"), "{id} emitted raw C");
             }
             "READ-14" => {
+                // Rule 4 BPE <= 1.10x guard: compact data formats stay in AICE IR (`[ir:read-only]`);
+                // short bash & markdown blocks that expand >1.10x legitimately fall back to verbatim native.
                 let expected = [
-                    ("manifest.json", &["(json)", "data json:"][..]),
-                    ("deploy.yaml", &["(yaml)", "data yaml:"]),
-                    ("config.xml", &["(xml)", "xml settings("]),
-                    ("diagram.svg", &["(xml)", "xml svg("]),
-                    ("build.sh", &["(bash)", "sh fn run_check:"]),
-                    ("guide.md", &["(markdown)", "doc 1 \"Golden Architecture Guide\""]),
+                    ("manifest.json", &["(json) [ir:read-only]", "data json:"][..]),
+                    ("deploy.yaml", &["(yaml) [ir:read-only]", "data yaml:"]),
+                    ("config.xml", &["(xml) [ir:read-only]", "xml settings("]),
+                    ("diagram.svg", &["(xml) [ir:read-only]", "xml svg("]),
+                    ("build.sh", &["(bash)", "run_check()"]),
+                    ("guide.md", &["(markdown)", "# Golden Architecture Guide"]),
                 ];
                 for (f, toks) in expected {
                     assert!(txt.contains(f), "{id} missing {f}");
                     for tok in toks {
-                        assert!(txt.contains(tok), "{id} missing AICE IR token {tok:?} for {f}: {txt}");
+                        assert!(txt.contains(tok), "{id} missing expected token {tok:?} for {f}: {txt}");
                     }
                 }
                 assert!(!txt.contains("<settings version=\"1\">"), "{id} emitted raw XML");
-                assert!(!txt.contains("# Golden Architecture Guide"), "{id} emitted raw Markdown");
+                assert!(!txt.contains("(bash) [ir:read-only]"), "{id} must omit [ir:read-only] on native bash fallback");
+                assert!(!txt.contains("(markdown) [ir:read-only]"), "{id} must omit [ir:read-only] on native markdown fallback");
             }
             "READ-15" => {
+                // Rule 4 BPE <= 1.10x guard: compact SQL dialects stay in AICE IR (`[ir:read-only]`);
+                // short MySQL `CREATE PROCEDURE` whose IR wrapper repeats the signature >1.10x falls back to native.
                 let expected = [
-                    ("trigger_pg.sql", &["(postgresql)", "proc \"postgresql\" fn \"audit_balance_change\""][..]),
-                    ("proc_mysql.sql", &["(mysql)", "proc \"mysql\" \"record_invoice\""]),
-                    ("local_sqlite.sql", &["(sqlite)", "table \"cache_entries\""]),
-                    ("report_tsql.sql", &["(tsql)", "proc \"tsql\" \"dbo.usp_SyncLedger\""]),
-                    ("V001__init_ledger.sql", &["(migration)", "migration \"goose\""]),
+                    ("trigger_pg.sql", &["(postgresql) [ir:read-only]", "proc \"postgresql\" fn \"audit_balance_change\""][..]),
+                    ("proc_mysql.sql", &["(mysql)", "CREATE PROCEDURE record_invoice"]),
+                    ("local_sqlite.sql", &["(sqlite) [ir:read-only]", "table \"cache_entries\""]),
+                    ("report_tsql.sql", &["(tsql) [ir:read-only]", "proc \"tsql\" \"dbo.usp_SyncLedger\""]),
+                    ("V001__init_ledger.sql", &["(migration) [ir:read-only]", "migration \"goose\""]),
                 ];
                 for (f, toks) in expected {
                     assert!(txt.contains(f), "{id} missing {f}");
                     for tok in toks {
-                        assert!(txt.contains(tok), "{id} missing AICE IR token {tok:?} for {f}: {txt}");
+                        assert!(txt.contains(tok), "{id} missing expected token {tok:?} for {f}: {txt}");
                     }
                 }
+                assert!(!txt.contains("(mysql) [ir:read-only]"), "{id} must omit [ir:read-only] on native MySQL fallback");
             }
             _ => panic!("unexpected {id}"),
         }

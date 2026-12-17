@@ -620,16 +620,42 @@ fn doctor_missing_hook_script_warns_and_unconfigured_claude_does_not_mask_agy() 
     make_exec_file(&fake_bins.join("claude"), "#!/bin/sh\nexit 0\n");
     let path_with_claude = format!("{}:{}:/usr/bin:/bin", env.bin_dir.display(), fake_bins.display());
 
-    // Configure agy with hook wired, then delete pre_tool_use.py and point hooks.json to legacy --hook=nudge
+    // Configure agy with native pure-Rust hook wired (no pre_tool_use.py created!)
     let setup_agy = env.run_in(&env.ws, &["agents", "setup", "-a", "agy", "--hook=active"], &path_with_claude);
     assert_eq!(setup_agy.status.code(), Some(0));
     let hook_py = env.home.join(".aice/hooks/pre_tool_use.py");
-    fs::remove_file(&hook_py).expect("remove hook script");
+    assert!(!hook_py.exists(), "native pure-Rust hook setup must NOT create legacy pre_tool_use.py");
     let hooks_json_path = env.home.join(".gemini/config/hooks.json");
-    let hooks_raw = fs::read_to_string(&hooks_json_path).unwrap().replace("--hook=active", "--hook=nudge");
-    fs::write(&hooks_json_path, hooks_raw).unwrap();
+    let native_hooks_raw = fs::read_to_string(&hooks_json_path).unwrap();
+    assert!(
+        native_hooks_raw.contains("agents hook --hook=active"),
+        "expected native agents hook in hooks.json: {native_hooks_raw}"
+    );
 
-    // Unconfigured `claude` on PATH MUST NOT mask `agy` missing-script / legacy-flag warnings
+    // 1. Point hooks.json to a missing native binary AND legacy --hook=nudge flag;
+    //    unconfigured `claude` on PATH MUST NOT mask `agy` missing-binary / legacy-flag warnings.
+    let broken_native = "{\n  \"aice-guard\": {\n    \"PreToolUse\": [\n      {\"matcher\": \"run_command\", \"hooks\": [{\"type\": \"command\", \"command\": \"/nonexistent/aice agents hook --hook=nudge\", \"timeout\": 5}]}\n    ]\n  }\n}\n";
+    fs::write(&hooks_json_path, broken_native).unwrap();
+    let doc_native = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_with_claude).stdout,
+    ))
+    .expect("json");
+    let ag_native = check_by_id(&doc_native, "agent_setup");
+    assert_eq!(str_field(ag_native, "status"), "WARN", "got {ag_native:?}");
+    let sum_native = str_field(ag_native, "summary");
+    assert!(sum_native.contains("unconfigured FOUND: claude"), "missing unconfigured claude: {sum_native}");
+    assert!(
+        sum_native.contains("binary missing") && sum_native.contains("legacy"),
+        "claude masked native agy warnings: {sum_native}"
+    );
+
+    // 2. Legacy python3 pre_tool_use.py entry with missing script & legacy --hook=nudge MUST WARN
+    //    (both with unconfigured claude AND alone), then auto-migrate cleanly on `agents setup --hook=active`!
+    let legacy_hooks = format!(
+        "{{\n  \"aice-guard\": {{\n    \"PreToolUse\": [\n      {{\"matcher\": \"run_command\", \"hooks\": [{{\"type\": \"command\", \"command\": \"python3 {} --hook=nudge\", \"timeout\": 5}}]}}\n    ]\n  }}\n}}\n",
+        hook_py.display()
+    );
+    fs::write(&hooks_json_path, legacy_hooks).unwrap();
     let doc = parse_json(&String::from_utf8_lossy(
         &env.run_in(&env.ws, &["doctor", "--json"], &path_with_claude).stdout,
     ))
@@ -638,9 +664,11 @@ fn doctor_missing_hook_script_warns_and_unconfigured_claude_does_not_mask_agy() 
     assert_eq!(str_field(ag, "status"), "WARN", "got {ag:?}");
     let summary = str_field(ag, "summary");
     assert!(summary.contains("unconfigured FOUND: claude"), "missing unconfigured claude: {summary}");
-    assert!(summary.contains("script missing") && summary.contains("legacy"), "claude masked agy warnings: {summary}");
+    assert!(
+        summary.contains("legacy python3 hook") && summary.contains("script missing") && summary.contains("legacy hook mode"),
+        "claude masked legacy agy warnings: {summary}"
+    );
 
-    // Even with zero unconfigured agents, wired hook with missing pre_tool_use.py MUST WARN
     let path_no_claude = format!("{}:/usr/bin:/bin", env.bin_dir.display());
     let doc2 = parse_json(&String::from_utf8_lossy(
         &env.run_in(&env.ws, &["doctor", "--json"], &path_no_claude).stdout,
@@ -649,6 +677,25 @@ fn doctor_missing_hook_script_warns_and_unconfigured_claude_does_not_mask_agy() 
     let ag2 = check_by_id(&doc2, "agent_setup");
     assert_eq!(str_field(ag2, "status"), "WARN", "missing pre_tool_use.py must WARN: {ag2:?}");
     assert!(str_field(ag2, "summary").contains("script missing"), "got {ag2:?}");
+
+    // 3. Re-running `agents setup -a agy --hook=active` auto-migrates legacy entry to native hook
+    //    and deletes any stale pre_tool_use.py so doctor returns PASS.
+    fs::create_dir_all(hook_py.parent().unwrap()).unwrap();
+    fs::write(&hook_py, "#!/usr/bin/env python3\n").unwrap();
+    let migrate = env.run_in(&env.ws, &["agents", "setup", "-a", "agy", "--hook=active"], &path_no_claude);
+    assert_eq!(migrate.status.code(), Some(0));
+    assert!(!hook_py.exists(), "auto-migration must delete stale pre_tool_use.py");
+    let migrated_raw = fs::read_to_string(&hooks_json_path).unwrap();
+    assert!(
+        migrated_raw.contains("agents hook --hook=active") && !migrated_raw.contains("pre_tool_use.py"),
+        "expected migrated native hook in hooks.json: {migrated_raw}"
+    );
+    let doc3 = parse_json(&String::from_utf8_lossy(
+        &env.run_in(&env.ws, &["doctor", "--json"], &path_no_claude).stdout,
+    ))
+    .expect("json");
+    let ag3 = check_by_id(&doc3, "agent_setup");
+    assert_eq!(str_field(ag3, "status"), "PASS", "migrated native hook must PASS doctor: {ag3:?}");
 }
 
 #[test]

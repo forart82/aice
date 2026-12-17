@@ -67,6 +67,7 @@ class ArmProvisionResult:
     telemetry_dir: Path | None = None
     isolated_home: Path | None = None
     pre_tool_use_script: Path | None = None
+    aice_hook_bin: Path | None = None
 
 
 ARM_GUARD_SCRIPT = r'''#!/usr/bin/env python3
@@ -373,7 +374,7 @@ if __name__ == "__main__":
 
 
 AICE_OBSERVER_SCRIPT = r'''#!/usr/bin/env python3
-"""Production AICE PreToolUse observer delegating to real `pre_tool_use.py` without overriding its routing."""
+"""Production AICE PreToolUse observer delegating to pure-Rust `aice agents hook --hook=active` without overriding its routing."""
 import json
 import os
 import re
@@ -382,7 +383,7 @@ import sys
 
 ARM = os.environ.get("AICE_BENCH_ARM", "")
 AUDIT_LOG = os.environ.get("AICE_BENCH_AUDIT_LOG", "")
-DEFAULT_PRE_TOOL_USE = "__DEFAULT_PRE_TOOL_USE__"
+DEFAULT_AICE_BIN = "__DEFAULT_AICE_BIN__"
 DEFAULT_AGENT_HOME = "__DEFAULT_AGENT_HOME__"
 DEFAULT_ROUTING_LOG = "__DEFAULT_ROUTING_LOG__"
 
@@ -598,7 +599,7 @@ def main() -> None:
         print(json.dumps({"decision": "deny", "reason": deny_reason}))
         return
 
-    pre_script = os.environ.get("AICE_PRE_TOOL_USE_SCRIPT") or DEFAULT_PRE_TOOL_USE
+    aice_bin_cmd = os.environ.get("AICE_HOOK_BIN") or DEFAULT_AICE_BIN
     agent_home = os.environ.get("AICE_AGENT_HOME") or DEFAULT_AGENT_HOME
     routing_path = os.environ.get("AICE_ROUTING_TELEMETRY_PATH") or DEFAULT_ROUTING_LOG
     prev_size = os.path.getsize(routing_path) if routing_path and os.path.isfile(routing_path) else 0
@@ -610,7 +611,7 @@ def main() -> None:
         child_env["AICE_ROUTING_TELEMETRY_PATH"] = routing_path
 
     res = subprocess.run(
-        ["python3", pre_script, "--hook=active"],
+        [aice_bin_cmd, "agents", "hook", "--hook=active"],
         input=raw,
         capture_output=True,
         text=True,
@@ -770,10 +771,12 @@ def provision_arm_workspace(
 
     isolated_home: Path | None = None
     pre_tool_use_script: Path | None = None
+    aice_hook_bin: Path | None = None
     rule_text = ""
 
     if aice_enabled:
         aice_bin = aice_bin or resolve_aice_bin()
+        aice_hook_bin = aice_bin
         isolated_home = meta_dir / "agent_home"
         (isolated_home / ".gemini").mkdir(parents=True, exist_ok=True)
         iso_env = dict(os.environ)
@@ -794,9 +797,12 @@ def provision_arm_workspace(
             timeout=30,
             check=True,
         )
-        pre_tool_use_script = isolated_home / ".aice" / "hooks" / "pre_tool_use.py"
-        if not pre_tool_use_script.is_file():
-            raise FileNotFoundError(f"Expected pre_tool_use.py at {pre_tool_use_script}")
+        agy_hooks_json = isolated_home / ".gemini" / "config" / "hooks.json"
+        if not agy_hooks_json.is_file() or "agents hook --hook=active" not in agy_hooks_json.read_text(encoding="utf-8"):
+            raise RuntimeError(f"Expected native pure-Rust hook wired in {agy_hooks_json}")
+        legacy_py_hook = isolated_home / ".aice" / "hooks" / "pre_tool_use.py"
+        if legacy_py_hook.exists():
+            raise RuntimeError(f"Unexpected legacy pre_tool_use.py created at {legacy_py_hook}")
 
         if aice_mcp_enabled:
             schema_dir = isolated_home / ".gemini" / "antigravity-cli" / "mcp" / "aice"
@@ -831,7 +837,7 @@ def provision_arm_workspace(
 
         observer_code = (
             AICE_OBSERVER_SCRIPT
-            .replace("__DEFAULT_PRE_TOOL_USE__", str(pre_tool_use_script))
+            .replace("__DEFAULT_AICE_BIN__", str(aice_bin))
             .replace("__DEFAULT_AGENT_HOME__", str(isolated_home))
             .replace("__DEFAULT_ROUTING_LOG__", str(routing_telemetry_path))
         )
@@ -896,6 +902,7 @@ def provision_arm_workspace(
         telemetry_dir=telemetry_dir,
         isolated_home=isolated_home,
         pre_tool_use_script=pre_tool_use_script,
+        aice_hook_bin=aice_hook_bin,
     )
 
 

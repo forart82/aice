@@ -79,9 +79,12 @@ impl Drop for CliEnv {
 }
 
 fn assert_has_uniform_err(stderr: &str, label: &str) {
+    assert!(
+        !stderr.lines().any(|l| l.starts_with("error: ERR ")),
+        "case '{label}' must NOT double-prefix `error: ERR `, got stderr:\n{stderr}"
+    );
     let has_err = stderr.lines().any(|line| {
-        let trimmed = line.strip_prefix("error: ").unwrap_or(line);
-        let Some(rest) = trimmed.strip_prefix("ERR ") else {
+        let Some(rest) = line.strip_prefix("ERR ") else {
             return false;
         };
         let Some((loc, reason)) = rest.split_once(" - ") else {
@@ -265,16 +268,17 @@ fn cli_and_mcp_enforce_sfc_firewall_unbypassably_and_disclose_plaintext() {
         "expected PlainText tag on .env commit, got:\n{stdout}"
     );
 
-    // 6. MCP aice_splice enforces SFC firewall and emits PlainText honesty tag
+    // 6. MCP aice_splice enforces SFC firewall, emits PlainText honesty tag, and formats pre-tx governance errors uniformly
     let mcp_input = concat!(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#, "\n",
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"src/App.vue","code":"<<<\nconst target: number = 42;\n===\nconst target: number = (;\n>>>"}}}"#, "\n",
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"notes.txt","code":"<<<\nworld\n===\nmcp-world\n>>>"}}}"#, "\n",
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"../escape.rs","code":"pub fn x() {}\n"}}}"#, "\n",
     );
     let (code, stdout, stderr) = env.run(&["mcp"], Some(mcp_input));
     assert_eq!(code, 0, "mcp exited {code}, stderr={stderr}");
     let mcp_lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert!(mcp_lines.len() >= 3, "expected 3 MCP responses, got:\n{stdout}");
+    assert!(mcp_lines.len() >= 4, "expected 4 MCP responses, got:\n{stdout}");
     assert!(
         mcp_lines[1].contains("\"isError\":true") && mcp_lines[1].contains("ERR src/App.vue:18:"),
         "MCP broken .vue must fail at exact line 18:\n{}",
@@ -285,5 +289,10 @@ fn cli_and_mcp_enforce_sfc_firewall_unbypassably_and_disclose_plaintext() {
             && mcp_lines[2].contains("[PlainText: binary/size checked; no AST grammar]"),
         "MCP PlainText .txt commit must include honesty tag:\n{}",
         mcp_lines[2]
+    );
+    assert!(
+        mcp_lines[3].contains("\"isError\":true") && mcp_lines[3].contains("ERR ") && mcp_lines[3].contains(":1:1 - "),
+        "MCP pre-tx GovernanceError must emit uniform ERR <file>:1:1 - <reason>:\n{}",
+        mcp_lines[3]
     );
 }

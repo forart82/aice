@@ -737,8 +737,10 @@ class RunnerHardeningTests(unittest.TestCase):
             meta = root / "meta_cli"
             res = arms.provision_arm_workspace(ws, meta, "gemini_aice_cli", bpe, aice_bin=aice_bin)
             self.assertIsNotNone(res.isolated_home)
-            self.assertIsNotNone(res.pre_tool_use_script)
-            self.assertTrue(res.pre_tool_use_script.is_file())
+            self.assertIsNotNone(res.aice_hook_bin)
+            self.assertTrue(res.aice_hook_bin.is_file())
+            self.assertIsNone(res.pre_tool_use_script)
+            self.assertFalse((res.isolated_home / ".aice" / "hooks" / "pre_tool_use.py").exists())
             self.assertFalse(res.aice_mcp_enabled)
             self.assertTrue((ws / "aice.config.json").is_file())
             self.assertTrue((ws / "AGENTS.md").is_file())
@@ -754,7 +756,7 @@ class RunnerHardeningTests(unittest.TestCase):
                 env["AICE_BENCH_AUDIT_LOG"] = str(res.audit_log_path)
                 env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
                 env["AICE_AGENT_HOME"] = str(res.isolated_home)
-                env["AICE_PRE_TOOL_USE_SCRIPT"] = str(res.pre_tool_use_script)
+                env["AICE_HOOK_BIN"] = str(res.aice_hook_bin)
                 payload = {"cwd": str(ws), "toolCall": {"name": tool, "args": args}}
                 if extra_payload:
                     payload.update(extra_payload)
@@ -1292,15 +1294,16 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(inst.returncode, 0, f"install.sh failed:\n{inst.stdout}\n{inst.stderr}")
             self.assertTrue((iso_home / ".local" / "bin" / "aice").is_file())
 
-            # Legacy --hook=nudge / --hook=strict MUST be upgraded to --hook=active and pre_tool_use.py refreshed
+            # Legacy --hook=nudge / --hook=strict MUST be migrated to pure-Rust `agents hook --hook=active` and stale pre_tool_use.py deleted
             agy_hooks_after = (iso_home / ".gemini" / "config" / "hooks.json").read_text(encoding="utf-8")
             claude_set_after = (iso_home / ".claude" / "settings.json").read_text(encoding="utf-8")
             self.assertNotIn("--hook=nudge", agy_hooks_after)
             self.assertNotIn("--hook=strict", claude_set_after)
-            self.assertIn("--hook=active", agy_hooks_after)
-            self.assertIn("--hook=active", claude_set_after)
-            hook_py = (iso_home / ".aice" / "hooks" / "pre_tool_use.py").read_text(encoding="utf-8")
-            self.assertNotIn("stale v0.0.1", hook_py)
+            self.assertNotIn("pre_tool_use.py", agy_hooks_after)
+            self.assertNotIn("pre_tool_use.py", claude_set_after)
+            self.assertIn("agents hook --hook=active", agy_hooks_after)
+            self.assertIn("agents hook --hook=active", claude_set_after)
+            self.assertFalse((iso_home / ".aice" / "hooks" / "pre_tool_use.py").exists())
 
             # OpenCode config MUST use `"mcp"`, NOT invalid `"mcpServers"`
             oc_cfg = json.loads((iso_home / ".config" / "opencode" / "opencode.json").read_text(encoding="utf-8"))
@@ -1320,8 +1323,12 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertFalse((iso_home / ".local" / "bin" / "aice").exists())
             self.assertFalse((iso_home / ".aice").exists())
             self.assertFalse((proj_dir / "aice.config.json").exists())
-            self.assertNotIn("pre_tool_use.py", (iso_home / ".gemini" / "config" / "hooks.json").read_text(encoding="utf-8"))
-            self.assertNotIn("pre_tool_use.py", (iso_home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            agy_hooks_uninst = (iso_home / ".gemini" / "config" / "hooks.json").read_text(encoding="utf-8")
+            claude_set_uninst = (iso_home / ".claude" / "settings.json").read_text(encoding="utf-8")
+            self.assertNotIn("pre_tool_use.py", agy_hooks_uninst)
+            self.assertNotIn("agents hook", agy_hooks_uninst)
+            self.assertNotIn("pre_tool_use.py", claude_set_uninst)
+            self.assertNotIn("agents hook", claude_set_uninst)
             oc_after = json.loads((iso_home / ".config" / "opencode" / "opencode.json").read_text(encoding="utf-8"))
             self.assertNotIn("aice", oc_after.get("mcp", {}))
             self.assertNotIn("aice", oc_after.get("mcpServers", {}))
@@ -2758,7 +2765,7 @@ class RunnerHardeningTests(unittest.TestCase):
             iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
             iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
 
-            # Execute 1 real aice read + trigger real pre_tool_use.py shell_read_passthrough on `find ... -exec`
+            # Execute 1 real aice read + trigger real pure-Rust `aice agents hook` shell_read_passthrough on `find ... -exec`
             r_rd = subprocess.run([str(aice_bin), "read", "src/app.php"], cwd=ws, env=iso_env, capture_output=True, text=True, check=True)
             hook_payload = json.dumps({
                 "toolCall": {
@@ -2767,7 +2774,7 @@ class RunnerHardeningTests(unittest.TestCase):
                 }
             })
             r_hook = subprocess.run(
-                ["python3", str(res.pre_tool_use_script), "--hook=active"],
+                [str(res.aice_hook_bin or aice_bin), "agents", "hook", "--hook=active"],
                 input=hook_payload,
                 cwd=ws,
                 env=iso_env,

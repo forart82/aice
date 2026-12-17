@@ -133,7 +133,11 @@ pub fn run_cli(args: &[String], cwd: &Path) -> i32 {
         Ok(CliAction::Mcp(op)) => mcp_server::run_mcp(op, cwd),
         Ok(CliAction::Admin(op)) => cmd_admin::run_admin(op, cwd),
         Err(CliParseError::Message(msg)) => {
-            eprintln!("error: {msg}");
+            if msg.starts_with("ERR ") {
+                eprintln!("{msg}");
+            } else {
+                eprintln!("error: {msg}");
+            }
             record_parse_error(args, cwd, &msg);
             1
         }

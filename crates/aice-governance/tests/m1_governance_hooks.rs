@@ -422,15 +422,29 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("{path:\"dir/\"}"));
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("{glob:\"*.rs\"}"));
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("lines:\"1-80\""));
-    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("f:outline"));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("a.rs:outline"));
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("1 `aice_splice` call for 2-4 files"));
-    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== f1 ==="));
-    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== f2 ==="));
-    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== f:overwrite ==="));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== a.rs ==="));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== b.rs ==="));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== a.rs:overwrite ==="));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("filePath"));
+    assert!(!MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("\"f\""));
+    assert!(!MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("f:outline"));
     assert!(!MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("filesOnly"));
     assert!(!MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("full:true"));
     assert!(!MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("depth:"));
+    for doc in [
+        MANDATORY_AGENT_RULES_CLI_MARKDOWN,
+        MANDATORY_AGENT_RULES_MCP_MARKDOWN,
+        MANDATORY_AGENT_RULES_MARKDOWN,
+        ALWAYS_ON_AICE_RULE_FILE,
+    ] {
+        assert!(doc.contains("[ir:read-only]"), "missing [ir:read-only] note in: {doc}");
+        assert!(doc.contains("opt-in idioms"), "missing opt-in idioms note in: {doc}");
+        assert!(doc.contains("aice agents hook"), "missing pure-Rust hook note in: {doc}");
+    }
     assert!(MANDATORY_AGENT_RULES_MARKDOWN.contains("{path:\"dir/\"}"));
+    assert!(MANDATORY_AGENT_RULES_MARKDOWN.contains("filePath"));
     assert!(ALWAYS_ON_AICE_RULE_FILE.contains("{path:\"dir/\"}"));
     for doc in [MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN, ALWAYS_ON_AICE_RULE_FILE] {
         assert!(doc.contains("aice verify \"<test_cmd>\""), "missing explicit verify test_cmd in: {doc}");

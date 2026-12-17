@@ -764,8 +764,13 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
                 expect_json=True,
             )
             assert_exit_code(setup, 0, "agents setup --hook=active")
-            hook_script = sb.home / ".aice" / "hooks" / "pre_tool_use.py"
-            self.assertTrue(hook_script.is_file(), f"Missing installed hook: {hook_script}")
+            legacy_script = sb.home / ".aice" / "hooks" / "pre_tool_use.py"
+            self.assertFalse(
+                legacy_script.exists(),
+                f"Pure-Rust hook setup must not create legacy script: {legacy_script}",
+            )
+            agy_hooks_json = (sb.home / ".gemini" / "config" / "hooks.json").read_text(encoding="utf-8")
+            self.assertIn("agents hook --hook=active", agy_hooks_json)
 
             out_csv = sb.outside / "out.csv"
             passthrough_cmds = [
@@ -778,6 +783,7 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
                 "find src -name '*.rs' -exec wc -l {} +",
             ]
             hook_env = sb.build_env(env_extra)
+            hook_cmd = [str(self.adapter.aice_bin), "agents", "hook", "--hook=active"]
             for cmd in passthrough_cmds:
                 before_lines = (
                     len(routing_log.read_text(encoding="utf-8").splitlines())
@@ -788,7 +794,7 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
                     {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
                 )
                 proc = subprocess.run(
-                    ["python3", str(hook_script)],
+                    hook_cmd,
                     cwd=str(sb.ws),
                     env=hook_env,
                     input=payload,
@@ -824,7 +830,7 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
                 }
             )
             deny_proc = subprocess.run(
-                ["python3", str(hook_script)],
+                hook_cmd,
                 cwd=str(sb.ws),
                 env=hook_env,
                 input=deny_payload,
@@ -921,3 +927,401 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
             self.assertIn("error", err_resp, err_resp)
             self.assertEqual(err_resp["error"]["code"], -32602, err_resp)
             self.assertIn("unknownFlagXyz", err_resp["error"]["message"], err_resp)
+
+    @e2e_case(
+        case_id="T4-S20-01",
+        tier=4,
+        feature="F07",
+        title="Step 20 Rule 4: per-block >1.10x BPE native fallback + compact sibling IR + lossless JSONC",
+        tags=("step20", "rule4", "ir-guard", "F07"),
+    )
+    def test_s20_01_rule4_per_block_bpe_fallback_and_compact_sibling(self) -> None:
+        with Sandbox() as sb:
+            sb.seed_config("enabled")
+            sb.seed_file(
+                "src/worker.py",
+                "from dataclasses import dataclass\n\n\n"
+                "@dataclass\n"
+                "class TaskJob:\n"
+                "    job_id: str\n"
+                "    retries: int = 0\n\n\n"
+                "def run_job(job: TaskJob) -> str:\n"
+                "    if job.retries > 3:\n"
+                "        return f'aborted:{job.job_id}'\n"
+                "    return f'ok:{job.job_id}'\n",
+            )
+            sb.seed_file(
+                "src/schema.sql",
+                "CREATE TABLE accounts (\n"
+                "  id BIGINT PRIMARY KEY,\n"
+                "  owner_name VARCHAR(120) NOT NULL\n"
+                ");\n\n"
+                "WITH active_accounts AS (\n"
+                "  SELECT id, owner_name FROM accounts\n"
+                ")\n"
+                "SELECT id, owner_name FROM active_accounts;\n",
+            )
+            sb.seed_file(
+                "src/settings.jsonc",
+                "// JSONC with trailing comma\n"
+                "{\n"
+                "  \"alpha\": 1,\n"
+                "  \"beta\": 2,\n"
+                "}\n",
+            )
+
+            # 1. Mixed file: bloated @dataclass TaskJob falls back to native, compact sibling run_job stays IR
+            rd_py = self.adapter.read_file(sb, "src/worker.py")
+            assert_exit_code(rd_py, 0, "Rule 4 mixed python read")
+            assert_stdout_contains(rd_py, "(python) [ir:read-only]")
+            assert_stdout_contains(rd_py, "class TaskJob:")
+            assert_stdout_contains(rd_py, "pub fn run_job(")
+            assert_stdout_not_contains(rd_py, "def run_job(")
+
+            # 2. Full fallback SQL: verbatim native with NO [ir:read-only]
+            rd_sql = self.adapter.read_file(sb, "src/schema.sql")
+            assert_exit_code(rd_sql, 0, "Rule 4 SQL fallback read")
+            assert_stdout_contains(rd_sql, "CREATE TABLE accounts")
+            assert_stdout_not_contains(rd_sql, "[ir:read-only]")
+
+            # 3. JSONC with trailing comma: lossless verbatim native (no dropped keys)
+            rd_jsonc = self.adapter.read_file(sb, "src/settings.jsonc")
+            assert_exit_code(rd_jsonc, 0, "Rule 4 JSONC lossless read")
+            assert_stdout_contains(rd_jsonc, '"alpha": 1')
+            assert_stdout_contains(rd_jsonc, '"beta": 2')
+
+    @e2e_case(
+        case_id="T4-S20-02",
+        tier=4,
+        feature="F14",
+        title="Step 20 Rule 5: exact and fuzzy file:Symbol macro protection with opt-in .aice-idioms.json",
+        tags=("step20", "rule5", "idioms", "F14"),
+    )
+    def test_s20_02_rule5_exact_and_fuzzy_symbol_macro_protection(self) -> None:
+        with Sandbox() as sb:
+            sb.seed_config("enabled")
+            auth_body = (
+                "  const session = getSession(req);\n"
+                "  if (!session) {\n"
+                "    throw new UnauthorizedError('missing');\n"
+                "  }\n"
+                "  if (!session.hasRole('ADMIN')) {\n"
+                "    throw new ForbiddenError('ADMIN');\n"
+                "  }\n"
+            )
+            sb.seed_file(
+                "src/orders.ts",
+                f"export function createOrder(req: any): number {{\n{auth_body}  return 1;\n}}\n\n"
+                f"export function updateOrder(req: any): number {{\n{auth_body}  return 2;\n}}\n\n"
+                f"export function cancelOrder(req: any): number {{\n{auth_body}  return 3;\n}}\n",
+            )
+
+            # 1. Opt-in default: without .aice-idioms.json, zero macro folding occurs
+            rd_default = self.adapter.read_file(sb, "src/orders.ts")
+            assert_exit_code(rd_default, 0, "opt-in default read")
+            assert_stdout_not_contains(rd_default, "$authGuard")
+
+            # 2. Enable .aice-idioms.json
+            idioms_cfg = {
+                "enabled": True,
+                "idioms": {
+                    "$authGuard(role)": {
+                        "tier": "pinned",
+                        "languages": ["typescript"],
+                        "description": "Verify user session and role",
+                        "template": (
+                            "const session = getSession(req);\n"
+                            "if (!session) {\n"
+                            "  throw new UnauthorizedError('missing');\n"
+                            "}\n"
+                            "if (!session.hasRole({role})) {\n"
+                            "  throw new ForbiddenError({role});\n"
+                            "}"
+                        ),
+                    }
+                },
+            }
+            sb.seed_file(".aice-idioms.json", json.dumps(idioms_cfg, indent=2) + "\n")
+
+            # Full read folds repeated boilerplate
+            rd_full = self.adapter.read_file(sb, "src/orders.ts")
+            assert_exit_code(rd_full, 0, "enabled idioms full read")
+            assert_stdout_contains(rd_full, "$authGuard(")
+
+            # Exact file:Symbol MUST NOT fold target lines
+            rd_exact = self.adapter.read_file(sb, "src/orders.ts", selector="createOrder")
+            assert_exit_code(rd_exact, 0, "exact symbol read protected")
+            assert_stdout_contains(rd_exact, "UnauthorizedError")
+            assert_stdout_not_contains(rd_exact, "$authGuard")
+
+            # Fuzzy file:Symbol MUST resolve and MUST NOT fold target lines
+            rd_fuzzy = self.adapter.read_file(sb, "src/orders.ts", selector="createOrdr")
+            assert_exit_code(rd_fuzzy, 0, "fuzzy symbol read protected")
+            assert_stdout_contains(rd_fuzzy, "UnauthorizedError")
+            assert_stdout_not_contains(rd_fuzzy, "$authGuard")
+
+    @e2e_case(
+        case_id="T4-S20-03",
+        tier=4,
+        feature="F08",
+        title="Step 20 Rule 6: Compact (6-20 files) search enrichment in real git repo within 8.8 KB",
+        tags=("step20", "rule6", "search", "git", "F08"),
+    )
+    def test_s20_03_rule6_compact_search_enrichment_under_8800_bytes(self) -> None:
+        with Sandbox() as sb:
+            sb.seed_config("enabled")
+            _git(sb.ws, "init", "-q")
+            _git(sb.ws, "config", "user.email", "e2e@example.test")
+            _git(sb.ws, "config", "user.name", "E2E Dev")
+
+            sb.seed_file(
+                "src/core.ts",
+                "export function processInvoice(id: string): string {\n  return `inv:${id}`;\n}\n",
+            )
+            for idx in range(1, 10):
+                sb.seed_file(
+                    f"src/handler_{idx:02d}.ts",
+                    "import { processInvoice } from './core';\n"
+                    f"export function handle_{idx:02d}(id: string): string {{\n"
+                    "  return processInvoice(id);\n"
+                    "}\n",
+                )
+            _git(sb.ws, "add", ".")
+            _git(sb.ws, "commit", "-q", "-m", "feat: add compact invoice handlers")
+
+            sr = self.adapter.run_raw(sb, ["search", "processInvoice", "src"])
+            assert_exit_code(sr, 0, "compact search 10 files in git repo")
+            self.assertLessEqual(
+                len(sr.stdout.encode("utf-8")),
+                8800,
+                f"Compact search exceeded 8800B ({len(sr.stdout.encode('utf-8'))}B)",
+            )
+            assert_stdout_contains(sr, "// git:")
+            self.assertTrue(
+                "// uses:" in sr.stdout or "// used-by:" in sr.stdout or "// also-in:" in sr.stdout,
+                f"Expected structural enrichment on Compact search:\n{sr.stdout}",
+            )
+
+    @e2e_case(
+        case_id="T4-S20-04",
+        tier=4,
+        feature="F11",
+        title="Step 20 Rule 7: SFC SyntaxFirewall (.vue/.svelte/.astro) under --force, PlainText tag, uniform ERR",
+        tags=("step20", "rule7", "sfc", "firewall", "F11"),
+    )
+    def test_s20_04_rule7_sfc_firewall_plaintext_and_uniform_err(self) -> None:
+        with Sandbox() as sb:
+            sb.seed_config("enabled")
+            valid_vue = (
+                "<template>\n  <div>hi</div>\n</template>\n"
+                "<script lang=\"ts\">\nconst count: number = 1;\n</script>\n"
+            )
+            valid_svelte = (
+                "<script lang=\"ts\">\nexport let total: number = 0;\n</script>\n"
+                "<style>\np { color: blue; }\n</style>\n"
+            )
+            valid_astro = "---\nconst title: string = 'Home';\n---\n<h1>{title}</h1>\n"
+            sb.seed_file("src/App.vue", valid_vue)
+            sb.seed_file("src/Widget.svelte", valid_svelte)
+            sb.seed_file("src/Page.astro", valid_astro)
+            sb.seed_file("notes.txt", "alpha\n")
+
+            # 1. Broken .vue blocked even under --force with exact line & uniform ERR (no `error: ERR `)
+            bad_vue = self.adapter.run_raw(
+                sb,
+                [
+                    "splice",
+                    "src/App.vue",
+                    "--overwrite",
+                    "--force",
+                    "-c",
+                    valid_vue.replace("const count: number = 1;", "const count: number = (;"),
+                ],
+            )
+            assert_exit_code(bad_vue, 2, "broken .vue blocked under --force")
+            self.assertEqual(sb.read_text("src/App.vue"), valid_vue)
+            self.assertIn("ERR src/App.vue:5:", bad_vue.stderr)
+            self.assertNotIn("error: ERR ", bad_vue.stderr)
+
+            # 2. Broken .svelte CSS blocked under --force
+            bad_svelte = self.adapter.run_raw(
+                sb,
+                [
+                    "splice",
+                    "src/Widget.svelte",
+                    "--force",
+                    "-c",
+                    "<<<\np { color: blue; }\n===\np {\n  color: blue\n  margin: 0;\n}\n>>>\n",
+                ],
+            )
+            assert_exit_code(bad_svelte, 2, "broken .svelte blocked under --force")
+            self.assertEqual(sb.read_text("src/Widget.svelte"), valid_svelte)
+            self.assertIn("ERR src/Widget.svelte:", bad_svelte.stderr)
+
+            # 3. Broken .astro frontmatter blocked under --force
+            bad_astro = self.adapter.run_raw(
+                sb,
+                [
+                    "splice",
+                    "src/Page.astro",
+                    "--force",
+                    "-c",
+                    "<<<\nconst title: string = 'Home';\n===\nconst title: string = (;\n>>>\n",
+                ],
+            )
+            assert_exit_code(bad_astro, 2, "broken .astro blocked under --force")
+            self.assertEqual(sb.read_text("src/Page.astro"), valid_astro)
+            self.assertIn("ERR src/Page.astro:2:", bad_astro.stderr)
+
+            # 4. Valid SFC commit emits NO [PlainText:] tag; PlainText .txt emits explicit honesty tag
+            ok_vue = self.adapter.splice_single(
+                sb,
+                "src/App.vue",
+                code="<<<\nconst count: number = 1;\n===\nconst count: number = 2;\n>>>\n",
+            )
+            assert_exit_code(ok_vue, 0, "valid .vue splice")
+            assert_stdout_not_contains(ok_vue, "[PlainText:")
+
+            ok_txt = self.adapter.splice_single(
+                sb,
+                "notes.txt",
+                code="<<<\nalpha\n===\nbeta\n>>>\n",
+            )
+            assert_exit_code(ok_txt, 0, "valid .txt splice")
+            assert_stdout_contains(ok_txt, "[PlainText: binary/size checked; no AST grammar]")
+
+            # 5. Pre-tx governance failure emits uniform ERR <file>:1:1 - <reason> on CLI & MCP
+            esc_cli = self.adapter.run_raw(sb, ["splice", "../escape.rs", "-c", "pub fn x() {}\n"])
+            self.assertNotEqual(esc_cli.exit_code, 0)
+            self.assertIn("ERR ", esc_cli.stderr)
+            self.assertIn(":1:1 - ", esc_cli.stderr)
+            self.assertNotIn("error: ERR ", esc_cli.stderr)
+
+            resp_esc, sess = self.adapter.mcp_call(
+                sb, "aice_splice", {"filePath": "../escape.rs", "code": "pub fn x() {}\n"}
+            )
+            self.assertEqual(sess.exit_code, 0, sess.stderr)
+            assert_mcp_tool_error(resp_esc, "ERR ")
+
+    @e2e_case(
+        case_id="T4-S20-05",
+        tier=4,
+        feature="F01",
+        title="Step 20 Rules 8-10: pure-Rust aice agents hook with PATH='' (rewrite, passthrough, closed write deny, target/ allow)",
+        tags=("step20", "rule8", "rule9", "rule10", "hooks", "F01"),
+    )
+    def test_s20_05_rules8_10_pure_rust_hook_empty_path_and_write_guards(self) -> None:
+        with Sandbox() as sb:
+            sb.seed_config("enabled")
+            sb.seed_file("src/app.rs", "pub fn run() -> i32 { 1 }\n")
+            sb.seed_file("src/other.rs", "pub fn other() -> i32 { 2 }\n")
+            sb.seed_file("config.json", '{"foo": "bar"}\n')
+            sb.seed_file("target/tmp.o", "bin\n")
+
+            # Strip python3 completely via PATH=""
+            empty_path_env = sb.build_env({"PATH": ""})
+
+            def eval_hook(cmd: str) -> dict[str, Any]:
+                payload = json.dumps(
+                    {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
+                )
+                proc = subprocess.run(
+                    [str(self.adapter.aice_bin), "agents", "hook", "--hook=active"],
+                    cwd=str(sb.ws),
+                    env=empty_path_env,
+                    input=payload,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return json.loads(proc.stdout.strip())
+
+            # 1. Rewrite `cat` to `aice read --full`
+            r_cat = eval_hook("cat src/app.rs")
+            self.assertEqual(r_cat.get("decision"), "allow", r_cat)
+            rewritten = r_cat.get("overwrite", {}).get("CommandLine", "")
+            self.assertIn("aice read --full src/app.rs", rewritten, r_cat)
+
+            # 2. Pass through `cat | jq` without rewriting
+            r_pipe = eval_hook("cat config.json | jq .foo")
+            self.assertEqual(r_pipe.get("decision"), "allow", r_pipe)
+            self.assertNotIn("overwrite", r_pipe, r_pipe)
+
+            # 3. Deny closed governed shell-write commands + traversal escape
+            for bad_cmd in [
+                "cp src/other.rs src/app.rs",
+                "mv src/app.rs src/moved.rs",
+                "rm src/app.rs",
+                "dd if=/dev/zero of=src/app.rs count=1",
+                "truncate -s 0 src/app.rs",
+                "install -m 644 src/other.rs src/app.rs",
+                "rm -rf target/../src/app.rs",
+            ]:
+                r_bad = eval_hook(bad_cmd)
+                self.assertEqual(r_bad.get("decision"), "deny", f"Expected deny for {bad_cmd!r}: {r_bad}")
+
+            # 4. Allow build-artifact cleanup `rm -rf target/`
+            r_clean = eval_hook("rm -rf target/")
+            self.assertEqual(r_clean.get("decision"), "allow", r_clean)
+            self.assertNotIn("overwrite", r_clean, r_clean)
+
+    @e2e_case(
+        case_id="T4-S20-06",
+        tier=4,
+        feature="F10",
+        title="Step 20 Rule 11: aice verify 3-tier priority error preservation + overflow spill log & TRUNCATED banner",
+        tags=("step20", "rule11", "verify", "F10"),
+    )
+    def test_s20_06_rule11_verify_3tier_compaction_and_spill_log(self) -> None:
+        with Sandbox() as sb:
+            sb.seed_config("enabled")
+            spill_tmp = sb.outside / "verify_spill_tmp"
+            spill_tmp.mkdir(parents=True, exist_ok=True)
+            env_tmp = {"TMPDIR": str(spill_tmp)}
+
+            # 1. Tier 1+2: massive passing noise + runtime stacks stripped while preserving all priority errors <= 8 KB
+            py_tier2 = (
+                "import sys\n"
+                "for i in range(400):\n"
+                "    print(f'g++ -O2 -Wall -c src/unit_{i}.cpp -o build/unit_{i}.o')\n"
+                "    print(f'test module::case_{i} ... ok')\n"
+                "for i in range(15):\n"
+                "    print(f'error[E0308]: mismatched types in src/mod_{i}.rs:{i+10}:5')\n"
+                "    print('stack backtrace:')\n"
+                "    for j in range(40):\n"
+                "        print(f'  {j}: std::rt::lang_start_internal at /rustc/hash/library/std/src/rt.rs:{j}')\n"
+                "sys.exit(1)\n"
+            )
+            r_t2 = self.adapter.run_raw(sb, ["verify", "python3", "-c", py_tier2], env_overrides=env_tmp)
+            assert_exit_code(r_t2, 1, "verify Tier 2 preserves exit code")
+            self.assertLessEqual(len(r_t2.stdout.encode("utf-8")), 8000, "Tier 2 output exceeded 8KB")
+            assert_stdout_not_contains(r_t2, "g++ -O2")
+            assert_stdout_not_contains(r_t2, "std::rt::lang_start_internal")
+            for i in range(15):
+                assert_stdout_contains(r_t2, f"src/mod_{i}.rs:{i+10}:5")
+
+            # 2. Tier 3: >20 KB of distinct error lines -> capped <= 8 KB + [TRUNCATED: ...] + private spill file
+            py_tier3 = (
+                "import sys\n"
+                "for i in range(450):\n"
+                "    print(f'error[E9999]: failure #{i:04d} at src/heavy_{i:04d}.rs:{i+1}:1 expected alpha got beta')\n"
+                "sys.exit(3)\n"
+            )
+            r_t3 = self.adapter.run_raw(sb, ["verify", "python3", "-c", py_tier3], env_overrides=env_tmp)
+            assert_exit_code(r_t3, 3, "verify Tier 3 preserves exit code 3")
+            self.assertLessEqual(len(r_t3.stdout.encode("utf-8")), 8000, "Tier 3 output exceeded 8KB")
+            assert_stdout_contains(r_t3, "[TRUNCATED:")
+            assert_stdout_contains(r_t3, "full log:")
+            assert_stdout_contains(r_t3, "aice verify --raw")
+            assert_stdout_not_contains(r_t3, "aice read ")
+
+            # Extract spill path from banner and verify on-disk integrity & 0600 permissions
+            banner_line = [ln for ln in r_t3.stdout.splitlines() if "[TRUNCATED:" in ln][-1]
+            spill_str = banner_line.split("full log: ", 1)[1].split(" or re-run", 1)[0].strip()
+            spill_path = Path(spill_str)
+            self.assertTrue(spill_path.is_file(), f"Missing spill file: {spill_path}")
+            self.assertEqual(spill_path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(spill_path.parent.stat().st_mode & 0o777, 0o700)
+            spill_body = spill_path.read_text(encoding="utf-8")
+            self.assertIn("failure #0000", spill_body)
+            self.assertIn("failure #0449", spill_body)

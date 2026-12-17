@@ -919,7 +919,7 @@ def parse_stream_and_audit(
                     elif _consume_fallback_event(fallback_queue, tname) is not None:
                         fallback_file_calls += 1
                     elif failed and _consume_blocked_tool(hook_blocked_queue, tname):
-                        # Blocked pre-execution by pre_tool_use.py (`hook_blocked`): not an executed native bypass.
+                        # Blocked pre-execution by native aice agents hook (`hook_blocked`): not an executed native bypass.
                         pass
                     else:
                         native_file_calls += 1
@@ -1088,6 +1088,10 @@ def run_gemini_session(
     env["AICE_TELEMETRY_ERRORS_PATH"] = str(telemetry_dir / "errors.jsonl")
     if arm_prov.isolated_home is not None:
         env["AICE_AGENT_HOME"] = str(arm_prov.isolated_home)
+    if arm_prov.aice_hook_bin is not None:
+        env["AICE_HOOK_BIN"] = str(arm_prov.aice_hook_bin)
+    elif arm_prov.isolated_home is not None:
+        env["AICE_HOOK_BIN"] = str(aice_bin)
     if arm_prov.pre_tool_use_script is not None:
         env["AICE_PRE_TOOL_USE_SCRIPT"] = str(arm_prov.pre_tool_use_script)
     env["AICE_BENCH_ARM"] = arm_prov.arm
