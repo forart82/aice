@@ -10,5 +10,6 @@
   - Real compiled `aice` CLI & `aice mcp` invocations verifying hard rejection of every removed switch and clean upgrade of legacy configs/hooks.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:**
-  - `aice-find-engine` still reads `AiceConfig.source_dir`/`out_dir` and `aice-batch-write` still references `WriteOp.in_place`/`template`/`body` until Wave 2A merges `@cli-gov` and `@engines`; those 5 struct fields remain temporarily as unused defaults during Wave 1 and are deleted completely in Wave 2A.
-- **Verified Result:** `Pending`
+  - All 5 temporary Wave-1 struct fields (`AiceConfig.{source_dir,out_dir}`, `WriteOp.{in_place,template,body}`) were deleted in Wave 2A (`807cd55`); legacy JSON config keys remain tolerated on read via `extra_fields` and stripped on `aice enable`/`disable`, and `agents setup` preserves auto-upgrade of legacy `--hook=nudge|strict` entries in existing settings files.
+  - Zero live Tier-1 removed-flag errors occurred across 33 live CLI runs on `7aac1e2`, though live Claude/GPT runs remain `UNVERIFIED` (`0%` quota).
+- **Verified Result:** `✅ Verified (commits 14e3188, 9f343a5, b04eb51, 807cd55; verified on HEAD 7aac1e2: cli_flags.rs unifies all 3 flag tables & take_opt_val helpers, lockstep heredoc_targets.rs + stream_header.rs canonical modifier parity verified by unit/E2E/live probes, 0 warnings under strict clippy, 797/797 Rust tests, 222/222 E2E, 81/81 golden, 0 CLI removed-flag errors across 33 live Tier C CLI runs)`

@@ -10,5 +10,6 @@
   - Inspect live `aice --help`, every `aice <subcommand> --help`, and live `aice mcp` `tools/list` output against docs.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:**
-  - `SPEC.md` is intentionally NOT updated until Step `19_06` full post-edit proofs pass.
-- **Verified Result:** `Pending`
+  - `SPEC.md` was intentionally held until Step `19_06` post-proof verification completed (`Wave 4A`).
+  - Installer execution (`install.sh`/`uninstall.sh`) was verified via `bash -n` syntax checks and non-destructive inspection rather than mutating host `~/.local/bin/aice` (which remains `v0.9.59` for host isolation).
+- **Verified Result:** `✅ Verified (commits eedd588, 65318f9, 14e3188; verified on HEAD 807cd55/7aac1e2: bash -n install.sh && bash -n uninstall.sh PASS, all 15 --help screens exit 0 with empty stderr and 0 removed/fake/grep-habit flags, live aice mcp tools/list 659B byte-exact against CANONICAL_MCP_TOOLS_JSON + benchmarks/runner/arms.py + README.md, docs/ purged to pure-Rust AICE_SPEC.md / RUST_ARCHITECTURE.md / RESEARCH_SYNTHESIS.md with §5.4 preserved)`

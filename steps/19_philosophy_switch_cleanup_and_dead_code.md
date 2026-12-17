@@ -14,6 +14,35 @@
   - Full opaque-box E2E suite against compiled release binary (`tests/e2e/run_e2e.py --tier all`), live `aice doctor` + `aice benchmark`, Tier A deterministic benchmarks (`A01–A03`), and live Tier C OOS benchmarks (`HO16–HO26`, `HOLDOUT_LOCK.sha256` 124/124 untouched).
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:**
-  - Physical Windows WSL2 9p `/mnt/c` file-locking behavior and Ubuntu 22.04 `glibc 2.35` remain `UNVERIFIED` on this Linux host.
-  - Any live Tier C regression in retry turns or billable quota $Q(S)$ from slimming CLI/MCP surfaces will be reported verbatim alongside worst individual holdout results (never hidden behind group means).
-- **Verified Result:** `Pending — Wave 1 implementation in progress`
+  - **OOS Provenance Caveat:** Tier 8 structural-equivalence hunk matcher (`crates/aice-batch-write/src/hunk_structural.rs`, `7aac1e2`) was implemented *after* inspecting Stage 1 (`807cd55`) `HO16–HO26` splice error logs — therefore `HO16–HO26` is **not** strictly untouched out-of-sample for Tier 8 (valid as a Step 19 clean-proof benchmark on `7aac1e2`, not an untouched OOS proof of Tier 8).
+  - **7-Claim Scorecard & `v0.9.60` Default-IR Trade-Off vs `gemini_native_coached`:** Automated scorecard marks Claim 7 **PROVEN**, Claims 2/4/5 **MIXED** (CLI: `+5.5%` Med Q vs Nat `p=0.1396`, `-21.5T` `p=0.0625`; MCP: `+3.4%` `p=0.6592`, `-18.0T` `p=0.3535`; `overhead_without_turn_gain` on 5/11 CLI & 4/11 MCP cases), and Claims 1 & 3 **NOT PROVEN** (`30`/`24` AICE errors, `1`/`2` `FAIL_RUNNER`, `1`/`2` hook-blocked `viol`). Both AICE arms **trail `gemini_native_coached`** (`-14.0%` `p=0.0020` CLI; `-16.6%` `p=0.0615` MCP; Cost/Pass `160,430` Coached vs `191,848` CLI / `207,451` MCP), driven by pre-existing `v0.9.60` Default-IR bleed into splice (`HO22`/`HO23`/`HO24`), extra `--raw`/`aice search` re-reads (`HO23`/`HO26`), and `>120L` auto-outline round-trips.
+  - **Worst Individual Holdouts Disclosed Verbatim (never hidden behind group means):**
+    - `HO23` (`ts_jsonc_css_hostile_syntax`): CLI `89.7K` (`-42.7%` vs Nat [WORST CLI] / `-46.7%` vs Coach); MCP `107.5K` (`2/3`, `-70.9%` vs Nat / `-75.7%` vs Coach [WORST MCP]).
+    - `HO22` (`rs_concurrent_monorepo_refactor`): CLI `91.2K` (`-24.4%` vs Nat / `-54.2%` vs Coach [WORST CLI vs Coach]); MCP `87.6K` (`-19.5%` vs Nat / `-48.2%` vs Coach).
+    - `HO26` (`symfony_php_twig`): CLI `136.3K` (`2/3`, `-6.2%` vs Nat / `-42.6%` vs Coach); MCP `147.3K` (`-14.8%` vs Nat / `-54.1%` vs Coach).
+    - *(Best cases for completeness: `HO16` CLI `+19.2%` vs Nat; `HO18` MCP `+20.9%` vs Nat / `+14.2%` vs Coach.)*
+  - **3 `FAIL_RUNNER` Parity Edge Cases (all 3 passed hidden oracle 100%):** `HO26 r2` CLI (`directOps=26 != stream=25` from compound `aice find && php tests/run_tests.php` exiting 1), `HO23 r1` MCP (`9 != 10`), `HO16 r2` MCP (`13 != 14`).
+  - **Unverified Scope:** Claude/GPT arms `0%` quota (`disabled`, `UNVERIFIED`); physical Windows WSL2 9p `/mnt/c` file locking & Ubuntu 22.04 `glibc 2.35` remain `UNVERIFIED` on this host (`Linux 7.0 / glibc 2.39`).
+- **Verified Result:** `✅ Verified on HEAD 7aac1e2 (commit chain eedd588 -> 65318f9 -> 14e3188 -> 9f343a5 -> b04eb51 -> 807cd55 -> 9f37008 -> 0e02361 -> 7aac1e2; binary SHA-256 7dc5bba278dbada8..., git_dirty=False)`
+
+### Deterministic Gates (`HEAD 7aac1e2`)
+- `python3 tools/check_line_limits.py`: **609/609** files `<= 300L` (max `300`, down from `657`).
+- `bash -n install.sh && bash -n uninstall.sh`: **PASS**.
+- `cargo clippy --workspace --all-targets -- -D warnings -W dead_code -W unused_imports -W unreachable_pub`: **0 warnings** across all 11 crates + all test targets.
+- `cargo test --workspace --release --no-fail-fast -- --skip parallel_walk_performance_under_target` + `walker_perf`: **796 + 1 = 797/797 PASS** (`0` failed, `0` ignored; includes `anti_bypass_audit` `7/7`, `modularity_gate` `2/2`, `golden_parity` `1/1` [`81/81` cases incl. `golden_parity_ab`], `seal_enforcement` `8/8`).
+- `python3 tests/e2e/run_e2e.py --bin "$BIN" --tier all`: **222/222 PASS** (`0` fail, `0` err, `0` skip).
+- `python3 -m unittest benchmarks/runner/test_runner_hardening.py`: **39/39 OK** (`0` skipped).
+- `python3 benchmarks/runner/run_bench.py --validate`: **34/34** cases valid; `LC_ALL=C sha256sum -c benchmarks/HOLDOUT_LOCK.sha256`: **124/124 OK**.
+- `python3 benchmarks/runner/run_bench.py --tier A --bin "$BIN" --out /tmp/aice_tierA_step19_v2 --require-clean-proof`: **3/3 PASS** (`A01` `5/5`, `A02` `12/12`, `A03` `9/9`; `0` silent corruptions, `Rollback OK=True`, `Passthrough=0`).
+- Live CLI & MCP audit: `aice --version` `0.9.60`, `aice doctor` / `--json` `3 PASS / 3 WARN / 0 FAIL`, `aice benchmark --markdown` `12` langs in `2.20ms`, `15/15` `--help` screens clean (`0` removed/fake/grep-habit flags), live `aice mcp` `tools/list` = exact `659B` byte-for-byte match against `CANONICAL_MCP_TOOLS_JSON`, `benchmarks/runner/arms.py`, and `README.md`.
+
+### Live Tier C Clean Proof (`HO16–HO26`, 5 Arms × `N=3` = `165/165` Sessions, `HEAD 7aac1e2`, `benchmarks/results/step19_clean_proof/`)
+- Provenance & integrity: `commits=1` (`7aac1e2f35e9a9599ef5895a436f04ff489f720b`), `any_row_dirty=False`, `unique_binaries=1` (`0.9.60`), `rtk 0.43.0`, `agy 1.5.32`, `gemini-4-hydrogen-medium`; `McpStateGuard` restored `4/4` host MCP files byte-for-byte (`~/.gemini/config/mcp_config.json` `0600` `1082B`); `HOLDOUT_LOCK.sha256` `124/124 OK`; `agy usage` Gemini Weekly `28% -> 26%` (`-2%`); **0** Step-19 CLI removed-flag errors & **0** Step-19 MCP removed-key errors across all 66 AICE runs; **0** silent corruptions & **0** unlogged bypasses.
+
+| Arm | Pass (Oracle) | Parity OK | Sum Med `Q(S)` | ΔMed Q vs Nat (`p`) | ΔMed Q vs Coach (`p`) | ΔMed Q vs RTK (`p`) | Cost/Pass | Sum Med Turns (`ΔT`, `p`) | 1st-Try | AICE Err (Spl/Rd/Host) | Viol (HookBlk) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `gemini_native` | 32/33 (32/33) | — | 2,132,142 | baseline | -20.7% (`0.0010`) | -2.6% (`0.2275`) | 199,001 | 175.0 (base) | 83.3% | 0 (0/0/0) | 0 |
+| `gemini_native_coached` | **33/33 (33/33)** | — | **1,766,716** | **+17.1%** (`0.0010`) | baseline | +15.0% (`0.0020`) | **160,430** | **112.0 (-63.0, `0.0010`)** | 80.0% | 0 (0/0/0) | 0 |
+| `gemini_rtk_hook` | **33/33 (33/33)** | — | 2,078,821 | +2.5% (`0.2275`) | -17.7% (`0.0020`) | baseline | 194,204 | 165.0 (-10.0, `0.0781`) | 86.7% | 0 (0/0/0) | 0 |
+| `gemini_aice_cli` | 32/33 (**33/33**) | 32/33 | 2,014,566 | **+5.5%** (`0.1396`, 8/11w) | -14.0% (`0.0020`) | +3.1% (`0.4727`) | 191,848 | 153.5 (-21.5, `0.0625`) | **87.9%** | 30 (28/2/0) | 1 (1) |
+| `gemini_aice_mcp` | 31/33 (**33/33**) | 31/33 | 2,059,225 | +3.4% (`0.6592`, 5/11w) | -16.6% (`0.0615`) | +0.9% (`0.9297`) | 207,451 | 157.0 (-18.0, `0.3535`) | 76.7% | 24 (18/5/3) | 2 (2) |

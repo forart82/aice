@@ -8,11 +8,13 @@
     - `aice_read` (6 keys): `glob`, `lines`, `path`, `paths`, `search`, `symbol` (verify `path: "dir/"`, `{}`, and `glob` route cleanly to `find`!).
     - `aice_splice` (6 keys): `code`, `delete`, `diff`, `dryRun`, `filePath`, `symbol`.
     - `CANONICAL_MCP_TOOLS_JSON` (`economics_reconcile.rs`) stays byte-exact with `build_tools_list_result()`.
-  - Engine auto-policies (`@engines`): density-adaptive search (`1-5` / `6-20` / `>20` files under `8.8 KB` cap), smart-case + safe literal fallback on unclosed leading `/`, unified auto-create under unbypassable `SyntaxFirewall`, and unconditional `file:Lstart-Lend`/`file:Symbol` escape hatch.
-  - Rule cards (`rules_markdown.rs`): all 4 cards strictly `<= 300` cl100k tokens, `instructions.md <= 30L / < 1600B`, zero `--stdin` or AI micromanagement knobs.
+  - Engine auto-policies (`@engines`): density-adaptive search (`1-5` / `6-20` / `>20` files under `8.8 KB` cap), smart-case + safe literal fallback on unclosed leading `/`, unified auto-create under unbypassable `SyntaxFirewall`, unconditional `file:Lstart-Lend`/`file:Symbol` escape hatch, and Tier 8 structural-equivalence hunk matcher (`crates/aice-batch-write/src/hunk_structural.rs`, strict uniqueness + `SyntaxFirewall` gated, `7aac1e2`).
+  - Rule cards (`rules_markdown.rs`): all 4 cards strictly `<= 300` cl100k tokens, `instructions.md <= 30L / < 1600B` (`17L / 1,382B`), zero `--stdin` or AI micromanagement knobs.
 - **BDD / HEBAR (No Mocking Data):**
   - Real `aice mcp` JSON-RPC calls testing all 6 `aice_read` keys, all 6 `aice_splice` keys, `-32602` rejection of pruned keys (`raw`, `full`, `maxTokens`, `edits`, `batch`, `preserveDocs`, `in_place`), and real piped `aice splice << 'EOF'` without `--stdin`.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:**
-  - Slimming MCP keys removes `raw`/`full`/`outline`/`filesOnly`/`edits`/`batch` from `aice_read`/`aice_splice`; live Tier C OOS benchmarks (`HO16–HO26`) must verify this does not increase `-32602` retry turns or degrade billable quota $Q(S)$.
-- **Verified Result:** `Pending`
+  - Slimming MCP to 6+6 caused **0** Step-19 removed-key errors across 33 live Tier C MCP runs on `7aac1e2` (5× `HO17`/`HO18` unknown-key `-32602` hits were LLM typo `"f"`, never a valid key in `c607ea0`, proving live 6+6 schema execution).
+  - **OOS provenance caveat:** Tier 8 `hunk_structural.rs` (`7aac1e2`) was written *after* inspecting Stage 1 (`807cd55`) `HO16–HO26` splice error logs, so `HO16–HO26` is **not** strictly untouched out-of-sample for Tier 8.
+  - Pre-existing `v0.9.60` Default-IR bleed into splice (`HO22`/`HO23`/`HO24`), extra `--raw`/`aice search` re-reads (`HO23`/`HO26`), and `>120L` auto-outline round-trips still cause both AICE arms to trail `gemini_native_coached` (`-14.0%` CLI / `-16.6%` MCP) on `HO16–HO26`.
+- **Verified Result:** `✅ Verified (commits 14e3188, 9f343a5, b04eb51, 807cd55, 7aac1e2; verified on HEAD 7aac1e2: live aice mcp tools/list 659B byte-exact with CANONICAL_MCP_TOOLS_JSON/arms.py/README.md, anti_bypass_audit 7/7, seal_enforcement 8/8, step19_structural_hunk_match 4/4, 797/797 Rust tests, 222/222 E2E, Tier A 3/3 clean proof, 0 Step-19 removed-flag/key errors across 66 live AICE Tier C runs)`

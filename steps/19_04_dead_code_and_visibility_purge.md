@@ -2,13 +2,13 @@
 - **Type:** Child (Parent: 19)
 - **SSOT Target:** `SPEC.md` §1 (zero dead code, zero unreachable `pub` bloat across all 11 crates)
 - **TDD (No Mocking Data):**
-  - Delete dead Python helper `find_enabled_config` (`crates/aice-governance/src/agents_hooks_cfg.rs:84-86`).
-  - Delete all 13 verified zero-caller `pub` items in `aice-{cli,governance,pipeline,telemetry}` (`opt_line_range_selector`, `upsert_json_mcp_str`, `upsert_codex_toml_str`, `upsert_goose_yaml_str`, `set_project_enabled_with_mode`, `starts_with_heredoc_header`, `sync_agents_rules`, `into_parts`, `resolve_routing_path`, `timestamp_iso`, `append_error_event`, `should_exclude_from_global_ledger`, `append_record`) + dead `mcp_write_manifest.rs` once `edits`/`batch`/`files` are pruned from MCP `aice_splice`.
+  - Delete dead Python helper `find_enabled_config` from `crates/aice-governance/src/agents_hooks_cfg.rs`.
+  - Delete all 14 verified zero-caller `pub` items in `aice-{cli,governance,pipeline,telemetry}` (`opt_line_range_selector`, `upsert_json_mcp_str`, `upsert_codex_toml_str`, `upsert_goose_yaml_str`, `set_project_enabled_with_mode`, `starts_with_heredoc_header`, `sync_agents_rules`, `into_parts`, `resolve_routing_path`, `timestamp_iso`, `append_error_event`, `resolve_errors_path`, `should_exclude_from_global_ledger`, `append_record`) + dead `mcp_write_manifest.rs` once `edits`/`batch`/`files` are pruned from MCP `aice_splice`.
   - Engine/IR deletions (`@engines`): `ts_symbols.rs`, `GrammarSlot::MarkdownInline`, `hybrid_lower*`/`hybrid_lex*` (5 files), `aice-aice-ir/src/compile/**` (44 files) + `AiceTranspiler::to_native`, Step-16 dead params, unreachable `if params.raw`, and 30 verified zero-caller `pub` items.
   - Audit test-only `pub` items and narrow all crate-internal `pub` items to `pub(crate)`/private.
   - Compiler proof: `cargo clippy --workspace --all-targets -- -D warnings -W dead_code -W unused_imports -W unreachable_pub` exits `0` with `0` warnings.
 - **BDD / HEBAR (No Mocking Data):** `N/A — static dead-code elimination & visibility hardening verified by compiler & full test suite`
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:**
-  - Deleting `aice-aice-ir/src/compile/**` retires IR-to-native round-trip compiler tests; `decompile/` + `printer` + `parser` + `ir_quality_guard` remain verified by AST/CST/parser/golden tests.
-- **Verified Result:** `Pending`
+  - Deleting `aice-aice-ir/src/compile/**` (44 files), `hybrid_*` (5 files), `ts_symbols.rs`, `GrammarSlot::MarkdownInline`, `mcp_write_manifest.rs`, and `find_enabled_config` retires IR-to-native round-trip compiler tests (dropping total Rust test count from `897` in Step 18 to `797`, and source files from `657` to `609`); `decompile/` + `printer` + `parser` + `ir_quality_guard` remain verified by AST/CST/parser/golden/E2E tests.
+- **Verified Result:** `✅ Verified (commits 14e3188, 9f343a5, 807cd55; verified on HEAD 7aac1e2: python3 tools/check_line_limits.py 609/609 <= 300L, cargo clippy --workspace --all-targets -- -D warnings -W dead_code -W unused_imports -W unreachable_pub -> 0 warnings across all 11 crates + all test targets, 797/797 Rust tests PASS)`
