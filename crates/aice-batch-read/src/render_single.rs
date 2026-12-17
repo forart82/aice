@@ -15,7 +15,7 @@ use crate::render_selector::{SelectorCtx, SelectorOut, render_selector_part_enri
 use crate::selector::TargetSelector;
 use crate::transpile::{
     parse_for_read, render_outline_aice_for_surface, render_outline_aice_with_src,
-    transpile_full_aice,
+    transpile_full_aice, transpile_full_aice_detailed,
 };
 use crate::transpile_helpers::extract_ts_reexport_outline;
 
@@ -148,21 +148,27 @@ pub(crate) fn render_resolved_target_enriched(
         && lang != LanguageId::PlainText
         && has_outline_content;
     if want_auto_outline && let Some(ov) = outline_view.as_ref() {
-        let meta = ReadTargetMeta::default();
-        let header = build_read_header(target, lang, total_lines, &syms, &meta, op, is_single_target, enrich);
-        let mut emitted = header.clone();
         let is_mcp = matches!(surface, OutputSurface::Mcp);
         let auto_out = render_outline_aice_for_surface(ov, lang, &src, &target.rel_path, true, is_mcp);
-        if is_reexport_only {
-            emitted.push_str(&auto_out);
+        let focused_single = !is_reexport_only && ov.entries.len() <= 2 && total_lines <= 250;
+        let (body, emitted_ir) = if is_reexport_only {
+            (auto_out, false)
         } else if use_ir {
-            let full_aice = transpile_full_aice(transpiler, tree.as_ref(), lang, &src, &opts);
-            let use_auto = auto_out.len() * 100 < full_aice.len() * 80 && auto_out.len() < src.len();
-            emitted.push_str(if use_auto { &auto_out } else { &full_aice });
+            let (full_aice, used_ir) = transpile_full_aice_detailed(transpiler, tree.as_ref(), lang, &src, &opts);
+            let saves_enough = full_aice.len().saturating_sub(auto_out.len()) >= 1_000;
+            let use_auto = !focused_single
+                && saves_enough
+                && auto_out.len() * 100 < full_aice.len() * 80
+                && auto_out.len() < src.len();
+            if use_auto { (auto_out, false) } else { (full_aice, used_ir) }
         } else {
-            let use_auto = auto_out.len() * 100 < src.len() * 80;
-            emitted.push_str(if use_auto { &auto_out } else { &src });
-        }
+            let saves_enough = src.len().saturating_sub(auto_out.len()) >= 1_000;
+            let use_auto = !focused_single && saves_enough && auto_out.len() * 100 < src.len() * 80;
+            if use_auto { (auto_out, false) } else { (src.clone(), false) }
+        };
+        let meta = ReadTargetMeta { emitted_ir, ..ReadTargetMeta::default() };
+        let header = build_read_header(target, lang, total_lines, &syms, &meta, op, is_single_target, enrich);
+        let mut emitted = format!("{header}{body}");
         if !emitted.ends_with('\n') { emitted.push('\n'); }
         return SingleRenderResult {
             header, raw_baseline: src, realistic_native: None, emitted, outline_text, lang,

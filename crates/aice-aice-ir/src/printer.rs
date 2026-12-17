@@ -9,15 +9,16 @@ use crate::printer_domain_db::{print_db_migration, print_db_query, print_db_sche
 use crate::printer_domain_ui::{print_component, print_style};
 use crate::printer_expr::{escape_str, print_expr, print_type};
 
+pub use crate::printer_guard::{
+    GuardedPrint, print_aice_guarded_detailed, print_aice_guarded_items,
+};
+
 pub fn print_aice(module: &AiceModule) -> String {
     print_aice_with_opts(module, &TranspileOpts::default())
 }
 
-pub fn print_aice_with_opts(module: &AiceModule, opts: &TranspileOpts) -> String {
-    if module.items.is_empty() && !module.raw_fallback.is_empty() {
-        return module.raw_fallback.clone();
-    }
-    let eff_lang = if module.source_lang == LanguageId::Aice {
+pub(crate) fn effective_lang(module: &AiceModule) -> LanguageId {
+    if module.source_lang == LanguageId::Aice {
         match module.module_name.as_str() {
             "html" => LanguageId::Html,
             "twig" => LanguageId::Twig,
@@ -25,8 +26,14 @@ pub fn print_aice_with_opts(module: &AiceModule, opts: &TranspileOpts) -> String
         }
     } else {
         module.source_lang
-    };
-    let mut ctx = PrintCtx::new(opts, eff_lang);
+    }
+}
+
+pub fn print_aice_with_opts(module: &AiceModule, opts: &TranspileOpts) -> String {
+    if module.items.is_empty() && !module.raw_fallback.is_empty() {
+        return module.raw_fallback.clone();
+    }
+    let mut ctx = PrintCtx::new(opts, effective_lang(module));
     ctx.emit_trivia(&module.module_trivia, 0);
     if opts.emit_module_header {
         ctx.line(0, &format!("module {}", module.module_name));
@@ -56,7 +63,7 @@ pub(crate) struct PrintCtx<'a> {
 }
 
 impl<'a> PrintCtx<'a> {
-    fn new(opts: &'a TranspileOpts, lang: LanguageId) -> Self {
+    pub(crate) fn new(opts: &'a TranspileOpts, lang: LanguageId) -> Self {
         Self { opts, lang, out: String::new() }
     }
 

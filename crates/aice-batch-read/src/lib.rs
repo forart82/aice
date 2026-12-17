@@ -47,6 +47,7 @@ pub mod selector;
 pub mod topo_cache;
 pub(crate) mod topo_order;
 pub(crate) mod transpile;
+pub(crate) mod transpile_guard;
 pub(crate) mod transpile_helpers;
 
 use std::collections::HashMap;

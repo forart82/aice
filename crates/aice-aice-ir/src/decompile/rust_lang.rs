@@ -11,13 +11,13 @@ use crate::decompile::rust_helpers::{
 use crate::decompile::stmt_common::decompile_block;
 use crate::decompile::trivia::{collect_trivia, is_comment_kind};
 use crate::decompile::ts_helpers::{normalize_single_line, push_attrs_to_trivia};
-use crate::ir::{AiceItem, AiceModule, ImportDecl, TranspileError, TranspileOpts, Trivia, Visibility};
+use crate::ir::{AiceItem, AiceModule, ImportDecl, Span, TranspileError, TranspileOpts, Trivia, Visibility};
 use crate::ir_code::{ClassDecl, ConstDecl, FnBody, FnDecl, MethodDecl, Stmt};
 use crate::ir_types::{AiceType, EnumDecl, EnumVariant, ParamDecl, TypeDecl, TypeKind, TypeParam, VariantPayload};
 
 struct RsImpl {
     tname: String, target_args: Option<String>, trait_nm: Option<String>,
-    tps: Vec<TypeParam>, attrs: Vec<String>, assoc_props: Vec<crate::ir_code::PropDecl>, methods: Vec<MethodDecl>,
+    tps: Vec<TypeParam>, attrs: Vec<String>, assoc_props: Vec<crate::ir_code::PropDecl>, methods: Vec<MethodDecl>, span: Span,
 }
 
 pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
@@ -85,7 +85,7 @@ pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> R
                             }
                         }
                     }
-                    impls.push(RsImpl { tname, target_args, trait_nm, tps, attrs, assoc_props, methods });
+                    impls.push(RsImpl { tname, target_args, trait_nm, tps, attrs, assoc_props, methods, span: node_span(ch) });
                 }
                 _ => crate::decompile::fallback::push_top_directive(&mut m, ch, src, tr),
             }
@@ -97,7 +97,7 @@ pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> R
 }
 
 fn attach_rs_impls(m: &mut AiceModule, impls: Vec<RsImpl>) {
-    for RsImpl { tname, target_args, trait_nm, tps, attrs, assoc_props, methods } in impls {
+    for RsImpl { tname, target_args, trait_nm, tps, attrs, assoc_props, methods, span } in impls {
         if trait_nm.is_none()
             && assoc_props.is_empty()
             && let Some(idx) = m.items.iter().position(|it| {
@@ -141,7 +141,7 @@ fn attach_rs_impls(m: &mut AiceModule, impls: Vec<RsImpl>) {
             m.items.push(AiceItem::Class(ClassDecl {
                 vis: Visibility::Default, is_abstract: false, decorators: decs, name: tname, type_params: tps,
                 primary_ctor: Vec::new(), extends: None, implements, props: assoc_props, methods,
-                static_blocks: Vec::new(), trivia: Trivia::default(), span: Default::default(),
+                static_blocks: Vec::new(), trivia: Trivia::default(), span,
             }));
         }
     }

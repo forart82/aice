@@ -1,7 +1,9 @@
+use aice_aice_ir::ir::{AiceItem, AiceModule, FnBody, FnDecl, Span, Trivia, Visibility};
 use aice_aice_ir::parser::parse_aice;
-use aice_aice_ir::printer::print_aice_with_opts;
+use aice_aice_ir::printer::{print_aice_guarded_items, print_aice_with_opts};
 use aice_aice_ir::{
     AiceTranspiler, DefaultAiceTranspiler, TranspileOpts, TranspileOutcome, ir_quality_guard,
+    ir_quality_guard_with,
 };
 use aice_ast_engine::EngineRegistry;
 use aice_lang_registry::{AdapterLookup, LanguageId};
@@ -52,13 +54,38 @@ fn emit_module_header_default_true_and_opt_out() {
 }
 
 #[test]
-fn ir_quality_guard_enforces_raw_and_directive_size_limit() {
-    // Clean IR (no raw/directive wrapper) always passes regardless of length.
-    assert!(ir_quality_guard("x", "fn long_clean_function_name(a: i32) -> i32:\n  ret a + 1\n"));
-    assert!(ir_quality_guard("", ""));
+fn ir_quality_guard_is_universal_without_wrapper_bypass() {
+    // Negative gate against old `has_wrapper` bypass: clean IR (ZERO `raw "` / `directive "`)
+    // that expands > 1.10x MUST be rejected!
+    assert!(!ir_quality_guard(
+        "x",
+        "fn long_clean_function_name(a: i32) -> i32:\n  ret a + 1\n"
+    ));
+    assert!(!ir_quality_guard_with(
+        "use std::fs;",
+        "import \"std::fs\"",
+        |s| s.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).count() + s.matches('"').count()
+    ));
 
-    // Exact 110% threshold with raw wrapper: 100 bytes native -> 110 allowed, 111 rejected.
+    // Empty / zero-cost edge cases must never panic or divide by zero.
+    assert!(ir_quality_guard("", ""));
+    assert!(ir_quality_guard_with("", "", |_| 0));
+    assert!(!ir_quality_guard_with("", "x", str::len));
+    assert!(!ir_quality_guard_with("anything", "x", |s| if s == "x" { 1 } else { 0 }));
+
+    // Exact 110% boundary via `ir_quality_guard_with`: 110/100 passes, 111/100 fails (zero wrappers).
+    assert!(ir_quality_guard_with("n", "i", |s| if s == "n" { 100 } else { 110 }));
+    assert!(!ir_quality_guard_with("n", "i", |s| if s == "n" { 100 } else { 111 }));
+    assert!(ir_quality_guard_with("n", "i", |s| if s == "n" { 10 } else { 11 }));
+    assert!(!ir_quality_guard_with("n", "i", |s| if s == "n" { 9 } else { 10 }));
+
+    // Exact 110% threshold with byte length (both wrapped and unwrapped).
     let native_100 = "a".repeat(100);
+    let clean_110 = "b".repeat(110);
+    let clean_111 = "b".repeat(111);
+    assert!(ir_quality_guard(&native_100, &clean_110));
+    assert!(!ir_quality_guard(&native_100, &clean_111));
+
     let ir_110 = format!("raw \"{}\"", "x".repeat(104));
     assert_eq!(ir_110.len(), 110);
     assert!(ir_quality_guard(&native_100, &ir_110));
@@ -73,12 +100,77 @@ fn ir_quality_guard_enforces_raw_and_directive_size_limit() {
     let dir_small = "directive \"ok\"";
     assert!(ir_quality_guard(&native_100, dir_small));
 
-    // Multiline raw triple-quote wrapper starts with `raw "` and must also trigger guard.
+    // Multiline raw triple-quote wrapper exceeding 110% fails.
     let multi_raw = format!("raw \"\"\"\n{}\n\"\"\"", "z".repeat(110));
     assert!(!ir_quality_guard(&native_100, &multi_raw));
 
-    // Hostile empty native with raw wrapper must fail.
+    // Hostile empty native with any non-empty IR fails.
     assert!(!ir_quality_guard("", "raw \"x\""));
+    assert!(!ir_quality_guard("", "x := 1"));
+}
+
+#[test]
+fn per_block_guarded_print_falls_back_bloated_non_wrapped_block_and_keeps_compact_sibling() {
+    let reg = EngineRegistry::default();
+    let tr = DefaultAiceTranspiler;
+    // Block 1 (compact_sum) compresses well below 1.0x in AICE IR (zero raw/directive wrappers).
+    // Block 2 (`use std::io;`) expands > 1.10x (`import "std::io"`, 16 bytes vs 12 bytes = 1.33x)
+    // WITHOUT any `raw "` or `directive "` wrapper!
+    let src = concat!(
+        "pub fn compact_sum(alpha: i32, beta: i32, gamma: i32) -> i32 {\n",
+        "    let mut total = alpha + beta;\n",
+        "    if total > gamma {\n",
+        "        return total - gamma;\n",
+        "    } else {\n",
+        "        return total + gamma;\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "use std::io;\n",
+    );
+    let tree = reg.adapter(LanguageId::Rust).unwrap().parse_cst(src).unwrap();
+    let opts = TranspileOpts::default();
+    let TranspileOutcome::Transpiled(m) = tr.to_aice(&tree, src, &opts).unwrap() else {
+        panic!("expected Transpiled");
+    };
+    // Confirm the raw IR had zero `raw "`/`directive "` wrappers yet `use std::io;` expanded >1.10x.
+    let raw_ir = print_aice_with_opts(&m, &opts);
+    assert!(!raw_ir.contains("raw \"") && !raw_ir.contains("directive \""), "{raw_ir}");
+    assert!(raw_ir.contains("import \"std::io\""), "{raw_ir}");
+
+    let guarded = print_aice_guarded_items(&m, src, &opts, str::len);
+    assert!(guarded.starts_with("module rust\n"), "header kept outside per-block ratio:\n{guarded}");
+    assert!(guarded.contains("pub fn compact_sum(") && guarded.contains("ret total - gamma"), "compact sibling must stay in IR:\n{guarded}");
+    assert!(guarded.contains("use std::io;"), "bloated non-wrapped block must fall back to verbatim native:\n{guarded}");
+    assert!(!guarded.contains("import \"std::io\""), "bloated IR import must not leak:\n{guarded}");
+    assert!(guarded.contains("// [L10-L10]"), "mixed fallback block after IR must preserve line anchor:\n{guarded}");
+}
+
+#[test]
+fn per_block_guarded_print_fails_conservative_on_unanchored_item_and_stays_dep_free() {
+    // 1. Crate dependency boundary: aice-aice-ir Cargo.toml must NOT pull bpe-openai or aice-telemetry.
+    let cargo_toml = include_str!("../Cargo.toml");
+    assert!(!cargo_toml.contains("bpe-openai"), "aice-aice-ir must stay dep-free (no bpe-openai)");
+    assert!(!cargo_toml.contains("aice-telemetry"), "aice-aice-ir must stay dep-free (no aice-telemetry)");
+
+    // 2. Unanchored / synthetic AiceItem (Span::empty()) must fail conservative to verbatim native.
+    let native = "pub fn ok() -> i32 { 1 }\n";
+    let mut m = AiceModule::new(LanguageId::Rust, "rust");
+    m.items.push(AiceItem::Fn(FnDecl {
+        vis: Visibility::Public,
+        is_async: false,
+        is_static: false,
+        decorators: Vec::new(),
+        name: "synthetic_bloated_fn_with_long_name_that_exceeds_native".into(),
+        type_params: Vec::new(),
+        params: Vec::new(),
+        return_type: None,
+        body: FnBody::Block(Vec::new()),
+        trivia: Trivia::default(),
+        span: Span::empty(),
+    }));
+    let out = print_aice_guarded_items(&m, native, &TranspileOpts::default(), str::len);
+    assert_eq!(out, native, "unanchored synthetic item must fall back conservatively to verbatim native");
 }
 
 #[test]

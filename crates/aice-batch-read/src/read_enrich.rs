@@ -25,6 +25,7 @@ pub(crate) struct ReadTargetMeta {
     pub line_range: Option<(usize, usize)>,
     pub folded_idioms: Vec<String>,
     pub idioms_legend: Option<String>,
+    pub emitted_ir: bool,
 }
 
 impl ReadTargetMeta {
@@ -118,6 +119,7 @@ pub(crate) fn build_read_header(
         lang: lang_frame_name(lang),
         symbol: display_sym.as_ref().map(format_symbol_label),
         idioms_legend: meta.idioms_legend.clone(),
+        ir_shorthand: meta.emitted_ir,
         ..ContextFrameData::default()
     };
 

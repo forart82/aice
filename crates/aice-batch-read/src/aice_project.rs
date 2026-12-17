@@ -99,12 +99,16 @@ pub(crate) fn project_module_window_opts(
                     span_lines(m.span, args.starts)
                         .is_some_and(|(ms, me)| me >= args.start_line && ms <= args.end_line)
                 });
-                items.push(AiceItem::Type(t));
+                if is >= args.start_line || !t.fields.is_empty() || !t.methods.is_empty() {
+                    items.push(AiceItem::Type(t));
+                }
             }
             AiceItem::Enum(ed) => {
                 let mut e = ed.clone();
                 e.variants.retain(|v| contains_ident(win_src, &v.name, false));
-                items.push(AiceItem::Enum(e));
+                if is >= args.start_line || !e.variants.is_empty() {
+                    items.push(AiceItem::Enum(e));
+                }
             }
             AiceItem::Shell(sh) => {
                 if let Some(s) = project_shell_item(sh, is, win_src, args) {

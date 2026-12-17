@@ -100,10 +100,11 @@ pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> R
             } else if let Some(AiceItem::Class(cd)) = m.items.iter_mut().find(|it| matches!(it, AiceItem::Class(c) if c.name == recv_ty)) {
                 cd.methods.push(md);
             } else {
+                let span = md.span;
                 m.items.push(AiceItem::Class(ClassDecl {
                     vis: Visibility::Default, is_abstract: false, decorators: Vec::new(), name: recv_ty,
                     type_params: Vec::new(), primary_ctor: Vec::new(), extends: None, implements: Vec::new(),
-                    props: Vec::new(), methods: vec![md], static_blocks: Vec::new(), trivia: Trivia::default(), span: Default::default(),
+                    props: Vec::new(), methods: vec![md], static_blocks: Vec::new(), trivia: Trivia::default(), span,
                 }));
             }
         }

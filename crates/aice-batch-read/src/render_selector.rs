@@ -18,7 +18,8 @@ use crate::search_rank::build_windows;
 use crate::selector::TargetSelector;
 use crate::transpile::{
     SliceTranspileReq, parse_for_read, render_imports_aice_with_raw, render_outline_aice_with_src,
-    sibling_hints, transpile_full_aice, transpile_intra_block_aice, transpile_slice_aice,
+    sibling_hints, transpile_full_aice_detailed, transpile_intra_block_aice,
+    transpile_slice_aice_detailed,
 };
 
 pub(crate) struct SelectorCtx<'a> {
@@ -52,40 +53,39 @@ fn emit_slice(
     out: &mut SelectorOut<'_>,
 ) {
     if !ctx.op.raw && let Some(idioms) = out.idioms && idioms.enabled && !idioms.idioms.is_empty() {
+        let mut used_ir = false;
         let folded = fold_code_with_idioms(
-            &slice.content,
-            ctx.lang,
-            slice.start_line,
-            protected_lines,
-            idioms,
-            out.session_seen.as_deref_mut(),
-            use_ir,
+            &slice.content, ctx.lang, slice.start_line, protected_lines, idioms,
+            out.session_seen.as_deref_mut(), use_ir,
             |s| {
-                if std::ptr::eq(s.as_ptr(), slice.content.as_ptr()) && s.len() == slice.content.len() {
-                    Some(transpile_slice_aice(&SliceTranspileReq {
+                let (txt, ir) = if std::ptr::eq(s.as_ptr(), slice.content.as_ptr()) && s.len() == slice.content.len() {
+                    transpile_slice_aice_detailed(&SliceTranspileReq {
                         registry: ctx.registry, transpiler: ctx.transpiler, tree,
                         lang: ctx.lang, full_src: ctx.src, slice, sym_hint, opts: ctx.opts,
-                    }))
+                    })
                 } else {
-                    let mod_slice = AstSlice {
-                        start_line: slice.start_line, end_line: slice.end_line, content: s.to_string(),
-                    };
-                    Some(transpile_slice_aice(&SliceTranspileReq {
+                    let mod_slice = AstSlice { start_line: slice.start_line, end_line: slice.end_line, content: s.to_string() };
+                    transpile_slice_aice_detailed(&SliceTranspileReq {
                         registry: ctx.registry, transpiler: ctx.transpiler, tree: None,
                         lang: ctx.lang, full_src: s, slice: &mod_slice, sym_hint, opts: ctx.opts,
-                    }))
-                }
+                    })
+                };
+                used_ir = ir;
+                Some(txt)
             },
         );
+        out.meta.emitted_ir |= used_ir;
         out.meta.record_fold(folded.legend_line, folded.folded_idioms);
         out.emitted.push_str(&folded.text);
         return;
     }
     if use_ir {
-        out.emitted.push_str(&transpile_slice_aice(&SliceTranspileReq {
+        let (txt, used_ir) = transpile_slice_aice_detailed(&SliceTranspileReq {
             registry: ctx.registry, transpiler: ctx.transpiler, tree,
             lang: ctx.lang, full_src: ctx.src, slice, sym_hint, opts: ctx.opts,
-        }));
+        });
+        out.meta.emitted_ir |= used_ir;
+        out.emitted.push_str(&txt);
     } else {
         out.emitted.push_str(&slice.content);
     }
@@ -111,21 +111,27 @@ pub(crate) fn render_selector_part_enriched(
     match sel {
         TargetSelector::Full => {
             if !ctx.op.raw && let Some(idioms) = out.idioms && idioms.enabled && !idioms.idioms.is_empty() {
+                let mut used_ir = false;
                 let folded = fold_code_with_idioms(
                     ctx.src, ctx.lang, 1, &[], idioms, out.session_seen.as_deref_mut(), use_ir,
                     |s| {
-                        if std::ptr::eq(s.as_ptr(), ctx.src.as_ptr()) && s.len() == ctx.src.len() {
-                            Some(transpile_full_aice(ctx.transpiler, ctx.tree, ctx.lang, ctx.src, ctx.opts))
+                        let (txt, ir) = if std::ptr::eq(s.as_ptr(), ctx.src.as_ptr()) && s.len() == ctx.src.len() {
+                            transpile_full_aice_detailed(ctx.transpiler, ctx.tree, ctx.lang, ctx.src, ctx.opts)
                         } else {
                             let (_, t) = parse_for_read(ctx.registry, &ctx.target.canonical, s);
-                            Some(transpile_full_aice(ctx.transpiler, t.as_ref(), ctx.lang, s, ctx.opts))
-                        }
+                            transpile_full_aice_detailed(ctx.transpiler, t.as_ref(), ctx.lang, s, ctx.opts)
+                        };
+                        used_ir = ir;
+                        Some(txt)
                     },
                 );
+                out.meta.emitted_ir |= used_ir;
                 out.meta.record_fold(folded.legend_line, folded.folded_idioms);
                 out.emitted.push_str(&folded.text);
             } else if use_ir {
-                out.emitted.push_str(&transpile_full_aice(ctx.transpiler, ctx.tree, ctx.lang, ctx.src, ctx.opts));
+                let (txt, used_ir) = transpile_full_aice_detailed(ctx.transpiler, ctx.tree, ctx.lang, ctx.src, ctx.opts);
+                out.meta.emitted_ir |= used_ir;
+                out.emitted.push_str(&txt);
             } else {
                 out.emitted.push_str(ctx.src);
             }
@@ -134,22 +140,13 @@ pub(crate) fn render_selector_part_enriched(
             if let (Some(slicer), Some(t)) = (ctx.registry.slicer(ctx.lang), ctx.tree) {
                 let ov = slicer.outline(t, ctx.src, ctx.op.depth.unwrap_or(0), ctx.op.include_types);
                 out.emitted.push_str(&render_outline_aice_with_src(&ov, ctx.lang, ctx.src, &ctx.target.rel_path, false));
-            } else {
-                out.emitted.push_str(ctx.src);
-            }
+            } else { out.emitted.push_str(ctx.src); }
         }
         TargetSelector::Imports => {
             let (body, raw_imports) = render_imports_aice_with_raw(ctx.transpiler, ctx.tree, ctx.lang, ctx.src, ctx.opts);
-            if use_ir {
-                out.emitted.push_str(&body);
-            } else if let Some(ref raw) = raw_imports {
-                out.emitted.push_str(raw);
-            } else {
-                out.emitted.push_str(&body);
-            }
-            if let Some(raw) = raw_imports {
-                out.realistic_parts.push(raw);
-            }
+            let txt = if use_ir { &body } else { raw_imports.as_deref().unwrap_or(&body) };
+            out.emitted.push_str(txt);
+            if let Some(raw) = raw_imports { out.realistic_parts.push(raw); }
         }
         TargetSelector::InvertedLineRange { start, end } => {
             return Err(format!("Invalid line range L{start}-L{end} for {}", ctx.target.rel_path));
@@ -159,8 +156,7 @@ pub(crate) fn render_selector_part_enriched(
             out.meta.line_range = Some((slice.start_line, slice.end_line));
             out.realistic_parts.push(slice.content.clone());
             out.emitted.push_str(&format!("// slice: L{}-L{}\n", slice.start_line, slice.end_line));
-            let protected = [(slice.start_line, slice.end_line)];
-            emit_slice(ctx, &slice, ctx.tree, None, &protected, use_ir, out);
+            emit_slice(ctx, &slice, ctx.tree, None, &[(slice.start_line, slice.end_line)], use_ir, out);
             if !out.emitted.ends_with('\n') { out.emitted.push('\n'); }
         }
         TargetSelector::Regex(raw_rx) => {
@@ -223,17 +219,8 @@ fn render_symbol_selector(
     };
     match slicer.slice_symbol(t, ctx.src, sym_sel) {
         Ok(slice) => {
-            out.meta.line_range = Some((slice.start_line, slice.end_line));
-            out.meta.focused_symbol = find_symbol_for_slice(ctx.syms, &sym_sel.name, slice.start_line);
-            out.realistic_parts.push(slice.content.clone());
-            if !use_ir {
-                out.emitted.push_str(&format!("// [L{}-L{}]\n", slice.start_line, slice.end_line));
-            }
-            emit_slice(ctx, &slice, Some(t), Some(&sym_sel.name), &[], use_ir, out);
-            if !out.emitted.ends_with('\n') { out.emitted.push('\n'); }
-            if let Some(hint) = sibling_hints(ctx.syms, &sym_sel.name) {
-                out.emitted.push_str(&hint);
-            }
+            let focused = find_symbol_for_slice(ctx.syms, &sym_sel.name, slice.start_line);
+            emit_symbol_slice(ctx, t, &slice, &sym_sel.name, focused, None, use_ir, out);
             Ok(())
         }
         Err(_) => match resolve_symbol_fuzzy(ctx.registry, ctx.lang, ctx.src, &sym_sel.name) {
@@ -241,22 +228,9 @@ fn render_symbol_selector(
                 let resolved_sel = SymbolSelector { name: matched.qualified_name.clone(), ordinal: sym_sel.ordinal };
                 match slicer.slice_symbol(t, ctx.src, &resolved_sel) {
                     Ok(slice) => {
-                        out.meta.line_range = Some((slice.start_line, slice.end_line));
-                        out.meta.focused_symbol = Some(matched.clone());
-                        out.realistic_parts.push(slice.content.clone());
-                        if matched.qualified_name != sym_sel.name {
-                            out.emitted.push_str(&format!(
-                                "// [fuzzy-symbol '{}' -> '{}']\n", sym_sel.name, matched.qualified_name
-                            ));
-                        }
-                        if !use_ir {
-                            out.emitted.push_str(&format!("// [L{}-L{}]\n", slice.start_line, slice.end_line));
-                        }
-                        emit_slice(ctx, &slice, Some(t), Some(&matched.qualified_name), &[], use_ir, out);
-                        if !out.emitted.ends_with('\n') { out.emitted.push('\n'); }
-                        if let Some(hint) = sibling_hints(ctx.syms, &matched.qualified_name) {
-                            out.emitted.push_str(&hint);
-                        }
+                        let fuzzy_from = (matched.qualified_name != sym_sel.name).then_some(sym_sel.name.as_str());
+                        let qname = matched.qualified_name.clone();
+                        emit_symbol_slice(ctx, t, &slice, &qname, Some(matched), fuzzy_from, use_ir, out);
                         Ok(())
                     }
                     Err(e) => Err(format!("{} in {}", e.message, ctx.target.rel_path)),
@@ -266,10 +240,38 @@ fn render_symbol_selector(
                 let sug = format_symbol_suggestions(&matches, false);
                 Err(format!("Symbol '{}' not found in {} (ambiguous).{sug}", sym_sel.name, ctx.target.rel_path))
             }
-            SymbolResolution::NotFound => {
-                Err(format!("Symbol '{}' not found in {}", sym_sel.name, ctx.target.rel_path))
-            }
+            SymbolResolution::NotFound => Err(format_symbol_not_found(&sym_sel.name, &ctx.target.rel_path)),
         },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_symbol_slice(
+    ctx: &SelectorCtx<'_>, t: &ParsedTree, slice: &AstSlice, sym_name: &str,
+    focused: Option<SymbolNode>, fuzzy_from: Option<&str>, use_ir: bool, out: &mut SelectorOut<'_>,
+) {
+    out.meta.line_range = Some((slice.start_line, slice.end_line));
+    out.meta.focused_symbol = focused;
+    out.realistic_parts.push(slice.content.clone());
+    if let Some(raw_name) = fuzzy_from {
+        out.emitted.push_str(&format!("// [fuzzy-symbol '{raw_name}' -> '{sym_name}']\n"));
+    }
+    if !use_ir { out.emitted.push_str(&format!("// [L{}-L{}]\n", slice.start_line, slice.end_line)); }
+    let protected = [(slice.start_line, slice.end_line)];
+    emit_slice(ctx, slice, Some(t), Some(sym_name), &protected, use_ir, out);
+    if !out.emitted.ends_with('\n') { out.emitted.push('\n'); }
+    if let Some(hint) = sibling_hints(ctx.syms, sym_name) { out.emitted.push_str(&hint); }
+}
+
+fn format_symbol_not_found(name: &str, rel_path: &str) -> String {
+    match name {
+        "raw" | "--raw" => format!(
+            "Symbol '{name}' not found in {rel_path} (hint: ':raw' is not a selector — use CLI '--raw' or explicit 'file:L1-LN' / 'file:Symbol')"
+        ),
+        "full" | "--full" => format!(
+            "Symbol '{name}' not found in {rel_path} (hint: ':full' is not a selector — use CLI '--full' or explicit 'file:L1-LN')"
+        ),
+        _ => format!("Symbol '{name}' not found in {rel_path}"),
     }
 }
 

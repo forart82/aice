@@ -37,6 +37,7 @@ pub struct ContextFrameData {
     pub also_in: Vec<SiblingHit>,
     pub also_in_overflow: usize,
     pub idioms_legend: Option<String>,
+    pub ir_shorthand: bool,
 }
 
 pub fn lang_frame_name(lang: LanguageId) -> Option<String> {
@@ -95,13 +96,12 @@ pub fn render_context_frame_header(data: &ContextFrameData, kind: FrameHeaderKin
         (None, Some(sym)) => out.push_str(&format!(" ({sym})")),
         (None, None) => {}
     }
+    if data.ir_shorthand {
+        out.push_str(" [ir:read-only]");
+    }
     out.push('\n');
 
-    if let Some(git) = &data.git {
-        render_git_lines(&mut out, git, data.line_range, data.expand_git_history);
-    }
-    render_relations_line(&mut out, data);
-    render_also_in_line(&mut out, data);
+    out.push_str(&render_compact_meta_lines(data));
 
     if let Some(legend) = data.idioms_legend.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if !legend.starts_with("// idioms:") {
@@ -110,6 +110,16 @@ pub fn render_context_frame_header(data: &ContextFrameData, kind: FrameHeaderKin
         out.push_str(legend);
         out.push('\n');
     }
+    out
+}
+
+pub(crate) fn render_compact_meta_lines(data: &ContextFrameData) -> String {
+    let mut out = String::new();
+    if let Some(git) = &data.git {
+        render_git_lines(&mut out, git, data.line_range, data.expand_git_history);
+    }
+    render_relations_line(&mut out, data);
+    render_also_in_line(&mut out, data);
     out
 }
 

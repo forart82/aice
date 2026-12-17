@@ -9,7 +9,7 @@ use crate::decompile::dart_params::{
 use crate::decompile::kotlin_dart::{decompile_dart_top_var, extract_dart_heritage, extract_dart_type_params};
 use crate::decompile::stmt_common::decompile_block;
 use crate::decompile::trivia::{collect_trivia, is_comment_kind};
-use crate::ir::{AiceItem, AiceModule, ImportDecl, TranspileError, TranspileOpts, Trivia, Visibility};
+use crate::ir::{AiceItem, AiceModule, ImportDecl, Span, TranspileError, TranspileOpts, Trivia, Visibility};
 use crate::ir_code::{AccessorKind, ClassDecl, FnBody, FnDecl, MethodDecl, PropDecl};
 
 pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
@@ -231,7 +231,7 @@ fn extract_dart_sig(sig: Node<'_>, body: Option<Node<'_>>, cls: &str, src: &str,
             vis: Visibility::Public, is_static: false, is_async: false,
             is_const: cs.kind() == "constant_constructor_signature", accessor: AccessorKind::Constructor,
             name: cls.into(), type_params: Vec::new(), params, return_type: None,
-            body: fbody, trivia: tr, span: node_span(sig),
+            body: fbody, trivia: tr, span: pair_span(sig, body),
         });
         return;
     }
@@ -271,8 +271,13 @@ fn decompile_dart_fn_sig(sig: Node<'_>, body: Option<Node<'_>>, src: &str, opts:
     let fbody = body.map(|b| decompile_dart_fn_body(b, src, opts)).unwrap_or(FnBody::SignatureOnly);
     FnDecl {
         vis, is_async: false, is_static: false, decorators: Vec::new(), name,
-        type_params, params, return_type, body: fbody, trivia: tr, span: node_span(sig),
+        type_params, params, return_type, body: fbody, trivia: tr, span: pair_span(sig, body),
     }
+}
+
+fn pair_span(sig: Node<'_>, body: Option<Node<'_>>) -> Span {
+    let sp = sig.start_position();
+    Span::new(sp.row + 1, sp.column + 1, sig.start_byte(), body.map_or(sig.end_byte(), |b| b.end_byte().max(sig.end_byte())))
 }
 
 fn decompile_dart_fn_body(b: Node<'_>, src: &str, opts: &TranspileOpts) -> FnBody {

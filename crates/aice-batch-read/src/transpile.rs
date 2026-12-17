@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use aice_aice_ir::ir::{AiceItem, AiceModule, TranspileOpts};
-use aice_aice_ir::printer::print_aice_with_opts;
-use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome};
+use aice_aice_ir::printer::{print_aice_guarded_detailed, print_aice_with_opts};
+use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome, ir_quality_guard_with};
 use aice_ast_engine::EngineRegistry;
 use aice_lang_registry::{
     AdapterLookup, AstSlice, LanguageId, OutlineView, ParsedTree, SymbolNode, detect_language,
@@ -13,11 +13,13 @@ use crate::aice_project_mid::{ends_with_unfilled_call, preserves_call_args_text}
 use crate::aice_project_util::{
     balance_closers_for_lang, compute_line_starts, wrap_method_for_lang,
 };
+use crate::budget::count_cl100k_exact;
 pub(crate) use crate::intra_transpile::transpile_intra_block_aice;
 use crate::outline_fmt::format_outline_entries;
+use crate::transpile_guard::{guard_projected_slice, strip_opt_module_hdr};
 use crate::transpile_helpers::{
     dedent_block, extract_raw_imports_for_rn, extract_ts_reexport_outline,
-    normalize_fragment_comments, try_clean_aice,
+    normalize_fragment_comments, parse_clean_module, tree_has_parse_error,
 };
 
 pub(crate) fn parse_for_read(
@@ -40,26 +42,37 @@ pub(crate) fn transpile_full_aice(
     src: &str,
     opts: &TranspileOpts,
 ) -> String {
+    transpile_full_aice_detailed(transpiler, tree, lang, src, opts).0
+}
+
+pub(crate) fn transpile_full_aice_detailed(
+    transpiler: &DefaultAiceTranspiler,
+    tree: Option<&ParsedTree>,
+    lang: LanguageId,
+    src: &str,
+    opts: &TranspileOpts,
+) -> (String, bool) {
     if lang == LanguageId::PlainText || src.is_empty() {
-        return src.to_string();
+        return (src.to_string(), false);
     }
     if let Some(t) = tree
+        && !tree_has_parse_error(t)
         && let Ok(outcome) = transpiler.to_aice(t, src, opts)
     {
         match outcome {
             TranspileOutcome::Transpiled(module) => {
-                let printed = print_aice_with_opts(&module, opts);
-                if !printed.trim().is_empty() {
-                    if aice_aice_ir::ir_quality_guard(src, &printed) {
-                        return printed;
-                    }
-                    return src.to_string();
+                let res = print_aice_guarded_detailed(&module, src, opts, count_cl100k_exact);
+                if !res.text.trim().is_empty() {
+                    return (res.text, res.ir_blocks > 0);
                 }
             }
-            TranspileOutcome::UnsupportedPassthrough { raw_text, .. } => return raw_text,
+            TranspileOutcome::UnsupportedPassthrough { raw_text, .. } => return (raw_text, false),
         }
     }
-    normalize_fragment_comments(src)
+    if tree.is_some_and(tree_has_parse_error) {
+        return (src.to_string(), false);
+    }
+    (normalize_fragment_comments(src), false)
 }
 
 pub(crate) struct SliceTranspileReq<'a> {
@@ -74,8 +87,12 @@ pub(crate) struct SliceTranspileReq<'a> {
 }
 
 pub(crate) fn transpile_slice_aice(req: &SliceTranspileReq<'_>) -> String {
+    transpile_slice_aice_detailed(req).0
+}
+
+pub(crate) fn transpile_slice_aice_detailed(req: &SliceTranspileReq<'_>) -> (String, bool) {
     if req.lang == LanguageId::PlainText {
-        return req.slice.content.clone();
+        return (req.slice.content.clone(), false);
     }
     if req.lang == LanguageId::Markdown {
         if let Some(adapter) = req.registry.adapter(LanguageId::Markdown)
@@ -83,77 +100,47 @@ pub(crate) fn transpile_slice_aice(req: &SliceTranspileReq<'_>) -> String {
             && let Ok(TranspileOutcome::Transpiled(sub)) =
                 req.transpiler.to_aice(&slice_tree, &req.slice.content, req.opts)
         {
-            let printed = print_aice_with_opts(&sub, req.opts);
-            let body = printed.strip_prefix("module markdown").unwrap_or(&printed);
-            if !body.trim().is_empty() && aice_aice_ir::ir_quality_guard(&req.slice.content, &printed) {
-                return printed;
+            let res = print_aice_guarded_detailed(&sub, &req.slice.content, req.opts, count_cl100k_exact);
+            let body = res.text.strip_prefix("module markdown").unwrap_or(&res.text);
+            if res.ir_blocks > 0 && !body.trim().is_empty() {
+                return (res.text, true);
             }
         }
-        return format!(
-            "// aice L{}-L{}\n{}",
-            req.slice.start_line,
-            req.slice.end_line,
-            normalize_fragment_comments(&req.slice.content)
-        );
+        return (format!("// aice L{}-L{}\n{}", req.slice.start_line, req.slice.end_line, normalize_fragment_comments(&req.slice.content)), false);
     }
     if let Some(t) = req.tree
-        && let Ok(TranspileOutcome::Transpiled(module)) =
-            req.transpiler.to_aice(t, req.full_src, req.opts)
+        && let Ok(TranspileOutcome::Transpiled(module)) = req.transpiler.to_aice(t, req.full_src, req.opts)
     {
         let starts = compute_line_starts(req.full_src);
-        let syms: Vec<SymbolNode> = req
-            .registry
-            .adapter(req.lang)
-            .map(|a| a.extract_symbols(t, req.full_src))
-            .unwrap_or_default();
+        let syms: Vec<SymbolNode> = req.registry.adapter(req.lang).map(|a| a.extract_symbols(t, req.full_src)).unwrap_or_default();
         if let Some(sub) = project_module_window(&ProjectWindowArgs {
-            module: &module,
-            full_src: req.full_src,
-            starts: &starts,
-            syms: &syms,
-            registry: req.registry,
-            transpiler: req.transpiler,
-            opts: req.opts,
-            start_line: req.slice.start_line,
-            end_line: req.slice.end_line,
-            sym_hint: req.sym_hint,
-        }) {
-            let printed = print_aice_with_opts(&sub, req.opts);
-            if !printed.trim().is_empty() {
-                if aice_aice_ir::ir_quality_guard(&req.slice.content, &printed) {
-                    return printed;
-                }
-                return req.slice.content.clone();
-            }
+            module: &module, full_src: req.full_src, starts: &starts, syms: &syms,
+            registry: req.registry, transpiler: req.transpiler, opts: req.opts,
+            start_line: req.slice.start_line, end_line: req.slice.end_line, sym_hint: req.sym_hint,
+        })
+            && let Some(out) = guard_projected_slice(&sub, req.full_src, req.slice, &starts, &syms, req.opts)
+        {
+            return out;
         }
     }
     let dedented = dedent_block(&req.slice.content);
     let can_balance = req.sym_hint.is_none() && !ends_with_unfilled_call(&dedented);
-    let slice_src = if can_balance {
-        balance_closers_for_lang(req.lang, &dedented)
-    } else {
-        dedented.clone()
-    };
-    let candidates = if req.sym_hint.is_some() {
-        vec![slice_src, wrap_method_for_lang(req.lang, &dedented)]
-    } else {
-        vec![slice_src]
-    };
+    let slice_src = if can_balance { balance_closers_for_lang(req.lang, &dedented) } else { dedented.clone() };
+    let candidates = if req.sym_hint.is_some() { vec![slice_src, wrap_method_for_lang(req.lang, &dedented)] } else { vec![slice_src] };
     for cand in candidates {
-        if let Some(printed) =
-            try_clean_aice(req.lang, &cand, req.registry, req.transpiler, req.opts)
-            && preserves_call_args_text(&req.slice.content, &printed)
-            && aice_aice_ir::ir_quality_guard(&req.slice.content, &printed)
-        {
-            return printed;
+        if let Some(m) = parse_clean_module(req.lang, &cand, req.registry, req.transpiler, req.opts) {
+            let res = print_aice_guarded_detailed(&m, &cand, req.opts, count_cl100k_exact);
+            let body = strip_opt_module_hdr(&res.text, req.opts);
+            if res.ir_blocks > 0
+                && !res.text.trim().is_empty()
+                && preserves_call_args_text(&req.slice.content, &res.text)
+                && ir_quality_guard_with(&req.slice.content, body, count_cl100k_exact)
+            {
+                return (res.text, true);
+            }
         }
     }
-    format!(
-        "// aice L{}-L{}\n{}",
-        req.slice.start_line,
-        req.slice.end_line,
-        normalize_fragment_comments(&req.slice.content)
-    )
+    (format!("// aice L{}-L{}\n{}", req.slice.start_line, req.slice.end_line, normalize_fragment_comments(&req.slice.content)), false)
 }
 
 pub(crate) fn render_outline_aice_with_src(
@@ -178,12 +165,12 @@ pub(crate) fn render_outline_aice_for_surface(
     if is_auto {
         if is_mcp {
             out.push_str(&format!(
-                "// Auto-outlined {rel_path} ({}L) — batch symbols: aice_read({{paths:[\"{rel_path}:<Sym>\"]}}) or search\n",
+                "// Auto-outlined {rel_path} ({}L) — batch symbols: aice_read({{paths:[\"{rel_path}:<Sym1>,<Sym2>\"]}}) or lines/search\n",
                 outline.total_lines
             ));
         } else {
             out.push_str(&format!(
-                "// Auto-outlined {rel_path} ({}L) — batch symbols: aice read {rel_path}:<Sym> or aice search <pat> {rel_path}\n",
+                "// Auto-outlined {rel_path} ({}L) — batch symbols: aice read {rel_path}:<Sym1>,<Sym2> or --full / aice search <pat> {rel_path}\n",
                 outline.total_lines
             ));
         }

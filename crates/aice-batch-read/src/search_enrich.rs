@@ -124,13 +124,14 @@ pub(crate) fn enrich_search_hit(
         also_in: rels.also_in,
         also_in_overflow: rels.also_in_overflow,
         idioms_legend: legend_line,
+        ir_shorthand: false,
     };
     let header = render_context_frame_header(&frame, FrameHeaderKind::SearchHit { rank, score });
     let rendered = format!("{header}{code}");
     EnrichedSearchHit { hit_idx, rank, score, frame, code, rendered }
 }
 
-fn find_hit_enclosing_symbol(
+pub(crate) fn find_hit_enclosing_symbol(
     hit: &SearchHit,
     src: &SearchSource,
     registry: &EngineRegistry,
@@ -153,7 +154,7 @@ fn find_hit_enclosing_symbol(
     None
 }
 
-fn query_search_git(
+pub(crate) fn query_search_git(
     enrich: &WorkspaceEnrichCtx,
     hit: &SearchHit,
     hit_idx: usize,

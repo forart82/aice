@@ -7,10 +7,12 @@ use aice_governance::{Governed, OperationKind, OperationTargets, OutputSurface, 
 use aice_lang_registry::detect_language;
 
 use crate::budget::{DEFAULT_MCP_MULTI_BYTE_BUDGET, effective_token_budget};
+use crate::enrich_ctx::WorkspaceEnrichCtx;
 use crate::gitignore::to_rel_posix;
 use crate::render_json::{append_stats_footer_within_budget, resolve_stats_fill_budget};
 use crate::search_adapt::{
-    SearchDensityTier, choose_density_tier, render_adaptive_file_list, render_compact_hits,
+    SearchDensityTier, budget_compact_hits, choose_density_tier, render_adaptive_file_list,
+    render_compact_hits,
 };
 use crate::search_enrich::{EnrichedSearchHit, enrich_top_hits};
 use crate::search_glob::walk_search_targets;
@@ -218,19 +220,31 @@ fn run_search_core(
         (out, kept, baseline, inc_chars, 0usize, 0usize)
     } else if choose_density_tier(hits.len(), params) == SearchDensityTier::FileListSummary {
         let (out, kept, baseline, inc_chars) =
-            render_adaptive_file_list(&hits, &sources, params.pattern, fill_budget);
+            render_adaptive_file_list(governed, &hits, &sources, params.pattern, fill_budget);
         (out, kept, baseline, inc_chars, 0usize, 0usize)
     } else {
         let tier = choose_density_tier(hits.len(), params);
-        let enriched = match tier {
-            SearchDensityTier::Compact => render_compact_hits(&hits, &sources),
-            SearchDensityTier::Rich | SearchDensityTier::FileListSummary => enrich_top_hits(
-                governed, &hits, &sources, &registry, &transpiler, params, Some(&compiled), seen_idioms,
-            ),
+        let (mut enriched, mut bo) = match tier {
+            SearchDensityTier::Compact => {
+                let mut enrich = WorkspaceEnrichCtx::build(governed, &registry, None, params.raw);
+                let mut list = render_compact_hits(&hits, &sources, &registry, params.pattern, &mut enrich);
+                let b = budget_compact_hits(&hits, &sources, &mut list, params.pattern, fill_budget, params.max_tokens);
+                (list, b)
+            }
+            SearchDensityTier::Rich | SearchDensityTier::FileListSummary => {
+                let list = enrich_top_hits(
+                    governed, &hits, &sources, &registry, &transpiler, params, Some(&compiled), seen_idioms,
+                );
+                let b = build_budgeted_bundle(&hits, &list, params, fill_budget);
+                (list, b)
+            }
         };
-        let mut bo = build_budgeted_bundle(&hits, &enriched, params, fill_budget);
         if reserved_stats && bo.included_indices.is_empty() {
-            bo = build_budgeted_bundle(&hits, &enriched, params, max_tokens);
+            bo = if tier == SearchDensityTier::Compact {
+                budget_compact_hits(&hits, &sources, &mut enriched, params.pattern, max_tokens, params.max_tokens)
+            } else {
+                build_budgeted_bundle(&hits, &enriched, params, max_tokens)
+            };
         }
         let inc_hits: Vec<SearchHit> = bo.included_indices.iter().map(|&i| hits[i].clone()).collect();
         let inc_srcs: Vec<SearchSource> = bo.included_indices.iter().map(|&i| sources[i].clone()).collect();

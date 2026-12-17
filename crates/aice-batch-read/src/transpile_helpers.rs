@@ -64,6 +64,16 @@ pub(crate) fn try_clean_aice(
     (!printed.trim().is_empty()).then_some(printed)
 }
 
+pub(crate) fn tree_has_parse_error(tree: &ParsedTree) -> bool {
+    match tree {
+        ParsedTree::TreeSitter { tree: mtx, .. } => {
+            mtx.lock().ok().is_none_or(|g| g.root_node().has_error())
+        }
+        ParsedTree::Rd(rd) => !rd.errors.is_empty(),
+        ParsedTree::PlainText { .. } => true,
+    }
+}
+
 pub(crate) fn parse_clean_module(
     lang: LanguageId,
     src: &str,
@@ -73,14 +83,7 @@ pub(crate) fn parse_clean_module(
 ) -> Option<AiceModule> {
     let adapter = registry.adapter(lang)?;
     let tree = adapter.parse_cst(src).ok()?;
-    let has_errors = match &tree {
-        ParsedTree::TreeSitter { tree: mtx, .. } => {
-            mtx.lock().ok().is_none_or(|g| g.root_node().has_error())
-        }
-        ParsedTree::Rd(rd) => !rd.errors.is_empty(),
-        ParsedTree::PlainText { .. } => true,
-    };
-    if has_errors {
+    if tree_has_parse_error(&tree) {
         return None;
     }
     match transpiler.to_aice(&tree, src, opts).ok()? {

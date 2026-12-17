@@ -1,7 +1,7 @@
 use aice_aice_ir::DefaultAiceTranspiler;
 use aice_aice_ir::ir::{AiceModule, TranspileOpts};
-use aice_aice_ir::printer::print_aice_with_opts;
-use aice_aice_ir::{AiceTranspiler, TranspileOutcome};
+use aice_aice_ir::printer::{print_aice_guarded_detailed, print_aice_with_opts};
+use aice_aice_ir::{AiceTranspiler, TranspileOutcome, ir_quality_guard_with};
 use aice_ast_engine::EngineRegistry;
 use aice_lang_registry::{AdapterLookup, LanguageId, SymbolNode};
 
@@ -11,12 +11,14 @@ use crate::aice_project_util::{
     balance_closers_for_lang, compute_line_starts, contains_ident, normalize_comment_block,
     slice_lines_range, strip_comment_prefix,
 };
+use crate::budget::count_cl100k_exact;
 use crate::regex_compile::CompiledPattern;
 use crate::search_aice_check::{
     collect_multiline_literal_spans, is_type_header_aice, looks_like_type_header,
     preserves_matched_lines, push_window_aice_anchored, window_cuts_matched_multiline_literal,
 };
 use crate::search_rank::SearchHit;
+use crate::transpile_guard::sub_spans_within_lines;
 use crate::transpile_helpers::{dedent_block, try_clean_aice};
 
 struct FullAiceCtx {
@@ -74,9 +76,10 @@ pub(crate) fn render_search_hit_body(
         if full_mode && wi == 0 && hit.windows.len() == 1 && s == 1 && e == lines.len()
             && let Some(ctx) = &full_ctx
         {
-            let printed = clean_search_aice(&print_aice_with_opts(&ctx.module, &opts), src, false);
-            if !printed.is_empty()
-                && aice_aice_ir::ir_quality_guard(src, &printed)
+            let guarded = print_aice_guarded_detailed(&ctx.module, src, &opts, count_cl100k_exact);
+            let printed = clean_search_aice(&guarded.text, src, false);
+            if guarded.ir_blocks > 0
+                && !printed.is_empty()
                 && preserves_matched_lines(hit, &lines, s, e, &printed, compiled)
             {
                 push_window_aice_anchored(&mut out, s, e, &printed, hit, &lines, line_numbers, compiled);
@@ -114,12 +117,20 @@ pub(crate) fn render_search_hit_body(
                 s < e,
             )
         {
-            let printed = clean_search_aice(&print_aice_with_opts(&sub, &opts), &win_src, s == e);
-            if is_faithful_search_aice(&win_src, &printed, s == e, raw_lines)
-                && preserves_matched_lines(hit, &lines, s, e, &printed, compiled)
-            {
-                push_window_aice_anchored(&mut out, s, e, &printed, hit, &lines, line_numbers, compiled);
-                continue;
+            let raw_printed = if sub_spans_within_lines(&sub, &ctx.starts, src, s, e) {
+                let res = print_aice_guarded_detailed(&sub, src, &opts, count_cl100k_exact);
+                if res.ir_blocks > 0 { Some(res.text) } else { None }
+            } else {
+                Some(print_aice_with_opts(&sub, &opts))
+            };
+            if let Some(raw_p) = raw_printed {
+                let printed = clean_search_aice(&raw_p, &win_src, s == e);
+                if is_faithful_search_aice(&win_src, &printed, s == e, raw_lines)
+                    && preserves_matched_lines(hit, &lines, s, e, &printed, compiled)
+                {
+                    push_window_aice_anchored(&mut out, s, e, &printed, hit, &lines, line_numbers, compiled);
+                    continue;
+                }
             }
         }
 
@@ -241,7 +252,7 @@ fn is_faithful_search_aice(
     if ct.len() > (raw_len * 3 / 2) + 24 {
         return false;
     }
-    if !aice_aice_ir::ir_quality_guard(win_src, ct) {
+    if !ir_quality_guard_with(win_src, ct, count_cl100k_exact) {
         return false;
     }
     if single_line
