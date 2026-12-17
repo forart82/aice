@@ -39,7 +39,10 @@ AICE_VERIFY_RAW_PASS_RE = re.compile(
 AICE_VERIFY_FAIL_RE = re.compile(
     r"(?:^|[\r\n])(?:\[aice verify: (?:exit=|timed out)|FAIL \(exit code \d+)"
 )
-SPLICE_OK_RE = re.compile(r"(?:^|\n)OK\s+(?:\d+/\d+|\S+)\s*\(", re.M)
+SPLICE_OK_RE = re.compile(r"(?:^|[\r\n])OK\s+(?:\d+/\d+|\S+)\s*\(", re.M)
+SPLICE_PARTIAL_RE = re.compile(
+    r'(?:(?:^|[\r\n"]|\\n)PARTIAL\s+[1-9]\d*/\d+\s+written\b|"partialCommit"\s*:\s*true\b(?=[^\n]*"writtenFiles"\s*:\s*\[\s*"))'
+)
 AICE_SPLICE_ERR_RE = re.compile(
     r"(?:❌\s*Error splicing|SyntaxFirewall rejected|Hunk search block did not match|"
     r"Ambiguous hunk matched|Malformed hunk:|Source file not found:|"
@@ -524,10 +527,14 @@ def parse_stream_and_audit(
                         host_tool_call_errors += 1
                         last_aice_step_failed = True
                     else:
+                        is_partial_mcp_splice = False
                         if tname == "aice_splice":
                             aice_splice_calls += 1
+                            is_partial_mcp_splice = bool(SPLICE_PARTIAL_RE.search(out_txt + "\n" + err_txt))
                             if failed:
                                 aice_splice_failed += 1
+                                if is_partial_mcp_splice:
+                                    has_edited = True
                             else:
                                 has_edited = True
                         elif failed:
@@ -535,6 +542,9 @@ def parse_stream_and_audit(
                         if failed:
                             aice_tool_failed += 1
                             last_aice_step_failed = True
+                            if is_partial_mcp_splice:
+                                # Partial commit (PARTIAL K/N written, K > 0) meters written files into gains.jsonl.
+                                stream_direct_ops += 1
                         else:
                             stream_direct_ops += 1
                 elif tname == "call_mcp_tool" and str(params.get("ServerName", "")).strip('"').lower() == "aice":
@@ -543,10 +553,14 @@ def parse_stream_and_audit(
                     if is_valid_aice_mcp or mcp_tool.startswith("aice_"):
                         aice_mcp_calls += 1
                         aice_mcp_by_tool[mcp_tool] = aice_mcp_by_tool.get(mcp_tool, 0) + 1
+                    is_partial_mcp_splice = False
                     if mcp_tool == "aice_splice":
                         aice_splice_calls += 1
+                        is_partial_mcp_splice = bool(SPLICE_PARTIAL_RE.search(out_txt + "\n" + err_txt))
                         if failed:
                             aice_splice_failed += 1
+                            if is_partial_mcp_splice:
+                                has_edited = True
                         else:
                             has_edited = True
                     elif mcp_tool == "aice_read" and failed:
@@ -554,6 +568,8 @@ def parse_stream_and_audit(
                     if failed or not is_valid_aice_mcp:
                         aice_tool_failed += 1
                         last_aice_step_failed = True
+                        if is_valid_aice_mcp and is_partial_mcp_splice:
+                            stream_direct_ops += 1
                     else:
                         stream_direct_ops += 1
                 elif tname == "run_command":
@@ -642,10 +658,14 @@ def parse_stream_and_audit(
                                         stream_direct_ops += len(telemetry_subs)
                         else:
                             splice_errored = genuine_aice_err and bool(AICE_SPLICE_ERR_RE.search(combined_err))
+                            partial_splice_hits = len(SPLICE_PARTIAL_RE.findall(combined_err)) if "splice" in aice_subs else 0
+                            splice_partial = partial_splice_hits > 0
                             if "splice" in aice_subs:
                                 aice_splice_calls += 1
-                                if splice_errored or (failed and not is_compound_verify):
+                                if splice_errored or splice_partial or (failed and not is_compound_verify):
                                     aice_splice_failed += 1
+                                    if splice_partial:
+                                        has_edited = True
                                 elif not failed or (is_compound_verify and not genuine_aice_err):
                                     has_edited = True
                             elif (failed or genuine_aice_err) and any(sub in ("read", "search", "find") for sub in aice_subs):
@@ -660,7 +680,7 @@ def parse_stream_and_audit(
                                 if has_edited and first_try_verify_ok is None:
                                     first_try_verify_ok = not failed
                             has_or_fallback = "||" in non_hd
-                            if genuine_aice_err:
+                            if genuine_aice_err or splice_partial:
                                 aice_tool_failed += 1
                                 last_aice_step_failed = True
                             elif failed:
@@ -671,8 +691,24 @@ def parse_stream_and_audit(
                                     aice_tool_failed += 1
                                     last_aice_step_failed = True
 
-                            if not genuine_aice_err and (not failed or is_compound_verify):
+                            if not genuine_aice_err and not splice_partial and (not failed or is_compound_verify):
                                 non_verify_ok = sum(1 for s in telemetry_subs if s != "verify")
+                            elif splice_partial:
+                                # Partial commit (`PARTIAL K/N written`, K > 0, exit 1) meters written files into gains.jsonl.
+                                non_verify_subs = [s for s in telemetry_subs if s != "verify"]
+                                splice_sub_count = sum(1 for s in non_verify_subs if s == "splice")
+                                metered_splices = min(
+                                    splice_sub_count,
+                                    partial_splice_hits + len(SPLICE_OK_RE.findall(combined_err)),
+                                )
+                                first_splice_idx = next(
+                                    (idx for idx, s in enumerate(non_verify_subs) if s == "splice"),
+                                    0,
+                                )
+                                preceding_reads = sum(
+                                    1 for s in non_verify_subs[:first_splice_idx] if s != "splice"
+                                )
+                                non_verify_ok = min(len(non_verify_subs), preceding_reads + metered_splices)
                             elif (
                                 genuine_aice_err
                                 and not failed

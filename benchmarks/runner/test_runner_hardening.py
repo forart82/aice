@@ -2633,6 +2633,277 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(pre_json["visible_tests_total"], 12)
             self.assertEqual(pre_json["hidden_tests_total"], 7)
 
+    def test_partial_commit_cli_and_mcp_direct_ops_parity_vs_exit2_rollback(self) -> None:
+        import os  # noqa: PLC0415
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+        with tempfile.TemporaryDirectory(prefix="aice_partial_parity_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            meta = root / "meta"
+            ws.mkdir()
+            (ws / "src").mkdir()
+            (ws / "src" / "a.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+            (ws / "src" / "b.py").write_text("def keep():\n    return 2\n", encoding="utf-8")
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_cli", bpe, aice_bin=aice_bin)
+
+            iso_env = dict(os.environ)
+            iso_env["HOME"] = str(res.isolated_home)
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+
+            # 1. Real CLI partial commit (PARTIAL 1/2 written, exit 1 -> meters 1 row in gains.jsonl)
+            partial_stream = (
+                "=== src/a.py:ok ===\n"
+                "def ok():\n    return 10\n"
+                "=== src/b.py ===\n"
+                "<<<\n    return 999\n===\n    return 20\n>>>\n"
+            )
+            r_part = subprocess.run(
+                [str(aice_bin), "splice"],
+                input=partial_stream,
+                cwd=ws,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_part.returncode, 1, r_part.stdout + r_part.stderr)
+            self.assertIn("PARTIAL 1/2 written", r_part.stdout)
+
+            # 2. Real CLI all-broken rollback (exit 2 -> 0 rows in gains.jsonl)
+            bad_stream = (
+                "=== src/a.py:ok ===\n"
+                "def ok(:\n    broken\n"
+                "=== src/b.py:keep ===\n"
+                "def keep(:\n    broken\n"
+            )
+            r_bad = subprocess.run(
+                [str(aice_bin), "splice"],
+                input=bad_stream,
+                cwd=ws,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_bad.returncode, 2, r_bad.stdout + r_bad.stderr)
+
+            stream_lines = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice splice << 'EOF'\n" + partial_stream + "EOF"}, "output": f"Command exited with code 1.\n\nCommand output:\n{r_part.stdout}\n{r_part.stderr}"}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice splice << 'EOF'\n" + bad_stream + "EOF"}, "output": f"Command exited with code 2.\n\nCommand output:\n{r_bad.stdout}\n{r_bad.stderr}"}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 80, "cache_read_tokens": 0, "output_tokens": 20}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS"}}),
+            ]
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines,
+                "gemini_aice_cli",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            # Only the PARTIAL 1/2 commit meters 1 directOp; exit-2 full rollback stays 0; both count as splice failures.
+            self.assertEqual(parsed["routingStats"]["directOps"], 1, parsed["routingStats"])
+            self.assertEqual(parsed["turns_and_tools"]["aice_splice_calls"], 2)
+            self.assertEqual(parsed["turns_and_tools"]["aice_splice_failed"], 2)
+
+            tr_dir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, "")
+            rep = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tr_dir, parsed, isolated_home=res.isolated_home
+            )
+            self.assertTrue(rep["parity_ok"], f"Partial-commit CLI parity failed: {rep}")
+
+            # 3. MCP partial-commit vs 0-written error accounting
+            mcp_lines = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "aice", "ToolName": "aice_splice", "Arguments": {"code": partial_stream}}, "output": json.dumps({"isError": True, "content": [{"type": "text", "text": "PARTIAL 1/2 written (-10t)\nOK src/a.py\nERR src/b.py:1:1 - Hunk search block did not match"}]})}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "aice", "ToolName": "aice_splice", "Arguments": {"code": bad_stream}}, "output": json.dumps({"isError": True, "content": [{"type": "text", "text": "❌ Error splicing <batch-splice>: SyntaxFirewall rejected"}]})}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS"}}),
+            ]
+            mcp_parsed = gemini_driver.parse_stream_and_audit(mcp_lines, "gemini_aice_mcp", root / "none.jsonl", 0, 0)
+            self.assertEqual(mcp_parsed["routingStats"]["directOps"], 1)
+            self.assertEqual(mcp_parsed["turns_and_tools"]["aice_splice_failed"], 2)
+
+    def test_shell_read_passthrough_parity_allowed_without_weakening_real_bypasses(self) -> None:
+        import os  # noqa: PLC0415
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+        with tempfile.TemporaryDirectory(prefix="aice_srp_parity_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            meta = root / "meta"
+            ws.mkdir()
+            (ws / "src").mkdir()
+            (ws / "src" / "app.php").write_text("<?php\nfunction ok(): int { return 1; }\n", encoding="utf-8")
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_cli", bpe, aice_bin=aice_bin)
+
+            iso_env = dict(os.environ)
+            iso_env["HOME"] = str(res.isolated_home)
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+
+            # Execute 1 real aice read + trigger real pre_tool_use.py shell_read_passthrough on `find ... -exec`
+            r_rd = subprocess.run([str(aice_bin), "read", "src/app.php"], cwd=ws, env=iso_env, capture_output=True, text=True, check=True)
+            hook_payload = json.dumps({
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "find src -name '*.php' -exec echo {} +", "Cwd": str(ws)},
+                }
+            })
+            r_hook = subprocess.run(
+                ["python3", str(res.pre_tool_use_script), "--hook=active"],
+                input=hook_payload,
+                cwd=ws,
+                env=iso_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(r_hook.stdout)["decision"], "allow")
+
+            stream_lines = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice read src/app.php"}, "output": f"Command exited with code 0.\n\nCommand output:\n{r_rd.stdout}"}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "find src -name '*.php' -exec echo {} +"}, "output": "Command exited with code 0.\n\nCommand output:\nsrc/app.php\n"}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS"}}),
+            ]
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines,
+                "gemini_aice_cli",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            self.assertEqual(parsed["routingStats"]["fallbackReasons"].get("shell_read_passthrough"), 1)
+            tr_dir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, "")
+            rep = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tr_dir, parsed, isolated_home=res.isolated_home
+            )
+            self.assertTrue(rep["parity_ok"], f"shell_read_passthrough parity failed: {rep}")
+
+            # Hostile negative check: extra unlogged `cat src/app.php` in transcript MUST still fail parity!
+            bad_stream = stream_lines[:-2] + [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "cat src/app.php"}, "output": "Command exited with code 0.\n"}}}),
+            ] + stream_lines[-2:]
+            tr_bad = parity.prepare_session_transcripts_dir(ws, meta / "bad", bad_stream, "")
+            rep_bad = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tr_bad, parsed, isolated_home=res.isolated_home
+            )
+            self.assertFalse(rep_bad["parity_ok"], "Extra unlogged cat bypass must fail parity")
+            self.assertTrue(any("nativeFileBypasses" in m for m in rep_bad["mismatches"]), rep_bad["mismatches"])
+
+    def test_mcp_state_guard_binds_target_bin_verifies_schema_and_restores_host_bytes(self) -> None:
+        import os  # noqa: PLC0415
+        import stat  # noqa: PLC0415
+        import arms  # noqa: PLC0415
+        import config  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin().resolve()
+        with tempfile.TemporaryDirectory(prefix="aice_mcp_guard_iso_") as td:
+            root = Path(td)
+            cfg_path = root / "config" / "mcp_config.json"
+            schema_dir = root / "antigravity-cli" / "mcp" / "aice"
+            lock_path = root / "guard.lock"
+            cfg_path.parent.mkdir(parents=True)
+            schema_dir.mkdir(parents=True)
+
+            orig_cfg_bytes = json.dumps(
+                {"mcpServers": {"aice": {"command": "/stale/host/aice", "args": ["mcp"], "disabled": True}}},
+                indent=2,
+            ).encode("utf-8")
+            cfg_path.write_bytes(orig_cfg_bytes)
+            os.chmod(cfg_path, 0o600)
+
+            stale_read = b'{"name":"aice_read","parameters":{"properties":{"filesOnly":{"type":"boolean"}}}}\n'
+            stale_splice = b'{"name":"aice_splice","parameters":{"properties":{"preserveDocs":{"type":"boolean"}}}}\n'
+            (schema_dir / "aice_read.json").write_bytes(stale_read)
+            (schema_dir / "aice_splice.json").write_bytes(stale_splice)
+            (schema_dir / "legacy_keep.txt").write_bytes(b"host-marker\n")
+
+            class _FakeAgyMcpGuard(arms.McpStateGuard):
+                def __init__(self, fail_stale_cmd: bool = False, **kw):
+                    super().__init__(**kw)
+                    self.fail_stale_cmd = fail_stale_cmd
+
+                def _query_aice_mcp_entry(self) -> tuple[bool, str]:
+                    obj = json.loads(self._mcp_config_path.read_text(encoding="utf-8"))
+                    srv = (obj.get("mcpServers") or {}).get("aice") or {}
+                    enabled = not bool(srv.get("disabled", False))
+                    cmd = " ".join([str(srv.get("command", ""))] + [str(a) for a in (srv.get("args") or [])]).strip()
+                    if self.fail_stale_cmd:
+                        return True, "/stale/host/aice mcp"
+                    return enabled, cmd
+
+                def _apply_aice_mcp(self, enabled: bool) -> None:
+                    obj = json.loads(self._mcp_config_path.read_text(encoding="utf-8"))
+                    srv = obj.setdefault("mcpServers", {}).setdefault("aice", {})
+                    if enabled:
+                        srv.pop("disabled", None)
+                    else:
+                        srv["disabled"] = True
+                    self._mcp_config_path.write_text(json.dumps(obj, indent=2), encoding="utf-8")
+
+                def _register_aice_mcp_binary(self, target_bin: Path) -> None:
+                    obj = json.loads(self._mcp_config_path.read_text(encoding="utf-8"))
+                    obj.setdefault("mcpServers", {})["aice"] = {"command": str(target_bin), "args": ["mcp"]}
+                    self._mcp_config_path.write_text(json.dumps(obj, indent=2), encoding="utf-8")
+
+            # 1. Happy path: binds target bin, regenerates exact 6+6 schemas, verifies, and restores byte-for-byte
+            with _FakeAgyMcpGuard(
+                lock_path=lock_path, aice_bin=aice_bin, mcp_config_path=cfg_path, mcp_schema_dir=schema_dir
+            ) as guard:
+                guard.set_aice_mcp(True)
+                live_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(live_cfg["mcpServers"]["aice"]["command"], str(aice_bin))
+                self.assertFalse((schema_dir / "tools.json").exists())
+                disk_read = json.loads((schema_dir / "aice_read.json").read_text(encoding="utf-8"))
+                self.assertEqual(
+                    sorted(disk_read["inputSchema"]["properties"].keys()),
+                    ["glob", "lines", "path", "paths", "search", "symbol"],
+                )
+                # Simulate agy writing an extra cache file during the session
+                (schema_dir / "session_extra.tmp").write_text("ephemeral", encoding="utf-8")
+
+            # Post-exit: exact byte-for-byte + 0600 mode restoration and extra file cleanup!
+            self.assertEqual(cfg_path.read_bytes(), orig_cfg_bytes)
+            self.assertEqual(stat.S_IMODE(cfg_path.stat().st_mode), 0o600)
+            self.assertEqual((schema_dir / "aice_read.json").read_bytes(), stale_read)
+            self.assertEqual((schema_dir / "aice_splice.json").read_bytes(), stale_splice)
+            self.assertEqual((schema_dir / "legacy_keep.txt").read_bytes(), b"host-marker\n")
+            self.assertFalse((schema_dir / "session_extra.tmp").exists())
+
+            # 2. Fail-fast path: stale binary reported by agy MUST raise RuntimeError AND still restore host files!
+            with self.assertRaises(RuntimeError) as ctx:
+                with _FakeAgyMcpGuard(
+                    fail_stale_cmd=True,
+                    lock_path=lock_path,
+                    aice_bin=aice_bin,
+                    mcp_config_path=cfg_path,
+                    mcp_schema_dir=schema_dir,
+                ) as guard:
+                    guard.set_aice_mcp(True)
+            self.assertIn("McpStateGuard fail-fast", str(ctx.exception))
+            self.assertEqual(cfg_path.read_bytes(), orig_cfg_bytes)
+            self.assertEqual(stat.S_IMODE(cfg_path.stat().st_mode), 0o600)
+            self.assertEqual((schema_dir / "aice_read.json").read_bytes(), stale_read)
+
 
 if __name__ == "__main__":
     unittest.main()

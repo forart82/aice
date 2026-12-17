@@ -225,11 +225,15 @@ def verify_post_hoc_parity(
         mismatches.append(f"Unlogged/unauthorized bypasses detected: {unlogged_bypasses}")
 
     hook_blocked_ops = int(stream_rs.get("hookBlockedOps", 0) or 0)
+    shell_read_passthrough_ops = int(
+        (stream_rs.get("fallbackReasons") or {}).get("shell_read_passthrough", 0) or 0
+    )
     actual_native_bypasses = int(ts.get("nativeFileBypasses", 0) or 0)
     max_expected_transcript_native = (
         unlogged_bypasses
         + int(su.get("mcp_schema_reads", 0))
         + int(su.get("fallback_file_calls", 0))
+        + shell_read_passthrough_ops
         + hook_routed_ops
         + hook_blocked_ops
     )

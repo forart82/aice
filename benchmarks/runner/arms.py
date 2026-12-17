@@ -898,26 +898,163 @@ def provision_arm_workspace(
     )
 
 
-class McpStateGuard:
-    """Safely toggles `aice` MCP server per arm under an exclusive cross-process flock."""
+def _atomic_write_bytes_with_mode(path: Path, data: bytes, mode: int | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.aice_guard_tmp.{os.getpid()}")
+    try:
+        tmp.write_bytes(data)
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
 
-    def __init__(self, lock_path: Path = DEFAULT_MCP_LOCK_PATH) -> None:
+
+class McpStateGuard:
+    """Safely binds `aice` MCP server to `--bin` and toggles it per arm under an exclusive flock.
+
+    Strictly snapshots host `~/.gemini/config/mcp_config.json` and `~/.gemini/antigravity-cli/mcp/aice/`
+    before any mutation and restores them byte-for-byte (including file modes) in `__exit__`.
+    """
+
+    def __init__(
+        self,
+        lock_path: Path = DEFAULT_MCP_LOCK_PATH,
+        aice_bin: Path | None = None,
+        mcp_config_path: Path | None = None,
+        mcp_schema_dir: Path | None = None,
+    ) -> None:
         self._lock_path = Path(lock_path)
+        self._aice_bin: Path | None = Path(aice_bin).resolve() if aice_bin is not None else None
+        self._mcp_config_path = (
+            Path(mcp_config_path)
+            if mcp_config_path is not None
+            else (Path.home() / ".gemini" / "config" / "mcp_config.json")
+        )
+        self._mcp_schema_dir = (
+            Path(mcp_schema_dir)
+            if mcp_schema_dir is not None
+            else (Path.home() / ".gemini" / "antigravity-cli" / "mcp" / "aice")
+        )
         self._lock_fh = None
         self._original_enabled: bool | None = None
         self._current_enabled: bool | None = None
+        self._host_mutated: bool = False
+        self._binary_configured: bool = False
+        self._config_snapshot_taken: bool = False
+        self._orig_mcp_config: tuple[bytes, int] | None = None
+        self._orig_schema_dir_existed: bool = False
+        self._orig_schema_files: dict[str, tuple[bytes, int]] = {}
 
-    def _query_aice_enabled(self) -> bool:
+    def _query_aice_mcp_entry(self) -> tuple[bool, str]:
         res = subprocess.run(["agy", "mcp", "list"], capture_output=True, text=True, timeout=15)
         for line in res.stdout.splitlines():
             parts = line.split()
             if len(parts) >= 3 and parts[0] == "aice":
-                return parts[2].lower() == "enabled"
-        return False
+                enabled = parts[2].lower() == "enabled"
+                cmd_str = " ".join(parts[3:]).strip()
+                return enabled, cmd_str
+        return False, ""
+
+    def _query_aice_enabled(self) -> bool:
+        enabled, _ = self._query_aice_mcp_entry()
+        return enabled
 
     def _apply_aice_mcp(self, enabled: bool) -> None:
         cmd = ["agy", "mcp", "enable" if enabled else "disable", "aice"]
         subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=True)
+
+    def _register_aice_mcp_binary(self, target_bin: Path) -> None:
+        cmd = ["agy", "mcp", "add", "aice", str(target_bin), "mcp"]
+        subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=True)
+
+    def _snapshot_host_files(self) -> None:
+        if self._mcp_config_path.is_file():
+            st = self._mcp_config_path.stat()
+            self._orig_mcp_config = (self._mcp_config_path.read_bytes(), stat.S_IMODE(st.st_mode))
+        else:
+            self._orig_mcp_config = None
+
+        self._orig_schema_dir_existed = self._mcp_schema_dir.is_dir()
+        self._orig_schema_files = {}
+        if self._orig_schema_dir_existed:
+            for p in sorted(self._mcp_schema_dir.iterdir()):
+                if p.is_file():
+                    st = p.stat()
+                    self._orig_schema_files[p.name] = (p.read_bytes(), stat.S_IMODE(st.st_mode))
+        self._config_snapshot_taken = True
+
+    def _restore_host_files(self) -> None:
+        if not self._config_snapshot_taken:
+            return
+        if self._orig_mcp_config is not None:
+            raw_bytes, mode = self._orig_mcp_config
+            _atomic_write_bytes_with_mode(self._mcp_config_path, raw_bytes, mode)
+        elif self._mcp_config_path.exists():
+            self._mcp_config_path.unlink(missing_ok=True)
+
+        if self._orig_schema_dir_existed:
+            self._mcp_schema_dir.mkdir(parents=True, exist_ok=True)
+            for p in list(self._mcp_schema_dir.iterdir()):
+                if p.is_file() and p.name not in self._orig_schema_files:
+                    p.unlink(missing_ok=True)
+            for name, (raw_bytes, mode) in self._orig_schema_files.items():
+                _atomic_write_bytes_with_mode(self._mcp_schema_dir / name, raw_bytes, mode)
+        elif self._mcp_schema_dir.is_dir():
+            for p in list(self._mcp_schema_dir.iterdir()):
+                if p.is_file():
+                    p.unlink(missing_ok=True)
+            try:
+                self._mcp_schema_dir.rmdir()
+            except OSError:
+                pass
+
+    def _verify_target_binary_active(self) -> None:
+        assert self._aice_bin is not None
+        expected_cmd = f"{self._aice_bin} mcp"
+        enabled, actual_cmd = self._query_aice_mcp_entry()
+        if not enabled or actual_cmd != expected_cmd:
+            raise RuntimeError(
+                f"McpStateGuard fail-fast: agy MCP 'aice' mismatch (enabled={enabled}, "
+                f"actual={actual_cmd!r}, expected={expected_cmd!r})"
+            )
+
+        live_tools = json.loads(query_live_mcp_schema_json(self._aice_bin))
+        expected_props = {
+            t["name"]: sorted(((t.get("inputSchema") or {}).get("properties") or {}).keys())
+            for t in live_tools
+        }
+        for tool_name, exp_keys in expected_props.items():
+            schema_file = self._mcp_schema_dir / f"{tool_name}.json"
+            if not schema_file.is_file():
+                raise RuntimeError(
+                    f"McpStateGuard fail-fast: missing generated schema file {schema_file}"
+                )
+            disk_obj = json.loads(schema_file.read_text(encoding="utf-8"))
+            params_obj = disk_obj.get("parameters") or disk_obj.get("inputSchema") or {}
+            disk_keys = sorted((params_obj.get("properties") or {}).keys())
+            if disk_keys != exp_keys:
+                raise RuntimeError(
+                    f"McpStateGuard fail-fast: schema mismatch for {tool_name} in {schema_file} "
+                    f"(disk={disk_keys}, bin={exp_keys})"
+                )
+
+    def _configure_target_binary(self) -> None:
+        assert self._aice_bin is not None
+        if not self._aice_bin.is_file():
+            raise FileNotFoundError(f"McpStateGuard target aice binary not found: {self._aice_bin}")
+        self._host_mutated = True
+        self._register_aice_mcp_binary(self._aice_bin)
+        self._mcp_schema_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [str(self._aice_bin), "mcp", "--generate-schemas", str(self._mcp_schema_dir)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
+        )
+        (self._mcp_schema_dir / "tools.json").unlink(missing_ok=True)
 
     def __enter__(self) -> "McpStateGuard":
         self._lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -927,6 +1064,8 @@ class McpStateGuard:
             self._lock_fh = fh
             self._original_enabled = self._query_aice_enabled()
             self._current_enabled = self._original_enabled
+            if self._aice_bin is not None:
+                self._snapshot_host_files()
             return self
         except Exception:
             try:
@@ -937,14 +1076,29 @@ class McpStateGuard:
             raise
 
     def set_aice_mcp(self, enabled: bool) -> None:
-        if self._current_enabled == enabled:
+        if enabled and self._aice_bin is not None and not self._binary_configured:
+            self._configure_target_binary()
+            self._apply_aice_mcp(True)
+            self._current_enabled = True
+            self._verify_target_binary_active()
+            self._binary_configured = True
             return
+        if self._current_enabled == enabled:
+            if enabled and self._aice_bin is not None:
+                self._verify_target_binary_active()
+            return
+        self._host_mutated = True
         self._apply_aice_mcp(enabled)
         self._current_enabled = enabled
+        if enabled and self._aice_bin is not None:
+            self._verify_target_binary_active()
 
     def __exit__(self, exc_type, exc, tb) -> None:
         try:
-            if self._original_enabled is not None and self._current_enabled != self._original_enabled:
+            if self._aice_bin is not None and self._config_snapshot_taken and self._host_mutated:
+                self._restore_host_files()
+                self._current_enabled = self._original_enabled
+            elif self._original_enabled is not None and self._current_enabled != self._original_enabled:
                 try:
                     self._apply_aice_mcp(self._original_enabled)
                 finally:

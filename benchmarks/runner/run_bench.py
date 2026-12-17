@@ -528,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
                 any_failed = True
 
     if needs_mcp_guard:
-        with McpStateGuard() as guard:
+        with McpStateGuard(aice_bin=aice_bin) as guard:
             _run_all(guard)
     else:
         _run_all(None)
