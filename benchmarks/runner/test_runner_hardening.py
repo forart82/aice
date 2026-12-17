@@ -2904,6 +2904,332 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(cfg_path.stat().st_mode), 0o600)
             self.assertEqual((schema_dir / "aice_read.json").read_bytes(), stale_read)
 
+    def test_step20_ho26_cli_compound_aice_find_and_php_verify_exit1_parity(self) -> None:
+        import os  # noqa: PLC0415
+        import shutil  # noqa: PLC0415
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+        with tempfile.TemporaryDirectory(prefix="aice_s20_ho26_parity_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            meta = root / "meta"
+            ws.mkdir()
+            (ws / "src").mkdir()
+            (ws / "tests").mkdir()
+            (ws / "src" / "TaxCalc.php").write_text(
+                "<?php\nfunction computeVat(int $net): int { return 0; }\n",
+                encoding="utf-8",
+            )
+            (ws / "tests" / "run_tests.php").write_text(
+                "<?php\necho \"FAIL test01: expected 1900, got 0\\nRan 12 tests: 6 passed, 6 failed\\n\";\nexit(1);\n",
+                encoding="utf-8",
+            )
+            (ws / "run_tests.sh").write_text(
+                "#!/bin/sh\necho 'Ran 4 tests: 2 passed, 2 failed'\nexit 1\n",
+                encoding="utf-8",
+            )
+            os.chmod(ws / "run_tests.sh", 0o755)
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_cli", bpe, aice_bin=aice_bin)
+            iso_env = dict(os.environ)
+            iso_env["PATH"] = f"{aice_bin.parent}:{iso_env.get('PATH', '')}"
+            iso_env["HOME"] = str(res.isolated_home)
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+
+            # 1. Exact authentic HO26 r2 CLI pattern: `aice find && php tests/run_tests.php` exits 1 in php
+            php_cmd = "aice find && php tests/run_tests.php"
+            if shutil.which("php"):
+                r1 = subprocess.run(["sh", "-c", php_cmd], cwd=ws, env=iso_env, capture_output=True, text=True)
+                self.assertEqual(r1.returncode, 1)
+                out1 = f"Command exited with code 1.\n\nCommand output:\n{r1.stdout}{r1.stderr}"
+            else:
+                r_find = subprocess.run([str(aice_bin), "find"], cwd=ws, env=iso_env, capture_output=True, text=True, check=True)
+                out1 = f"Command exited with code 1.\n\nCommand output:\n{r_find.stdout}FAIL test01\nRan 12 tests: 6 passed, 6 failed\n"
+
+            # 2. Custom test script not in VERIFY_CMD_RE but emitting `Ran 4 tests: ...`
+            custom_cmd = "aice find && ./run_tests.sh"
+            r2 = subprocess.run(["sh", "-c", custom_cmd], cwd=ws, env=iso_env, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 1)
+            out2 = f"Command exited with code 1.\n\nCommand output:\n{r2.stdout}{r2.stderr}"
+
+            # 3. Hostile negative gate A: reversed order `php tests/run_tests.php && aice find`
+            #    php fails BEFORE `&&` so `aice find` NEVER runs (0 rows written to gains.jsonl!)
+            rev_cmd = "php tests/run_tests.php && aice find"
+            if shutil.which("php"):
+                r3 = subprocess.run(["sh", "-c", rev_cmd], cwd=ws, env=iso_env, capture_output=True, text=True)
+                self.assertEqual(r3.returncode, 1)
+                out3 = f"Command exited with code 1.\n\nCommand output:\n{r3.stdout}{r3.stderr}"
+            else:
+                out3 = "Command exited with code 1.\n\nCommand output:\nFAIL test01\nRan 12 tests: 6 passed, 6 failed\n"
+
+            # 4. Hostile negative gate B: failing `aice read` BEFORE `&& php`
+            #    `aice read` fails with `File not found:` (0 rows in gains.jsonl, 1 row in errors.jsonl!)
+            bad_read_cmd = "aice read src/Missing.php && php tests/run_tests.php"
+            r4 = subprocess.run(["sh", "-c", bad_read_cmd], cwd=ws, env=iso_env, capture_output=True, text=True)
+            self.assertNotEqual(r4.returncode, 0)
+            out4 = f"Command exited with code {r4.returncode}.\n\nCommand output:\n{r4.stdout}{r4.stderr}"
+
+            stream_lines = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": php_cmd}, "output": out1}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": custom_cmd}, "output": out2}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": rev_cmd}, "output": out3}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": bad_read_cmd}, "output": out4}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 80, "cache_read_tokens": 0, "output_tokens": 20}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "20202020-1111-4222-8333-444444444444", "usage": {"input_tokens": 80, "cache_read_tokens": 0, "output_tokens": 20}}}),
+            ]
+
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines,
+                "gemini_aice_cli",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            # Only cmd 1 & cmd 2 executed `aice find` (2 directOps); cmd 3 short-circuited before `aice find`; cmd 4 failed inside `aice read`!
+            self.assertEqual(parsed["routingStats"]["directOps"], 2, parsed["routingStats"])
+            self.assertEqual(parsed["turns_and_tools"]["aice_read_failed"], 1, parsed["turns_and_tools"])
+            self.assertEqual(parsed["turns_and_tools"]["aice_tool_failed"], 1, parsed["turns_and_tools"])
+            self.assertEqual(parsed["quality_trace"]["verify_cmds_failed"], 3, parsed["quality_trace"])
+
+            tdir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, parsed["conversation_id"])
+            rep = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir, parsed, isolated_home=res.isolated_home
+            )
+            self.assertTrue(rep["parity_ok"], f"HO26 compound verify parity failed: {rep}")
+            self.assertEqual(rep["mismatches"], [])
+
+            # Hostile negative gate C: genuine 1-op discrepancy (extra stream op not in ledger) MUST STILL FAIL parity!
+            tampered_stream = stream_lines[:-2] + [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice read src/TaxCalc.php"}, "output": "Command exited with code 0.\n// file: src/TaxCalc.php\n"}}}),
+            ] + stream_lines[-2:]
+            tampered_parsed = gemini_driver.parse_stream_and_audit(
+                tampered_stream,
+                "gemini_aice_cli",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            self.assertEqual(tampered_parsed["routingStats"]["directOps"], 3)
+            tdir_bad = parity.prepare_session_transcripts_dir(ws, meta / "bad", tampered_stream, parsed["conversation_id"])
+            rep_bad = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir_bad, tampered_parsed, isolated_home=res.isolated_home
+            )
+            self.assertFalse(rep_bad["parity_ok"], "1-op unlogged discrepancy MUST fail parity (no off-by-1 tolerance!)")
+            self.assertTrue(any("directOps=2 != stream=3" in m for m in rep_bad["mismatches"]), rep_bad["mismatches"])
+
+    def test_step20_ho23_ho16_mcp_and_cli_dry_run_splice_parity(self) -> None:
+        import os  # noqa: PLC0415
+        import arms  # noqa: PLC0415
+        import bpe_meter  # noqa: PLC0415
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin()
+        bpe = bpe_meter.ExactBpeMeter(aice_bin)
+
+        # Part 1: Authentic HO23 r1 / HO16 r2 MCP dryRun:true + real splice + partial commit + failing dryRun
+        with tempfile.TemporaryDirectory(prefix="aice_s20_mcp_dryrun_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            meta = root / "meta"
+            ws.mkdir()
+            (ws / "src").mkdir()
+            (ws / "src" / "a.ts").write_text("export function a(): number {\n  return 1;\n}\n", encoding="utf-8")
+            (ws / "src" / "b.ts").write_text("export function b(): number {\n  return 2;\n}\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_mcp", bpe, aice_bin=aice_bin)
+            iso_env = dict(os.environ)
+            iso_env["PATH"] = f"{aice_bin.parent}:{iso_env.get('PATH', '')}"
+            iso_env["HOME"] = str(res.isolated_home)
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+
+            batch_ok = "=== src/a.ts ===\n<<<\n  return 1;\n===\n  return 10;\n>>>\n"
+            batch_partial = (
+                "=== src/b.ts ===\n<<<\n  return 2;\n===\n  return 20;\n>>>\n"
+                "=== src/a.ts ===\n<<<\n  return 999;\n===\n  return 99;\n>>>\n"
+            )
+            batch_fail_dry = "=== src/a.ts ===\n<<<\n  return 777;\n===\n  return 888;\n>>>\n"
+
+            mcp_reqs = "\n".join([
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}),
+                # 1. Real aice_read -> 1 gain
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "aice_read", "arguments": {"paths": ["src/a.ts", "src/b.ts"]}}}),
+                # 2. Real aice_splice dryRun:true (HO23 r1 S08 / HO16 r2 S14!) -> 0 gains
+                json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "aice_splice", "arguments": {"code": batch_ok, "diff": True, "dryRun": True}}}),
+                # 3. Real aice_splice (actual write) -> 1 gain
+                json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "aice_splice", "arguments": {"code": batch_ok}}}),
+                # 4. Real aice_splice PARTIAL 1/2 (HO23 r1 S10!) -> 1 gain + 1 error
+                json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "aice_splice", "arguments": {"code": batch_partial}}}),
+                # 5. Real aice_splice dryRun:true failing hunk mismatch -> 0 gains + 0 errors!
+                json.dumps({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "aice_splice", "arguments": {"code": batch_fail_dry, "diff": True, "dryRun": True}}}),
+            ]) + "\n"
+            r_mcp = subprocess.run([str(aice_bin), "mcp"], input=mcp_reqs, cwd=ws, env=iso_env, capture_output=True, text=True, check=True)
+            resps = {json.loads(ln)["id"]: json.loads(ln) for ln in r_mcp.stdout.splitlines() if ln.strip().startswith("{")}
+
+            def _mcp_text(rid: int) -> tuple[str, str]:
+                result = resps[rid].get("result") or {}
+                txt = "\n".join(c.get("text", "") for c in (result.get("content") or []) if isinstance(c, dict))
+                state = "ERROR" if result.get("isError") else "DONE"
+                return state, txt
+
+            st2, out2 = _mcp_text(2)
+            st3, out3 = _mcp_text(3)
+            st4, out4 = _mcp_text(4)
+            st5, out5 = _mcp_text(5)
+            st6, out6 = _mcp_text(6)
+            self.assertIn("[Dry Run] Successfully spliced src/a.ts", out3)
+            self.assertIn("PARTIAL 1/2 written", out5)
+            self.assertEqual(st6, "ERROR")
+
+            stream_lines = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": st2, "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "aice", "ToolName": "aice_read", "Arguments": {"paths": ["src/a.ts", "src/b.ts"]}}, "output": out2}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": st3, "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "aice", "ToolName": "aice_splice", "Arguments": {"code": batch_ok, "diff": True, "dryRun": True}}, "output": out3}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": st4, "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "aice", "ToolName": "aice_splice", "Arguments": {"code": batch_ok}}, "output": out4}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": st5, "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "aice", "ToolName": "aice_splice", "Arguments": {"code": batch_partial}}, "output": out5, "error": {"type": "TOOL_ERROR", "message": out5}}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": st6, "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "aice", "ToolName": "aice_splice", "Arguments": {"code": batch_fail_dry, "diff": True, "dryRun": True}}, "output": out6, "error": {"type": "TOOL_ERROR", "message": out6}}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 25}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "20202020-3333-4444-8555-666666666666", "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 25}}}),
+            ]
+
+            parsed = gemini_driver.parse_stream_and_audit(
+                stream_lines,
+                "gemini_aice_mcp",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            self.assertEqual(parsed["surface_usage"]["aice_mcp_calls"], 5)
+            self.assertEqual(parsed["turns_and_tools"]["aice_splice_calls"], 4)
+            self.assertEqual(parsed["turns_and_tools"]["aice_splice_failed"], 2)
+            self.assertEqual(parsed["turns_and_tools"]["aice_tool_failed"], 2)
+            self.assertEqual(parsed["routingStats"]["directOps"], 3, parsed["routingStats"])
+
+            tdir = parity.prepare_session_transcripts_dir(ws, meta, stream_lines, parsed["conversation_id"])
+            rep = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir, parsed, isolated_home=res.isolated_home
+            )
+            self.assertTrue(rep["parity_ok"], f"HO23/HO16 MCP dryRun parity failed: {rep}")
+            self.assertEqual(rep["mismatches"], [])
+
+            # Hostile negative gate A: non-dryRun splice whose output mentions `[Dry Run]` inside diff MUST STILL count as directOp!
+            spoof_lines = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "aice", "ToolName": "aice_splice", "Arguments": {"code": "=== src/a.ts ===\n<<<\n1\n===\n2\n>>>", "diff": True}}, "output": "+[Dry Run] Successfully spliced fake.ts\nOK src/a.ts (10t)\n"}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "aice_splice", "tool_info": {"name": "aice_splice", "parameters": {"code": batch_ok, "dryRun": True}, "output": out3}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS"}}),
+            ]
+            spoof_parsed = gemini_driver.parse_stream_and_audit(spoof_lines, "gemini_aice_mcp", root / "none.jsonl", 0, 0)
+            self.assertEqual(spoof_parsed["routingStats"]["directOps"], 1, "Non-dryRun splice must count; direct dryRun must not")
+
+            # Hostile negative gate B: genuine 1-op unlogged MCP op MUST STILL FAIL parity!
+            extra_stream = stream_lines[:-2] + [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": {"ServerName": "aice", "ToolName": "aice_read", "Arguments": {"path": "src/a.ts"}}, "output": out2}}}),
+            ] + stream_lines[-2:]
+            extra_parsed = gemini_driver.parse_stream_and_audit(
+                extra_stream,
+                "gemini_aice_mcp",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            self.assertEqual(extra_parsed["routingStats"]["directOps"], 4)
+            tdir_bad = parity.prepare_session_transcripts_dir(ws, meta / "bad_op", extra_stream, parsed["conversation_id"])
+            rep_bad = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir_bad, extra_parsed, isolated_home=res.isolated_home
+            )
+            self.assertFalse(rep_bad["parity_ok"], "1-op MCP discrepancy MUST fail parity")
+            self.assertTrue(any("directOps=3 != stream=4" in m for m in rep_bad["mismatches"]), rep_bad["mismatches"])
+
+            # Hostile negative gate C: unlogged real error (empty errors.jsonl when non-dryRun splice failed) MUST STILL FAIL parity!
+            (res.telemetry_dir / "errors.jsonl").write_text("", encoding="utf-8")
+            rep_err_bad = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir, parsed, isolated_home=res.isolated_home
+            )
+            self.assertFalse(rep_err_bad["parity_ok"], "Missing non-dryRun error in errors.jsonl MUST fail parity")
+            self.assertTrue(any("telemetryErrorsCount" in m for m in rep_err_bad["mismatches"]), rep_err_bad["mismatches"])
+
+        # Part 2: Real CLI `aice splice --dry-run` parity (0 gains, has_edited stays False, 1:1 parity)
+        with tempfile.TemporaryDirectory(prefix="aice_s20_cli_dryrun_") as td:
+            root = Path(td)
+            ws = root / "repo"
+            meta = root / "meta"
+            ws.mkdir()
+            (ws / "src").mkdir()
+            (ws / "src" / "app.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=ws, check=True)
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            res = arms.provision_arm_workspace(ws, meta, "gemini_aice_cli", bpe, aice_bin=aice_bin)
+            iso_env = dict(os.environ)
+            iso_env["PATH"] = f"{aice_bin.parent}:{iso_env.get('PATH', '')}"
+            iso_env["HOME"] = str(res.isolated_home)
+            iso_env["AICE_AGENT_HOME"] = str(res.isolated_home)
+            iso_env["AICE_TELEMETRY_DIR"] = str(res.telemetry_dir)
+            iso_env["AICE_TELEMETRY_PATH"] = str(res.telemetry_path)
+            iso_env["AICE_ROUTING_TELEMETRY_PATH"] = str(res.routing_telemetry_path)
+            iso_env["AICE_TELEMETRY_ERRORS_PATH"] = str(res.telemetry_dir / "errors.jsonl")
+
+            r_rd = subprocess.run([str(aice_bin), "read", "src/app.py"], cwd=ws, env=iso_env, capture_output=True, text=True, check=True)
+            dry_body = "=== src/app.py ===\n<<<\n    return 1\n===\n    return 2\n>>>\n"
+            r_dry = subprocess.run([str(aice_bin), "splice", "--dry-run"], input=dry_body, cwd=ws, env=iso_env, capture_output=True, text=True, check=True)
+            dry_fail_body = "=== src/app.py ===\n<<<\n    return 999\n===\n    return 2\n>>>\n"
+            r_dry_fail = subprocess.run([str(aice_bin), "splice", "--dry-run"], input=dry_fail_body, cwd=ws, env=iso_env, capture_output=True, text=True)
+            self.assertNotEqual(r_dry_fail.returncode, 0)
+            cli_stream = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice read src/app.py"}, "output": f"Command exited with code 0.\n\nCommand output:\n{r_rd.stdout}"}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice splice --dry-run << 'EOF'\n" + dry_body + "EOF"}, "output": f"Command exited with code 0.\n\nCommand output:\n{r_dry.stdout}"}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice splice --dry-run << 'EOF'\n" + dry_fail_body + "EOF"}, "output": f"Command exited with code {r_dry_fail.returncode}.\n\nCommand output:\n{r_dry_fail.stdout}{r_dry_fail.stderr}"}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 40, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "20202020-7777-4888-8999-aaaaaaaaaaaa", "usage": {"input_tokens": 40, "cache_read_tokens": 0, "output_tokens": 10}}}),
+            ]
+            cli_parsed = gemini_driver.parse_stream_and_audit(
+                cli_stream,
+                "gemini_aice_cli",
+                res.audit_log_path,
+                res.rule_card_bpe_cl100k,
+                res.mcp_schema_bpe_cl100k,
+                routing_log_path=res.routing_telemetry_path,
+            )
+            self.assertEqual(cli_parsed["routingStats"]["directOps"], 1, cli_parsed["routingStats"])
+            self.assertEqual(cli_parsed["turns_and_tools"]["aice_splice_failed"], 1, cli_parsed["turns_and_tools"])
+            self.assertEqual(cli_parsed["turns_and_tools"]["aice_dry_run_failed"], 1, cli_parsed["turns_and_tools"])
+            tdir_cli = parity.prepare_session_transcripts_dir(ws, meta, cli_stream, cli_parsed["conversation_id"])
+            rep_cli = parity.verify_post_hoc_parity(
+                ws, aice_bin, res.telemetry_dir, tdir_cli, cli_parsed, isolated_home=res.isolated_home
+            )
+            self.assertTrue(rep_cli["parity_ok"], f"CLI --dry-run parity failed: {rep_cli}")
+
 
 if __name__ == "__main__":
     unittest.main()

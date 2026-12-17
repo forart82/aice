@@ -243,10 +243,12 @@ def verify_post_hoc_parity(
         )
 
     aice_failed_stream = int(tt.get("aice_tool_failed", 0) or 0)
+    dry_run_failed_stream = int(tt.get("aice_dry_run_failed", 0) or 0)
+    expected_logged_errors = max(0, aice_failed_stream - dry_run_failed_stream)
     telemetry_errors_count = int((an.get("frictionAudit") or {}).get("telemetryErrorsCount", 0) or 0)
-    if aice_failed_stream > 0 and telemetry_errors_count < aice_failed_stream:
+    if expected_logged_errors > 0 and telemetry_errors_count < expected_logged_errors:
         mismatches.append(
-            f"analyze.telemetryErrorsCount={telemetry_errors_count} < stream aice_tool_failed={aice_failed_stream}"
+            f"analyze.telemetryErrorsCount={telemetry_errors_count} < stream aice_tool_failed={expected_logged_errors}"
         )
 
     return {
