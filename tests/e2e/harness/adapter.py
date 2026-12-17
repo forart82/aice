@@ -411,7 +411,6 @@ class AiceAdapter:
         args: list[str] = ["splice"]
         if path is not None:
             args.append(path)
-        args.append("--stdin")
         if dry_run:
             args.append("--dry-run")
         if diff:

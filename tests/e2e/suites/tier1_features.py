@@ -1625,7 +1625,7 @@ class TestTier1F09FindSearchAndGuessing(unittest.TestCase):
         case_id="T1-F09-01",
         tier=1,
         feature="F09",
-        title="find, tree alias, and read --files skip .git, node_modules, and binary files",
+        title="find and tree alias skip .git, node_modules, and binary files; retired read --files fails cleanly",
         tags=("find", "tree", "read-files"),
     )
     def test_find_tree_and_read_files_skip_ignored_and_binary(self) -> None:
@@ -1640,7 +1640,6 @@ class TestTier1F09FindSearchAndGuessing(unittest.TestCase):
             for label, res in (
                 ("find", self.adapter.find(sb)),
                 ("tree", self.adapter.run_raw(sb, ["tree"])),
-                ("read --files", self.adapter.run_raw(sb, ["read", "--files"])),
             ):
                 assert_exit_code(res, 0, label)
                 assert_stdout_contains(res, "src/math.ts", label)
@@ -1648,6 +1647,10 @@ class TestTier1F09FindSearchAndGuessing(unittest.TestCase):
                 assert_stdout_not_contains(res, ".git/HEAD", label)
                 assert_stdout_not_contains(res, "node_modules", label)
                 assert_stdout_not_contains(res, "bin/logo.png", label)
+
+            retired = self.adapter.run_raw(sb, ["read", "--files"])
+            assert_exit_code(retired, 1, "retired read --files")
+            self.assertIn("aice find", retired.stderr)
 
     @e2e_case(
         case_id="T1-F09-02",
@@ -2203,7 +2206,7 @@ class TestTier1F12AtomicBatchWrite(unittest.TestCase):
                 "  public add(a: number, b: number): CalcResult {\n"
                 '    return { value: a + b + this.offset + 5, label: "sum" };\n'
                 "  }\n"
-                "=== src/app.ts:App.reset === --delete\n"
+                "=== src/app.ts:App.reset:delete ===\n"
             )
             sp = self.adapter.splice_heredoc(sb, stream)
             assert_exit_code(sp, 0, "3-file heredoc batch")
@@ -2211,6 +2214,11 @@ class TestTier1F12AtomicBatchWrite(unittest.TestCase):
             self.assertIn("this.offset + 5", sb.read_text("src/math.ts"))
             self.assertNotIn("public reset(", sb.read_text("src/app.ts"))
             self.assertIn("public inc(", sb.read_text("src/app.ts"))
+
+            # Removed legacy heredoc modifier --delete must be rejected with canonical :delete hint
+            legacy_sp = self.adapter.splice_heredoc(sb, "=== src/math.ts:Calculator.mul === --delete\n")
+            self.assertIn(legacy_sp.exit_code, (1, 2), f"legacy heredoc --delete must fail: {legacy_sp}")
+            self.assertIn(":delete", legacy_sp.stderr)
 
     @e2e_case(
         case_id="T1-F12-02",
@@ -2412,11 +2420,17 @@ class TestTier1F13McpServer(unittest.TestCase):
             raw_math = sb.read_text("src/math.ts")
 
             resp_sym, sess_sym = self.adapter.mcp_call(
-                sb, "aice_read", {"path": "src/math.ts:Calculator.add", "ir": True}
+                sb, "aice_read", {"path": "src/math.ts:Calculator.add"}
             )
             self.assertEqual(sess_sym.exit_code, 0, sess_sym.stderr)
             txt = assert_mcp_text_result(resp_sym, "add")
             assert_is_aice_transformed(txt, "ts", raw_math, "mcp aice_read")
+
+            # Removed MCP key `ir` must be rejected with -32602 under strict 6-key contract
+            resp_bad, _ = self.adapter.mcp_call(
+                sb, "aice_read", {"path": "src/math.ts:Calculator.add", "ir": True}
+            )
+            self.assertEqual(resp_bad.get("error", {}).get("code"), -32602, repr(resp_bad))
 
             resp_bin, sess_bin = self.adapter.mcp_call(
                 sb, "aice_read", {"path": "bin/logo.png"}

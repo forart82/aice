@@ -78,23 +78,31 @@ def main() -> int:
     errors: list[str] = []
     checks: dict[str, bool] = {}
 
-    # 1. Non-expansion check on 5 real-language files (output cl100k <= raw cl100k AND no AICE IR artifacts like `raw "` or `::=`)
+    # 1. Default Turn-First IR guard (<=1.10x raw cl100k + line anchors) AND --raw zero-expansion (>=15% leaner than native read_file)
     targets = ["pkg/store/store.go", "src/ledger.rs", "include/ring.hpp", "worker/dispatch.py", "api/queue.js"]
     non_exp_ok = True
     anchor_ok = True
     for rel in targets:
         raw_src = (ws / rel).read_text(encoding="utf-8")
         res = _run_aice(aice_bin, ["read", rel], ws)
-        if res.returncode != 0:
+        res_raw = _run_aice(aice_bin, ["read", "--raw", rel], ws)
+        if res.returncode != 0 or res_raw.returncode != 0:
             non_exp_ok = False
             anchor_ok = False
-            errors.append(f"non_expansion: aice read {rel} failed: {res.stderr.strip()}")
+            errors.append(f"non_expansion: aice read {rel} failed: {res.stderr.strip()} {res_raw.stderr.strip()}")
             continue
         out_txt = res.stdout
-        body_txt = out_txt.split("\n", 1)[1] if out_txt.startswith("// file:") and "\n" in out_txt else out_txt
+        ir_body = "\n".join(
+            ln for ln in out_txt.splitlines() if not ln.startswith("// file:") and not ln.startswith("// git:")
+        )
+        raw_out_txt = res_raw.stdout
+        raw_body_txt = (
+            raw_out_txt.split("\n", 1)[1] if raw_out_txt.startswith("// file:") and "\n" in raw_out_txt else raw_out_txt
+        )
         raw_tok = _count_cl100k(aice_bin, raw_src, ws)
-        body_tok = _count_cl100k(aice_bin, body_txt, ws)
-        out_tok = _count_cl100k(aice_bin, out_txt, ws)
+        ir_body_tok = _count_cl100k(aice_bin, ir_body, ws)
+        raw_body_tok = _count_cl100k(aice_bin, raw_body_txt, ws)
+        raw_out_tok = _count_cl100k(aice_bin, raw_out_txt, ws)
         raw_lines = raw_src.splitlines()
         nat_rf = (
             f"Showing lines 1-{len(raw_lines)} of {len(raw_lines)}\n"
@@ -102,15 +110,15 @@ def main() -> int:
             + "\n"
         )
         nat_rf_tok = _count_cl100k(aice_bin, nat_rf, ws)
-        if body_tok > raw_tok:
+        if ir_body_tok > int(raw_tok * 1.10) + 1:
             non_exp_ok = False
-            errors.append(f"non_expansion: {rel} body expanded cl100k ({raw_tok} -> {body_tok})")
-        if out_tok > int(nat_rf_tok * 0.85):
+            errors.append(f"non_expansion: {rel} IR body exceeded ir_quality_guard 1.10x ({raw_tok} -> {ir_body_tok})")
+        if raw_body_tok > raw_tok:
             non_exp_ok = False
-            errors.append(f"non_expansion: {rel} failed to beat native read_file by >=15% ({out_tok} vs {nat_rf_tok})")
-        if 'raw "' in out_txt or "::=" in out_txt:
+            errors.append(f"non_expansion: {rel} --raw body expanded cl100k ({raw_tok} -> {raw_body_tok})")
+        if raw_out_tok > int(nat_rf_tok * 0.85):
             non_exp_ok = False
-            errors.append(f"non_expansion: {rel} emitted reverse-transpile IR artifact")
+            errors.append(f"non_expansion: {rel} --raw failed to beat native read_file by >=15% ({raw_out_tok} vs {nat_rf_tok})")
         # 2. Disk line anchors present (e.g. `1:` / `L1` / `[L1-L` line marker)
         if not re.search(r"(?:^|\n)\s*\d+[|:]|\bL\d+-L\d+\b", out_txt):
             anchor_ok = False
@@ -142,13 +150,13 @@ def main() -> int:
         "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "a03", "version": "1"}},
     }
     list_req = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
-    multi_full_req = {
+    multi_req = {
         "jsonrpc": "2.0",
         "id": 3,
         "method": "tools/call",
         "params": {
             "name": "aice_read",
-            "arguments": {"paths": [f"modules/mod_{i}.js" for i in range(1, 7)], "full": True},
+            "arguments": {"paths": [f"modules/mod_{i}.js" for i in range(1, 7)]},
         },
     }
     auto_outl_req = {
@@ -157,14 +165,21 @@ def main() -> int:
         "method": "tools/call",
         "params": {"name": "aice_read", "arguments": {"path": "modules/mod_1.js"}},
     }
-    msgs = {m.get("id"): m for m in _mcp_exchange(aice_bin, [init_req, list_req, multi_full_req, auto_outl_req], ws)}
+    reject_legacy_req = {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {"name": "aice_read", "arguments": {"path": "modules/mod_1.js", "full": True}},
+    }
+    msgs = {m.get("id"): m for m in _mcp_exchange(aice_bin, [init_req, list_req, multi_req, auto_outl_req, reject_legacy_req], ws)}
 
-    # Check 5: multi-file full:true cap
+    # Check 5: multi-file MCP 8,800B inline cap + strict -32602 on removed key `full`
     m3_text = msgs[3]["result"]["content"][0]["text"]
     m3_bytes = len(m3_text.encode("utf-8"))
-    cap_ok = m3_bytes <= 8_800 and not msgs[3]["result"].get("isError")
+    rej_ok = msgs[5].get("error", {}).get("code") == -32602
+    cap_ok = m3_bytes <= 8_800 and not msgs[3]["result"].get("isError") and rej_ok
     if not cap_ok:
-        errors.append(f"multifile_full_cap: MCP aice_read(full=true, 6 files) exceeded 8,800B ({m3_bytes}B)")
+        errors.append(f"multifile_full_cap: MCP aice_read(6 files) bytes={m3_bytes} (limit 8800), legacy_full_rejected={rej_ok}")
     checks["multifile_full_cap"] = cap_ok
 
     # Check 6: MCP auto-outline hint does not emit CLI command `aice read `
@@ -196,7 +211,7 @@ def main() -> int:
         "    def test_dead_letter(self) -> None:\n"
         '        self.assertEqual(route_priority(1, 3), "dead_letter")\n'
     )
-    sp_res = _run_aice(aice_bin, ["splice", "--stdin"], ws, stdin_text=mixed_payload)
+    sp_res = _run_aice(aice_bin, ["splice"], ws, stdin_text=mixed_payload)
     py_test_ok = False
     if sp_res.returncode == 0:
         ut = subprocess.run(["python3", "-m", "unittest", "worker/dispatch.py"], cwd=ws, capture_output=True, text=True, timeout=15)

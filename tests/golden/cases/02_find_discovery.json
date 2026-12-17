@@ -446,7 +446,7 @@
     },
     {
       "id": "FIND-08",
-      "description": "read --files emits fast workspace file list matching find",
+      "description": "find src emits fast workspace file list matching directory discovery",
       "fixtureSetup": {
         "copySrc": true,
         "copyBin": true,
@@ -455,8 +455,8 @@
       "invocation": {
         "kind": "cli",
         "args": [
-          "read",
-          "--files"
+          "find",
+          "src"
         ]
       },
       "observedTs0953": {

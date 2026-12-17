@@ -335,8 +335,8 @@ fn mcp_read_symbol_binary_multifile_search_files_and_partial_warning() {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/math.ts:Calculator.add"}}}"#,
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"bin/logo.png"}}}"#,
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/math.ts src/app.ts"}}}"#,
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"filesOnly":true,"path":"src"}}}"#,
-            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"Calculator","filesWithMatches":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src"}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"Calculator"}}}"#,
             r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/math.ts","src/missing.ts"]}}}"#,
             r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"../../etc/passwd"}}}"#,
         ],
@@ -377,7 +377,7 @@ fn mcp_splice_single_stream_files_dryrun_rollback_disabled_and_telemetry() {
         &[
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"src/app.ts","symbol":"App.reset","code":"public reset(): number {\n  this.count = 42;\n  return this.count;\n}"}}}"#,
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"nested/created.ts","code":"export const ok = true;\n"}}}"#,
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_splice","arguments":{"files":[{"filePath":"src/from_files.ts","code":"export const x = 1;\n"}]}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_splice","arguments":{"code":"=== src/from_files.ts ===\nexport const x = 1;\n"}}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"src/app.ts","symbol":"App.inc","code":"public inc(step: number): CalcResult {\n  return this.calc.add(step, 99);\n}","dryRun":true}}}"#,
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_splice","arguments":{"code":"=== src/rollback_new.ts ===\nexport const r = 1;\n=== src/app.ts:App.inc ===\npublic inc(: { broken ==="}}}"#,
         ],
@@ -537,7 +537,7 @@ fn mcp_initialize_root_governance_and_containment_enforced() {
             ws_en.path(),
             &[
                 &init_esc,
-                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"filesOnly":true,"path":"."}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"."}}}"#,
             ],
         );
         assert_eq!(c, 0);
@@ -963,9 +963,21 @@ fn mcp_inline_size_advisory_appends_only_on_large_non_json_mcp_reads_with_zero_d
         "expected >9KB MCP inline advisory footer"
     );
 
-    let json_txt = resp_text(&msgs[2]);
-    assert!(parse_json(json_txt).is_ok(), "MCP json:true read must remain valid JSON");
-    assert!(!json_txt.contains("// [aice-tip]"), "JSON read must not append text tip");
+    // Removed `json` key in slim 6-key aice_read must return -32602; verify removed keys on both tools
+    assert_eq!(err_code(&msgs[2]), -32602, "expected -32602 for removed MCP key json: {:?}", msgs[2]);
+    let (code_rej, msgs_rej, _) = run_mcp_newline(
+        ws.path(),
+        &[
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/small.txt","maxTokens":100}}}"#,
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/small.txt","filesOnly":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"src/small.txt","code":"x","preserveDocs":false}}}"#,
+            r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"src/small.txt","newAiceCode":"x"}}}"#,
+        ],
+    );
+    assert_eq!(code_rej, 0);
+    for m in &msgs_rej {
+        assert_eq!(err_code(m), -32602, "removed MCP key must return -32602: {m:?}");
+    }
 
     // CLI surface must NOT append the MCP-only advisory footer
     let cli_out = Command::new(aice_bin())

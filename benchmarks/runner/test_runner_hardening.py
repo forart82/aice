@@ -1975,7 +1975,7 @@ class RunnerHardeningTests(unittest.TestCase):
             mcp_reqs = "\n".join([
                 json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}),
                 json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "call_mcp_tool", "arguments": {}}}),
-                json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "aice_read", "arguments": {"path": "app.py", "full": True}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "aice_read", "arguments": {"path": "app.py"}}}),
             ]) + "\n"
             r_mcp = subprocess.run(
                 [str(aice_bin), "mcp"],
@@ -2243,7 +2243,7 @@ class RunnerHardeningTests(unittest.TestCase):
             mcp_reqs = "\n".join([
                 json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}),
                 json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "aice_find", "arguments": {"query": "run"}}}),
-                json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "aice_read", "arguments": {"path": "src/app.py", "full": True}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "aice_read", "arguments": {"path": "src/app.py"}}}),
             ]) + "\n"
             r_mcp = subprocess.run(
                 [str(aice_bin), "mcp"],

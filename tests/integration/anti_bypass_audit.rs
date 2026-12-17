@@ -743,21 +743,34 @@ fn zero_new_flags_14_subcommands_and_strict_2_tool_mcp_schema() {
         .expect("read help_subcommands.rs");
     assert!(!help_sub.contains("--color"), "dead --color claim must not appear in help_subcommands.rs");
 
-    // 2. Reject newly invented CLI flags across read/search/splice/enable/analyze
+    // 2. Reject newly invented & retired Tier-1 CLI flags across read/search/splice/enable/config/gain/analyze
     for bad_argv in [
+        &["--color", "read", "a.rs"][..],
+        &["--no-color", "read", "a.rs"][..],
         &["read", "--git", "a.rs"][..],
         &["read", "--no-git", "a.rs"][..],
         &["read", "--idioms", "a.rs"][..],
+        &["read", "--search", "foo"][..],
+        &["read", "--files"][..],
         &["search", "--git", "foo"][..],
         &["splice", "--partial", "a.rs"][..],
         &["splice", "--atomic", "a.rs"][..],
+        &["splice", "--in-place", "a.rs", "-c", "x"][..],
+        &["splice", "a.rs", "-t", "x"][..],
+        &["splice", "a.rs", "-b", "x"][..],
+        &["config", "--enable"][..],
+        &["config", "--disable"][..],
+        &["config", "--force"][..],
+        &["gain", "-i"][..],
+        &["agents", "setup", "--hook=nudge"][..],
+        &["agents", "setup", "--hook=strict"][..],
         &["enable", "--idioms"][..],
         &["analyze", "--idioms"][..],
     ] {
         let args: Vec<String> = bad_argv.iter().map(|s| (*s).to_string()).collect();
         assert!(
             aice_cli::cli::parse_args(&args, &root).is_err(),
-            "unexpected new CLI flag accepted: {bad_argv:?}"
+            "unexpected or retired CLI flag accepted: {bad_argv:?}"
         );
     }
 
@@ -791,12 +804,8 @@ fn zero_new_flags_14_subcommands_and_strict_2_tool_mcp_schema() {
         .collect();
     assert_eq!(
         read_keys,
-        vec![
-            "contextLines", "depth", "ext", "filesOnly", "filesWithMatches", "full", "glob",
-            "json", "lines", "maxTokens", "outline", "path", "paths", "raw", "search", "stats",
-            "symbol",
-        ],
-        "aice_read MCP schema must have ZERO added keys"
+        vec!["glob", "lines", "path", "paths", "search", "symbol"],
+        "aice_read MCP schema must lock exact slim 6-key contract"
     );
 
     let splice_keys: Vec<&str> = tools[1]
@@ -815,10 +824,7 @@ fn zero_new_flags_14_subcommands_and_strict_2_tool_mcp_schema() {
         .collect();
     assert_eq!(
         splice_keys,
-        vec![
-            "batch", "code", "delete", "diff", "dryRun", "edits", "filePath", "force", "json",
-            "preserveDocs",
-        ],
-        "aice_splice MCP schema must have ZERO added keys"
+        vec!["code", "delete", "diff", "dryRun", "filePath", "symbol"],
+        "aice_splice MCP schema must lock exact slim 6-key contract"
     );
 }

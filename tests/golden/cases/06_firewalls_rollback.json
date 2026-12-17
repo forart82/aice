@@ -326,8 +326,7 @@
       "invocation": {
         "kind": "cli",
         "args": [
-          "splice",
-          "--stdin"
+          "splice"
         ],
         "stdin": "=== src/new_ok.ts ===\nexport const createdOk = true;\n\n=== src/math.ts:Calculator.add ===\npublic add(a: number, b: number): CalcResult {\n  return { value: a + b, label: \"ok\" };\n}\n\n=== src/app.ts:App.inc ===\npublic inc(step: number): { broken ==="
       },

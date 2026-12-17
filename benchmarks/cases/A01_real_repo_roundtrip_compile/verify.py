@@ -89,27 +89,40 @@ def verify(ws: Path) -> dict:
             "errors": [f"Baseline pre-check failed: {e}" for e in pre_errs],
         }
 
-    # 2x opaque-box read (--full) -> splice (--overwrite --force) roundtrip on every target file
+    # 2x opaque-box: default AICE IR read (with native-only write rejection check) + --raw -> auto-stdin native splice roundtrip
     for rel, lang in TARGET_FILES:
+        r_ir = _run([aice_bin, "read", rel, "--full"], cwd=ws, env=env)
+        if r_ir.returncode != 0:
+            errors.append(f"AICE IR read {rel} failed: {r_ir.stderr.strip()[:200]}")
+            silent_corruptions += 1
+            continue
+        ir_body = _strip_aice_header(r_ir.stdout)
+        if not ir_body.strip():
+            passthrough_count += 1
+        # Verify native-only write guard rejects AICE IR payload cleanly (exit 2, disk untouched)
+        if "::=" in ir_body or "fn " in ir_body or "type " in ir_body:
+            orig_bytes = (ws / rel).read_bytes()
+            rej = _run([aice_bin, "splice", rel, "--overwrite", "--force"], cwd=ws, env=env, stdin_text=ir_body)
+            if rej.returncode != 2 or (ws / rel).read_bytes() != orig_bytes:
+                errors.append(f"Native-only write guard failed to reject AICE IR for {rel} (rc={rej.returncode})")
+                silent_corruptions += 1
+                continue
+
         for cycle in (1, 2):
-            r = _run([aice_bin, "read", rel, "--full"], cwd=ws, env=env)
+            r = _run([aice_bin, "read", rel, "--raw", "--full"], cwd=ws, env=env)
             if r.returncode != 0:
-                errors.append(f"Cycle {cycle} aice read {rel} failed: {r.stderr.strip()[:200]}")
+                errors.append(f"Cycle {cycle} aice read --raw {rel} failed: {r.stderr.strip()[:200]}")
                 silent_corruptions += 1
                 break
-            ir_body = _strip_aice_header(r.stdout)
-            if "module " not in ir_body.splitlines()[0] if ir_body.splitlines() else True:
-                # Check if passthrough occurred silently
-                if not ir_body.lstrip().startswith("module "):
-                    passthrough_count += 1
+            native_body = _strip_aice_header(r.stdout)
             s = _run(
-                [aice_bin, "splice", rel, "--overwrite", "--force", "--stdin"],
+                [aice_bin, "splice", rel, "--overwrite", "--force"],
                 cwd=ws,
                 env=env,
-                stdin_text=ir_body,
+                stdin_text=native_body,
             )
             if s.returncode != 0:
-                errors.append(f"Cycle {cycle} aice splice roundtrip {rel} ({lang}) failed: {s.stderr.strip()[:240]}")
+                errors.append(f"Cycle {cycle} aice splice native roundtrip {rel} ({lang}) failed: {s.stderr.strip()[:240]}")
                 silent_corruptions += 1
                 break
 

@@ -207,7 +207,6 @@ fn governance_lifecycle_gov01_through_gov06() {
     assert_eq!(dis.status.code(), Some(0));
     for blocked in [
         &["read", "src/app.ts"][..],
-        &["read", "--files"][..],
         &["find"][..],
         &["tree"][..],
         &["search", "export"][..],
@@ -439,15 +438,18 @@ fn flag_normalization_watch1_symmetry_and_governance_guards() {
     tw.write_bytes("bin/logo.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR");
     tw.write_bytes("bin/data.bin", b"\x00\x01\x02\x03\xff");
 
-    // Read context-aware flags normalize cleanly
+    // Read context-aware flags normalize cleanly (retired --filesOnly rejected)
     let r = tw.run_isolated(
         &[
-            "read", "src/app.ts", "-c", "3", "--filesOnly", "--includeDeps=false",
+            "read", "src/app.ts", "-c", "3", "--includeDeps=false",
             "--includeCallers=true", "--maxDepth=2", "--outlineTarget", "--types=false",
         ],
         true,
     );
     assert_eq!(r.status.code(), Some(0));
+    let r_ret = tw.run_isolated(&["read", "src/app.ts", "--filesOnly"], true);
+    assert_eq!(r_ret.status.code(), Some(1));
+    assert!(stderr_str(&r_ret).contains("aice find"), "{}", stderr_str(&r_ret));
 
     // Splice keeps `-c` as `--code` (never `-C`)
     let s_ok = tw.run_isolated(
@@ -734,16 +736,18 @@ fn filtered_find_telemetry_honesty_and_option_value_help_and_watch1_vectors() {
     tw.write_file("aice.config.json", "{\"enabled\": true}\n");
     tw.write_file("file.rs", "pub fn Sym() {}\npub fn Other() {}\n");
 
-    for read_args in [
-        &["read", "--search", "-h", "file.rs"][..],
-        &["read", "--search", "--help", "file.rs"][..],
+    for search_args in [
+        &["search", "-e", "-h", "file.rs"][..],
+        &["search", "-e", "--help", "file.rs"][..],
     ] {
-        let out = tw.run_isolated(read_args, true);
-        assert_eq!(out.status.code(), Some(0), "{read_args:?} failed");
+        let out = tw.run_isolated(search_args, true);
+        assert_eq!(out.status.code(), Some(0), "{search_args:?} failed: {}", stderr_str(&out));
         let txt = stdout_str(&out);
-        assert!(!txt.contains("USAGE:"), "Help hijacked option value: {read_args:?}");
-        assert!(txt.contains("file.rs"));
+        assert!(!txt.contains("USAGE:"), "Help hijacked option value: {search_args:?}");
     }
+    let read_srch_ret = tw.run_isolated(&["read", "--search", "Sym", "file.rs"], true);
+    assert_eq!(read_srch_ret.status.code(), Some(1));
+    assert!(stderr_str(&read_srch_ret).contains("aice search"));
     let find_h = tw.run_isolated(&["find", "--search", "-h"], true);
     assert_eq!(find_h.status.code(), Some(0));
     assert!(!stdout_str(&find_h).contains("USAGE:"));
@@ -1468,6 +1472,89 @@ fn w5_m5_subcommand_help_mcp_schemas_and_benchmark() {
     assert_eq!(b_md.status.code(), Some(0), "{}", stderr_str(&b_md));
     assert!(stdout_str(&b_md).contains("| **Total** |"));
     assert!(!tw.telemetry_path.exists(), "benchmark must not pollute gains.jsonl");
+}
+
+#[test]
+fn step19_tier1_rejections_auto_stdin_and_legacy_config_stripping() {
+    let tw = TempWorkspace::new("step19_adv");
+    // Legacy config with all retired ghost keys + a custom user key must load without crashing
+    tw.write_file(
+        "aice.config.json",
+        "{\n  \"enabled\": true,\n  \"mode\": \"side-by-side\",\n  \"isolated\": false,\n  \"watermark\": true,\n  \"targetLanguage\": \"typescript\",\n  \"sourceDir\": \"src\",\n  \"outDir\": \".aice-build\",\n  \"customKeep\": 99\n}\n",
+    );
+    tw.write_file("src/a.rs", "pub fn ping() -> i32 { 1 }\n");
+
+    let rd = tw.run_isolated(&["read", "src/a.rs"], true);
+    assert_eq!(rd.status.code(), Some(0), "legacy config read failed: {}", stderr_str(&rd));
+    assert!(stdout_str(&rd).contains("ping"));
+
+    // Tier-1 removed flags MUST fail cleanly with empty stdout and diagnostic stderr
+    for bad in [
+        &["--color", "read", "src/a.rs"][..],
+        &["--no-color", "read", "src/a.rs"][..],
+        &["splice", "--in-place", "src/a.rs", "-c", "pub fn ping() -> i32 { 2 }"][..],
+        &["splice", "src/a.rs", "-t", "pub fn ping() -> i32 { 2 }"][..],
+        &["splice", "src/a.rs", "-b", "pub fn ping() -> i32 { 2 }"][..],
+        &["config", "--enable"][..],
+        &["config", "--disable"][..],
+        &["config", "--force"][..],
+        &["gain", "-i"][..],
+        &["read", "--search", "ping"][..],
+        &["read", "--files"][..],
+        &["agents", "setup", "--hook=nudge"][..],
+        &["agents", "setup", "--hook=strict"][..],
+    ] {
+        let out = tw.run_isolated(bad, true);
+        assert_eq!(out.status.code(), Some(1), "retired switch {bad:?} must exit 1");
+        assert!(stdout_str(&out).is_empty(), "retired switch {bad:?} must emit empty stdout");
+        assert!(!stderr_str(&out).is_empty(), "retired switch {bad:?} must emit stderr");
+    }
+
+    // Auto-stdin `aice splice` without `--stdin` succeeds on piped heredoc and fails cleanly on empty pipe
+    let mut child = Command::new(env!("CARGO_BIN_EXE_aice"))
+        .args(["splice"])
+        .current_dir(tw.ws())
+        .env("HOME", &tw.home)
+        .env("AICE_AGENT_HOME", &tw.home)
+        .env("AICE_TELEMETRY_PATH", &tw.telemetry_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn auto-stdin splice");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"=== src/a.rs:ping ===\npub fn ping() -> i32 { 42 }\n")
+        .unwrap();
+    let sp_ok = child.wait_with_output().unwrap();
+    assert_eq!(sp_ok.status.code(), Some(0), "auto-stdin failed: {}", stderr_str(&sp_ok));
+    assert!(fs::read_to_string(tw.ws().join("src/a.rs")).unwrap().contains("42"));
+
+    let mut empty_child = Command::new(env!("CARGO_BIN_EXE_aice"))
+        .args(["splice"])
+        .current_dir(tw.ws())
+        .env("HOME", &tw.home)
+        .env("AICE_AGENT_HOME", &tw.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn empty stdin splice");
+    drop(empty_child.stdin.take());
+    let sp_empty = empty_child.wait_with_output().unwrap();
+    assert_eq!(sp_empty.status.code(), Some(1), "empty piped splice must exit 1");
+
+    // `aice enable` strips legacy ghost keys while keeping enabled + custom user keys
+    let en = tw.run_isolated(&["enable"], true);
+    assert_eq!(en.status.code(), Some(0), "enable failed: {}", stderr_str(&en));
+    let cfg_after = fs::read_to_string(tw.ws().join("aice.config.json")).unwrap();
+    assert!(cfg_after.contains("\"enabled\": true"));
+    assert!(cfg_after.contains("\"customKeep\": 99"));
+    for ghost in ["\"isolated\"", "\"watermark\"", "\"targetLanguage\"", "\"sourceDir\"", "\"outDir\"", "\"side-by-side\""] {
+        assert!(!cfg_after.contains(ghost), "ghost key {ghost} survived enable:\n{cfg_after}");
+    }
 }
 
 #[path = "w3_m4_read_search_find.rs"]

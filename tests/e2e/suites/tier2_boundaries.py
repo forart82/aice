@@ -466,6 +466,15 @@ class TestTier2F02PipelineAndBinaryBoundaries(unittest.TestCase):
                 ["compile", "src/sample.ts"],
                 ["verify", "src/sample.ts"],
                 ["patch", "src/sample.ts"],
+                ["--color", "read", "src/sample.ts"],
+                ["splice", "--in-place", "src/sample.ts", "-c", "export const x = 1;"],
+                ["splice", "src/sample.ts", "-t", "export const x = 1;"],
+                ["splice", "src/sample.ts", "-b", "export const x = 1;"],
+                ["config", "--enable"],
+                ["config", "--disable"],
+                ["gain", "-i"],
+                ["read", "--search", "sample"],
+                ["read", "--files"],
             ):
                 res = adapter.run_raw(sb, argv, stdin="export const bypassed = 1;\n")
                 _assert_no_panic(res, f"legacy {argv}")
@@ -476,8 +485,8 @@ class TestTier2F02PipelineAndBinaryBoundaries(unittest.TestCase):
         case_id="T2-F02-06",
         tier=2,
         feature="F02",
-        title="Read and splice of non-existent file without --create fail cleanly",
-        tags=("pipeline", "error"),
+        title="Missing file read/symbol-splice/broken-create fail cleanly while bare valid new file auto-creates",
+        tags=("pipeline", "error", "auto-create"),
     )
     def test_nonexistent_file_without_create(self) -> None:
         adapter = AiceAdapter()
@@ -490,14 +499,29 @@ class TestTier2F02PipelineAndBinaryBoundaries(unittest.TestCase):
             assert_exit_code(r_read, 1, "read missing")
             _assert_has_diagnostic(r_read, "read missing")
 
-            r_splice = adapter.splice_single(
-                sb, "src/does_not_exist.ts", code="export const x = 1;\n"
+            # Missing file with explicit :symbol selector or broken syntax MUST still fail cleanly
+            r_sym = adapter.splice_single(
+                sb, "src/does_not_exist.ts", symbol="missingFn", code="export function missingFn() { return 1; }\n"
             )
-            _assert_no_panic(r_splice, "splice missing without --create")
-            assert_exit_code(r_splice, 2, "splice missing without --create")
-            _assert_has_diagnostic(r_splice, "splice missing without --create")
+            _assert_no_panic(r_sym, "splice missing file with symbol")
+            assert_exit_code(r_sym, 2, "splice missing file with symbol")
+            assert_disk_file_absent(sb, "src/does_not_exist.ts")
+
+            r_broken = adapter.splice_single(
+                sb, "src/does_not_exist.ts", code="export const broken = ({{\n"
+            )
+            _assert_no_panic(r_broken, "auto-create broken syntax rejected")
+            assert_exit_code(r_broken, 2, "auto-create broken syntax rejected")
             assert_disk_file_absent(sb, "src/does_not_exist.ts")
             assert_disk_unchanged(sb, before)
+
+            # Tier-2 intent-first unified auto-create: valid bare new file creates cleanly
+            r_create = adapter.splice_single(
+                sb, "src/does_not_exist.ts", code="export const x = 1;\n"
+            )
+            _assert_no_panic(r_create, "bare valid new file auto-creates")
+            assert_exit_code(r_create, 0, "bare valid new file auto-creates")
+            self.assertEqual(sb.read_text("src/does_not_exist.ts"), "export const x = 1;\n")
 
 
 class TestTier2F03TelemetryBoundaries(unittest.TestCase):

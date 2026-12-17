@@ -106,9 +106,9 @@ fn mcp_read_accepts_nested_lines_arrays_and_ranges_path_fallback() {
     assert!(lines[0].contains("f_1") && lines[0].contains("f_5") && !lines[0].contains("\"error\""), "id1: {}", lines[0]);
     assert!(lines[1].contains("f_2") && lines[1].contains("f_72") && !lines[1].contains("\"error\""), "id2: {}", lines[1]);
     assert!(lines[2].contains("f_10") && lines[2].contains("f_77") && !lines[2].contains("\"error\""), "id3: {}", lines[2]);
-    assert!(lines[3].contains("f_20") && lines[3].contains("f_22") && !lines[3].contains("\"error\""), "id4: {}", lines[3]);
+    assert!(lines[3].contains("-32602"), "id4 removed ranges key must return -32602: {}", lines[3]);
     assert!(lines[4].contains("\"error\""), "id5 must fail on 0 line: {}", lines[4]);
-    assert!(lines[5].contains("must specify 'path'"), "id6 must fail without path: {}", lines[5]);
+    assert!(lines[5].contains("-32602"), "id6 removed ranges key must return -32602: {}", lines[5]);
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn mcp_tools_call_accepts_stringified_json_object_arguments_and_rejects_invalid(
     let out = run_mcp(
         &tw,
         &[
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":"{\"paths\":[\"src/a.rs\"],\"full\":true}"}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":"{\"paths\":[\"src/a.rs\"]}"}}"#,
             // Hostile: non-object JSON string MUST still return -32602
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":"[1, 2, 3]"}}"#,
             // Hostile: malformed JSON string MUST still return -32602

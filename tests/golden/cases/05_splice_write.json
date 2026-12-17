@@ -318,7 +318,7 @@
     },
     {
       "id": "SPL-09",
-      "description": "--stdin multi-file batch heredoc executes create + symbol splice + --delete atomically",
+      "description": "auto-stdin multi-file batch heredoc executes create + symbol splice + :delete atomically",
       "fixtureSetup": {
         "copySrc": true,
         "copyBin": false,
@@ -327,10 +327,9 @@
       "invocation": {
         "kind": "cli",
         "args": [
-          "splice",
-          "--stdin"
+          "splice"
         ],
-        "stdin": "=== src/batch_helper.ts ===\nexport function doubleVal(x: number): number {\n  return x * 2;\n}\n\n=== src/app.ts:App.reset ===\npublic reset(): number {\n  this.count = 1;\n  return this.count;\n}\n\n=== src/math.ts:Calculator.mul --delete ===\n"
+        "stdin": "=== src/batch_helper.ts ===\nexport function doubleVal(x: number): number {\n  return x * 2;\n}\n\n=== src/app.ts:App.reset ===\npublic reset(): number {\n  this.count = 1;\n  return this.count;\n}\n\n=== src/math.ts:Calculator.mul:delete ===\n"
       },
       "observedTs0953": {
         "exitCode": 0,

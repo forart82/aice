@@ -235,11 +235,12 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
             assert_stdout_not_contains(rd_raw, "// git")
             self.assertIn("export function computeInvoice", rd_raw.stdout)
 
-            srch_raw = self.adapter.read_file(
+            # Retired read --search must be rejected cleanly pointing to aice search
+            srch_retired = self.adapter.read_file(
                 sb, "src/billing.ts", raw=True, extra_flags=["--search", "computeInvoice"]
             )
-            assert_exit_code(srch_raw, 0, "read --raw --search suppresses git")
-            assert_stdout_not_contains(srch_raw, "// git")
+            assert_exit_code(srch_retired, 1, "retired read --search rejected")
+            self.assertIn("aice search", srch_retired.stderr)
 
         # 2. Non-git workspace: 0 stderr errors, 0 // git lines
         with Sandbox() as sb_nogit:
@@ -477,19 +478,25 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
             self.assertIn("return 0;", rd_raw.stdout)
             self.assertIn("let Some(base) = opt else {", rd_raw.stdout)
 
-            # 4. MCP aice_read defaults to IR; raw:true emits verbatim native
+            # 4. MCP aice_read defaults to IR; exact lines escape hatch works; removed `raw` key rejected (-32602)
             resp_ir, sess1 = self.adapter.mcp_call(sb, "aice_read", {"path": "src/ranges.rs"})
             self.assertEqual(sess1.exit_code, 0, sess1.stderr)
             txt_ir = resp_ir["result"]["content"][0]["text"]
             self.assertIn("ret ", txt_ir)
             self.assertNotIn("module rust", txt_ir)
 
-            resp_raw, sess2 = self.adapter.mcp_call(
-                sb, "aice_read", {"path": "src/ranges.rs", "raw": True}
+            resp_lines, sess2 = self.adapter.mcp_call(
+                sb, "aice_read", {"path": "src/ranges.rs", "lines": "1-12"}
             )
             self.assertEqual(sess2.exit_code, 0, sess2.stderr)
-            txt_raw = resp_raw["result"]["content"][0]["text"]
-            self.assertIn("return 0;", txt_raw)
+            txt_lines = resp_lines["result"]["content"][0]["text"]
+            self.assertIn("pub fn sum_range", txt_lines)
+
+            resp_raw_bad, sess3 = self.adapter.mcp_call(
+                sb, "aice_read", {"path": "src/ranges.rs", "raw": True}
+            )
+            self.assertEqual(sess3.exit_code, 0, sess3.stderr)
+            self.assertEqual(resp_raw_bad.get("error", {}).get("code"), -32602, repr(resp_raw_bad))
 
     @e2e_case(
         case_id="T4-TF-05",

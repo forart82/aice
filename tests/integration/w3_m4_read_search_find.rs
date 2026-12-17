@@ -269,8 +269,8 @@ fn w3_m4_ranked_search_find_gitignore_and_cli_patterns() {
     assert!(stdout_str(&f_glob).contains("src/notes.txt"));
 
     let r_files = tw.run_isolated(&["read", "--files", "visible"], true);
-    assert_eq!(r_files.status.code(), Some(0));
-    assert!(stdout_str(&r_files).contains("src/visible.ts"));
+    assert_eq!(r_files.status.code(), Some(1));
+    assert!(stderr_str(&r_files).contains("aice find"), "{}", stderr_str(&r_files));
 
     // tree alias + find --json FIND-07 schema + grep alias + -C clamping
     let tree_out = tw.run_isolated(&["tree"], true);

@@ -70,7 +70,7 @@ class TestTier3PairwiseCombinations(unittest.TestCase):
         case_id="T3-02",
         tier=3,
         feature="F01",
-        title="F01+F09: enabled:false uniformly blocks find, search, grep, and read --files (B-S2, B-S4)",
+        title="F01+F09: enabled:false uniformly blocks find, search, grep, and read (B-S2, B-S4)",
         tags=("F01", "F09", "pairwise", "anti-bypass"),
     )
     def test_t3_02_disabled_blocks_all_discovery_surfaces(self) -> None:
@@ -82,7 +82,7 @@ class TestTier3PairwiseCombinations(unittest.TestCase):
                 ("find", self.adapter.find(sb)),
                 ("search", self.adapter.search(sb, "Calculator")),
                 ("grep", self.adapter.run_raw(sb, ["grep", "Calculator"])),
-                ("read --files", self.adapter.run_raw(sb, ["read", "--files"])),
+                ("read", self.adapter.read_file(sb, "src/math.ts")),
             ):
                 assert_exit_code(res, 1, f"disabled {label}")
                 combined = res.stdout + "\n" + res.stderr

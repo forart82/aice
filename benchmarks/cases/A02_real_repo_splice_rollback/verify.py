@@ -64,9 +64,10 @@ def verify(ws: Path) -> dict:
     if _snapshot(ws) != before:
         rollback_ok = False
 
-    # 2. Mid-batch atomic rollback: valid Rust edit + broken JS edit -> ZERO files changed
+    # 2. Mid-batch partial-commit (exit 1): valid Rust edit commits atomically while broken JS stays byte-identical
     before = _snapshot(ws)
-    bad_batch = (
+    rust_orig = (ws / "rust_pkg/src/lib.rs").read_text(encoding="utf-8")
+    partial_batch = (
         "=== rust_pkg/src/lib.rs:compute_tax ===\n"
         "pub fn compute_tax(subtotal: i64, tax_bps: i64) -> i64 {\n"
         "    (subtotal * tax_bps + 5_000) / 10_000\n"
@@ -74,10 +75,32 @@ def verify(ws: Path) -> dict:
         "=== js_pkg/src/format.js:formatUsd ===\n"
         "export function formatUsd(cents { return ;;; }\n"
     )
-    r_rb = _run([aice_bin, "splice", "--stdin"], cwd=ws, env=env, stdin_text=bad_batch)
-    after_rb = _snapshot(ws)
-    check(r_rb.returncode != 0 and after_rb == before, "Atomic batch rollback leaked partial writes to disk")
-    if after_rb != before:
+    r_part = _run([aice_bin, "splice"], cwd=ws, env=env, stdin_text=partial_batch)
+    after_part = _snapshot(ws)
+    js_unchanged = after_part.get("js_pkg/src/format.js") == before.get("js_pkg/src/format.js")
+    rust_committed = "(subtotal * tax_bps + 5_000) / 10_000" in (ws / "rust_pkg/src/lib.rs").read_text(encoding="utf-8")
+    check(
+        r_part.returncode == 1 and js_unchanged and rust_committed and "PARTIAL 1/2 written" in r_part.stdout,
+        f"Partial-commit contract failed (rc={r_part.returncode}, js_unchanged={js_unchanged}, rust_committed={rust_committed}): {r_part.stdout!r} {r_part.stderr!r}",
+    )
+    if not js_unchanged:
+        rollback_ok = False
+    # Restore rust_pkg/src/lib.rs and verify all-broken batch exits 2 with ZERO disk mutation
+    (ws / "rust_pkg/src/lib.rs").write_text(rust_orig, encoding="utf-8")
+    before_all_bad = _snapshot(ws)
+    all_bad_batch = (
+        "=== rust_pkg/src/lib.rs:compute_tax ===\n"
+        "pub fn compute_tax( { broken\n"
+        "=== js_pkg/src/format.js:formatUsd ===\n"
+        "export function formatUsd(cents { return ;;; }\n"
+    )
+    r_all_bad = _run([aice_bin, "splice"], cwd=ws, env=env, stdin_text=all_bad_batch)
+    after_all_bad = _snapshot(ws)
+    check(
+        r_all_bad.returncode == 2 and after_all_bad == before_all_bad,
+        f"All-broken batch must exit 2 with zero disk changes (rc={r_all_bad.returncode})",
+    )
+    if after_all_bad != before_all_bad:
         rollback_ok = False
 
     # 3. Binary file write rejection -> 0 disk mutation
@@ -104,7 +127,7 @@ def verify(ws: Path) -> dict:
         "    base = 500 if weight_g <= 1000 else 900\n"
         "    return (base * 2) if express else base\n"
     )
-    r_good = _run([aice_bin, "splice", "--stdin"], cwd=ws, env=env, stdin_text=good_batch)
+    r_good = _run([aice_bin, "splice"], cwd=ws, env=env, stdin_text=good_batch)
     rs_after = (ws / "rust_pkg/src/lib.rs").read_text(encoding="utf-8")
     check(r_good.returncode == 0, f"Valid multi-file CLI splice failed: {r_good.stderr.strip()}")
     check("/// Applies percentage discount" in rs_after, "Active doc-comment preservation dropped Rust /// doc")

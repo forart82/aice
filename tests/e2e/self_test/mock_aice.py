@@ -172,7 +172,7 @@ def _parse_heredoc_items(stream: str) -> list[tuple[str, str]]:
 
 
 def _handle_splice(cwd: Path, args: list[str], stdin_text: str, mode: str) -> tuple[int, str, str]:
-    if "--stdin" in args:
+    if "--stdin" in args or (stdin_text and "--batch" not in args and "--edits" not in args and "-c" not in args and "--code" not in args):
         items = _parse_heredoc_items(stdin_text)
         if not items:
             return (1, "", "Empty heredoc stream\n")
@@ -453,7 +453,15 @@ def main() -> int:
     if cmd == "read":
         ec, out, err = _handle_read(cwd, rest, mode)
     elif cmd == "splice":
-        stdin_text = sys.stdin.read() if ("--stdin" in rest or "-" in rest) else ""
+        auto_stdin = (
+            not sys.stdin.isatty()
+            and "-c" not in rest
+            and "--code" not in rest
+            and "--batch" not in rest
+            and "--edits" not in rest
+            and "--delete" not in rest
+        )
+        stdin_text = sys.stdin.read() if ("--stdin" in rest or "-" in rest or auto_stdin) else ""
         ec, out, err = _handle_splice(cwd, rest, stdin_text, mode)
     elif cmd == "find":
         files = sorted(p.relative_to(cwd).as_posix() for p in cwd.rglob("*") if p.is_file())
