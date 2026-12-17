@@ -68,6 +68,7 @@ dependencies = [
  "aice-ast-engine",
  "aice-find-engine",
  "aice-governance",
+ "aice-idioms",
  "aice-lang-registry",
  "aice-telemetry",
 ]
@@ -79,6 +80,7 @@ dependencies = [
  "aice-aice-ir",
  "aice-ast-engine",
  "aice-governance",
+ "aice-idioms",
  "aice-lang-registry",
 ]
 
