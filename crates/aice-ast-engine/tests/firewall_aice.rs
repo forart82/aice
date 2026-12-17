@@ -35,6 +35,20 @@ pub async fn show(order: Order) -> Response:
   else:
     ret err("empty")
 
+pub async fn stream_orders(ctx: Ctx):
+  async with ctx as session:
+    async for row in session.rows():
+      yield row
+  fut := async move {
+    compute(ctx)
+  }
+  async move {
+    finish(ctx)
+  }
+  async {
+    log("done")
+  }
+
 sql: """
 SELECT id FROM orders WHERE total > 0
 """

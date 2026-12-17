@@ -115,13 +115,28 @@ pub(crate) fn resolve_head_oid(git_root: &Path) -> String {
     let head = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
     let head_t = head.trim();
     if let Some(ref_rel) = head_t.strip_prefix("ref:").map(str::trim) {
-        if let Ok(oid) = std::fs::read_to_string(git_dir.join(ref_rel)) {
-            return oid.trim().to_string();
+        let mut dirs = vec![git_dir.clone()];
+        if let Ok(common_txt) = std::fs::read_to_string(git_dir.join("commondir")) {
+            let common_raw = common_txt.trim();
+            if !common_raw.is_empty() {
+                let cp = PathBuf::from(common_raw);
+                dirs.push(if cp.is_absolute() { cp } else { git_dir.join(cp) });
+            }
         }
-        if let Ok(packed) = std::fs::read_to_string(git_dir.join("packed-refs")) {
-            for l in packed.lines() {
-                if let Some((oid, r)) = l.split_once(' ') && r.trim() == ref_rel {
-                    return oid.trim().to_string();
+        for dir in &dirs {
+            if let Ok(oid) = std::fs::read_to_string(dir.join(ref_rel)) {
+                let t = oid.trim();
+                if !t.is_empty() {
+                    return t.to_string();
+                }
+            }
+        }
+        for dir in &dirs {
+            if let Ok(packed) = std::fs::read_to_string(dir.join("packed-refs")) {
+                for l in packed.lines() {
+                    if let Some((oid, r)) = l.split_once(' ') && r.trim() == ref_rel {
+                        return oid.trim().to_string();
+                    }
                 }
             }
         }

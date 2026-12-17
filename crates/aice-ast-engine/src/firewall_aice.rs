@@ -109,8 +109,15 @@ fn check_aice_header(code: &str, ln: usize, col: usize, errors: &mut Vec<ErrorSp
     let body = strip_visibility(code);
     if let Some(after_async) = strip_kw_prefix(body, "async") {
         let t = after_async.trim_start();
-        if !t.starts_with("fn") && !t.starts_with(":=") {
-            errors.push(mk_err(ln, col, "Expected 'fn' after 'async'".into()));
+        let valid_async = strip_kw_prefix(t, "fn").is_some()
+            || strip_kw_prefix(t, "with").is_some()
+            || strip_kw_prefix(t, "for").is_some()
+            || strip_kw_prefix(t, "move").is_some()
+            || t.starts_with('{')
+            || t.starts_with(":=")
+            || t.starts_with("::=");
+        if !valid_async {
+            errors.push(mk_err(ln, col, "Invalid construct after 'async'".into()));
             return;
         }
     }

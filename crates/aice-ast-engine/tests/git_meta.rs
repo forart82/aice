@@ -260,6 +260,43 @@ fn bad_path_and_timeout_stress_degrade_gracefully() {
 }
 
 #[test]
+fn linked_git_worktree_invalidates_cache_on_new_commit() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_git_meta_cache();
+    let main_repo = setup_repo_with_history();
+    let wt_dir = temp_dir("linked_wt");
+    let _ = fs::remove_dir_all(&wt_dir);
+
+    run_git_at(
+        &main_repo,
+        &["worktree", "add", "-q", "-b", "wt-branch", wt_dir.to_str().unwrap()],
+        "alice",
+        2,
+    );
+    assert!(wt_dir.join(".git").is_file(), "linked worktree must use .git pointer file");
+    assert_eq!(has_git_root(&wt_dir).as_deref(), Some(wt_dir.as_path()));
+
+    let budget = GitBudget::new(Duration::from_millis(1500), Duration::from_millis(3000));
+    let before = file_churn_and_latest(&wt_dir, "src/low.rs", &budget).expect("before");
+    let before_hash = before.latest.hash.clone();
+
+    fs::write(wt_dir.join("src/low.rs"), "pub fn low() -> i32 {\n    2\n}\n").unwrap();
+    run_git_at(&wt_dir, &["commit", "-q", "-am", "bump low in worktree"], "bob", 1);
+
+    // Must NOT serve stale cached commit from before the new worktree commit!
+    let after = file_churn_and_latest(&wt_dir, "src/low.rs", &budget).expect("after");
+    assert_ne!(
+        after.latest.hash, before_hash,
+        "linked worktree GIT_CACHE returned stale HEAD commit after new commit"
+    );
+    assert_eq!(after.latest.subject, "bump low in worktree");
+    assert_eq!(after.file_churn_30d, 1);
+
+    let _ = fs::remove_dir_all(&wt_dir);
+    let _ = fs::remove_dir_all(&main_repo);
+}
+
+#[test]
 fn git_meta_source_respects_audit_constraints() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/git_meta.rs");
     let src = fs::read_to_string(&path).expect("read src/git_meta.rs");
