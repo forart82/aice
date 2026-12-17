@@ -277,7 +277,7 @@ strip_agent_configs_fallback() {
     claude_cfg="${CLAUDE_CONFIG_DIR}"
   fi
   python3 - "$agent_home" "$claude_cfg" <<'PY'
-import json, os, stat, sys
+import json, os, shlex, stat, sys
 
 home = sys.argv[1]
 claude_cfg = sys.argv[2]
@@ -378,19 +378,34 @@ def atomic_write(path, content):
             except OSError:
                 pass
 
+def is_aice_hook_cmd(cmd):
+    if not isinstance(cmd, str):
+        return False
+    if ".aice/hooks/pre_tool_use.py" in cmd.replace("\\", "/"):
+        return True
+    s = cmd.strip()
+    if s.startswith(("'", '"')):
+        try:
+            toks = shlex.split(s)
+        except ValueError:
+            toks = s.split()
+    else:
+        toks = s.split()
+    if len(toks) < 3:
+        return False
+    base = toks[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if base.endswith(".exe"):
+        base = base[:-4]
+    return base == "aice" and toks[1] == "agents" and toks[2] == "hook"
+
 def is_aice_hook_entry(entry):
     if not isinstance(entry, dict):
         return False
-    cmd = entry.get("command")
-    if isinstance(cmd, str) and ".aice/hooks/pre_tool_use.py" in cmd.replace("\\", "/"):
+    if is_aice_hook_cmd(entry.get("command")):
         return True
     hooks = entry.get("hooks")
     if isinstance(hooks, list):
-        return any(
-            isinstance(h, dict) and isinstance(h.get("command"), str)
-            and ".aice/hooks/pre_tool_use.py" in h["command"].replace("\\", "/")
-            for h in hooks
-        )
+        return any(isinstance(h, dict) and is_aice_hook_cmd(h.get("command")) for h in hooks)
     return False
 
 def clean_json_file(raw_path, prune_mcp=False, is_agy_hooks=False):

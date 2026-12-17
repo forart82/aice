@@ -1,10 +1,8 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use aice_governance::agents_hooks_script::render_pre_tool_use_script;
 use aice_governance::rules_markdown::{
     ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN,
     MANDATORY_AGENT_RULES_MCP_MARKDOWN, MAX_BASE_RULES_TOKENS, MAX_PINNED_IDIOMS_TABLE_TOKENS,
@@ -13,8 +11,9 @@ use aice_governance::rules_markdown::{
     strip_all_markdown_directives,
 };
 use aice_governance::{
-    AiceSurfaceMode, HookMode, IDIOMS_CONFIG_FILE, JsonValue, find_idioms_config_path,
-    find_project_root, load_config_checked, load_idioms_config_raw, parse_json,
+    AiceSurfaceMode, HookMode, HookRunOptions, IDIOMS_CONFIG_FILE, JsonValue, escape_json_str,
+    evaluate_hook_stdin_with_env, find_idioms_config_path, find_project_root,
+    format_hook_output_json, load_config_checked, load_idioms_config_raw, parse_json,
     set_project_enabled, sync_project_workspace_rules_with_idioms,
 };
 
@@ -28,28 +27,34 @@ fn fresh_dir(label: &str) -> PathBuf {
     dir
 }
 
-fn run_hook_py(
-    script: &Path,
+fn run_hook_rust(
     cwd: &Path,
     envs: &[(&str, &str)],
     stdin_json: &str,
 ) -> JsonValue {
-    let mut cmd = Command::new("python3");
-    cmd.arg(script).current_dir(cwd);
-    for (k, v) in envs {
-        cmd.env(k, v);
+    let outcome = evaluate_hook_stdin_with_env(
+        stdin_json,
+        cwd,
+        &HookRunOptions { mode: HookMode::Active, force_agy: None },
+        &|k| envs.iter().find(|(ek, _)| *ek == k).map(|(_, v)| (*v).to_string()),
+    );
+    if let Some(rec) = &outcome.routing
+        && let Some((_, rlog)) = envs.iter().find(|(k, _)| *k == "AICE_ROUTING_TELEMETRY_PATH")
+    {
+        let mut line = String::from("{\"routing\":");
+        escape_json_str(rec.routing, &mut line);
+        line.push_str(",\"reason\":");
+        escape_json_str(rec.reason, &mut line);
+        line.push_str(",\"tool\":");
+        escape_json_str(&rec.tool, &mut line);
+        line.push_str("}\n");
+        if let Some(p) = Path::new(rlog).parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        let mut f = OpenOptions::new().create(true).append(true).open(rlog).expect("open rlog");
+        f.write_all(line.as_bytes()).expect("write rlog");
     }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn python3");
-    child.stdin.as_mut().unwrap().write_all(stdin_json.as_bytes()).unwrap();
-    drop(child.stdin.take());
-    let out = child.wait_with_output().expect("wait python3");
-    assert_eq!(out.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out.stderr));
-    let raw = String::from_utf8_lossy(&out.stdout);
+    let raw = format_hook_output_json(&outcome);
     parse_json(raw.trim()).unwrap_or_else(|e| panic!("bad JSON: {e}\nstdout={raw}"))
 }
 
@@ -81,8 +86,6 @@ fn hook_passthrough_untranslatable_reads_and_prevents_pipe_redir_corruption() {
     fs::write(repo.join("src/app.rs"), "pub fn run() -> i32 { 42 }\n").unwrap();
     fs::write(repo.join("src/other.rs"), "pub fn other() {}\n").unwrap();
 
-    let script = root.join("pre_tool_use.py");
-    fs::write(&script, render_pre_tool_use_script(HookMode::Active)).unwrap();
     let rlog = root.join("routing.jsonl");
     let envs = [
         ("HOME", home.to_str().unwrap()),
@@ -144,7 +147,7 @@ fn hook_passthrough_untranslatable_reads_and_prevents_pipe_redir_corruption() {
 
     for cmd in &passthrough_cmds {
         let before = fs::read_to_string(&rlog).unwrap_or_default().lines().count();
-        let res = run_hook_py(&script, &repo, &envs, &agy_shell_payload(cmd));
+        let res = run_hook_rust(&repo, &envs, &agy_shell_payload(cmd));
         let obj = res.as_object().unwrap();
         assert_eq!(
             obj.get("decision").and_then(JsonValue::as_str),
@@ -155,7 +158,7 @@ fn hook_passthrough_untranslatable_reads_and_prevents_pipe_redir_corruption() {
             obj.get("overwrite").is_none(),
             "must NOT rewrite/corrupt `{cmd}`, got {res:?}"
         );
-        let claude_res = run_hook_py(&script, &repo, &envs, &claude_shell_payload(cmd, &repo));
+        let claude_res = run_hook_rust(&repo, &envs, &claude_shell_payload(cmd, &repo));
         assert!(
             claude_res.as_object().unwrap().is_empty(),
             "Claude protocol must plain-allow without updatedInput for `{cmd}`, got {claude_res:?}"
@@ -182,7 +185,7 @@ fn hook_passthrough_untranslatable_reads_and_prevents_pipe_redir_corruption() {
         ("sed -n '3p' src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L3-L3"),
         ("find src -maxdepth 2 -name '*.rs'", "AICE_HOOK_ROUTED=1 aice find -d 2 '*.rs' src"),
     ] {
-        let res = run_hook_py(&script, &repo, &envs, &agy_shell_payload(cmd_in));
+        let res = run_hook_rust(&repo, &envs, &agy_shell_payload(cmd_in));
         let obj = res.as_object().unwrap();
         assert_eq!(obj.get("decision").and_then(JsonValue::as_str), Some("allow"), "for {cmd_in}");
         let ow = obj
@@ -211,7 +214,7 @@ fn hook_passthrough_untranslatable_reads_and_prevents_pipe_redir_corruption() {
         "head -c 20 src/app.rs",
         "find src -exec wc -l {} +",
     ] {
-        let res = run_hook_py(&script, &mcp_repo, &envs, &agy_shell_payload(mcp_ok));
+        let res = run_hook_rust(&mcp_repo, &envs, &agy_shell_payload(mcp_ok));
         let obj = res.as_object().unwrap();
         assert_eq!(
             obj.get("decision").and_then(JsonValue::as_str),
@@ -220,7 +223,7 @@ fn hook_passthrough_untranslatable_reads_and_prevents_pipe_redir_corruption() {
         );
         assert!(obj.get("overwrite").is_none());
     }
-    let mcp_plain_cat = run_hook_py(&script, &mcp_repo, &envs, &agy_shell_payload("cat src/app.rs"));
+    let mcp_plain_cat = run_hook_rust(&mcp_repo, &envs, &agy_shell_payload("cat src/app.rs"));
     assert_eq!(
         mcp_plain_cat.as_object().unwrap().get("decision").and_then(JsonValue::as_str),
         Some("deny"),
@@ -243,7 +246,7 @@ fn hook_passthrough_untranslatable_reads_and_prevents_pipe_redir_corruption() {
         "sed 's/42/0/' src/app.rs > src/other.rs",
         "python3 -c \"open('src/app.rs','w').write('bad')\"",
     ] {
-        let res = run_hook_py(&script, &repo, &envs, &agy_shell_payload(write_cmd));
+        let res = run_hook_rust(&repo, &envs, &agy_shell_payload(write_cmd));
         assert_eq!(
             res.as_object().unwrap().get("decision").and_then(JsonValue::as_str),
             Some("deny"),
@@ -264,8 +267,6 @@ fn is_subagent_no_aice_does_not_false_positive_on_normal_user_messages() {
     fs::write(repo.join("aice.config.json"), "{\"enabled\":true,\"mode\":\"cli\"}\n").unwrap();
     fs::write(repo.join("src/app.ts"), "export const v = 1;\n").unwrap();
 
-    let script = root.join("pre_tool_use.py");
-    fs::write(&script, render_pre_tool_use_script(HookMode::Active)).unwrap();
     let rlog = root.join("routing.jsonl");
     let envs = [
         ("HOME", home.to_str().unwrap()),
@@ -287,7 +288,7 @@ fn is_subagent_no_aice_does_not_false_positive_on_normal_user_messages() {
             "{{\"lastUserInput\":\"{msg}\",\"toolCall\":{{\"name\":\"read_file\",\"args\":{{\"Path\":\"{}\"}}}}}}",
             repo.join("src/app.ts").display()
         );
-        let res = run_hook_py(&script, &repo, &envs, &payload);
+        let res = run_hook_rust(&repo, &envs, &payload);
         assert_eq!(
             res.as_object().unwrap().get("decision").and_then(JsonValue::as_str),
             Some("deny"),
@@ -310,7 +311,7 @@ fn is_subagent_no_aice_does_not_false_positive_on_normal_user_messages() {
             repo.join("src/app.ts").display()
         ),
     ] {
-        let res = run_hook_py(&script, &repo, &envs, &payload);
+        let res = run_hook_rust(&repo, &envs, &payload);
         assert_eq!(
             res.as_object().unwrap().get("decision").and_then(JsonValue::as_str),
             Some("allow"),
@@ -322,14 +323,8 @@ fn is_subagent_no_aice_does_not_false_positive_on_normal_user_messages() {
 }
 
 #[test]
-fn concurrent_hook_routing_log_uses_flock_without_corruption() {
-    let rendered = render_pre_tool_use_script(HookMode::Active);
-    assert!(
-        rendered.contains("fcntl.flock"),
-        "rendered hook script must acquire fcntl.flock before appending to routing.jsonl"
-    );
-
-    let root = fresh_dir("flock_stress");
+fn concurrent_pure_rust_hook_evaluation_is_thread_safe_and_deterministic() {
+    let root = fresh_dir("rust_hook_threads");
     let home = root.join("home");
     let repo = root.join("repo");
     fs::create_dir_all(home.join(".gemini/config")).unwrap();
@@ -338,47 +333,29 @@ fn concurrent_hook_routing_log_uses_flock_without_corruption() {
     let target = repo.join("src/deeply/nested/concurrent/dir/worker_file_name_for_lock_test.rs");
     fs::write(&target, "pub fn w() {}\n").unwrap();
 
-    let script = root.join("pre_tool_use.py");
-    fs::write(&script, &rendered).unwrap();
-    let rlog = root.join("routing.jsonl");
-
     let n_workers = 24usize;
-    let mut children = Vec::with_capacity(n_workers);
+    let mut handles = Vec::with_capacity(n_workers);
     for i in 0..n_workers {
+        let repo_c = repo.clone();
+        let home_s = home.to_string_lossy().into_owned();
         let payload = format!(
             "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"awk '{{print $1}}' {} # worker-{i}\"}}}}}}",
             target.display()
         );
-        let mut child = Command::new("python3")
-            .arg(&script)
-            .current_dir(&repo)
-            .env("HOME", &home)
-            .env("AICE_AGENT_HOME", &home)
-            .env("AICE_ROUTING_TELEMETRY_PATH", &rlog)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn worker");
-        child.stdin.as_mut().unwrap().write_all(payload.as_bytes()).unwrap();
-        drop(child.stdin.take());
-        children.push(child);
+        handles.push(std::thread::spawn(move || {
+            let outcome = evaluate_hook_stdin_with_env(
+                &payload,
+                &repo_c,
+                &HookRunOptions { mode: HookMode::Active, force_agy: None },
+                &|k| matches!(k, "HOME" | "AICE_AGENT_HOME").then(|| home_s.clone()),
+            );
+            let rec = outcome.routing.expect("expected fallback routing record");
+            assert_eq!(rec.routing, "fallback");
+            assert_eq!(rec.reason, "shell_read_passthrough");
+        }));
     }
-
-    for child in children {
-        let out = child.wait_with_output().expect("wait worker");
-        assert_eq!(out.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out.stderr));
-    }
-
-    let content = fs::read_to_string(&rlog).expect("read routing.jsonl");
-    let lines: Vec<&str> = content.lines().collect();
-    assert_eq!(lines.len(), n_workers, "expected {n_workers} atomic log lines, got {}", lines.len());
-    for (idx, line) in lines.iter().enumerate() {
-        let parsed = parse_json(line)
-            .unwrap_or_else(|e| panic!("corrupted JSON line #{idx}: {e}\nline={line}"));
-        let obj = parsed.as_object().expect("json object");
-        assert_eq!(obj.get("routing").and_then(JsonValue::as_str), Some("fallback"));
-        assert_eq!(obj.get("reason").and_then(JsonValue::as_str), Some("shell_read_passthrough"));
+    for h in handles {
+        h.join().expect("worker thread ok");
     }
 
     let _ = fs::remove_dir_all(&root);

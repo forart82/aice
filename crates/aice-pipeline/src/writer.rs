@@ -40,6 +40,17 @@ impl StdoutWriter {
         let _ = handle.flush();
     }
 
+    pub fn emit_hook_json(json_line: &str) -> i32 {
+        let stdout = std::io::stdout();
+        let mut handle = stdout.lock();
+        let _ = handle.write_all(json_line.as_bytes());
+        if !json_line.ends_with('\n') {
+            let _ = handle.write_all(b"\n");
+        }
+        let _ = handle.flush();
+        0
+    }
+
     pub fn emit_mcp_result(id: &JsonValue, result: &JsonValue, framed: bool) {
         let mut out = String::from("{\"jsonrpc\":\"2.0\",\"id\":");
         out.push_str(&id.to_compact_string());

@@ -1,23 +1,23 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aice_governance::agents_hooks::{
     detect_agy_hooks_json_mode, detect_json_pre_tool_use_hook_mode,
 };
 use aice_governance::agents_formats::has_opencode_mcp_str;
-use aice_governance::agents_hooks_script::render_pre_tool_use_script;
 use aice_governance::rules_markdown::{
     ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN,
     MANDATORY_AGENT_RULES_MCP_MARKDOWN,
 };
 use aice_governance::{
-    AgentSetupOptions, GovernanceError, HookMode, JsonValue, OutputSurface, PipelineRequest,
-    ReadOp, WriteOp, authorize, find_project_root, load_config_checked, parse_json,
-    remove_agents, set_project_enabled, setup_agents, setup_agents_with_hook,
-    split_target_selector, split_target_selector_in_dir,
+    AgentSetupOptions, GovernanceError, HookMode, HookRunOptions, JsonValue, OutputSurface,
+    PipelineRequest, ReadOp, WriteOp, authorize, escape_json_str, evaluate_hook_stdin_with_env,
+    find_project_root, format_hook_output_json, load_config_checked, parse_json, remove_agents,
+    set_project_enabled, setup_agents, setup_agents_with_hook, split_target_selector,
+    split_target_selector_in_dir,
 };
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -30,29 +30,34 @@ fn fresh_dir(label: &str) -> PathBuf {
     dir
 }
 
-fn run_hook_py(
-    script: &Path,
-    args: &[&str],
+fn run_hook_rust(
     cwd: &Path,
     envs: &[(&str, &str)],
     stdin_json: &str,
 ) -> JsonValue {
-    let mut cmd = Command::new("python3");
-    cmd.arg(script).args(args).current_dir(cwd);
-    for (k, v) in envs {
-        cmd.env(k, v);
+    let outcome = evaluate_hook_stdin_with_env(
+        stdin_json,
+        cwd,
+        &HookRunOptions { mode: HookMode::Active, force_agy: None },
+        &|k| envs.iter().find(|(ek, _)| *ek == k).map(|(_, v)| (*v).to_string()),
+    );
+    if let Some(rec) = &outcome.routing
+        && let Some((_, rlog)) = envs.iter().find(|(k, _)| *k == "AICE_ROUTING_TELEMETRY_PATH")
+    {
+        let mut line = String::from("{\"routing\":");
+        escape_json_str(rec.routing, &mut line);
+        line.push_str(",\"reason\":");
+        escape_json_str(rec.reason, &mut line);
+        line.push_str(",\"tool\":");
+        escape_json_str(&rec.tool, &mut line);
+        line.push_str("}\n");
+        if let Some(p) = Path::new(rlog).parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        let mut f = OpenOptions::new().create(true).append(true).open(rlog).expect("open rlog");
+        f.write_all(line.as_bytes()).expect("write rlog");
     }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn python3");
-    child.stdin.as_mut().unwrap().write_all(stdin_json.as_bytes()).unwrap();
-    drop(child.stdin.take());
-    let out = child.wait_with_output().expect("wait python3");
-    assert_eq!(out.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out.stderr));
-    let raw = String::from_utf8_lossy(&out.stdout);
+    let raw = format_hook_output_json(&outcome);
     parse_json(raw.trim()).unwrap_or_else(|e| panic!("bad JSON: {e}\nstdout={raw}"))
 }
 
@@ -101,10 +106,9 @@ fn hook_mode_upgrade_preservation_and_global_rules_explicit() {
     let _ = setup_agents_with_hook(&base_opts, None);
     let claude_set = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
     let agy_hooks = fs::read_to_string(home.join(".gemini/config/hooks.json")).unwrap();
-    let script_after = fs::read_to_string(home.join(".aice/hooks/pre_tool_use.py")).unwrap();
-    assert!(claude_set.contains("--hook=active") && !claude_set.contains("--hook=nudge"));
-    assert!(agy_hooks.contains("--hook=active") && !agy_hooks.contains("--hook=strict"));
-    assert!(script_after.contains(&format!("v{} default=active", env!("CARGO_PKG_VERSION"))));
+    assert!(claude_set.contains("agents hook --hook=active") && !claude_set.contains("--hook=nudge") && !claude_set.contains("python3"));
+    assert!(agy_hooks.contains("agents hook --hook=active") && !agy_hooks.contains("--hook=strict") && !agy_hooks.contains("python3"));
+    assert!(!home.join(".aice/hooks/pre_tool_use.py").exists(), "stale pre_tool_use.py must be cleaned up after native migration");
     assert_eq!(detect_json_pre_tool_use_hook_mode(&claude_set), Some(HookMode::Active));
     assert_eq!(detect_agy_hooks_json_mode(&agy_hooks), Some(HookMode::Active));
 
@@ -465,8 +469,6 @@ fn pre_tool_use_py_fallbacks_rewrites_shell_and_routing_telemetry() {
     );
     assert!(Command::new("python3").args(["-c", &py_db]).status().unwrap().success());
 
-    let script = root.join("pre_tool_use.py");
-    fs::write(&script, render_pre_tool_use_script(HookMode::Active)).unwrap();
     let routing_log = root.join("routing.jsonl");
     let envs = [
         ("HOME", home.to_str().unwrap()),
@@ -480,33 +482,33 @@ fn pre_tool_use_py_fallbacks_rewrites_shell_and_routing_telemetry() {
         "{{\"conversationId\":\"conv-main\",\"workspacePaths\":[\"{}\"],\"toolCall\":{{\"name\":\"read_file\",\"args\":{{\"Path\":\"\\\"{}\\\"\"}}}}}}",
         repo.display(), repo.join("src/app.ts").display()
     );
-    let r_dbl = run_hook_py(&script, &[], &repo, &envs, &dbl);
+    let r_dbl = run_hook_rust(&repo, &envs, &dbl);
     assert_eq!(r_dbl.as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("deny"));
 
     // 2. Multimodal/binary (.png, .pdf) allowed as fallback, while .svg is still blocked!
     for f in ["docs/arch.png", "docs/spec.pdf"] {
         let p = format!("{{\"toolCall\":{{\"name\":\"view_file\",\"args\":{{\"AbsolutePath\":\"{}\"}}}}}}", repo.join(f).display());
-        let res = run_hook_py(&script, &[], &repo, &envs, &p);
+        let res = run_hook_rust(&repo, &envs, &p);
         assert_eq!(res.as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
     }
     let p_svg = format!("{{\"toolCall\":{{\"name\":\"view_file\",\"args\":{{\"AbsolutePath\":\"{}\"}}}}}}", repo.join("docs/diag.svg").display());
-    assert_eq!(run_hook_py(&script, &[], &repo, &envs, &p_svg).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("deny"));
+    assert_eq!(run_hook_rust(&repo, &envs, &p_svg).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("deny"));
 
     // 3. Cross-repo read & read-only subagent (SQLite WAL + available_tools) -> allow fallback
     let p_cross = format!("{{\"workspacePaths\":[\"{}\"],\"toolCall\":{{\"name\":\"read_file\",\"args\":{{\"Path\":\"{}\"}}}}}}", repo.display(), other_repo.join("src/lib.rs").display());
-    assert_eq!(run_hook_py(&script, &[], &repo, &envs, &p_cross).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
+    assert_eq!(run_hook_rust(&repo, &envs, &p_cross).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
 
     let p_sub = format!("{{\"conversationId\":\"conv-ro\",\"workspacePaths\":[\"{}\"],\"toolCall\":{{\"name\":\"read_file\",\"args\":{{\"Path\":\"{}\"}}}}}}", repo.display(), repo.join("src/app.ts").display());
-    assert_eq!(run_hook_py(&script, &[], &repo, &envs, &p_sub).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
+    assert_eq!(run_hook_rust(&repo, &envs, &p_sub).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
 
     let p_tools = format!("{{\"available_tools\":[\"read_file\",\"grep_search\"],\"tool_name\":\"read_file\",\"tool_input\":{{\"Path\":\"{}\"}},\"cwd\":\"{}\"}}", repo.join("src/app.ts").display(), repo.display());
-    assert!(run_hook_py(&script, &[], &repo, &envs, &p_tools).as_object().unwrap().is_empty());
+    assert!(run_hook_rust(&repo, &envs, &p_tools).as_object().unwrap().is_empty());
 
     // 4. Gemini CLI tools (replace, list_directory, search_file_content, read_many_files) & Codex apply_patch
     let r_many = format!("{{\"tool_name\":\"read_many_files\",\"tool_input\":{{\"paths\":[\"{}\",\"{}\"]}},\"cwd\":\"{}\"}}", repo.join("docs/arch.png").display(), repo.join("src/app.ts").display(), repo.display());
-    assert_eq!(run_hook_py(&script, &[], &repo, &envs, &r_many).as_object().unwrap().get("hookSpecificOutput").and_then(JsonValue::as_object).and_then(|m| m.get("permissionDecision")).and_then(JsonValue::as_str), Some("deny"));
+    assert_eq!(run_hook_rust(&repo, &envs, &r_many).as_object().unwrap().get("hookSpecificOutput").and_then(JsonValue::as_object).and_then(|m| m.get("permissionDecision")).and_then(JsonValue::as_str), Some("deny"));
     let r_patch = format!("{{\"tool_name\":\"apply_patch\",\"tool_input\":{{\"patch\":\"*** Begin Patch\\n*** Update File: src/app.ts\\n*** End Patch\"}},\"cwd\":\"{}\"}}", repo.display());
-    assert_eq!(run_hook_py(&script, &[], &repo, &envs, &r_patch).as_object().unwrap().get("hookSpecificOutput").and_then(JsonValue::as_object).and_then(|m| m.get("permissionDecision")).and_then(JsonValue::as_str), Some("deny"));
+    assert_eq!(run_hook_rust(&repo, &envs, &r_patch).as_object().unwrap().get("hookSpecificOutput").and_then(JsonValue::as_object).and_then(|m| m.get("permissionDecision")).and_then(JsonValue::as_str), Some("deny"));
 
     // 5. Zero-turn shell rewrites (agy overwrite & Claude updatedInput) with AICE_HOOK_ROUTED=1
     for (cmd_in, expect_sub) in [
@@ -519,13 +521,13 @@ fn pre_tool_use_py_fallbacks_rewrites_shell_and_routing_telemetry() {
         ("find src -name '*.ts'", "AICE_HOOK_ROUTED=1 aice find '*.ts' src"),
     ] {
         let agy_sh = format!("{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"{}\"}}}}}}", cmd_in.replace('"', "\\\""));
-        let res = run_hook_py(&script, &[], &repo, &envs, &agy_sh);
+        let res = run_hook_rust(&repo, &envs, &agy_sh);
         assert_eq!(res.as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"), "for {cmd_in}");
         let ow = res.as_object().unwrap().get("overwrite").and_then(JsonValue::as_object).unwrap().get("CommandLine").and_then(JsonValue::as_str).unwrap();
         assert_eq!(ow, expect_sub, "for {cmd_in}");
 
         let cl_sh = format!("{{\"tool_name\":\"Bash\",\"tool_input\":{{\"command\":\"{}\"}},\"cwd\":\"{}\"}}", cmd_in.replace('"', "\\\""), repo.display());
-        let cres = run_hook_py(&script, &[], &repo, &envs, &cl_sh);
+        let cres = run_hook_rust(&repo, &envs, &cl_sh);
         let ui = cres.as_object().unwrap().get("hookSpecificOutput").and_then(JsonValue::as_object).unwrap().get("updatedInput").and_then(JsonValue::as_object).unwrap().get("command").and_then(JsonValue::as_str).unwrap();
         assert_eq!(ui, expect_sub, "claude for {cmd_in}");
     }
@@ -542,7 +544,7 @@ fn pre_tool_use_py_fallbacks_rewrites_shell_and_routing_telemetry() {
         format!("cd -P {} && cat a.txt", tmp_ext.display()),
     ] {
         let agy_ok = format!("{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"{}\"}}}}}}", ok_cmd.replace('"', "\\\""));
-        let res = run_hook_py(&script, &[], &repo, &envs, &agy_ok);
+        let res = run_hook_rust(&repo, &envs, &agy_ok);
         let obj = res.as_object().unwrap();
         assert_eq!(obj.get("decision").and_then(JsonValue::as_str), Some("allow"), "false denial on `{ok_cmd}`");
         assert!(obj.get("overwrite").is_none(), "external command `{ok_cmd}` must not rewrite");
@@ -561,7 +563,7 @@ fn pre_tool_use_py_fallbacks_rewrites_shell_and_routing_telemetry() {
         "python3 -c \"open('src/app.ts','w').write('x')\"",
     ] {
         let agy_bad = format!("{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"{}\"}}}}}}", bad_cmd.replace('"', "\\\""));
-        let res = run_hook_py(&script, &[], &repo, &envs, &agy_bad);
+        let res = run_hook_rust(&repo, &envs, &agy_bad);
         assert_eq!(res.as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("deny"), "bypass missed on `{bad_cmd}`");
     }
 
@@ -571,7 +573,7 @@ fn pre_tool_use_py_fallbacks_rewrites_shell_and_routing_telemetry() {
     fs::write(pkg_repo.join("package.json"), "{\"name\":\"p\",\"aice\":{\"enabled\":false}}\n").unwrap();
     fs::write(pkg_repo.join("src/index.ts"), "export {};\n").unwrap();
     let p_pkg = format!("{{\"toolCall\":{{\"name\":\"read_file\",\"args\":{{\"Path\":\"{}\"}}}}}}", pkg_repo.join("src/index.ts").display());
-    assert_eq!(run_hook_py(&script, &[], &pkg_repo, &envs, &p_pkg).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
+    assert_eq!(run_hook_rust(&pkg_repo, &envs, &p_pkg).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
 
     // 9. mode=mcp without MCP configured -> fallback subagent_no_aice; with MCP configured -> denies shell file I/O & allows non-workspace cmds
     let mcp_repo = root.join("mcp_repo");
@@ -579,11 +581,11 @@ fn pre_tool_use_py_fallbacks_rewrites_shell_and_routing_telemetry() {
     fs::write(mcp_repo.join("aice.config.json"), "{\"enabled\":true,\"mode\":\"mcp\"}\n").unwrap();
     fs::write(mcp_repo.join("src/m.ts"), "export const m = 1;\n").unwrap();
     let mcp_cat = "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"cat src/m.ts\"}}}";
-    assert_eq!(run_hook_py(&script, &[], &mcp_repo, &envs, mcp_cat).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
+    assert_eq!(run_hook_rust(&mcp_repo, &envs, mcp_cat).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
     fs::write(home.join(".gemini/config/mcp_config.json"), "{\"mcpServers\":{\"aice\":{\"command\":\"aice\",\"args\":[\"mcp\"]}}}\n").unwrap();
-    assert_eq!(run_hook_py(&script, &[], &mcp_repo, &envs, mcp_cat).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("deny"));
+    assert_eq!(run_hook_rust(&mcp_repo, &envs, mcp_cat).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("deny"));
     let mcp_cargo = "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"cargo test | grep FAILED\"}}}";
-    assert_eq!(run_hook_py(&script, &[], &mcp_repo, &envs, mcp_cargo).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
+    assert_eq!(run_hook_rust(&mcp_repo, &envs, mcp_cargo).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
 
     // Verify routing.jsonl captured hook_blocked, hook_routed, and fallback events cleanly
     let log_txt = fs::read_to_string(&routing_log).unwrap();
@@ -740,8 +742,6 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
     );
     assert!(Command::new("python3").args(["-c", &py_db]).status().unwrap().success());
 
-    let script = home.join("pre_tool_use.py");
-    fs::write(&script, render_pre_tool_use_script(HookMode::Active)).unwrap();
     let rlog = home.join("routing_g2.jsonl");
     let envs = [
         ("HOME", home.to_str().unwrap()),
@@ -758,7 +758,7 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
         "python3 -c \"open('assets/receipt_sample.png','wb').write(b'x')\"".to_string(),
     ] {
         let p = format!("{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"{}\"}}}}}}", bad.replace('"', "\\\""));
-        assert_eq!(run_hook_py(&script, &[], &repo, &envs, &p).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("deny"), "expected deny for {bad}");
+        assert_eq!(run_hook_rust(&repo, &envs, &p).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("deny"), "expected deny for {bad}");
     }
     // Untranslatable read-only shell commands (python3 -c reads, grep -w) -> safe pass-through allow (fallback)
     for ok_ro in [
@@ -768,7 +768,7 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
         "grep -w export src/app.ts",
     ] {
         let p = format!("{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"{}\"}}}}}}", ok_ro.replace('"', "\\\""));
-        let res = run_hook_py(&script, &[], &repo, &envs, &p);
+        let res = run_hook_rust(&repo, &envs, &p);
         let obj = res.as_object().unwrap();
         assert_eq!(obj.get("decision").and_then(JsonValue::as_str), Some("allow"), "expected passthrough allow for {ok_ro}");
         assert!(obj.get("overwrite").is_none(), "read-only passthrough must not rewrite: {ok_ro}");
@@ -780,7 +780,7 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
         "node -e \"require('fs').readFileSync('assets/receipt_sample.png')\"",
     ] {
         let p = format!("{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"{}\"}}}}}}", ok_bin.replace('"', "\\\""));
-        let res = run_hook_py(&script, &[], &repo, &envs, &p);
+        let res = run_hook_rust(&repo, &envs, &p);
         let obj = res.as_object().unwrap();
         assert_eq!(obj.get("decision").and_then(JsonValue::as_str), Some("allow"), "expected allow fallback for {ok_bin}");
         assert!(obj.get("overwrite").is_none(), "binary python3/node inspection must not rewrite: {ok_bin}");
@@ -792,14 +792,14 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
     // Gemini dir_path external -> allow fallback
     for tool in ["list_directory", "search_file_content"] {
         let p = format!("{{\"toolCall\":{{\"name\":\"{tool}\",\"args\":{{\"dir_path\":\"{}\"}}}}}}", ext.display());
-        assert_eq!(run_hook_py(&script, &[], &repo, &envs, &p).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"), "expected allow for {tool}");
+        assert_eq!(run_hook_rust(&repo, &envs, &p).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"), "expected allow for {tool}");
     }
 
     // read_many_files JSON-string-encoded array
     let rmf_bad = format!("{{\"tool_name\":\"read_many_files\",\"tool_input\":{{\"paths\":\"[\\\"src/app.ts\\\"]\"}},\"cwd\":\"{}\"}}", repo.display());
-    assert_eq!(run_hook_py(&script, &[], &repo, &envs, &rmf_bad).as_object().unwrap().get("hookSpecificOutput").and_then(JsonValue::as_object).and_then(|m| m.get("permissionDecision")).and_then(JsonValue::as_str), Some("deny"));
+    assert_eq!(run_hook_rust(&repo, &envs, &rmf_bad).as_object().unwrap().get("hookSpecificOutput").and_then(JsonValue::as_object).and_then(|m| m.get("permissionDecision")).and_then(JsonValue::as_str), Some("deny"));
     let rmf_ok = format!("{{\"tool_name\":\"read_many_files\",\"tool_input\":{{\"paths\":\"[\\\"docs/arch.png\\\"]\"}},\"cwd\":\"{}\"}}", repo.display());
-    assert!(run_hook_py(&script, &[], &repo, &envs, &rmf_ok).as_object().unwrap().is_empty());
+    assert!(run_hook_rust(&repo, &envs, &rmf_ok).as_object().unwrap().is_empty());
 
     // Redirected `cat src/app.ts > ext_out` passes through cleanly (no // file: header corruption);
     // FOO=1 sh -c, || chain, (cd sub && cat) isolation, grep -i / --regexp= rewrite cleanly
@@ -808,7 +808,7 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
         "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cat src/app.ts > {}\"}}}}}}",
         ext_out.display()
     );
-    let redir_res = run_hook_py(&script, &[], &repo, &envs, &redir_p);
+    let redir_res = run_hook_rust(&repo, &envs, &redir_p);
     let redir_obj = redir_res.as_object().unwrap();
     assert_eq!(redir_obj.get("decision").and_then(JsonValue::as_str), Some("allow"));
     assert!(redir_obj.get("overwrite").is_none(), "redirected cat must pass through without injecting // file: headers");
@@ -824,7 +824,7 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
     ];
     for (cmd_in, expected_ow) in cases {
         let p = format!("{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"{}\"}}}}}}", cmd_in.replace('"', "\\\""));
-        let res = run_hook_py(&script, &[], &repo, &envs, &p);
+        let res = run_hook_rust(&repo, &envs, &p);
         let obj = res.as_object().unwrap();
         assert_eq!(obj.get("decision").and_then(JsonValue::as_str), Some("allow"), "for {cmd_in}");
         let ow = obj.get("overwrite").and_then(JsonValue::as_object).unwrap().get("CommandLine").and_then(JsonValue::as_str).unwrap();
@@ -833,7 +833,7 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
 
     // Verify executing rewritten `(cd src/sub && cat a.rs)` + `; pwd` in bash does NOT leak `cd` to outer shell
     let sub_p = "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"(cd src/sub && cat a.rs)\"}}}";
-    let sub_ow = run_hook_py(&script, &[], &repo, &envs, sub_p)
+    let sub_ow = run_hook_rust(&repo, &envs, sub_p)
         .as_object().unwrap().get("overwrite").and_then(JsonValue::as_object).unwrap()
         .get("CommandLine").and_then(JsonValue::as_str).unwrap().to_string();
     let pwd_out = Command::new("bash")
@@ -847,12 +847,12 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
     // lastUserInput /qa & /research + SQLite URI with #/?
     for input in ["/qa check tests", "/research inspect src"] {
         let p = format!("{{\"lastUserInput\":\"{input}\",\"toolCall\":{{\"name\":\"read_file\",\"args\":{{\"Path\":\"{}\"}}}}}}", repo.join("src/app.ts").display());
-        assert_eq!(run_hook_py(&script, &[], &repo, &envs, &p).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"), "for {input}");
+        assert_eq!(run_hook_rust(&repo, &envs, &p).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"), "for {input}");
     }
     let p_norm_prompt = format!("{{\"lastUserInput\":\"please do research on bug 1\",\"toolCall\":{{\"name\":\"read_file\",\"args\":{{\"Path\":\"{}\"}}}}}}", repo.join("src/app.ts").display());
-    assert_eq!(run_hook_py(&script, &[], &repo, &envs, &p_norm_prompt).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("deny"));
+    assert_eq!(run_hook_rust(&repo, &envs, &p_norm_prompt).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("deny"));
     let p_db = format!("{{\"conversationId\":\"c-qa\",\"toolCall\":{{\"name\":\"read_file\",\"args\":{{\"Path\":\"{}\"}}}}}}", repo.join("src/app.ts").display());
-    assert_eq!(run_hook_py(&script, &[], &repo, &envs, &p_db).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
+    assert_eq!(run_hook_rust(&repo, &envs, &p_db).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("allow"));
 
     // 5. install.sh uses CARGO_TARGET_DIR and guards ~/.gemini schema dir creation
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();

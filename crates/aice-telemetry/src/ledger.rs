@@ -144,6 +144,14 @@ pub fn append_routing_event(path: &Path, event: &RoutingEvent) -> std::io::Resul
     append_jsonl_line(path, event.to_json_line())
 }
 
+pub fn record_hook_routing_event(event: &RoutingEvent) -> std::io::Result<()> {
+    if is_telemetry_suppressed() {
+        return Ok(());
+    }
+    let path = resolve_routing_path_with(None, &std_env);
+    append_routing_event(&path, event)
+}
+
 fn empty_compaction(telemetry_path: PathBuf) -> CompactionResult {
     CompactionResult {
         telemetry_path,
