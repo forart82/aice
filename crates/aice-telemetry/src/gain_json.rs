@@ -166,6 +166,13 @@ fn write_econ_fields(e: &ProjectSystemicEconomics, indent: &str, out: &mut Strin
     let _ = writeln!(out, "{indent}\"singleFileReadLossPct\": {},", fmt_num(e.single_file_read_loss_pct));
     out.push_str(&format!("{indent}\"endToEndVerdict\": "));
     escape_json_str(e.end_to_end_verdict, out);
+    let _ = writeln!(out, ",\n{indent}\"eliminatedFollowupReadTurns\": {},", e.eliminated_followup_read_turns);
+    let _ = writeln!(out, "{indent}\"partialCommitTurnsSaved\": {},", e.partial_commit_turns_saved);
+    let _ = writeln!(out, "{indent}\"inlineContextTurnsSaved\": {},", e.inline_context_turns_saved);
+    let _ = writeln!(out, "{indent}\"estimatedTurnsSaved\": {},", e.estimated_turns_saved);
+    let _ = writeln!(out, "{indent}\"singleCallTokenOverheadCl100k\": {},", e.single_call_token_overhead_cl100k);
+    out.push_str(&format!("{indent}\"turnEfficiencyVerdict\": "));
+    escape_json_str(e.turn_efficiency_verdict, out);
 }
 
 fn write_by_command(rows: &[CommandHonestBucket], indent: &str, out: &mut String) {

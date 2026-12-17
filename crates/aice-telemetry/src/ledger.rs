@@ -8,6 +8,7 @@ use crate::env::{
     is_ephemeral_path, is_ephemeral_workspace_with, resolve_errors_path_with,
     resolve_routing_path_with, std_env,
 };
+use crate::ledger_lock::{acquire_ledger_lock, lock_open_file, unique_compact_tmp_path};
 use crate::record::TelemetryEvent;
 pub use crate::record_codec::CompactTelemetryRecord;
 use crate::routing::{RoutingEvent, RoutingHealthSummary, compute_routing_stats};
@@ -72,21 +73,10 @@ pub fn should_exclude_from_global_ledger_with(
 }
 
 pub(crate) fn append_jsonl_line(path: &Path, mut json_line: String) -> std::io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
+    let _sidecar_lock = acquire_ledger_lock(path)?;
     json_line.push('\n');
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    let locked = loop {
-        match file.lock() {
-            Ok(()) => break true,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => break false,
-            Err(e) => return Err(e),
-        }
-    };
+    let locked = lock_open_file(&file)?;
     let write_res = file.write_all(json_line.as_bytes());
     if locked {
         let _ = file.unlock();
@@ -207,23 +197,27 @@ pub fn check_routing_ledger_health() -> RoutingHealthSummary {
     RoutingHealthSummary { routing_path, exists, parent_writable, readable, writable, event_count, stats }
 }
 
+fn empty_compaction(telemetry_path: PathBuf) -> CompactionResult {
+    CompactionResult { telemetry_path, total_lines: 0, kept_rows: 0, dropped_ephemeral: 0, dropped_invalid: 0 }
+}
+
 pub fn compact_telemetry_ledger(explicit_path: Option<&Path>) -> std::io::Result<CompactionResult> {
     let path = resolve_gains_path_with(explicit_path, &std_env);
     if !path.is_file() {
-        return Ok(CompactionResult {
-            telemetry_path: path,
-            total_lines: 0,
-            kept_rows: 0,
-            dropped_ephemeral: 0,
-            dropped_invalid: 0,
-        });
+        return Ok(empty_compaction(path));
     }
-    let tmp_path = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
+    let _sidecar_lock = acquire_ledger_lock(&path)?;
+    if !path.is_file() {
+        return Ok(empty_compaction(path));
+    }
+    let source = OpenOptions::new().read(true).write(true).open(&path).or_else(|_| File::open(&path))?;
+    let src_locked = lock_open_file(&source)?;
+    let tmp_path = unique_compact_tmp_path(&path);
     let mut out = File::create(&tmp_path)?;
     let (mut total_lines, mut kept_rows, mut dropped_ephemeral, mut dropped_invalid) = (0, 0, 0, 0);
     let mut write_err: Option<std::io::Error> = None;
 
-    let mut reader = BufReader::with_capacity(64 * 1024, File::open(&path)?);
+    let mut reader = BufReader::with_capacity(64 * 1024, source);
     let mut buf = Vec::with_capacity(4096);
     loop {
         buf.clear();
@@ -252,6 +246,11 @@ pub fn compact_telemetry_ledger(explicit_path: Option<&Path>) -> std::io::Result
             None => dropped_invalid += 1,
         }
     }
+    let source = reader.into_inner();
+    if src_locked {
+        let _ = source.unlock();
+    }
+    drop(source);
     if let Some(e) = write_err {
         drop(out);
         let _ = std::fs::remove_file(&tmp_path);
@@ -267,6 +266,10 @@ pub fn compact_telemetry_ledger(explicit_path: Option<&Path>) -> std::io::Result
 }
 
 fn remove_if_exists(path: &Path) -> std::io::Result<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let _sidecar_lock = acquire_ledger_lock(path)?;
     if path.exists() { std::fs::remove_file(path)?; Ok(true) } else { Ok(false) }
 }
 

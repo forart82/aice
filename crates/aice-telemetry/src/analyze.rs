@@ -64,6 +64,9 @@ pub struct EndToEndEconomicsReport {
     pub cost_weighted_net_tokens: isize,
     pub splice_error_rate_pct: f64,
     pub verdict: &'static str,
+    pub estimated_turns_saved: isize,
+    pub single_call_token_overhead_cl100k: usize,
+    pub turn_efficiency_verdict: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -224,6 +227,9 @@ pub fn analyze_project(opts: &AnalyzeOptions) -> ProjectAnalyzeReport {
         cost_weighted_net_tokens: e.cost_weighted_net_delta_cl100k,
         splice_error_rate_pct: e.splice_error_rate_pct,
         verdict: e.end_to_end_verdict,
+        estimated_turns_saved: e.estimated_turns_saved,
+        single_call_token_overhead_cl100k: e.single_call_token_overhead_cl100k,
+        turn_efficiency_verdict: e.turn_efficiency_verdict,
     };
 
     let mut routing_stats = gain.routing_stats.clone();

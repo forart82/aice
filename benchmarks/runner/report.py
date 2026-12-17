@@ -11,6 +11,7 @@ from stats import (
     evaluate_seven_claims,
     fmt_p,
     fmt_pct,
+    format_metadata_overhead_disclosure,
     iqr,
     med,
     paired_comparison,
@@ -101,20 +102,34 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
         has_rtk = "gemini_rtk" in present_arms
         has_rtk_hook = "gemini_rtk_hook" in present_arms
 
-        # 3.0 Automated 7-Claim Honesty Scorecard
+        # 3.0 Automated 7-Claim Honesty Scorecard (Turn-First)
         if has_native:
             aice_arms = [a for a in ("gemini_aice_cli", "gemini_aice_mcp", "gemini_aice_both") if a in present_arms]
             if aice_arms:
                 lines.extend([
-                    "### 3.0 Automated 7-Claim Honesty Scorecard (vs `gemini_native`)",
+                    "### 3.0 Automated 7-Claim Honesty Scorecard (Turn-First, vs `gemini_native`)",
+                    "",
+                    "> **Tier-1 (Primary):** Turn Reduction (`ΔTurns`, `0` extra-turn cases) + Reliability (`Pass Rate`, `1st-try verify`, `0` AICE errors). **Tier-2 (Secondary):** Billable Quota (`Q(S)`, `Cost/Pass`) + Provenance, with explicit disclosure of any case where richer metadata increased single-call tokens without reducing turns.",
                     "",
                     "| Arm | Claim | Verdict | Observed Evidence |",
                     "|---|---|---|---|",
                 ])
+                disclosures: list[str] = []
                 for a in aice_arms:
                     for claim, verdict, evidence in evaluate_seven_claims(tier_c, by_case, a, "gemini_native"):
                         lines.append(f"| `{a}` | {claim} | **{verdict}** | {evidence} |")
+                    p_arm = paired_comparison(by_case, "gemini_native", a)
+                    no_gain = p_arm["metadata_overhead_no_turn_gain_cases"]
+                    if no_gain:
+                        disclosures.append(
+                            f"- `{a}` single-call metadata overhead without turn reduction: "
+                            f"{format_metadata_overhead_disclosure(no_gain)}"
+                        )
                 lines.append("")
+                if disclosures:
+                    lines.append("**Honest Single-Call Metadata Overhead Disclosures (No Turn Reduction):**")
+                    lines.extend(disclosures)
+                    lines.append("")
 
         # 3.1 Strictly Paired Aggregate Summary (Fixes 0/N-case drop distortion!)
         lines.extend([

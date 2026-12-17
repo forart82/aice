@@ -1,0 +1,41 @@
+{
+  "id": "HO26_symfony_php_twig",
+  "title": "Symfony PHP + Twig + SQL cross-language tax-inclusive billing total refactor",
+  "tier": "C",
+  "split": "sealed",
+  "category": "feature_refactor",
+  "hypothesis": "Across a realistic Symfony PHP 8.3 + Twig + SQL order-billing repository where renaming totalAmount to taxInclusiveTotal and fixing discounted/B2B-reverse-charge VAT spans OrderController.php, sibling AdminOrderController.php, two Twig templates (show.html.twig and invoice.html.twig), OrderSummary DTO, TaxCalc, OrderRepository, SQL schema/queries, and tests, cross-language symbol/template relations and sibling discovery should reduce LLM turns and avoid missed-sibling retries while achieving 100% pass rate and zero PHP lint warnings.",
+  "expected_direction": "aice_favored",
+  "languages": ["php", "twig", "sql"],
+  "required_toolchains": ["php", "python3", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 420,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": [
+      "src/**",
+      "templates/**",
+      "sql/**",
+      "tests/**"
+    ]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 4
+  }
+}

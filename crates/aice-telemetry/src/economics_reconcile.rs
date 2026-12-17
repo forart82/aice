@@ -109,6 +109,9 @@ pub(crate) struct ReconciledFailure {
     pub(crate) command: CanonicalTelemetryCommand,
     pub(crate) aice_tokens: usize,
     pub(crate) wasted_input: Option<usize>,
+    pub(crate) timestamp_ms: u64,
+    pub(crate) surface: String,
+    pub(crate) is_partial_hint: bool,
 }
 
 pub(crate) fn is_non_telemetry_command_error(err: &TelemetryErrorEvent) -> bool {
@@ -164,8 +167,10 @@ pub(crate) fn reconcile_failures<'a>(
         }
         let mut wasted = ev.wasted_input_tokens;
         let mut cmd = ev.classify_command();
+        let mut is_partial_hint = false;
         if let Some(idx) = matched {
             used[idx] = true;
+            is_partial_hint = errs[idx].error_message.contains("PARTIAL");
             if let Some(ew) = errs[idx].wasted_input_tokens
                 && wasted.is_none_or(|w| ew > w)
             {
@@ -182,6 +187,9 @@ pub(crate) fn reconcile_failures<'a>(
             command: cmd,
             aice_tokens: ev.aice_cl100k,
             wasted_input: wasted,
+            timestamp_ms: ev.timestamp_ms,
+            surface: ev.surface.clone(),
+            is_partial_hint,
         });
     }
     let mut unmatched = Vec::new();
@@ -192,6 +200,9 @@ pub(crate) fn reconcile_failures<'a>(
                 command: classify_error_command(err),
                 aice_tokens: 0,
                 wasted_input: err.wasted_input_tokens,
+                timestamp_ms: err.timestamp_ms,
+                surface: err.surface.clone(),
+                is_partial_hint: err.error_message.contains("PARTIAL"),
             });
         }
     }
