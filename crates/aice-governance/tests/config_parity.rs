@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use aice_governance::{
-    AiceMode, FindOp, GovernanceError, JsonValue, OutputSurface, PipelineRequest, ReadOp, WriteOp,
-    authorize, find_project_root, load_config_checked, parse_json, project_status,
+    AiceSurfaceMode, FindOp, GovernanceError, JsonValue, OutputSurface, PipelineRequest, ReadOp,
+    WriteOp, authorize, find_project_root, load_config_checked, parse_json, project_status,
     set_project_enabled, strip_jsonc_comments,
 };
 
@@ -118,11 +118,19 @@ fn discovery_precedence_jsonc_bare_cr_surrogates_and_fail_closed() {
     let dir = fresh_dir("precedence");
     // GOV-05: .aicerc discovered when aice.config.json absent, over package.json#aice
     std::fs::write(dir.join("package.json"), r#"{"name":"p","aice":{"enabled":false}}"#).unwrap();
-    std::fs::write(dir.join(".aicerc"), "\u{FEFF}// bare-cr comment\r{\"enabled\": true, \"mode\": \"isolated\"}\r").unwrap();
+    std::fs::write(dir.join(".aicerc"), "\u{FEFF}// bare-cr comment\r{\"enabled\": true, \"mode\": \"isolated\", \"isolated\": true, \"watermark\": false, \"targetLanguage\": \"rust\", \"sourceDir\": \"app\", \"outDir\": \".out\"}\r").unwrap();
     let cfg = load_config_checked(&dir).expect("load .aicerc");
     assert!(cfg.enabled);
-    assert_eq!(cfg.mode, AiceMode::Isolated);
-    assert!(cfg.isolated);
+    assert_eq!(cfg.surface_mode, AiceSurfaceMode::Cli);
+    assert_eq!(cfg.extra_fields.get("isolated"), Some(&JsonValue::Bool(true)));
+    assert_eq!(cfg.extra_fields.get("watermark"), Some(&JsonValue::Bool(false)));
+    assert_eq!(cfg.extra_fields.get("targetLanguage"), Some(&JsonValue::String("rust".into())));
+    // Enabling strips all legacy keys cleanly without breaking user config
+    let _ = set_project_enabled(&dir, true, false).expect("enable strips legacy keys");
+    let raw_after = std::fs::read_to_string(dir.join(".aicerc")).unwrap();
+    for dead in ["isolated", "watermark", "targetLanguage", "sourceDir", "outDir"] {
+        assert!(!raw_after.contains(dead), "legacy key '{dead}' should be stripped:\n{raw_after}");
+    }
 
     // package.json#aice fallback when neither aice.config.json nor .aicerc exists
     std::fs::remove_file(dir.join(".aicerc")).unwrap();

@@ -75,13 +75,7 @@ pub(crate) fn run(
             };
             Ok(seal_simple(governed, out, String::new(), 0))
         }
-        AdminAction::Config {
-            dir,
-            enable,
-            disable,
-            force,
-            json,
-        } => run_config(governed, dir, *enable, *disable, *force, *json),
+        AdminAction::Config { dir, json } => run_config(governed, dir, *json),
         AdminAction::Agents {
             action,
             agent,
@@ -134,46 +128,15 @@ pub(crate) fn run(
 fn run_config(
     governed: &AdminGoverned,
     dir: &std::path::Path,
-    enable: bool,
-    disable: bool,
-    force: bool,
     json: bool,
 ) -> Result<PipelineResult<Executed>, PipelineError> {
-    if enable && disable {
-        return Err(PipelineError::Execution(
-            "Cannot combine --enable and --disable".to_string(),
-        ));
-    }
-    let mut err = String::new();
-    let report = if enable {
-        let (mut rep, mut sync) =
-            set_project_enabled(dir, true, force).map_err(PipelineError::Execution)?;
-        if let Some(idiom_sync) = crate::idiom_support::sync_pinned_idioms_for_enable(
-            &rep.project_root,
-            rep.mode,
-            force,
-            false,
-        ) {
-            rep = rep.with_sync(&idiom_sync);
-            sync = idiom_sync;
-        }
-        if let Some(reason) = sync.skipped_reason {
-            err = format!("warning: {reason}\n");
-        }
-        rep
-    } else if disable {
-        set_project_enabled(dir, false, false)
-            .map_err(PipelineError::Execution)?
-            .0
-    } else {
-        project_status(dir).map_err(PipelineError::Execution)?
-    };
+    let report = project_status(dir).map_err(PipelineError::Execution)?;
     let out = if json {
         report.to_json_string()
     } else {
         report.format_status_text()
     };
-    Ok(seal_simple(governed, out, err, 0))
+    Ok(seal_simple(governed, out, String::new(), 0))
 }
 
 fn run_agents(

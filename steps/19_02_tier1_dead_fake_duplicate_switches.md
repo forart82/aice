@@ -1,0 +1,14 @@
+# Step 19_02: Tier 1 — Remove Dead, Fake, Duplicate & Misleading Switches
+- **Type:** Child (Parent: 19)
+- **SSOT Target:** `SPEC.md` §§2–3 (strict zero dead/fake/duplicate CLI flags, config fields, heredoc modifier aliases, and MCP runtime drift)
+- **TDD (No Mocking Data):**
+  - Config ghosts (`aice-governance`): delete `AiceMode`, `mode`, `isolated`, `target_language`, `watermark`, `source_dir`, `out_dir` (final field deletion in Wave 2A merge with `aice-find-engine`); prove legacy `aice.config.json`/`.aicerc` with `"mode":"isolated"`, `"isolated":true`, `"watermark":false`, `"targetLanguage":"rust"`, `"sourceDir":"src"`, `"outDir":".aice-build"` still loads cleanly via `extra_fields` and strips legacy keys on `aice enable`/`disable`.
+  - Hard-reject dead/duplicate CLI switches with clear errors: `--color`/`--no-color`, `splice --in-place`/`--inPlace`, `agents setup --hook=nudge|strict` (while keeping `aice doctor` warning and `agents setup` auto-upgrade of legacy settings files), `config --enable|--disable|--force` (pointing to `aice enable`/`disable`), `gain -i`/`--interactive`, `read --search`/`--files`/`--filesOnly` (pointing to `aice search`/`aice find`), `splice -t`/`--template`/`-b`/`--body`.
+  - Unify 3 drifted flag tables (`cli.rs`, `flags_norm.rs`, `cmd_write_targets.rs`) and 4 duplicated `take_opt_val` helpers into `crates/aice-cli/src/cli_flags.rs`.
+  - Canonicalize heredoc modifiers in lockstep (`aice-governance/src/heredoc_targets.rs` + `aice-batch-write/src/stream_header.rs`) to ONLY `:delete`, `:overwrite`, `:create`, `:eof`, `@replace-docs`, `@clone(...)`, `--force`; prove legacy `(delete)`, `-d`, `--delete`, `(overwrite)`, `--overwrite`, `(create)`, `--create`, `(force)`, `@strip-docs`, `@drop-docs`, `(clone ...)` are rejected.
+- **BDD / HEBAR (No Mocking Data):**
+  - Real compiled `aice` CLI & `aice mcp` invocations verifying hard rejection of every removed switch and clean upgrade of legacy configs/hooks.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - `aice-find-engine` still reads `AiceConfig.source_dir`/`out_dir` and `aice-batch-write` still references `WriteOp.in_place`/`template`/`body` until Wave 2A merges `@cli-gov` and `@engines`; those 5 struct fields remain temporarily as unused defaults during Wave 1 and are deleted completely in Wave 2A.
+- **Verified Result:** `Pending`

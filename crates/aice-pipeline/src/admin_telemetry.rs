@@ -19,7 +19,6 @@ pub(crate) fn run_telemetry_admin(
             project,
             unique,
             all,
-            interactive,
             json,
             reset,
             yes,
@@ -54,7 +53,7 @@ pub(crate) fn run_telemetry_admin(
                 drop_ephemeral: !*all && !has_override,
             };
             let report = build_gain_report(&query);
-            let expanded = *interactive || *all;
+            let expanded = *all;
             let out = if *json {
                 if !*all
                     && project.is_some()

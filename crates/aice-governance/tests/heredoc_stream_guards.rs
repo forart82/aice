@@ -134,12 +134,10 @@ fn heredoc_strips_all_modifiers_and_catches_unindented_escapes() {
     let stream = concat!(
         "=== src/a.rs:a:delete ===\n",
         "=== src/a.rs:a @replace-docs ===\npub fn a() {}\n",
-        "=== src/a.rs:a @strip-docs ===\npub fn a() {}\n",
-        "=== src/a.rs:a @drop-docs ===\npub fn a() {}\n",
         "=== src/a.rs:b @clone(a) ===\n",
-        "=== src/a.rs:c (clone a) ===\n",
         "=== src/a.rs:c --insert-after a ===\npub fn c() {}\n",
         "=== src/b.rs --insert-before=\"b\" ===\npub fn pre() {}\n",
+        "=== src/b.rs:overwrite --force ===\npub fn b() {}\n",
     );
     let gov = authorize(PipelineRequest::new(
         write_op(None, None, Some(stream)),

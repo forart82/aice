@@ -63,14 +63,16 @@ fn hook_mode_upgrade_preservation_and_global_rules_explicit() {
     fs::create_dir_all(home.join(".gemini/config")).unwrap();
     fs::write(home.join(".claude.json"), "{}\n").unwrap();
 
-    // HookMode::parse accepts active/on/nudge/strict -> Active, off/none/disabled -> Off
-    for raw in ["active", "on", "nudge", "strict", "ACTIVE"] {
+    // HookMode::parse accepts strictly active | off (retiring legacy nudge/strict/on/none/disabled)
+    for raw in ["active", "ACTIVE"] {
         assert_eq!(HookMode::parse(raw), Some(HookMode::Active));
     }
-    for raw in ["off", "none", "disabled", "OFF"] {
+    for raw in ["off", "OFF"] {
         assert_eq!(HookMode::parse(raw), Some(HookMode::Off));
     }
-    assert_eq!(HookMode::parse("invalid"), None);
+    for rejected in ["nudge", "strict", "on", "none", "disabled", "invalid"] {
+        assert_eq!(HookMode::parse(rejected), None, "legacy/invalid hook mode '{rejected}' must be rejected");
+    }
 
     // 1. Fresh setup without --hook keeps hooks Off (no script created)
     let base_opts = AgentSetupOptions {
@@ -335,9 +337,9 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
         ("=== src/new.rs ===:create\npub fn n() {}\n", "new.rs"),
         ("=== src/old.rs ===:delete\n", "old.rs"),
         ("=== tests/foo.js ===--force\nlet y = 2;\n", "foo.js"),
-        ("=== tests/foo.js ===--overwrite\nlet y = 2;\n", "foo.js"),
-        ("=== src/new.rs ===--create\npub fn n() {}\n", "new.rs"),
-        ("=== src/old.rs ===--delete\n", "old.rs"),
+        ("=== tests/foo.js ===:overwrite\nlet y = 2;\n", "foo.js"),
+        ("=== src/new.rs:create ===\npub fn n() {}\n", "new.rs"),
+        ("=== src/old.rs:delete ===\n", "old.rs"),
     ] {
         let req = PipelineRequest::new(
             WriteOp {
@@ -413,18 +415,23 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
         assert!(!doc.contains("mcp/aice/*.json"), "Antigravity-only mcp/aice/*.json must NOT leak into universal rule card: {doc}");
     }
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("2-4 targets (`<8KB`)"));
-    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("{filesOnly:true,depth:2}"));
-    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("lines:\"1-200\""));
-    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("outline:true"));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("{path:\"dir/\"}"));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("{glob:\"*.rs\"}"));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("lines:\"1-80\""));
+    assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("f:outline"));
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("1 `aice_splice` call for 2-4 files"));
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== f1 ==="));
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== f2 ==="));
     assert!(MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("=== f:overwrite ==="));
-    assert!(MANDATORY_AGENT_RULES_MARKDOWN.contains("{filesOnly:true}"));
-    assert!(ALWAYS_ON_AICE_RULE_FILE.contains("{filesOnly:true}"));
+    assert!(!MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("filesOnly"));
+    assert!(!MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("full:true"));
+    assert!(!MANDATORY_AGENT_RULES_MCP_MARKDOWN.contains("depth:"));
+    assert!(MANDATORY_AGENT_RULES_MARKDOWN.contains("{path:\"dir/\"}"));
+    assert!(ALWAYS_ON_AICE_RULE_FILE.contains("{path:\"dir/\"}"));
     for doc in [MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN, ALWAYS_ON_AICE_RULE_FILE] {
         assert!(doc.contains("aice verify \"<test_cmd>\""), "missing explicit verify test_cmd in: {doc}");
         assert!(!doc.contains("`aice verify`"), "bare aice verify must be gone: {doc}");
+        assert!(!doc.contains("--stdin"), "retired --stdin must NOT appear in rule card: {doc}");
     }
     let _ = fs::remove_dir_all(&dir);
 }

@@ -26,7 +26,7 @@ fn unquote_yaml_scalar(s: &str) -> &str {
     }
 }
 
-pub fn has_aider_yaml_str(existing: &str, conventions_path: &str) -> bool {
+pub(crate) fn has_aider_yaml_str(existing: &str, conventions_path: &str) -> bool {
     let mut in_read = false;
     for line in existing.lines() {
         let indent = line.len() - line.trim_start().len();
@@ -58,7 +58,7 @@ pub fn has_aider_yaml_str(existing: &str, conventions_path: &str) -> bool {
     false
 }
 
-pub fn upsert_aider_yaml_str(
+pub(crate) fn upsert_aider_yaml_str(
     existing: Option<&str>,
     conventions_path: &str,
     path_label: &str,
@@ -115,7 +115,7 @@ pub fn upsert_aider_yaml_str(
     Ok(format!("{}\n", out.join("\n").trim_end()))
 }
 
-pub fn remove_aider_yaml_str(existing: &str, conventions_path: &str) -> Option<Option<String>> {
+pub(crate) fn remove_aider_yaml_str(existing: &str, conventions_path: &str) -> Option<Option<String>> {
     if !has_aider_yaml_str(existing, conventions_path) {
         return None;
     }
@@ -168,7 +168,7 @@ pub fn remove_aider_yaml_str(existing: &str, conventions_path: &str) -> Option<O
     if trimmed.is_empty() { Some(None) } else { Some(Some(format!("{trimmed}\n"))) }
 }
 
-pub fn has_goose_yaml_str(existing: &str) -> bool {
+pub(crate) fn has_goose_yaml_str(existing: &str) -> bool {
     let mut in_ext = false;
     for line in existing.lines() {
         let indent = line.len() - line.trim_start().len();
@@ -183,10 +183,6 @@ pub fn has_goose_yaml_str(existing: &str) -> bool {
         }
     }
     false
-}
-
-pub fn upsert_goose_yaml_str(existing: Option<&str>, path_label: &str) -> Result<String, String> {
-    upsert_goose_yaml_str_with_cmd(existing, path_label, "aice")
 }
 
 pub fn upsert_goose_yaml_str_with_cmd(
@@ -229,7 +225,7 @@ pub fn upsert_goose_yaml_str_with_cmd(
     Ok(format!("{}\n", out.join("\n").trim_end()))
 }
 
-pub fn remove_goose_yaml_str(existing: &str) -> Option<String> {
+pub(crate) fn remove_goose_yaml_str(existing: &str) -> Option<String> {
     if !has_goose_yaml_str(existing) {
         return None;
     }

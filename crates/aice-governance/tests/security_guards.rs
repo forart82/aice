@@ -2,9 +2,8 @@ use std::path::{Path, PathBuf};
 
 use aice_governance::{
     BinaryProbeResult, GovernanceError, OutputSurface, PipelineRequest, ReadOp, WriteOp, authorize,
-    is_binary_extension, is_valid_selector_tail, parse_json, probe_binary, probe_bytes,
-    probe_bytes_with_partial, probe_file, strip_jsonc_comments,
-    target_spec::has_regex_selector_part,
+    has_regex_selector_part, is_binary_extension, is_valid_selector_tail, parse_json, probe_binary,
+    probe_bytes, probe_bytes_with_partial, probe_file, strip_jsonc_comments,
 };
 
 fn fresh_dir(name: &str) -> PathBuf {

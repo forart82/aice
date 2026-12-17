@@ -15,15 +15,11 @@ const LATEST_MCP_VERSION: &str = "2025-11-25";
 const MCP_INIT_INSTRUCTIONS: &str = "Use aice_read (2-4 targets/call or parallel) and aice_splice (2-4 files/call via === file ===; minimal <<< === >>> hunks) for workspace I/O.";
 
 pub fn build_initialize_result() -> JsonValue { build_initialize_result_for(None) }
-pub fn build_initialize_result_for(params: Option<&JsonValue>) -> JsonValue {
-    build_initialize_result_with_note(params, None)
+pub(crate) fn build_initialize_result_for(params: Option<&JsonValue>) -> JsonValue {
+    build_initialize_result_with_note_and_idioms(params, None, None)
 }
 
-pub fn build_initialize_result_with_note(params: Option<&JsonValue>, note: Option<&str>) -> JsonValue {
-    build_initialize_result_with_note_and_idioms(params, note, None)
-}
-
-pub fn build_initialize_result_with_note_and_idioms(
+pub(crate) fn build_initialize_result_with_note_and_idioms(
     params: Option<&JsonValue>,
     note: Option<&str>,
     pinned_idioms_table: Option<&str>,
@@ -62,15 +58,7 @@ const AICE_MARKERS: [&str; 3] = ["aice.config.json", ".aicerc", ".aice-build"];
 const PROJECT_MARKERS: [&str; 6] = ["package.json", "composer.json", "Cargo.toml", "go.mod", "pyproject.toml", ".git"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkspaceRootResolution {
-    Adopted(PathBuf),
-    LaunchDisabledWithOverride { launch_root: PathBuf, requested: String },
-    ExplicitTargetDisabled { target_root: PathBuf },
-    KeepLaunch,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkspaceRootsResolution {
+pub(crate) enum WorkspaceRootsResolution {
     Adopted(Vec<PathBuf>),
     LaunchDisabledWithOverride { launch_root: PathBuf, requested: String },
     ExplicitTargetDisabled { target_root: PathBuf },
@@ -100,25 +88,13 @@ fn collect_root_candidates(params: Option<&JsonValue>) -> Vec<&str> {
 }
 
 pub fn resolve_workspace_root(params: Option<&JsonValue>, launch_cwd: &Path) -> Option<PathBuf> {
-    match resolve_workspace_root_detailed(params, launch_cwd) {
-        WorkspaceRootResolution::Adopted(p) => Some(p),
+    match resolve_workspace_roots_detailed(params, launch_cwd) {
+        WorkspaceRootsResolution::Adopted(roots) => roots.into_iter().next(),
         _ => None,
     }
 }
 
-pub fn resolve_workspace_root_detailed(
-    params: Option<&JsonValue>,
-    launch_cwd: &Path,
-) -> WorkspaceRootResolution {
-    match resolve_workspace_roots_detailed(params, launch_cwd) {
-        WorkspaceRootsResolution::Adopted(roots) => roots.into_iter().next().map_or(WorkspaceRootResolution::KeepLaunch, WorkspaceRootResolution::Adopted),
-        WorkspaceRootsResolution::LaunchDisabledWithOverride { launch_root, requested } => WorkspaceRootResolution::LaunchDisabledWithOverride { launch_root, requested },
-        WorkspaceRootsResolution::ExplicitTargetDisabled { target_root } => WorkspaceRootResolution::ExplicitTargetDisabled { target_root },
-        WorkspaceRootsResolution::KeepLaunch => WorkspaceRootResolution::KeepLaunch,
-    }
-}
-
-pub fn resolve_workspace_roots_detailed(
+pub(crate) fn resolve_workspace_roots_detailed(
     params: Option<&JsonValue>,
     launch_cwd: &Path,
 ) -> WorkspaceRootsResolution {

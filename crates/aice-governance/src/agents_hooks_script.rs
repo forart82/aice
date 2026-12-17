@@ -124,10 +124,8 @@ def deny(mode, tool_label):
 
 def norm_level(raw):
     v = str(raw or "").strip().lower()
-    if v in ("off", "none", "disabled"):
+    if v == "off":
         return "off"
-    if v in ("active", "on", "nudge", "strict"):
-        return "active"
     return "active"
 
 
@@ -243,7 +241,7 @@ def main():
     for a in sys.argv[1:]:
         if a.startswith("--hook="):
             level = norm_level(a.split("=", 1)[1])
-        elif a.lower() in ("off", "none", "disabled", "active", "on", "nudge", "strict"):
+        elif a.lower() in ("off", "active"):
             level = norm_level(a)
     try:
         raw = sys.stdin.read()

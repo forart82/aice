@@ -1,0 +1,18 @@
+# Step 19_03: Tier 2 — Intent-First Auto-Policies & Slim 6+6 MCP Surface
+- **Type:** Child (Parent: 19)
+- **SSOT Target:** `SPEC.md` §§2–3 (AI states *what* it needs; AICE owns *how*, token budgets, formatting, and unbypassable safety)
+- **TDD (No Mocking Data):**
+  - Auto-stdin on `aice splice`: piped/heredoc `aice splice << 'EOF'` succeeds automatically without `--stdin` via `std::io::stdin().is_terminal()`; interactive TTY with no payload returns clean parse error instead of hanging; legacy `--stdin` accepted silently as hidden no-op.
+  - Silent grep-habit absorption: `pre_tool_use.py` (`agents_hooks_translate.rs`) + `flags_norm.rs` silently absorb/translate `-n`, `-r`/`-R`, `-E`, `-H`, `-i`, `-F`, `-l`, `-C`, `-A`, `-B` on `aice search` while exposing ZERO grep flags in `AGENTS.md`, `--help`, or MCP schemas.
+  - Slim 1:1 strict MCP schemas + runtime validation (`-32602` on any unknown key):
+    - `aice_read` (6 keys): `glob`, `lines`, `path`, `paths`, `search`, `symbol` (verify `path: "dir/"`, `{}`, and `glob` route cleanly to `find`!).
+    - `aice_splice` (6 keys): `code`, `delete`, `diff`, `dryRun`, `filePath`, `symbol`.
+    - `CANONICAL_MCP_TOOLS_JSON` (`economics_reconcile.rs`) stays byte-exact with `build_tools_list_result()`.
+  - Engine auto-policies (`@engines`): density-adaptive search (`1-5` / `6-20` / `>20` files under `8.8 KB` cap), smart-case + safe literal fallback on unclosed leading `/`, unified auto-create under unbypassable `SyntaxFirewall`, and unconditional `file:Lstart-Lend`/`file:Symbol` escape hatch.
+  - Rule cards (`rules_markdown.rs`): all 4 cards strictly `<= 300` cl100k tokens, `instructions.md <= 30L / < 1600B`, zero `--stdin` or AI micromanagement knobs.
+- **BDD / HEBAR (No Mocking Data):**
+  - Real `aice mcp` JSON-RPC calls testing all 6 `aice_read` keys, all 6 `aice_splice` keys, `-32602` rejection of pruned keys (`raw`, `full`, `maxTokens`, `edits`, `batch`, `preserveDocs`, `in_place`), and real piped `aice splice << 'EOF'` without `--stdin`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Slimming MCP keys removes `raw`/`full`/`outline`/`filesOnly`/`edits`/`batch` from `aice_read`/`aice_splice`; live Tier C OOS benchmarks (`HO16–HO26`) must verify this does not increase `-32602` retry turns or degrade billable quota $Q(S)$.
+- **Verified Result:** `Pending`

@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub use crate::config_discovery::{
-    AiceConfig, AiceMode, AiceSurfaceMode, IDIOMS_CONFIG_FILE, find_idioms_config_path,
-    find_project_root, load_idioms_config_raw, strip_jsonc_comments,
-    strip_jsonc_comments_checked,
+use crate::config_discovery::{
+    AiceConfig, AiceSurfaceMode, discover_config_checked, find_project_root,
+    parse_jsonc_object_file,
 };
-use crate::config_discovery::{discover_config_checked, parse_jsonc_object_file};
 pub use crate::config_report::{ConfigPatch, ProjectStatusReport};
 use crate::json::JsonValue;
 use crate::rules_sync::{RulesSyncStatus, sync_project_workspace_rules_with_opts};
@@ -187,17 +185,13 @@ pub fn save_config(project_root: &Path, patch: &ConfigPatch) -> Result<AiceConfi
     }
 
     if patch.strip_legacy_keys {
-        for (k, def) in [
-            ("mode", JsonValue::String("side-by-side".into())),
-            ("sourceDir", JsonValue::String("src".into())),
-            ("outDir", JsonValue::String(".aice-build".into())),
-            ("targetLanguage", JsonValue::String("typescript".into())),
-            ("isolated", JsonValue::Bool(false)),
-            ("watermark", JsonValue::Bool(true)),
-        ] {
-            if existing.get(k) == Some(&def) {
-                existing.remove(k);
-            }
+        if let Some(JsonValue::String(m)) = existing.get("mode")
+            && matches!(m.as_str(), "side-by-side" | "isolated" | "twinless")
+        {
+            existing.remove("mode");
+        }
+        for k in ["sourceDir", "outDir", "targetLanguage", "isolated", "watermark"] {
+            existing.remove(k);
         }
     }
 
@@ -230,10 +224,6 @@ fn validate_target_dir(dir: &Path) -> Result<PathBuf, String> {
 
 pub fn set_project_enabled(dir: &Path, enabled: bool, force: bool) -> Result<(ProjectStatusReport, RulesSyncStatus), String> {
     set_project_enabled_with_opts(dir, enabled, None, force, false)
-}
-
-pub fn set_project_enabled_with_mode(dir: &Path, enabled: bool, mode: Option<AiceSurfaceMode>, force: bool) -> Result<(ProjectStatusReport, RulesSyncStatus), String> {
-    set_project_enabled_with_opts(dir, enabled, mode, force, false)
 }
 
 pub fn set_project_enabled_with_opts(

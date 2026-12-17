@@ -31,7 +31,7 @@ pub fn resolve_gains_path_with(
     resolve_aice_home().join("telemetry").join("gains.jsonl")
 }
 
-pub fn resolve_errors_path_with(
+pub(crate) fn resolve_errors_path_with(
     explicit: Option<&Path>,
     env_fn: &dyn Fn(&str) -> Option<String>,
 ) -> PathBuf {
@@ -45,7 +45,7 @@ pub fn resolve_errors_path_with(
         .unwrap_or_else(|| PathBuf::from("errors.jsonl"))
 }
 
-pub fn resolve_routing_path_with(
+pub(crate) fn resolve_routing_path_with(
     explicit: Option<&Path>,
     env_fn: &dyn Fn(&str) -> Option<String>,
 ) -> PathBuf {
@@ -57,10 +57,6 @@ pub fn resolve_routing_path_with(
         .parent()
         .map(|d| d.join("routing.jsonl"))
         .unwrap_or_else(|| PathBuf::from("routing.jsonl"))
-}
-
-pub fn resolve_routing_path() -> PathBuf {
-    resolve_routing_path_with(None, &std_env)
 }
 
 pub fn has_telemetry_override_with(
@@ -109,7 +105,7 @@ pub fn is_ephemeral_path(path: &Path) -> bool {
         || trim.contains("/aice_golden_")
 }
 
-pub fn is_ephemeral_workspace_with(
+pub(crate) fn is_ephemeral_workspace_with(
     cwd: Option<&Path>,
     project_root: Option<&Path>,
     target_path: Option<&Path>,
@@ -223,7 +219,7 @@ pub fn detect_caller_agent(surface: &str) -> String {
     if surface == "mcp" { "mcp".to_string() } else { "cli".to_string() }
 }
 
-pub fn is_explicit_project_path_query(filter: &str) -> bool {
+pub(crate) fn is_explicit_project_path_query(filter: &str) -> bool {
     let t = filter.trim();
     t == "."
         || t == ".."
@@ -234,7 +230,7 @@ pub fn is_explicit_project_path_query(filter: &str) -> bool {
         || t.contains('\\')
 }
 
-pub fn normalize_lexical_path(path: &Path) -> PathBuf {
+pub(crate) fn normalize_lexical_path(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
     for comp in path.components() {
@@ -257,7 +253,7 @@ pub fn normalize_lexical_path(path: &Path) -> PathBuf {
     }
 }
 
-pub fn canonicalize_or_normalize(path: &Path) -> PathBuf {
+pub(crate) fn canonicalize_or_normalize(path: &Path) -> PathBuf {
     if path.exists()
         && let Ok(canon) = std::fs::canonicalize(path)
     {

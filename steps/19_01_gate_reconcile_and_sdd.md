@@ -1,0 +1,12 @@
+# Step 19_01: Reconcile `HEAD c607ea0` Gate Drift & Author Step 19 SDD Docs
+- **Type:** Child (Parent: 19)
+- **SSOT Target:** `SPEC.md` §1 (11-crate workspace modularity invariant `<= 300` lines per `.rs` file) and `AGENTS.md` §3 (SDD Mother + Child step tracking)
+- **TDD (No Mocking Data):**
+  - Record Phase 0 audit finding: Plan `17_01` items `tests/integration/anti_bypass_audit.rs` (`idioms_crate_boundary_hygiene` + `git_meta.rs` allowlist) and `crates/aice-pipeline/src/write_flow.rs` + `writer.rs` (Step 16 Wave-3 partial-commit `0/1/2` wiring & MCP `isError: true`) **already landed in Step 17 (`0fdb9c7`)**.
+  - Update `tests/integration/modularity_gate.rs` from 10 crates to all **11** crates (adding `"aice-idioms"` and renaming `all_ten_crates_present` -> `all_eleven_crates_present`) so `crates/aice-idioms/src/**` is enforced under the `<= 300L` Rust test gate.
+  - Negative test: confirm `cargo test --test modularity_gate` and `python3 tools/check_line_limits.py` fail if any file across all 11 crates exceeds 300 lines.
+- **BDD / HEBAR (No Mocking Data):** `N/A — build/test gate alignment and SDD step authoring`
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - `modularity_gate.rs` checks `crates/*/src/**/*.rs` only; integration test files under `tests/` are intentionally exempt from the 300-line production source cap.
+- **Verified Result:** `Pending`

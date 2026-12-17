@@ -22,8 +22,8 @@ impl HookMode {
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "off" | "none" | "disabled" => Some(Self::Off),
-            "active" | "on" | "nudge" | "strict" => Some(Self::Active),
+            "off" => Some(Self::Off),
+            "active" => Some(Self::Active),
             _ => None,
         }
     }
@@ -33,7 +33,7 @@ pub fn hook_script_path(home: &Path) -> PathBuf {
     home.join(".aice").join("hooks").join("pre_tool_use.py")
 }
 
-pub fn hook_command_for_script(script_path: &Path, mode: HookMode) -> String {
+pub(crate) fn hook_command_for_script(script_path: &Path, mode: HookMode) -> String {
     let raw = script_path.display().to_string();
     let escaped = if raw.bytes().all(|b| {
         b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b':' | b'\\')
@@ -111,7 +111,7 @@ fn build_aice_hook_entry(script_path: &Path, mode: HookMode) -> JsonValue {
     JsonValue::Object(outer)
 }
 
-pub fn upsert_json_pre_tool_use_hook_str(
+pub(crate) fn upsert_json_pre_tool_use_hook_str(
     existing: Option<&str>,
     script_path: &Path,
     mode: HookMode,
@@ -140,7 +140,7 @@ pub fn upsert_json_pre_tool_use_hook_str(
     Ok(format!("{}\n", JsonValue::Object(root).to_pretty_string()))
 }
 
-pub fn remove_json_pre_tool_use_hook_str(existing: &str) -> Option<String> {
+pub(crate) fn remove_json_pre_tool_use_hook_str(existing: &str) -> Option<String> {
     let stripped = strip_jsonc_comments(existing).trim().to_string();
     if stripped.is_empty() {
         return None;
@@ -188,7 +188,7 @@ pub fn detect_json_pre_tool_use_hook_mode(existing: &str) -> Option<HookMode> {
     pre.iter().find_map(extract_mode_from_entry)
 }
 
-pub const AGY_HOOK_GROUP_NAME: &str = "aice-guard";
+const AGY_HOOK_GROUP_NAME: &str = "aice-guard";
 
 fn build_agy_hook_group(script_path: &Path, mode: HookMode) -> JsonValue {
     let mut inner = BTreeMap::new();
@@ -213,7 +213,7 @@ fn agy_group_has_aice_hook(val: &JsonValue) -> bool {
         .is_some_and(|arr| arr.iter().any(entry_is_aice_hook))
 }
 
-pub fn upsert_agy_hooks_json_str(
+pub(crate) fn upsert_agy_hooks_json_str(
     existing: Option<&str>,
     script_path: &Path,
     mode: HookMode,
@@ -225,7 +225,7 @@ pub fn upsert_agy_hooks_json_str(
     Ok(format!("{}\n", JsonValue::Object(root).to_pretty_string()))
 }
 
-pub fn remove_agy_hooks_json_str(existing: &str) -> Option<String> {
+pub(crate) fn remove_agy_hooks_json_str(existing: &str) -> Option<String> {
     let stripped = strip_jsonc_comments(existing).trim().to_string();
     if stripped.is_empty() {
         return None;

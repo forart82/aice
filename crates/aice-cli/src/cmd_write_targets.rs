@@ -8,21 +8,7 @@ use aice_governance::{
 use aice_pipeline::is_disallowed_write_selector;
 
 use crate::cli::CliParseError;
-
-pub(crate) fn take_opt_val(
-    args: &[String],
-    i: &mut usize,
-    flag: &str,
-) -> Result<String, CliParseError> {
-    if let Some((_, val)) = args[*i].split_once('=') {
-        return Ok(val.to_string());
-    }
-    let next = args
-        .get(*i + 1)
-        .ok_or_else(|| CliParseError::Message(format!("missing value for {flag}")))?;
-    *i += 1;
-    Ok(next.clone())
-}
+use crate::cli_flags::{CmdKind, flag_takes_value};
 
 pub(crate) fn empty_write_op() -> WriteOp {
     WriteOp {
@@ -58,6 +44,41 @@ pub(crate) fn read_stdin_payload() -> Result<String, CliParseError> {
     Ok(buf)
 }
 
+pub(crate) fn populate_stdin_payload<F>(
+    op: &mut WriteOp,
+    edits_stdin: bool,
+    batch_stdin: bool,
+    stdin_consumed: bool,
+    stdin_is_tty: bool,
+    mut read_stdin: F,
+) -> Result<(), CliParseError>
+where
+    F: FnMut() -> Result<String, CliParseError>,
+{
+    if edits_stdin {
+        op.edits = Some(read_stdin()?);
+    } else if batch_stdin {
+        op.batch = Some(read_stdin()?);
+    } else if op.from_stdin && op.batch.is_none() && op.edits.is_none() && op.code.is_none() {
+        let stdin_buf = read_stdin()?;
+        if op.path.is_some() { op.code = Some(stdin_buf); } else { op.batch = Some(stdin_buf); }
+    } else if !stdin_is_tty
+        && !stdin_consumed
+        && op.batch.is_none()
+        && op.edits.is_none()
+        && op.code.is_none()
+        && op.from_file.is_none()
+        && op.delete.is_none()
+    {
+        let stdin_buf = read_stdin()?;
+        if !stdin_buf.trim().is_empty() {
+            op.from_stdin = true;
+            if op.path.is_some() { op.code = Some(stdin_buf); } else { op.batch = Some(stdin_buf); }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn consume_stdin_flag(stdin_consumed: &mut bool) -> Result<(), CliParseError> {
     if *stdin_consumed {
         return Err(CliParseError::Message(
@@ -83,30 +104,6 @@ pub(crate) fn stage_flag_payload(
         *slot = Some(val);
     }
     Ok(())
-}
-
-fn splice_flag_takes_value(arg: &str) -> bool {
-    if arg.contains('=') {
-        return false;
-    }
-    matches!(
-        arg,
-        "-f"
-            | "--file"
-            | "-s"
-            | "--symbol"
-            | "-c"
-            | "--code"
-            | "-t"
-            | "--template"
-            | "-b"
-            | "--body"
-            | "--from"
-            | "--insert-after"
-            | "--insert-before"
-            | "--edits"
-            | "--batch"
-    )
 }
 
 fn is_regex_selector_expr(tok: &str) -> bool {
@@ -187,7 +184,7 @@ fn has_following_file_or_positional(args: &[String], start: usize) -> bool {
         if !arg.starts_with('-') {
             return true;
         }
-        if splice_flag_takes_value(arg) {
+        if flag_takes_value(CmdKind::Splice, arg) {
             j += 2;
         } else {
             j += 1;

@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use aice_governance::{
@@ -14,21 +15,34 @@ use aice_telemetry::{TelemetryOpKind, with_suppressed_telemetry};
 use crate::{record_batch_error_only, record_write_failure};
 
 use crate::cli::CliParseError;
+use crate::cli_flags::take_opt_val;
 use crate::cmd_write_quotes::{normalize_quoted_heredoc_headers, unquote_target_spec};
 use crate::cmd_write_targets::{
     consume_stdin_flag, empty_write_op, has_pending_manifest_target, is_batch_write_op,
-    read_stdin_payload, resolve_manifest_files, should_consume_delete_arg, stage_flag_payload,
-    take_opt_val,
+    populate_stdin_payload, read_stdin_payload, resolve_manifest_files, should_consume_delete_arg,
+    stage_flag_payload,
 };
 
-pub fn parse_write_args(args: &[String], cwd: &Path) -> Result<WriteOp, CliParseError> {
-    parse_write_args_with_stdin(args, cwd, read_stdin_payload)
+pub(crate) fn parse_write_args(args: &[String], cwd: &Path) -> Result<WriteOp, CliParseError> {
+    parse_write_args_with_stdin_mode(args, cwd, std::io::stdin().is_terminal(), read_stdin_payload)
 }
 
 pub fn parse_write_args_with_stdin<F>(
     args: &[String],
     cwd: &Path,
-    mut read_stdin: F,
+    read_stdin: F,
+) -> Result<WriteOp, CliParseError>
+where
+    F: FnMut() -> Result<String, CliParseError>,
+{
+    parse_write_args_with_stdin_mode(args, cwd, true, read_stdin)
+}
+
+pub fn parse_write_args_with_stdin_mode<F>(
+    args: &[String],
+    cwd: &Path,
+    stdin_is_tty: bool,
+    read_stdin: F,
 ) -> Result<WriteOp, CliParseError>
 where
     F: FnMut() -> Result<String, CliParseError>,
@@ -47,7 +61,11 @@ where
                 "--create" => op.create = true,
                 "--overwrite" => op.overwrite = true,
                 "--force" => op.force = true,
-                "--in-place" => op.in_place = true,
+                "--in-place" | "--inPlace" | "--inPlace=true" => {
+                    return Err(CliParseError::Message(format!(
+                        "unknown option '{arg}' for 'splice' (splice always edits files in place)"
+                    )));
+                }
                 "--diff" => op.diff = true,
                 "--json" => op.json = true,
                 "--no-preserve-docs" => op.preserve_docs = false,
@@ -60,10 +78,11 @@ where
                 }
                 "-s" | "--symbol" => op.symbol = Some(take_opt_val(args, &mut i, "-s/--symbol")?),
                 "-c" | "--code" => op.code = Some(take_opt_val(args, &mut i, "-c/--code")?),
-                "-t" | "--template" => {
-                    op.template = Some(take_opt_val(args, &mut i, "-t/--template")?);
+                "-t" | "--template" | "-b" | "--body" => {
+                    return Err(CliParseError::Message(format!(
+                        "unknown option '{arg}' for 'splice' (use -c/--code or piped stdin)"
+                    )));
                 }
-                "-b" | "--body" => op.body = Some(take_opt_val(args, &mut i, "-b/--body")?),
                 "--from" => {
                     op.from_file = Some(PathBuf::from(take_opt_val(args, &mut i, "--from")?));
                 }
@@ -98,11 +117,10 @@ where
                 _ if arg.starts_with("--code=") => {
                     op.code = Some(take_opt_val(args, &mut i, "--code")?);
                 }
-                _ if arg.starts_with("--template=") => {
-                    op.template = Some(take_opt_val(args, &mut i, "--template")?);
-                }
-                _ if arg.starts_with("--body=") => {
-                    op.body = Some(take_opt_val(args, &mut i, "--body")?);
+                _ if arg.starts_with("--template=") || arg.starts_with("--body=") => {
+                    return Err(CliParseError::Message(format!(
+                        "unknown option '{arg}' for 'splice' (use -c/--code or piped stdin)"
+                    )));
                 }
                 _ if arg.starts_with("--from=") => {
                     op.from_file = Some(PathBuf::from(take_opt_val(args, &mut i, "--from")?));
@@ -142,18 +160,7 @@ where
         i += 1;
     }
 
-    if edits_stdin {
-        op.edits = Some(read_stdin()?);
-    } else if batch_stdin {
-        op.batch = Some(read_stdin()?);
-    } else if op.from_stdin && op.batch.is_none() && op.edits.is_none() && op.code.is_none() {
-        let stdin_buf = read_stdin()?;
-        if op.path.is_some() {
-            op.code = Some(stdin_buf);
-        } else {
-            op.batch = Some(stdin_buf);
-        }
-    }
+    populate_stdin_payload(&mut op, edits_stdin, batch_stdin, stdin_consumed, stdin_is_tty, read_stdin)?;
 
     if let Some(ref mut c) = op.code {
         *c = normalize_quoted_heredoc_headers(c);
@@ -227,7 +234,7 @@ where
     Ok(op)
 }
 
-pub fn run_write(mut op: WriteOp, cwd: &Path) -> i32 {
+pub(crate) fn run_write(mut op: WriteOp, cwd: &Path) -> i32 {
     let op_kind = if op.create { TelemetryOpKind::Create } else { TelemetryOpKind::Splice };
     let label = op.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "<batch-splice>".to_string());
     let mut is_batch = is_batch_write_op(&op);

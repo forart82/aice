@@ -7,7 +7,7 @@ pub use crate::rules_idioms::{
 };
 
 pub const MAX_AGENTS_MD_BYTES: usize = 22_000;
-pub const AICE_VERSION_STR: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const AICE_VERSION_STR: &str = env!("CARGO_PKG_VERSION");
 
 pub const MANDATORY_AGENT_RULES_CLI_MARKDOWN: &str = concat!(
     "<!-- AICE:START v",
@@ -16,8 +16,8 @@ pub const MANDATORY_AGENT_RULES_CLI_MARKDOWN: &str = concat!(
     "## AICE\n",
     "- Gate: `aice.config.json` (do NOT read it first); `aice disable`/`enable` if blocked.\n",
     "- ONLY `aice` (`read`/`search`/`find`/`splice`/`verify`); no native/`cat`/`sed`/`grep`/`find`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`)/call (`aice read --full f1 f2`, `f:sym`, `aice search <pat> [dir]`, `aice find -d 2`); 5+ targets: parallel `aice read` (no `output.txt`).\n",
-    "- Splice: 1 `aice splice --stdin << 'EOF'` for 2-4 files (`=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite`, NEVER wrap full replacements in `<<< >>>`) && `aice verify \"<test_cmd>\"`.\n",
+    "- Read: 2-4 targets (`<8KB`)/call (`aice read f1 f2`, `f:sym`, `f:L1-L80`, `f:outline`, `aice search <pat> [dir]`, `aice find [dir]`); 5+ targets: parallel `aice read` (no `output.txt`).\n",
+    "- Splice: 1 `aice splice << 'EOF'` for 2-4 files (`=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite`/`:delete`, NEVER wrap full replacements in `<<< >>>`) && `aice verify \"<test_cmd>\"`.\n",
     "<!-- AICE:END -->"
 );
 
@@ -28,8 +28,8 @@ pub const MANDATORY_AGENT_RULES_MCP_MARKDOWN: &str = concat!(
     "## AICE\n",
     "- Gate: `aice.config.json` (do NOT read it first); set `enabled: false` if blocked.\n",
     "- ONLY MCP `aice_read`/`aice_splice`; no native/`cat`/`sed`/`grep`/`find`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\",\"f2\"],full:true})`, `{filesOnly:true,depth:2}`, `{search:\"pat\",paths:[\"dir\"]}`, `{paths:[\"f\"],outline:true}`/`symbol`/`lines:\"1-200\"` on `>200L`); 5+: parallel `aice_read` (no `output.txt`).\n",
-    "- Splice: 1 `aice_splice` call for 2-4 files (`code:\"=== f1 ===\\n<<<\\nold\\n===\\nnew\\n>>>\\n=== f2 ===\\n...\"`, `:sym`/`:eof`); `>25L`/full: `=== f:overwrite ===` (NEVER wrap full replacements in `<<< >>>`).\n",
+    "- Read: 2-4 targets (`<8KB`)/call (`aice_read({paths:[\"f1\",\"f2\"]})`, `{path:\"dir/\"}`, `{glob:\"*.rs\"}`, `{search:\"pat\"}`, `symbol`, `lines:\"1-80\"`, `f:outline`); 5+: parallel `aice_read` (no `output.txt`).\n",
+    "- Splice: 1 `aice_splice` call for 2-4 files (`code:\"=== f1 ===\\n<<<\\nold\\n===\\nnew\\n>>>\\n=== f2 ===\\n...\"`, `:sym`/`:eof`/`:delete`); full: `=== f:overwrite ===` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->"
 );
 
@@ -48,8 +48,8 @@ pub const MANDATORY_AGENT_RULES_MARKDOWN: &str = concat!(
     "## AICE\n",
     "- Gate: `aice.config.json` (do NOT read it first); `aice disable`/`enable`.\n",
     "- ONLY `aice` (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native/`cat`/`sed`/`grep`/`find`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`) (`aice_read({paths:[\"f\"],full:true})`, `{filesOnly:true}`, `aice read f:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
-    "- Splice: 2-4 files (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'` && `aice verify \"<test_cmd>\"`); `=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite` (NEVER wrap full replacements in `<<< >>>`).\n",
+    "- Read: 2-4 targets (`<8KB`) (`aice_read({paths:[\"f\"]})`, `{path:\"dir/\"}`, `{glob:\"*.rs\"}`, `aice read f:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
+    "- Splice: 2-4 files (`aice_splice({code:...})` or 1 `aice splice << 'EOF'` && `aice verify \"<test_cmd>\"`); `=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->"
 );
 
@@ -64,8 +64,8 @@ pub const ALWAYS_ON_AICE_RULE_FILE: &str = concat!(
     "## AICE\n",
     "- Gate: `aice.config.json` (do NOT read it first); `aice disable`/`enable`.\n",
     "- ONLY `aice` (`read`/`search`/`find`/`splice`/`verify`) or MCP (`aice_read`/`aice_splice`); no native/`cat`/`sed`/`grep`/`find`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`) (`aice_read({paths:[\"f\"],full:true})`, `{filesOnly:true}`, `aice read f:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
-    "- Splice: 2-4 files (`aice_splice({code:...})` or 1 `aice splice --stdin << 'EOF'` && `aice verify \"<test_cmd>\"`); `=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite` (NEVER wrap full replacements in `<<< >>>`).\n",
+    "- Read: 2-4 targets (`<8KB`) (`aice_read({paths:[\"f\"]})`, `{path:\"dir/\"}`, `{glob:\"*.rs\"}`, `aice read f:sym`, `aice find`); 5+ targets: parallel `aice_read`/`aice read` (no `output.txt`).\n",
+    "- Splice: 2-4 files (`aice_splice({code:...})` or 1 `aice splice << 'EOF'` && `aice verify \"<test_cmd>\"`); `=== f ===` + `<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite` (NEVER wrap full replacements in `<<< >>>`).\n",
     "<!-- AICE:END -->\n"
 );
 
@@ -105,7 +105,7 @@ fn is_non_aice_top_heading(line: &str) -> bool {
     is_h12 && !t.to_ascii_lowercase().starts_with("## aice")
 }
 
-pub fn find_all_directive_spans_outside_fences(markdown: &str) -> Vec<(usize, usize)> {
+pub(crate) fn find_all_directive_spans_outside_fences(markdown: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     let mut active_start: Option<usize> = None;
@@ -166,7 +166,7 @@ pub fn strip_all_markdown_directives(markdown: &str) -> (String, bool) {
     (segments.join("\n\n"), true)
 }
 
-pub fn strip_orphan_markers_outside_fences(markdown: &str) -> String {
+pub(crate) fn strip_orphan_markers_outside_fences(markdown: &str) -> String {
     if !markdown.contains("AICE:START") && !markdown.contains("AICE:END") {
         return markdown.to_string();
     }

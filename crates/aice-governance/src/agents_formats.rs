@@ -2,18 +2,10 @@ use std::collections::BTreeMap;
 
 use crate::config_discovery::strip_jsonc_comments;
 use crate::json::{JsonValue, parse_json};
-pub use crate::agents_yaml::{
+pub(crate) use crate::agents_yaml::{
     has_aider_yaml_str, has_goose_yaml_str, remove_aider_yaml_str, remove_goose_yaml_str,
-    upsert_aider_yaml_str, upsert_goose_yaml_str, upsert_goose_yaml_str_with_cmd,
+    upsert_aider_yaml_str, upsert_goose_yaml_str_with_cmd,
 };
-
-pub fn upsert_json_mcp_str(
-    existing: Option<&str>,
-    also_set_mcp_key: bool,
-    path_label: &str,
-) -> Result<String, String> {
-    upsert_json_mcp_str_with_cmd(existing, also_set_mcp_key, path_label, "aice")
-}
 
 fn ensure_obj_field<'a>(
     root: &'a mut BTreeMap<String, JsonValue>,
@@ -25,7 +17,7 @@ fn ensure_obj_field<'a>(
     root.get_mut(key).and_then(JsonValue::as_object_mut).unwrap()
 }
 
-pub fn upsert_json_mcp_str_with_cmd(
+pub(crate) fn upsert_json_mcp_str_with_cmd(
     existing: Option<&str>,
     also_set_mcp_key: bool,
     path_label: &str,
@@ -58,11 +50,11 @@ pub fn upsert_json_mcp_str_with_cmd(
     Ok(format!("{}\n", JsonValue::Object(root).to_pretty_string()))
 }
 
-pub fn remove_json_mcp_str(existing: &str) -> Option<String> {
+pub(crate) fn remove_json_mcp_str(existing: &str) -> Option<String> {
     remove_json_mcp_str_impl(existing, false)
 }
 
-pub fn remove_json_mcp_str_pruning_empty(existing: &str) -> Option<String> {
+pub(crate) fn remove_json_mcp_str_pruning_empty(existing: &str) -> Option<String> {
     remove_json_mcp_str_impl(existing, true)
 }
 
@@ -114,7 +106,7 @@ pub fn has_opencode_mcp_str(existing: &str) -> bool {
         .is_some_and(|m| m.contains_key("aice"))
 }
 
-pub fn has_json_mcp_str(existing: &str) -> bool {
+pub(crate) fn has_json_mcp_str(existing: &str) -> bool {
     let stripped = strip_jsonc_comments(existing).trim().to_string();
     if stripped.is_empty() {
         return false;
@@ -219,11 +211,7 @@ fn is_aice_toml_header(line: &str) -> bool {
     body == "[mcp_servers.aice]"
 }
 
-pub fn upsert_codex_toml_str(existing: Option<&str>) -> String {
-    upsert_codex_toml_str_with_cmd(existing, "aice")
-}
-
-pub fn upsert_codex_toml_str_with_cmd(existing: Option<&str>, aice_cmd: &str) -> String {
+pub(crate) fn upsert_codex_toml_str_with_cmd(existing: Option<&str>, aice_cmd: &str) -> String {
     let safe = aice_cmd.replace(['\r', '\n'], "");
     let escaped = safe.replace('\\', "\\\\").replace('"', "\\\"");
     let cmd_line = format!("command = \"{escaped}\"");
@@ -267,7 +255,7 @@ pub fn upsert_codex_toml_str_with_cmd(existing: Option<&str>, aice_cmd: &str) ->
     }
 }
 
-pub fn remove_codex_toml_str(existing: &str) -> Option<Option<String>> {
+pub(crate) fn remove_codex_toml_str(existing: &str) -> Option<Option<String>> {
     let mut out = Vec::new();
     let mut in_aice = false;
     let mut found = false;
@@ -294,6 +282,6 @@ pub fn remove_codex_toml_str(existing: &str) -> Option<Option<String>> {
     if trimmed.is_empty() { Some(None) } else { Some(Some(format!("{trimmed}\n"))) }
 }
 
-pub fn has_codex_toml_str(existing: &str) -> bool {
+pub(crate) fn has_codex_toml_str(existing: &str) -> bool {
     existing.lines().any(is_aice_toml_header)
 }

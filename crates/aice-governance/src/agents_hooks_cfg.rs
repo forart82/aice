@@ -81,11 +81,6 @@ def find_aice_config(start_path):
     return None, None, None
 
 
-def find_enabled_config(start_path):
-    root, enabled, mode = find_aice_config(start_path)
-    return (root, mode) if (root and enabled) else (None, None)
-
-
 def is_exempt_path(path_str):
     norm = path_str.replace("\\", "/")
     if os.path.basename(norm) in ("aice.config.json", ".aicerc", "instructions.md"):

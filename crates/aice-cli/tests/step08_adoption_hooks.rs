@@ -330,8 +330,10 @@ fn agents_setup_hook_install_status_and_clean_removal() {
     assert!(!fs::read_to_string(home.join(".gemini/settings.json")).unwrap().contains("pre_tool_use.py"));
     assert!(!fs::read_to_string(home.join(".claude/settings.json")).unwrap().contains("pre_tool_use.py"));
 
-    // 2. Opt-in `--hook=active` (and legacy `--hook=nudge` alias) writes 0755 script, wires both claude & agy without duplicating or touching claude mcpServers
-    let s1 = run_aice(&ws, &home, &["agents", "setup", "--hook=nudge", "--json"]);
+    // 2. Opt-in `--hook=active` writes 0755 script, wires both claude & agy without duplicating or touching claude mcpServers; legacy `--hook=nudge|strict` are rejected on CLI
+    assert_eq!(run_aice(&ws, &home, &["agents", "setup", "--hook=nudge", "--json"]).status.code(), Some(1));
+    assert_eq!(run_aice(&ws, &home, &["agents", "setup", "--hook=strict", "--json"]).status.code(), Some(1));
+    let s1 = run_aice(&ws, &home, &["agents", "setup", "--hook=active", "--json"]);
     assert_eq!(s1.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&s1.stderr));
     assert!(script_path.is_file(), "hook script must exist at {}", script_path.display());
     #[cfg(unix)]
@@ -374,8 +376,9 @@ fn agents_setup_hook_install_status_and_clean_removal() {
     let st_tbl = String::from_utf8_lossy(&run_aice(&ws, &home, &["agents", "status"]).stdout).into_owned();
     assert!(st_tbl.contains("Hook") && st_tbl.contains("active"), "status table must show Hook column: {st_tbl}");
 
-    // 3. Legacy `--hook strict` cleanly normalizes to `--hook=active` in-place
-    let s2 = run_aice(&ws, &home, &["agents", "setup", "--hook", "strict", "--json"]);
+    // 3. Re-running `--hook active` keeps `--hook=active` idempotently (legacy `--hook strict` rejected)
+    assert_eq!(run_aice(&ws, &home, &["agents", "setup", "--hook", "strict", "--json"]).status.code(), Some(1));
+    let s2 = run_aice(&ws, &home, &["agents", "setup", "--hook", "active", "--json"]);
     assert_eq!(s2.status.code(), Some(0));
     let claude_active = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
     assert_eq!(claude_active.matches("pre_tool_use.py").count(), 1);
@@ -402,8 +405,8 @@ fn agents_setup_hook_install_status_and_clean_removal() {
     assert!(gem_off.contains("echo user-gemini") && gem_off.contains("mcpServers") && !gem_off.contains("pre_tool_use.py"));
     assert!(agy_off.contains("rtk-token-optimizer") && !agy_off.contains("aice-guard") && !agy_off.contains("pre_tool_use.py"));
 
-    // 6. Re-install strict then `aice agents remove` removes hooks + script + MCP cleanly
-    assert_eq!(run_aice(&ws, &home, &["agents", "setup", "--hook=strict"]).status.code(), Some(0));
+    // 6. Re-install active then `aice agents remove` removes hooks + script + MCP cleanly
+    assert_eq!(run_aice(&ws, &home, &["agents", "setup", "--hook=active"]).status.code(), Some(0));
     assert!(script_path.is_file());
     assert_eq!(run_aice(&ws, &home, &["agents", "remove"]).status.code(), Some(0));
     assert!(!script_path.exists());
@@ -416,7 +419,7 @@ fn agents_setup_hook_install_status_and_clean_removal() {
     assert_eq!(run_aice(&ws, &home, &["agents", "setup", "--hook"]).status.code(), Some(1));
     let corrupt_bytes = "{ broken json";
     fs::write(home.join(".claude/settings.json"), corrupt_bytes).unwrap();
-    assert_eq!(run_aice(&ws, &home, &["agents", "setup", "-a", "claude", "--hook=nudge"]).status.code(), Some(1));
+    assert_eq!(run_aice(&ws, &home, &["agents", "setup", "-a", "claude", "--hook=active"]).status.code(), Some(1));
     assert_eq!(fs::read_to_string(home.join(".claude/settings.json")).unwrap(), corrupt_bytes);
 
     let _ = fs::remove_dir_all(&root);

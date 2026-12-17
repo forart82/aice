@@ -7,7 +7,7 @@ use crate::ledger::resolve_gains_path;
 use crate::record::TelemetryEvent;
 use crate::routing::{RoutingEvent, RoutingHealthSummary, compute_routing_stats};
 
-pub const DOCTOR_LEDGER_FAST_PATH_BYTES: u64 = 256 * 1024;
+pub(crate) const DOCTOR_LEDGER_FAST_PATH_BYTES: u64 = 256 * 1024;
 const DOCTOR_TAIL_SAMPLE_BYTES: u64 = 64 * 1024;
 
 pub(crate) fn stream_jsonl_lines(path: &Path, mut on_line: impl FnMut(&str)) -> std::io::Result<()> {
@@ -57,7 +57,7 @@ pub fn load_routing_events(routing_path: &Path, drop_ephemeral: bool) -> Vec<Rou
     events
 }
 
-pub fn load_routing_events_for_ledger(
+pub(crate) fn load_routing_events_for_ledger(
     ledger_path: &Path,
     drop_ephemeral: bool,
 ) -> Vec<RoutingEvent> {

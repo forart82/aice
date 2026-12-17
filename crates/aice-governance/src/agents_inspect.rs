@@ -10,9 +10,8 @@ use crate::agents_hooks::{
 use crate::agents_render::{
     AgentActionResult, AgentSetupOptions, AgentStatusEntry, SupportedAgentId,
 };
-use crate::rules_sync::{
-    AICE_VERSION_STR, extract_markdown_directive_version, has_markdown_directive,
-};
+use crate::rules_markdown::AICE_VERSION_STR;
+use crate::rules_sync::{extract_markdown_directive_version, has_markdown_directive};
 
 pub(crate) fn resolve_agent_home(override_home: Option<&Path>) -> PathBuf {
     if let Some(h) = override_home {

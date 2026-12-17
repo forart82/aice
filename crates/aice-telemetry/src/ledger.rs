@@ -9,10 +9,9 @@ use crate::env::{
     is_ephemeral_path, is_ephemeral_workspace_with, resolve_errors_path_with,
     resolve_routing_path_with, std_env,
 };
-pub(crate) use crate::ledger_read::stream_jsonl_lines;
+pub(crate) use crate::ledger_read::{load_routing_events_for_ledger, stream_jsonl_lines};
 pub use crate::ledger_read::{
-    check_routing_ledger_health, load_routing_events, load_routing_events_for_ledger,
-    load_telemetry_events,
+    check_routing_ledger_health, load_routing_events, load_telemetry_events,
 };
 use crate::record::TelemetryEvent;
 pub use crate::record_codec::CompactTelemetryRecord;
@@ -40,7 +39,7 @@ where
     f()
 }
 
-pub fn is_telemetry_suppressed() -> bool {
+pub(crate) fn is_telemetry_suppressed() -> bool {
     SUPPRESSION_DEPTH.with(|d| d.get() > 0)
 }
 
@@ -65,10 +64,6 @@ pub struct ResetResult {
 
 pub fn resolve_gains_path() -> PathBuf {
     resolve_gains_path_with(None, &std_env)
-}
-
-pub fn should_exclude_from_global_ledger(project_root: &Path) -> bool {
-    should_exclude_from_global_ledger_with(project_root, None, &std_env)
 }
 
 pub fn should_exclude_from_global_ledger_with(
@@ -139,12 +134,6 @@ pub(crate) fn append_jsonl_line(path: &Path, mut json_line: String) -> std::io::
         let _ = file.unlock();
     }
     write_res
-}
-
-pub fn append_record(record: &CompactTelemetryRecord) -> std::io::Result<PathBuf> {
-    let path = resolve_gains_path();
-    append_jsonl_line(&path, record.to_json_line())?;
-    Ok(path)
 }
 
 pub fn append_event(path: &Path, event: &TelemetryEvent) -> std::io::Result<()> {

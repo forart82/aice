@@ -9,18 +9,7 @@ use aice_pipeline::{
 use aice_telemetry::TelemetryOpKind;
 
 use crate::cli::CliParseError;
-
-fn take_opt_val(args: &[String], i: &mut usize, flag: &str) -> Result<String, CliParseError> {
-    if let Some((_, val)) = args[*i].split_once('=') { return Ok(val.to_string()); }
-    let next = args.get(*i + 1).ok_or_else(|| CliParseError::Message(format!("missing value for {flag}")))?;
-    *i += 1;
-    Ok(next.clone())
-}
-
-fn parse_usize_opt(args: &[String], i: &mut usize, flag: &str) -> Result<usize, CliParseError> {
-    let raw = take_opt_val(args, i, flag)?;
-    raw.parse::<usize>().map_err(|_| CliParseError::Message(format!("invalid integer '{raw}' for {flag}")))
-}
+use crate::cli_flags::{parse_usize_opt, take_opt_val};
 
 fn escape_regex_literal(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
@@ -274,7 +263,7 @@ pub fn parse_find_args(args: &[String], cwd: &Path) -> Result<FindOp, CliParseEr
 
     Ok(FindOp { pattern: pattern.filter(|p| !p.is_empty()), targets, target_paths: Vec::new(), depth, dirs_only, search, full, max_tokens, json })
 }
-pub fn run_search(op: SearchOp, cwd: &Path) -> i32 {
+pub(crate) fn run_search(op: SearchOp, cwd: &Path) -> i32 {
     match authorize(PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli)) {
         Ok(gov) => match DefaultPipelineExecutor.execute_search(gov) {
             Ok(res) => StdoutWriter::emit(meter_and_seal(res)),
@@ -283,7 +272,7 @@ pub fn run_search(op: SearchOp, cwd: &Path) -> i32 {
         Err(e) => fail_discover(cwd, "<directory>", &e.to_string(), matches!(e, GovernanceError::Disabled)),
     }
 }
-pub fn run_find(op: FindOp, cwd: &Path) -> i32 {
+pub(crate) fn run_find(op: FindOp, cwd: &Path) -> i32 {
     match authorize(PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli)) {
         Ok(gov) => match DefaultPipelineExecutor.execute_find(gov) {
             Ok(res) => StdoutWriter::emit(meter_and_seal(res)),

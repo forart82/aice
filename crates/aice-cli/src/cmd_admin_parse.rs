@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use aice_governance::{AdminAction, AdminOp, HookMode, SupportedAgentId};
 
 use crate::cli::CliParseError;
+use crate::cli_flags::take_opt_val;
 
 pub(crate) fn resolve_arg_path(raw: &str, cwd: &Path) -> PathBuf {
     if raw.is_empty() {
@@ -10,21 +11,6 @@ pub(crate) fn resolve_arg_path(raw: &str, cwd: &Path) -> PathBuf {
     }
     let p = PathBuf::from(raw);
     if p.is_absolute() { p } else { cwd.join(p) }
-}
-
-pub(crate) fn take_opt_val(
-    args: &[String],
-    i: &mut usize,
-    flag: &str,
-) -> Result<String, CliParseError> {
-    if let Some((_, val)) = args[*i].split_once('=') {
-        return Ok(val.to_string());
-    }
-    let next = args
-        .get(*i + 1)
-        .ok_or_else(|| CliParseError::Message(format!("missing value for {flag}")))?;
-    *i += 1;
-    Ok(next.clone())
 }
 
 pub fn parse_agents(args: &[String]) -> Result<AdminOp, CliParseError> {
@@ -96,7 +82,7 @@ pub fn parse_agents(args: &[String]) -> Result<AdminOp, CliParseError> {
 }
 
 pub fn parse_gain(args: &[String]) -> Result<AdminOp, CliParseError> {
-    let (mut project, mut unique, mut all, mut interactive) = (None, false, false, false);
+    let (mut project, mut unique, mut all) = (None, false, false);
     let (mut json, mut reset, mut yes, mut i, mut past_dd) = (false, false, false, 0, false);
     while i < args.len() {
         let arg = args[i].as_str();
@@ -114,7 +100,11 @@ pub fn parse_gain(args: &[String]) -> Result<AdminOp, CliParseError> {
             match arg {
                 "--unique" => unique = true,
                 "--all" => all = true,
-                "-i" | "--interactive" => interactive = true,
+                "-i" | "--interactive" => {
+                    return Err(CliParseError::Message(format!(
+                        "unknown option '{arg}' for 'gain' (use '--all' for full breakdown)"
+                    )));
+                }
                 "--json" => json = true,
                 "--reset" => reset = true,
                 "-y" | "--yes" => yes = true,
@@ -143,7 +133,6 @@ pub fn parse_gain(args: &[String]) -> Result<AdminOp, CliParseError> {
             project,
             unique,
             all,
-            interactive,
             json,
             reset,
             yes,

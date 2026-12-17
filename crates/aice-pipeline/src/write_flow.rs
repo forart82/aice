@@ -20,8 +20,6 @@ pub(crate) fn run(
         .map_err(PipelineError::Execution)?;
     let mut effective_op = op.clone();
     if effective_op.code.is_none()
-        && effective_op.body.is_none()
-        && effective_op.template.is_none()
         && let Some(from) = &effective_op.from_file
     {
         let abs = if from.is_absolute() {
@@ -83,8 +81,6 @@ pub(crate) fn run(
                 let sample = effective_op
                     .code
                     .as_deref()
-                    .or(effective_op.body.as_deref())
-                    .or(effective_op.template.as_deref())
                     .unwrap_or(&report.raw_baseline);
                 telemetry_lang_name(detect_language(p, sample)).to_string()
             })

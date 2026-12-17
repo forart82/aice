@@ -129,16 +129,18 @@ fn mcp_read_accepts_mode_pattern_and_rejects_bogus_keys() {
     let res = mcp_call(
         &ws.0,
         &[
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"mode":"search","pattern":"find_by_idempotency_key"}}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"mode":"find","ext":"rs"}}}"#,
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"bogus_unknown_xyz":123}}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"find_by_idempotency_key"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"glob":"*.rs"}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"mode":"search","pattern":"find_by_idempotency_key"}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"bogus_unknown_xyz":123}}}"#,
         ],
     );
-    assert_eq!(res.len(), 3);
+    assert_eq!(res.len(), 4);
     assert!(res[0].contains("find_by_idempotency_key") && !res[0].contains("-32602"), "res[0]={}", res[0]);
     assert!(res[1].contains("src/lib.rs") && !res[1].contains("other.py") && !res[1].contains("-32602"), "res[1]={}", res[1]);
-    // Hostile falsification: unknown bogus key must still return -32602
-    assert!(res[2].contains("-32602"), "bogus key must still error -32602: {}", res[2]);
+    // Hostile falsification: pruned legacy keys and unknown bogus key MUST return -32602
+    assert!(res[2].contains("-32602"), "pruned mode/pattern keys must error -32602: {}", res[2]);
+    assert!(res[3].contains("-32602"), "bogus key must still error -32602: {}", res[3]);
 }
 
 #[test]

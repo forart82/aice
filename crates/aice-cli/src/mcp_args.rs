@@ -275,7 +275,3 @@ pub fn opt_line_range_selectors(map: &BTreeMap<String, JsonValue>) -> Result<Vec
     let end = opt_usize(map, &["endLine", "end_line", "end", "to"])?;
     format_checked_start_end(start, end, "ranges")
 }
-
-pub fn opt_line_range_selector(map: &BTreeMap<String, JsonValue>) -> Result<Option<String>, RpcErr> {
-    Ok(opt_line_range_selectors(map)?.into_iter().next())
-}

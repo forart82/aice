@@ -204,11 +204,14 @@ fn cli_gain_interactive_all_reset_removed_routing_and_ephemeral_filtering() {
         .and_then(JsonValue::as_f64);
     assert_eq!(total_all, Some(2.0), "--all must include ephemeral records: {v_all:?}");
 
-    // With `-i` interactive flag, returns valid text including routing/command summary without hanging
+    // Retired `-i` / `--interactive` flag on `gain` MUST be hard-rejected (use `--all`)
     let g_i = run_aice(dir.path(), &["gain", "-i"], &[]);
-    assert_eq!(g_i.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&g_i.stderr));
-    let txt_i = String::from_utf8_lossy(&g_i.stdout);
-    assert!(txt_i.contains("Routing") || txt_i.contains("routing") || txt_i.contains("AICE"), "got: {txt_i}");
+    assert_eq!(g_i.status.code(), Some(1), "gain -i must fail cleanly");
+    assert!(String::from_utf8_lossy(&g_i.stderr).contains("--all"));
+    let g_all_txt = run_aice(dir.path(), &["gain", "--all"], &[]);
+    assert_eq!(g_all_txt.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&g_all_txt.stderr));
+    let txt_all = String::from_utf8_lossy(&g_all_txt.stdout);
+    assert!(txt_all.contains("Routing") || txt_all.contains("routing") || txt_all.contains("AICE"), "got: {txt_all}");
 
     // `--reset -y --json` removes routing.jsonl too and reports removedRouting
     let g_rst = run_aice(dir.path(), &["gain", "--reset", "-y", "--json"], &[]);
@@ -251,7 +254,7 @@ fn quoted_heredoc_headers_spaced_paths_mcp_glob_ext_search_errors_and_schema_tok
     assert_eq!(rd_out.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&rd_out.stderr));
     assert!(String::from_utf8_lossy(&rd_out.stdout).contains("appended_fn"));
 
-    // 3. MCP: glob+search, ext+search, spaced paths[], and parse/dispatch errors logged to errors.jsonl
+    // 3. MCP: glob+search, spaced paths[], pruned `ext` rejection, and parse/dispatch errors logged to errors.jsonl
     let tel_path = dir.path().join("tel/gains.jsonl");
     let err_path = dir.path().join("tel/errors.jsonl");
     let tel_str = tel_path.to_string_lossy().into_owned();
@@ -259,7 +262,7 @@ fn quoted_heredoc_headers_spaced_paths_mcp_glob_ext_search_errors_and_schema_tok
         dir.path(),
         &[
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"alpha_hit","glob":"*.rs"}}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"alpha_hit","ext":"ts"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"alpha_hit","glob":"*.ts"}}}"#,
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/my file.rs","src/other file.ts"]}}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"unknown_mcp_method"}"#,
             r#"{invalid json frame"#,
@@ -281,14 +284,17 @@ fn quoted_heredoc_headers_spaced_paths_mcp_glob_ext_search_errors_and_schema_tok
         "got errors.jsonl: {errs}"
     );
 
-    // 4. Schema cl100k token budget <= 450 tokens and full M4 parameter exposure
+    // 4. Slim 6+6 MCP schema stays tiny (<= 220 cl100k tokens) and exposes ONLY canonical intent keys
     let tools_res = frames[5].as_object().and_then(|o| o.get("result")).expect("tools/list result");
     let tools_arr = tools_res.as_object().and_then(|o| o.get("tools")).expect("tools array");
     let tools_json = tools_arr.to_compact_string();
     let tokens = count_cl100k(&tools_json);
-    assert!(tokens <= 450, "MCP tools schema exceeded 450 cl100k tokens: {tokens}");
-    for param in ["filesOnly", "filesWithMatches", "maxTokens", "contextLines", "preserveDocs", "dryRun"] {
-        assert!(tools_json.contains(param), "missing MCP schema param `{param}` in {tools_json}");
+    assert!(tokens <= 220, "slim MCP tools schema exceeded 220 cl100k tokens: {tokens}");
+    for param in ["glob", "lines", "path", "paths", "search", "symbol", "code", "delete", "diff", "dryRun", "filePath"] {
+        assert!(tools_json.contains(param), "missing slim MCP schema param `{param}` in {tools_json}");
+    }
+    for pruned in ["filesOnly", "filesWithMatches", "maxTokens", "contextLines", "preserveDocs"] {
+        assert!(!tools_json.contains(pruned), "pruned param `{pruned}` leaked into {tools_json}");
     }
 }
 
@@ -376,20 +382,19 @@ fn mcp_splice_diff_json_colon_filename_and_mcp_read_glob_ext_and_search_i_slash(
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"app.rs","symbol":"val","code":"pub fn val() -> i32 { 2 }","dryRun":true,"diff":false}}}"#,
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"app.rs","symbol":"val","code":"pub fn val() -> i32 { 3 }","dryRun":true,"json":true}}}"#,
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"v1:config.rs","symbol":"port","code":"pub fn port() -> u16 { 443 }"}}}"#,
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"match_tok","glob":"src/*alpha*","ext":"rs"}}}"#,
-            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"match_tok","glob":"*.ts","ext":"rs"}}}"#,
-            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"ext":"rs","filesWithMatches":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"match_tok","glob":"src/*alpha*.rs"}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"search":"match_tok","glob":"*.none"}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"glob":"*.rs"}}}"#,
         ],
         &[],
     );
     assert_eq!(code, 0, "stderr={stderr}");
     assert_eq!(frames.len(), 6);
 
-    // 1. diff:false overrides dryRun default diff; json:true returns parseable JSON
+    // 1. diff:false overrides dryRun default diff; pruned MCP `json` key returns -32602
     assert!(!resp_is_error(&frames[0]), "{:?}", frames[0]);
     assert!(!resp_text(&frames[0]).contains("--- a/app.rs"), "diff:false should suppress unified diff: {}", resp_text(&frames[0]));
-    assert!(!resp_is_error(&frames[1]), "{:?}", frames[1]);
-    assert!(parse_json(resp_text(&frames[1])).is_ok(), "json:true splice must return valid JSON: {}", resp_text(&frames[1]));
+    assert!(frames[1].as_object().and_then(|o| o.get("error")).is_some(), "pruned MCP json key must return -32602: {:?}", frames[1]);
 
     // 2. Existing colon filename `v1:config.rs` splices cleanly via MCP and CLI
     assert!(!resp_is_error(&frames[2]), "colon filename MCP splice failed: {:?}", frames[2]);
@@ -402,20 +407,20 @@ fn mcp_splice_diff_json_colon_filename_and_mcp_read_glob_ext_and_search_i_slash(
     assert_eq!(cli_colon.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&cli_colon.stderr));
     assert!(fs::read_to_string(dir.path().join("v1:config.rs")).unwrap().contains("8080"));
 
-    // 3. glob + ext with search applies BOTH constraints
+    // 3. glob with search scopes matches cleanly
     assert!(!resp_is_error(&frames[3]), "{:?}", frames[3]);
     let t3 = resp_text(&frames[3]);
     assert!(t3.contains("// #1") && t3.contains("alpha.rs"), "expected alpha.rs: {t3}");
-    assert!(!t3.contains("// #2"), "glob+ext leaked extra search hit: {t3}");
+    assert!(!t3.contains("// #2"), "glob leaked extra search hit: {t3}");
 
-    // Disjoint glob + ext matches nothing cleanly
+    // Unmatched glob matches nothing cleanly
     let t4 = resp_text(&frames[4]);
-    assert!(!t4.contains("alpha.rs") && !t4.contains("alpha.ts"), "disjoint glob+ext should match zero files: {t4}");
+    assert!(!t4.contains("alpha.rs") && !t4.contains("alpha.ts"), "disjoint glob should match zero files: {t4}");
 
-    // ext + filesWithMatches without search routes to file discovery, not literal "*.rs" content search
+    // Bare `glob: "*.rs"` without search routes to file discovery, not literal "*.rs" content search
     assert!(!resp_is_error(&frames[5]), "{:?}", frames[5]);
     let t5 = resp_text(&frames[5]);
-    assert!(t5.contains("alpha.rs") && t5.contains("beta.rs") && !t5.contains("alpha.ts"), "ext+filesWithMatches failed: {t5}");
+    assert!(t5.contains("alpha.rs") && t5.contains("beta.rs") && !t5.contains("alpha.ts"), "glob find failed: {t5}");
 
     // 4. `aice search -i /api/v1/users` does not treat `/users` as regex flags
     let sr = run_aice(dir.path(), &["search", "-i", "/api/v1/users", "src"], &[]);
@@ -436,21 +441,14 @@ fn splice_diff_without_dry_run_never_prints_dry_run_and_json_hunk_emits_real_dif
     dir.write("v1:config.rs", "pub fn cfg() -> i32 { 1 }\n");
     dir.write("cli.rs", "pub fn c() -> i32 { 1 }\n");
 
-    let (code, frames, stderr) = run_mcp(
+    // 1. CLI --diff --json without --dry-run modifies disk, emits real diff + clean snippets (no raw <<<===>>>)
+    let cli_j0 = run_aice(
         dir.path(),
-        &[
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"v1:config.rs","code":"<<<\npub fn cfg() -> i32 { 1 }\n===\npub fn cfg() -> i32 { 2 }\n>>>","diff":true,"json":true}}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"v1:config.rs","code":"<<<\npub fn cfg() -> i32 { 2 }\n===\npub fn cfg() -> i32 { 3 }\n>>>","diff":true}}}"#,
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"v1:config.rs","code":"<<<\npub fn cfg() -> i32 { 3 }\n===\npub fn cfg() -> i32 { 99 }\n>>>","dryRun":true,"diff":true,"json":true}}}"#,
-        ],
+        &["splice", "v1:config.rs", "--diff", "--json", "-c", "<<<\npub fn cfg() -> i32 { 1 }\n===\npub fn cfg() -> i32 { 2 }\n>>>"],
         &[],
     );
-    assert_eq!(code, 0, "stderr={stderr}");
-    assert_eq!(frames.len(), 3);
-
-    // 1. diff:true + json:true without dryRun modifies disk, emits real diff + clean snippets (no raw <<<===>>>)
-    assert!(!resp_is_error(&frames[0]), "{:?}", frames[0]);
-    let j0 = parse_json(resp_text(&frames[0])).expect("valid splice json");
+    assert_eq!(cli_j0.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&cli_j0.stderr));
+    let j0 = parse_json(&String::from_utf8_lossy(&cli_j0.stdout)).expect("valid splice json");
     let obj0 = j0.as_object().expect("json obj");
     assert_eq!(obj0.get("dryRun").and_then(JsonValue::as_bool), Some(false));
     assert_eq!(
@@ -466,19 +464,26 @@ fn splice_diff_without_dry_run_never_prints_dry_run_and_json_hunk_emits_real_dif
     let diff0 = obj0.get("diff").and_then(JsonValue::as_str).unwrap_or("");
     assert!(diff0.contains("-pub fn cfg() -> i32 { 1 }") && diff0.contains("+pub fn cfg() -> i32 { 2 }"), "diff0={diff0}");
 
-    // 2. diff:true text without dryRun modifies disk and MUST NOT print `[Dry Run]`
-    assert!(!resp_is_error(&frames[1]), "{:?}", frames[1]);
-    let txt1 = resp_text(&frames[1]);
+    // 2. MCP diff:true without dryRun modifies disk & MUST NOT print `[Dry Run]`; dryRun:true leaves disk unchanged
+    let (code, frames, stderr) = run_mcp(
+        dir.path(),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"v1:config.rs","code":"<<<\npub fn cfg() -> i32 { 2 }\n===\npub fn cfg() -> i32 { 3 }\n>>>","diff":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"v1:config.rs","code":"<<<\npub fn cfg() -> i32 { 3 }\n===\npub fn cfg() -> i32 { 99 }\n>>>","dryRun":true,"diff":true}}}"#,
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(frames.len(), 2);
+    assert!(!resp_is_error(&frames[0]), "{:?}", frames[0]);
+    let txt1 = resp_text(&frames[0]);
     assert!(!txt1.contains("[Dry Run]"), "live diff=true splice must NOT print [Dry Run]: {txt1}");
     assert!(txt1.contains("+pub fn cfg() -> i32 { 3 }") && txt1.contains("Successfully spliced"), "txt1={txt1}");
     assert!(fs::read_to_string(dir.path().join("v1:config.rs")).unwrap().contains("{ 3 }"));
 
-    // 3. dryRun:true + diff:true + json:true leaves disk unchanged at { 3 } and emits dryRun:true + diff
-    assert!(!resp_is_error(&frames[2]), "{:?}", frames[2]);
-    let j2 = parse_json(resp_text(&frames[2])).expect("valid dryRun json");
-    let obj2 = j2.as_object().expect("json obj2");
-    assert_eq!(obj2.get("dryRun").and_then(JsonValue::as_bool), Some(true));
-    assert!(obj2.get("diff").and_then(JsonValue::as_str).unwrap_or("").contains("+pub fn cfg() -> i32 { 99 }"));
+    assert!(!resp_is_error(&frames[1]), "{:?}", frames[1]);
+    let txt2 = resp_text(&frames[1]);
+    assert!(txt2.contains("+pub fn cfg() -> i32 { 99 }"), "txt2={txt2}");
     assert!(fs::read_to_string(dir.path().join("v1:config.rs")).unwrap().contains("{ 3 }"));
 
     // 4. CLI `aice splice --diff` (without `--dry-run`) writes disk and never prints `[Dry Run]`
@@ -507,15 +512,15 @@ fn mcp_read_accepts_two_int_arrays_inside_ranges_and_rejects_invalid_shapes() {
     let (code, frames, stderr) = run_mcp(
         dir.path(),
         &[
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[145,169]]}}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[2,4],[170,172]]}}}"#,
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":["10-12"]}}}"#,
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":[[145,169]]}}}"#,
-            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[null]}}}"#,
-            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[145]]}}}"#,
-            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[1,2,3]]}}}"#,
-            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[0,10]]}}}"#,
-            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[169,145]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"lines":[[145,169]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"lines":[[2,4],[170,172]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"lines":["10-12"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"lines":[[145,169]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"lines":[null]}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"lines":[[1,2,3]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"lines":[[0,10]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"lines":[[169,145]]}}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["tests/test_clearinghouse.py"],"ranges":[[145,169]]}}}"#,
         ],
         &[],
     );
@@ -537,13 +542,13 @@ fn mcp_read_accepts_two_int_arrays_inside_ranges_and_rejects_invalid_shapes() {
     for (idx, label) in [
         (3, "missing path"),
         (4, "null element"),
-        (5, "1-int array"),
-        (6, "3-int array"),
-        (7, "start == 0"),
-        (8, "end < start"),
+        (5, "3-int array"),
+        (6, "start == 0"),
+        (7, "end < start"),
+        (8, "pruned ranges key"),
     ] {
         let err_obj = frames[idx].as_object().and_then(|o| o.get("error"));
-        assert!(err_obj.is_some(), "invalid ranges ({label}) must fail with -32602: {:?}", frames[idx]);
+        assert!(err_obj.is_some(), "invalid lines ({label}) must fail with -32602: {:?}", frames[idx]);
     }
 }
 
@@ -658,16 +663,16 @@ fn cli_find_path_kind_and_mcp_single_object_ranges() {
 
     assert_eq!(run_aice(dir.path(), &["find", "--kind", "bogus", "src"], &[]).status.code(), Some(1));
 
-    // 3. MCP `aice_read` single-object `ranges: {"start": 120, "end": 139}` and `start >= 1` rejections
+    // 3. MCP `aice_read` `lines: {"start": 120, "end": 139}` and `start >= 1` rejections
     let (code, frames, stderr) = run_mcp(
         dir.path(),
         &[
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"ranges":{"start":120,"end":139}}}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"ranges":{"startLine":10,"endLine":13}}}}"#,
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"ranges":{"start":0,"end":10}}}}"#,
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"ranges":{"start":139,"end":120}}}}"#,
-            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"ranges":{}}}}"#,
-            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":{"start":120,"end":139}}}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"lines":{"start":120,"end":139}}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"lines":{"startLine":10,"endLine":13}}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"lines":{"start":0,"end":10}}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"lines":{"start":139,"end":120}}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/pkg/mod_a.py"],"ranges":{"start":120,"end":139}}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"lines":{"start":120,"end":139}}}}"#,
         ],
         &[],
     );
@@ -726,17 +731,17 @@ fn cli_read_and_mcp_reject_removed_overfit_hacks_cleanly() {
         r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":{"src/watermark.js":[115,139]}}}}"#,
         r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":{}}}}"#,
     ];
-    let good_files_only = r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"aice_read","arguments":{"filesOnly":true,"depth":2}}}"#;
+    let good_dir_list = r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"."}}}"#;
 
     let mut reqs = vec![init, inited, tools_list];
     reqs.extend(bad_calls);
-    reqs.push(good_files_only);
+    reqs.push(good_dir_list);
 
     let (code, frames, stderr) = run_mcp(tmp.path(), &reqs, &[]);
     assert_eq!(code, 0, "stderr={stderr}");
     assert_eq!(frames.len(), 12, "frames={frames:?}");
 
-    // tools/list schema honestly advertises `lines` and does NOT advertise `find` or `lineNumbers`
+    // tools/list schema exposes exact 6 slim keys and does NOT advertise removed/legacy keys
     let read_props = frames[1]
         .as_object().unwrap()
         .get("result").unwrap().as_object().unwrap()
@@ -744,10 +749,13 @@ fn cli_read_and_mcp_reject_removed_overfit_hacks_cleanly() {
         .as_object().unwrap()
         .get("inputSchema").unwrap().as_object().unwrap()
         .get("properties").unwrap().as_object().unwrap();
-    assert!(read_props.contains_key("lines"), "aice_read schema must advertise 'lines'");
-    assert!(read_props.contains_key("filesOnly"), "aice_read schema must advertise 'filesOnly'");
-    assert!(!read_props.contains_key("find"), "aice_read schema must NOT advertise 'find'");
-    assert!(!read_props.contains_key("lineNumbers"), "aice_read schema must NOT advertise 'lineNumbers'");
+    assert_eq!(read_props.len(), 6, "aice_read schema must have exact 6 keys: {read_props:?}");
+    for k in ["glob", "lines", "path", "paths", "search", "symbol"] {
+        assert!(read_props.contains_key(k), "aice_read schema must advertise '{k}'");
+    }
+    for removed in ["find", "lineNumbers", "filesOnly", "depth", "raw", "full", "outline", "maxTokens"] {
+        assert!(!read_props.contains_key(removed), "aice_read schema must NOT advertise '{removed}'");
+    }
 
     // Every bad overfit call (ids 3..=11 -> frames[2..=10]) MUST return JSON-RPC -32602 error
     for (idx, frame) in frames.iter().enumerate().take(11).skip(2) {
@@ -757,8 +765,8 @@ fn cli_read_and_mcp_reject_removed_overfit_hacks_cleanly() {
         );
     }
 
-    // Valid `{filesOnly: true, depth: 2}` succeeds cleanly
-    assert!(!resp_is_error(&frames[11]), "filesOnly failed: {:?}", frames[11]);
+    // Bare directory `{"path": "."}` routes cleanly to file listing
+    assert!(!resp_is_error(&frames[11]), "dir list failed: {:?}", frames[11]);
     assert!(resp_text(&frames[11]).contains("watermark.js"));
 }
 
@@ -871,14 +879,14 @@ fn mcp_read_accepts_colon_line_ranges_and_rejects_malformed_colon_tokens() {
     let inited = r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#;
     let c_single = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"main.go","lines":"230:380"}}}"#;
     let c_multi = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"main.go","lines":"1:5,10:15"}}}"#;
-    let c_ranges = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["main.go"],"ranges":["230:380"]}}}"#;
+    let c_arr = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["main.go"],"lines":["230:380"]}}}"#;
     let c_bad_alpha = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"main.go","lines":"abc:def"}}}"#;
     let c_bad_neg = r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"main.go","lines":"-5:10"}}}"#;
     let c_bad_l = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"main.go","lines":"L5:abc"}}}"#;
 
     let (code, frames, stderr) = run_mcp(
         tmp.path(),
-        &[init, inited, c_single, c_multi, c_ranges, c_bad_alpha, c_bad_neg, c_bad_l],
+        &[init, inited, c_single, c_multi, c_arr, c_bad_alpha, c_bad_neg, c_bad_l],
         &[],
     );
     assert_eq!(code, 0, "stderr={stderr}");

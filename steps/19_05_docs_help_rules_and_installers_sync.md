@@ -1,0 +1,14 @@
+# Step 19_05: Full Documentation, Help Text, Rule Cards & Installer Synchronization
+- **Type:** Child (Parent: 19)
+- **SSOT Target:** `SPEC.md` §§1–4 (100% parity between compiled binary, `--help`, `AGENTS.md`, MCP schemas, `README.md`, `docs/`, `install.sh`, `uninstall.sh`, and `benchmarks/runner/arms.py`)
+- **TDD (No Mocking Data):**
+  - Rewrite every `--help` screen (`crates/aice-pipeline/src/{help_text.rs, help_subcommands.rs}`) so 100% of documented flags match the exact parser (zero removed/fake flags, zero omitted active flags).
+  - Rewrite `crates/aice-governance/src/rules_markdown.rs` and `crates/aice-pipeline/src/mcp_schemas.rs` (`instructions.md`) and verify token/line/byte budgets in `seal_enforcement.rs` & `turn_first_governance_hooks.rs`.
+  - Docs & scripts (`@docs-bench`): delete obsolete TS-era `docs/{ARCHITECTURE,AI_SYSTEM_PROMPT,CST_TRIVIA_SPEC}.md`, rewrite `docs/{RUST_ARCHITECTURE,AICE_SPEC}.md`, clean `docs/RESEARCH_SYNTHESIS.md` while preserving §5.4 verbatim, sync `README.md`, `.antigravity.md`, `install.sh`, `uninstall.sh` (`--purge-telemetry`), and `benchmarks/runner/arms.py` byte-for-byte with `CANONICAL_MCP_TOOLS_JSON`.
+  - Verify `bash -n install.sh && bash -n uninstall.sh` and zero broken `docs/*.md` links.
+- **BDD / HEBAR (No Mocking Data):**
+  - Inspect live `aice --help`, every `aice <subcommand> --help`, and live `aice mcp` `tools/list` output against docs.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - `SPEC.md` is intentionally NOT updated until Step `19_06` full post-edit proofs pass.
+- **Verified Result:** `Pending`

@@ -223,7 +223,7 @@ fn mcp_launched_in_subdirectory_discovers_parent_repo_config_and_enforces_disabl
         &pkg_web,
         &[
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"targets":["../shared/util.ts"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["../shared/util.ts"]}}}"#,
         ],
     );
     assert_eq!(code, 0, "stderr: {stderr}");
@@ -238,7 +238,7 @@ fn mcp_launched_in_subdirectory_discovers_parent_repo_config_and_enforces_disabl
         &pkg_web,
         &[
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"targets":["../shared/util.ts"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["../shared/util.ts"]}}}"#,
         ],
     );
     assert_eq!(code2, 0);

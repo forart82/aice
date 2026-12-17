@@ -1,22 +1,9 @@
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CmdKind {
-    Read,
-    Search,
-    Find,
-    Splice,
-    Other,
-}
+use crate::cli_flags::{CmdKind, cmd_kind_from_name, flag_takes_value};
 
 fn detect_cmd_kind(raw_args: &[String]) -> CmdKind {
     for arg in raw_args {
         if arg == "--" {
             break;
-        }
-        if matches!(
-            arg.as_str(),
-            "--color" | "--no-color" | "--color=true" | "--color=false"
-        ) {
-            continue;
         }
         if arg.starts_with('-') {
             if matches!(arg.as_str(), "-V" | "--version" | "-h" | "--help") {
@@ -24,103 +11,9 @@ fn detect_cmd_kind(raw_args: &[String]) -> CmdKind {
             }
             continue;
         }
-        return match arg.as_str() {
-            "read" | "context" | "ctx" => CmdKind::Read,
-            "search" | "grep" => CmdKind::Search,
-            "find" | "tree" => CmdKind::Find,
-            "splice" | "write" => CmdKind::Splice,
-            _ => CmdKind::Other,
-        };
+        return cmd_kind_from_name(arg);
     }
     CmdKind::Other
-}
-
-fn flag_takes_separate_value(kind: CmdKind, arg: &str) -> bool {
-    if arg.contains('=') {
-        return false;
-    }
-    match kind {
-        CmdKind::Read => matches!(
-            arg,
-            "-d" | "--depth" | "-L" | "--maxDepth" | "--max-depth"
-                | "-C" | "--context" | "-c" | "--context-lines" | "--contextLines"
-                | "--max-tokens" | "--maxTokens" | "-s" | "--symbol" | "--search"
-                | "--lines" | "--range"
-        ),
-        CmdKind::Search => matches!(
-            arg,
-            "-C" | "--context"
-                | "-c"
-                | "-A"
-                | "-B"
-                | "--after-context"
-                | "--before-context"
-                | "--context-lines"
-                | "--contextLines"
-                | "--max-tokens"
-                | "--maxTokens"
-                | "-s"
-                | "--symbol"
-                | "--search"
-                | "-e"
-                | "--regexp"
-                | "-p"
-                | "--pattern"
-                | "-f"
-                | "--file"
-        ),
-        CmdKind::Find => matches!(
-            arg,
-            "-d" | "--depth"
-                | "-L"
-                | "-maxdepth"
-                | "--maxdepth"
-                | "--maxDepth"
-                | "--max-depth"
-                | "--max-tokens"
-                | "--maxTokens"
-                | "--search"
-                | "-p"
-                | "--pattern"
-                | "-name"
-                | "--name"
-                | "--glob"
-                | "-e"
-                | "--ext"
-                | "--extension"
-                | "-type"
-                | "--type"
-                | "--kind"
-                | "--path"
-        ),
-        CmdKind::Splice => matches!(
-            arg,
-            "-f"
-                | "--file"
-                | "-s"
-                | "--symbol"
-                | "-c"
-                | "--code"
-                | "-t"
-                | "--template"
-                | "-b"
-                | "--body"
-                | "--from"
-                | "--insert-after"
-                | "--insert-before"
-                | "--edits"
-                | "--batch"
-        ),
-        CmdKind::Other => matches!(
-            arg,
-            "-a" | "--agent"
-                | "--hook"
-                | "-p"
-                | "--project"
-                | "--transcripts-dir"
-                | "--transcriptsDir"
-        ),
-    }
 }
 
 pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
@@ -139,12 +32,6 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
             expect_val = false;
             continue;
         }
-        if matches!(
-            arg.as_str(),
-            "--color" | "--no-color" | "--color=true" | "--color=false"
-        ) {
-            continue;
-        }
         if !seen_cmd {
             if !arg.starts_with('-') {
                 seen_cmd = true;
@@ -155,7 +42,7 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
             out.push(arg.clone());
             continue;
         }
-        expect_val = flag_takes_separate_value(kind, arg);
+        expect_val = flag_takes_value(kind, arg);
 
         if let Some(val) = arg
             .strip_prefix("--maxDepth=")
@@ -232,8 +119,6 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
             | "--files-with-matches=true" => {
                 if kind == CmdKind::Search {
                     out.push("--files-with-matches".to_string());
-                } else if kind == CmdKind::Read {
-                    out.push("--files".to_string());
                 } else {
                     out.push(arg.clone());
                 }
@@ -263,7 +148,6 @@ pub fn normalize_ingress_flags(raw_args: &[String]) -> Vec<String> {
                 out.push("--no-preserve-docs".to_string());
             }
             "--dryRun" | "--dryRun=true" => out.push("--dry-run".to_string()),
-            "--inPlace" | "--inPlace=true" => out.push("--in-place".to_string()),
             "--globalRules" | "--globalRules=true" => out.push("--global-rules".to_string()),
             "--globalRules=false" | "--noGlobalRules" => out.push("--no-global-rules".to_string()),
             "--transcriptsDir" => out.push("--transcripts-dir".to_string()),

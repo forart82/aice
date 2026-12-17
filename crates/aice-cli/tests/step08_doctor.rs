@@ -376,8 +376,9 @@ fn doctor_detects_unconfigured_agent_and_clears_after_setup() {
     assert!(str_field(ag1, "summary").contains("claude"));
     assert!(str_field(ag1, "fix").contains("aice agents setup"));
 
-    // Configure claude via real `aice agents setup -a claude --hook=nudge` (legacy flag maps to active)
-    let setup = env.run_in(&env.ws, &["agents", "setup", "-a", "claude", "--hook=nudge"], &path_env);
+    // Configure claude via real `aice agents setup -a claude --hook=active` (legacy --hook=nudge rejected)
+    assert_eq!(env.run_in(&env.ws, &["agents", "setup", "-a", "claude", "--hook=nudge"], &path_env).status.code(), Some(1));
+    let setup = env.run_in(&env.ws, &["agents", "setup", "-a", "claude", "--hook=active"], &path_env);
     assert_eq!(setup.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&setup.stderr));
 
     let out2 = env.run_in(&env.ws, &["doctor", "--json"], &path_env);

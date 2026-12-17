@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
 use crate::economics_reconcile::{
-    classify_error_command, count_turns, empty_cmd_bucket, finalize_cmd_bucket, reconcile_failures,
+    HEALTHY_SPLICE_ERR_PCT_MAX, PARALLEL_SLICE_GAP_MS, classify_error_command, count_turns,
+    empty_cmd_bucket, finalize_cmd_bucket, mcp_schema_budget_cl100k, reconcile_failures,
+    rule_overhead_budget_cl100k,
 };
-pub use crate::economics_reconcile::{
-    CommandHonestBucket, HEALTHY_SPLICE_ERR_PCT_MAX, PARALLEL_SLICE_GAP_MS, REPEAT_READ_WINDOW_MS,
-    RepeatReadTracker, RuleBreakEvenMetrics, calc_pct, compute_rule_break_even_metrics,
-    mcp_schema_budget_cl100k, rule_overhead_budget_cl100k,
+pub(crate) use crate::economics_reconcile::{
+    RepeatReadTracker, calc_pct, compute_rule_break_even_metrics,
 };
+pub use crate::economics_reconcile::CommandHonestBucket;
 use crate::economics_turns::compute_turn_economics;
 use crate::error_log::TelemetryErrorEvent;
 use crate::record::{CanonicalTelemetryCommand, TelemetryEvent};

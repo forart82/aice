@@ -106,14 +106,19 @@ fn mcp_read_supports_lines_string_array_start_end_and_ranges_objects() {
     let msgs = ws.run_mcp(&[
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/big.js"],"lines":"10-14"}}}"#,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/big.js"],"lines":[108,112]}}}"#,
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":[{"path":"src/big.js","start":1,"end":3},{"path":"src/big.js","start":148,"end":150}]}}}"#,
-        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/big.js","startLine":20,"endLine":22}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/big.js:L1-L3","src/big.js:L148-L150"]}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/big.js","lines":"20-22"}}}"#,
+        // Pruned legacy keys MUST fail cleanly with -32602
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":[{"path":"src/big.js","start":1,"end":3}]}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/big.js","startLine":20,"endLine":22}}}"#,
     ]);
 
-    assert_eq!(msgs.len(), 4);
-    for (idx, m) in msgs.iter().enumerate() {
+    assert_eq!(msgs.len(), 6);
+    for (idx, m) in msgs.iter().enumerate().take(4) {
         assert!(!has_rpc_error(m), "msg[{idx}] errored: {}", m.to_compact_string());
     }
+    assert!(has_rpc_error(&msgs[4]), "pruned 'ranges' key must fail -32602");
+    assert!(has_rpc_error(&msgs[5]), "pruned 'startLine'/'endLine' keys must fail -32602");
 
     let t1 = resp_text(&msgs[0]);
     assert!(t1.contains("// slice: L10-L14") && t1.contains("fn_10") && !t1.contains("Auto-outlined"), "t1={t1}");
@@ -138,24 +143,25 @@ fn mcp_read_supports_array_and_string_range_and_rejects_malformed_range() {
     ws.write("src/scheduler.js", &big);
 
     let msgs = ws.run_mcp(&[
-        // Exact HO02 repro: `{"paths":["src/scheduler.js"],"range":[10,14]}`
-        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"range":[10,14]}}}"#,
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"range":"20-22"}}}"#,
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"ranges":[{"path":"src/scheduler.js","range":[30,32]}]}}}"#,
-        // Adversarial: malformed array/boolean range MUST fail cleanly
-        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"range":[1,2,3]}}}"#,
-        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"range":true}}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"lines":[10,14]}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"lines":"20-22"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js:L30-L32"]}}}"#,
+        // Adversarial: malformed array/boolean lines and pruned 'range' key MUST fail cleanly
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"lines":[1,2,3]}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"lines":true}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/scheduler.js"],"range":[10,14]}}}"#,
     ]);
 
-    assert_eq!(msgs.len(), 5);
+    assert_eq!(msgs.len(), 6);
     for (idx, msg) in msgs.iter().enumerate().take(3) {
         assert!(!has_rpc_error(msg), "msg[{idx}] errored: {}", msg.to_compact_string());
     }
     assert!(resp_text(&msgs[0]).contains("// slice: L10-L14") && resp_text(&msgs[0]).contains("item_10"));
     assert!(resp_text(&msgs[1]).contains("// slice: L20-L22") && resp_text(&msgs[1]).contains("item_20"));
     assert!(resp_text(&msgs[2]).contains("// slice: L30-L32") && resp_text(&msgs[2]).contains("item_30"));
-    assert!(has_rpc_error(&msgs[3]), "3-element range array must fail");
-    assert!(has_rpc_error(&msgs[4]), "boolean range must fail");
+    assert!(has_rpc_error(&msgs[3]), "3-element lines array must fail");
+    assert!(has_rpc_error(&msgs[4]), "boolean lines must fail");
+    assert!(has_rpc_error(&msgs[5]), "pruned 'range' key must fail -32602");
 }
 
 #[test]

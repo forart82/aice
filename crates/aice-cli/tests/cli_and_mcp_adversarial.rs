@@ -35,7 +35,6 @@ fn temp_dir(tag: &str) -> PathBuf {
 #[test]
 fn flags_norm_and_cli_passthrough_and_numeric_edge_cases() {
     let norm = normalize_ingress_flags(&svec(&[
-        "--color",
         "read",
         "-d1",
         "-c2",
@@ -49,7 +48,11 @@ fn flags_norm_and_cli_passthrough_and_numeric_edge_cases() {
         svec(&["read", "-d", "1", "-C", "2", "--max-tokens", "50", "--", "-d1", "--color"])
     );
 
-    let find_norm = normalize_ingress_flags(&svec(&["--no-color", "find", "-L1", "--maxDepth=2"]));
+    // Dead global --color / --no-color are NO LONGER stripped (hard-rejected by parser)
+    assert!(parse_args(&svec(&["--color", "read", "a.rs"]), Path::new(".")).is_err());
+    assert!(parse_args(&svec(&["--no-color", "find"]), Path::new(".")).is_err());
+
+    let find_norm = normalize_ingress_flags(&svec(&["find", "-L1", "--maxDepth=2"]));
     assert_eq!(find_norm, svec(&["find", "-d", "1", "-d", "2"]));
 
     // -d -h must not be hijacked as --help when -d expects a value

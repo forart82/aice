@@ -2,15 +2,17 @@ use std::path::Path;
 
 use crate::config::{remove_dir_if_empty, remove_file_if_exists, write_file_atomic};
 use crate::config_discovery::AiceSurfaceMode;
+use crate::rules_markdown::{
+    extract_version_from_markdown, find_all_directive_spans_outside_fences,
+    has_agents_md_include, strip_all_markdown_directives, strip_orphan_markers_outside_fences,
+};
 pub use crate::rules_markdown::{
-    AICE_VERSION_STR, ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_CLI_MARKDOWN,
+    ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_CLI_MARKDOWN,
     MANDATORY_AGENT_RULES_MARKDOWN, MANDATORY_AGENT_RULES_MCP_MARKDOWN, MAX_AGENTS_MD_BYTES,
     MAX_BASE_RULES_TOKENS, MAX_PINNED_IDIOMS_COUNT, MAX_PINNED_IDIOMS_TABLE_TOKENS,
-    PinnedIdiomEntry, estimate_markdown_tokens, extract_version_from_markdown,
-    find_all_directive_spans_outside_fences, format_pinned_idioms_section,
-    has_agents_md_include, mandatory_rules_for_mode, mandatory_rules_for_mode_with_idioms,
-    render_rules_with_pinned_idioms, strip_all_markdown_directives,
-    strip_orphan_markers_outside_fences,
+    PinnedIdiomEntry, estimate_markdown_tokens, format_pinned_idioms_section,
+    mandatory_rules_for_mode, mandatory_rules_for_mode_with_idioms,
+    render_rules_with_pinned_idioms,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,12 +27,12 @@ pub fn has_markdown_directive(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-pub fn extract_markdown_directive_version(path: &Path) -> Option<String> {
+pub(crate) fn extract_markdown_directive_version(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     extract_version_from_markdown(&text)
 }
 
-pub fn upsert_markdown_directive(
+pub(crate) fn upsert_markdown_directive(
     md_path: &Path,
     block: Option<&str>,
     enforce_byte_cap: bool,
@@ -80,7 +82,7 @@ pub fn upsert_markdown_directive(
     Ok(RulesSyncStatus { updated: true, skipped_reason: None })
 }
 
-pub fn remove_markdown_directive(md_path: &Path, remove_if_empty: bool) -> Result<bool, String> {
+pub(crate) fn remove_markdown_directive(md_path: &Path, remove_if_empty: bool) -> Result<bool, String> {
     if !md_path.is_file() {
         return Ok(false);
     }
@@ -133,12 +135,12 @@ fn apply_eol(content: String, eol_reference: &str) -> String {
     }
 }
 
-pub fn upsert_always_on_rule_file(path: &Path) -> Result<(), String> {
+pub(crate) fn upsert_always_on_rule_file(path: &Path) -> Result<(), String> {
     write_file_atomic(path, ALWAYS_ON_AICE_RULE_FILE)
         .map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
-pub fn remove_always_on_rule_file(path: &Path, clean_empty_parents: bool) -> bool {
+pub(crate) fn remove_always_on_rule_file(path: &Path, clean_empty_parents: bool) -> bool {
     let removed = remove_file_if_exists(path).unwrap_or(false);
     if removed && clean_empty_parents {
         let mut cur = path.parent();
@@ -151,10 +153,6 @@ pub fn remove_always_on_rule_file(path: &Path, clean_empty_parents: bool) -> boo
         }
     }
     removed
-}
-
-pub fn sync_agents_rules(project_root: &Path, force: bool) -> RulesSyncStatus {
-    sync_project_workspace_rules(project_root, true, force)
 }
 
 pub fn sync_project_workspace_rules(

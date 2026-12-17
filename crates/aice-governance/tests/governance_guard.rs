@@ -317,9 +317,9 @@ fn blocks_heredoc_modifier_whitespace_variants_and_two_segment_paths() {
     };
 
     for batch in [
-        "=== safe.rs ===\npub fn ok() {}\n=== /etc/shadow === --delete\n",
-        "=== safe.rs ===\npub fn ok() {}\n=== /etc/shadow === -d\n",
-        "=== safe.rs ===\npub fn ok() {}\n=== /etc/shadow === (delete)\n",
+        "=== safe.rs ===\npub fn ok() {}\n=== /etc/shadow ===:delete\n",
+        "=== safe.rs ===\npub fn ok() {}\n=== /etc/shadow:delete ===\n",
+        "=== safe.rs ===\npub fn ok() {}\n=== /etc/shadow === --force\n",
         "=== safe.rs ===\npub fn ok() {}\n===/etc/shadow===\nevil\n",
         "=== safe.rs ===\npub fn ok() {}\n===\t/etc/shadow\t===\nevil\n",
     ] {

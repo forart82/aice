@@ -95,7 +95,7 @@ pub struct ProjectAnalyzeReport {
     pub routing_stats: RoutingStats,
 }
 
-pub fn inspect_workspace_files(project_root: &Path) -> WorkspaceStats {
+fn inspect_workspace_files(project_root: &Path) -> WorkspaceStats {
     if !project_root.is_dir() {
         return WorkspaceStats::default();
     }

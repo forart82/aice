@@ -2,7 +2,7 @@ const MAX_VERIFY_BYTES: usize = 8_000;
 const CAP_HEAD_BYTES: usize = 5_500;
 const CAP_TAIL_BYTES: usize = 2_000;
 
-pub fn strip_ansi_and_cr(raw: &str) -> String {
+pub(crate) fn strip_ansi_and_cr(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0;
@@ -282,7 +282,7 @@ fn compact_fail(clean: &str, exit_code: i32) -> String {
     cap_head_tail(&body)
 }
 
-pub fn compact_verify_output(raw: &str, exit_code: i32, raw_mode: bool, cmd_label: &str) -> String {
+pub(crate) fn compact_verify_output(raw: &str, exit_code: i32, raw_mode: bool, cmd_label: &str) -> String {
     if raw_mode {
         return raw.to_string();
     }

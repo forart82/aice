@@ -7,16 +7,16 @@ use crate::bpe::count_cl100k;
 use crate::error_log::TelemetryErrorEvent;
 use crate::record::{CanonicalTelemetryCommand, TelemetryEvent};
 
-pub const PARALLEL_SLICE_GAP_MS: u64 = 12_000;
-pub const REPEAT_READ_WINDOW_MS: u64 = 90_000;
-pub const HEALTHY_SPLICE_ERR_PCT_MAX: f64 = 5.0;
+pub(crate) const PARALLEL_SLICE_GAP_MS: u64 = 12_000;
+const REPEAT_READ_WINDOW_MS: u64 = 90_000;
+pub(crate) const HEALTHY_SPLICE_ERR_PCT_MAX: f64 = 5.0;
 
-pub const CANONICAL_MCP_TOOLS_JSON: &str = r#"[{"description":"Read/outline/search/find (2-4 <8KB or parallel SAME turn).","inputSchema":{"properties":{"contextLines":{"type":"integer"},"depth":{"type":"integer"},"ext":{"type":"string"},"filesOnly":{"type":"boolean"},"filesWithMatches":{"type":"boolean"},"full":{"type":"boolean"},"glob":{"type":"string"},"json":{"type":"boolean"},"lines":{"type":"string"},"maxTokens":{"type":"integer"},"outline":{"type":"boolean"},"path":{"type":"string"},"paths":{"type":"array"},"raw":{"type":"boolean"},"search":{"type":"string"},"stats":{"type":"boolean"},"symbol":{"type":"string"}},"required":[],"type":"object"},"name":"aice_read"},{"description":"Edit/create/delete via === file === (2-4/call): <<<>>> hunks,:sym,:eof,:overwrite.","inputSchema":{"properties":{"batch":{"type":"array"},"code":{"type":"string"},"delete":{"type":"boolean"},"diff":{"type":"boolean"},"dryRun":{"type":"boolean"},"edits":{"type":"array"},"filePath":{"type":"string"},"force":{"type":"boolean"},"json":{"type":"boolean"},"preserveDocs":{"type":"boolean"}},"required":[],"type":"object"},"name":"aice_splice"}]"#;
+pub const CANONICAL_MCP_TOOLS_JSON: &str = r#"[{"description":"Read/outline/search/find (2-4 <8KB or parallel SAME turn).","inputSchema":{"properties":{"glob":{"type":"string"},"lines":{"type":"string"},"path":{"type":"string"},"paths":{"type":"array"},"search":{"type":"string"},"symbol":{"type":"string"}},"required":[],"type":"object"},"name":"aice_read"},{"description":"Edit/create/delete via === file === (2-4/call): <<<>>> hunks,:sym,:eof,:overwrite.","inputSchema":{"properties":{"code":{"type":"string"},"delete":{"type":"boolean"},"diff":{"type":"boolean"},"dryRun":{"type":"boolean"},"filePath":{"type":"string"},"symbol":{"type":"string"}},"required":[],"type":"object"},"name":"aice_splice"}]"#;
 
 static RULE_BUDGET_CACHE: OnceLock<usize> = OnceLock::new();
 static MCP_BUDGET_CACHE: OnceLock<usize> = OnceLock::new();
 
-pub fn rule_overhead_budget_cl100k() -> usize {
+pub(crate) fn rule_overhead_budget_cl100k() -> usize {
     *RULE_BUDGET_CACHE.get_or_init(|| count_cl100k(MANDATORY_AGENT_RULES_MARKDOWN))
 }
 
@@ -24,7 +24,7 @@ pub fn mcp_schema_budget_cl100k() -> usize {
     *MCP_BUDGET_CACHE.get_or_init(|| count_cl100k(CANONICAL_MCP_TOOLS_JSON))
 }
 
-pub fn calc_pct(saved: isize, native: usize) -> f64 {
+pub(crate) fn calc_pct(saved: isize, native: usize) -> f64 {
     if native == 0 {
         return 0.0;
     }
@@ -47,14 +47,14 @@ pub struct CommandHonestBucket {
     pub raw_native_ref_cl100k: usize,
 }
 
-pub struct RuleBreakEvenMetrics {
-    pub rule_budget_cl100k: usize,
-    pub net_after_rule_budget_cl100k: isize,
-    pub rule_break_even_multiple: f64,
-    pub rule_break_even_reached: bool,
+pub(crate) struct RuleBreakEvenMetrics {
+    pub(crate) rule_budget_cl100k: usize,
+    pub(crate) net_after_rule_budget_cl100k: isize,
+    pub(crate) rule_break_even_multiple: f64,
+    pub(crate) rule_break_even_reached: bool,
 }
 
-pub fn compute_rule_break_even_metrics(saved_tokens_cl100k: isize) -> RuleBreakEvenMetrics {
+pub(crate) fn compute_rule_break_even_metrics(saved_tokens_cl100k: isize) -> RuleBreakEvenMetrics {
     let budget = rule_overhead_budget_cl100k();
     let mult = if budget > 0 {
         ((saved_tokens_cl100k as f64 / budget as f64) * 100.0).round() / 100.0
@@ -70,12 +70,12 @@ pub fn compute_rule_break_even_metrics(saved_tokens_cl100k: isize) -> RuleBreakE
 }
 
 #[derive(Default)]
-pub struct RepeatReadTracker {
+pub(crate) struct RepeatReadTracker {
     last_by_project: BTreeMap<String, (bool, BTreeSet<String>, u64)>,
 }
 
 impl RepeatReadTracker {
-    pub fn check_and_advance(&mut self, ev: &TelemetryEvent) -> bool {
+    pub(crate) fn check_and_advance(&mut self, ev: &TelemetryEvent) -> bool {
         let files: BTreeSet<String> = if !ev.file_path.starts_with('<') {
             std::iter::once(ev.file_path.clone()).collect()
         } else if ev.file_path == "<multi-context>" {

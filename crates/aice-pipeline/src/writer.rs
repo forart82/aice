@@ -69,7 +69,7 @@ impl StdoutWriter {
         Self::emit_mcp_frame(&out, framed);
     }
 
-    pub fn emit_mcp_tool_ok(id: &JsonValue, text: &str, framed: bool) {
+    fn emit_mcp_tool_ok(id: &JsonValue, text: &str, framed: bool) {
         let mut out = String::from("{\"jsonrpc\":\"2.0\",\"id\":");
         out.push_str(&id.to_compact_string());
         out.push_str(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":");

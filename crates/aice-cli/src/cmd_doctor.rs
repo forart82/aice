@@ -72,7 +72,7 @@ pub(crate) fn make_check(
     DoctorCheck { id, name, status, summary, details, fix: fix.map(str::to_string) }
 }
 
-pub fn parse_doctor_args(args: &[String]) -> Result<DoctorOp, CliParseError> {
+pub(crate) fn parse_doctor_args(args: &[String]) -> Result<DoctorOp, CliParseError> {
     let (mut json, mut past_dd) = (false, false);
     for arg in args {
         if !past_dd && arg == "--" {
@@ -88,7 +88,7 @@ pub fn parse_doctor_args(args: &[String]) -> Result<DoctorOp, CliParseError> {
     Ok(DoctorOp { json })
 }
 
-pub fn run_doctor(op: DoctorOp, cwd: &Path) -> i32 {
+pub(crate) fn run_doctor(op: DoctorOp, cwd: &Path) -> i32 {
     let report = collect_doctor_report(cwd);
     let rendered = if op.json { render_doctor_json(&report) } else { render_doctor_text(&report) };
     let req = PipelineRequest::new(AdminOp { action: AdminAction::Version }, cwd.to_path_buf(), OutputSurface::Cli);
@@ -218,7 +218,7 @@ fn check_agent_setup() -> DoctorCheck {
     make_check(id, name, CheckStatus::Pass, format!("detected {} agent(s), configured {configured}, {hook_note} (all detected agents ready)", detected.len()), detected.into_iter().map(str::to_string).collect(), None)
 }
 
-pub fn render_doctor_text(r: &DoctorReport) -> String {
+fn render_doctor_text(r: &DoctorReport) -> String {
     let mut out = format!(
         "aice doctor (v{}) - Pre-flight diagnostics\nWorkspace: {}\n\n",
         r.version,
@@ -245,7 +245,7 @@ pub fn render_doctor_text(r: &DoctorReport) -> String {
     out
 }
 
-pub fn render_doctor_json(r: &DoctorReport) -> String {
+fn render_doctor_json(r: &DoctorReport) -> String {
     let overall = if r.fail_count > 0 { "FAIL" } else if r.warn_count > 0 { "WARN" } else { "PASS" };
     let mut out = String::from("{\n  \"version\": ");
     escape_json_str(&r.version, &mut out);

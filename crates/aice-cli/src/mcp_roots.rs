@@ -28,7 +28,7 @@ pub(crate) struct McpSessionState {
 }
 
 impl McpSessionState {
-    pub fn new(cwd: &Path) -> Self {
+    pub(crate) fn new(cwd: &Path) -> Self {
         Self {
             launch_cwd: cwd.to_path_buf(),
             session_roots: Vec::new(),
@@ -41,7 +41,7 @@ impl McpSessionState {
         }
     }
 
-    pub fn default_cwd(&self) -> &Path {
+    pub(crate) fn default_cwd(&self) -> &Path {
         self.session_roots
             .first()
             .map(PathBuf::as_path)

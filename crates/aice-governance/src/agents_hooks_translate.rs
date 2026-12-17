@@ -51,7 +51,7 @@ def parse_head_tail_lines(args):
 
 def parse_grep_rewrite(cmd, args):
     flags, pat, has_e, end_opts, i = [], None, False, False, 0
-    short_ok = {"n", "l", "i", "F", "E"} | ({"r", "R"} if cmd == "grep" else set())
+    short_ok = {"n", "l", "i", "F", "E", "H"} | ({"r", "R"} if cmd == "grep" else set())
     while i < len(args):
         a = args[i]
         if end_opts:
@@ -90,7 +90,7 @@ def parse_grep_rewrite(cmd, args):
             flags.append("-i"); i += 1; continue
         if a in ("-F", "--fixed-strings"):
             flags.append("-F"); i += 1; continue
-        if a in ("-E", "--extended-regexp") or (cmd == "grep" and a in ("-r", "-R", "--recursive")):
+        if a in ("-E", "--extended-regexp", "-H", "--with-filename") or (cmd == "grep" and a in ("-r", "-R", "--recursive")):
             i += 1; continue
         if a.startswith("-") and not a.startswith("--") and len(a) > 2:
             if a[1] in ("C", "A", "B") and a[2:].isdigit():

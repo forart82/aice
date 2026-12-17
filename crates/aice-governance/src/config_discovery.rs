@@ -9,13 +9,6 @@ pub use crate::config_jsonc::{strip_jsonc_comments, strip_jsonc_comments_checked
 pub(crate) use crate::config_jsonc::parse_jsonc_object_file;
 use crate::json::JsonValue;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AiceMode {
-    SideBySide,
-    Isolated,
-    Twinless,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AiceSurfaceMode {
     #[default]
@@ -46,13 +39,10 @@ impl AiceSurfaceMode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AiceConfig {
     pub enabled: bool,
-    pub mode: AiceMode,
     pub surface_mode: AiceSurfaceMode,
+    // TODO(Wave-2A): remove source_dir/out_dir once merged with aice-find-engine decoupling
     pub source_dir: String,
     pub out_dir: String,
-    pub target_language: String,
-    pub isolated: bool,
-    pub watermark: bool,
     pub idioms_enabled: bool,
     pub idioms_config_path: Option<PathBuf>,
     pub allowed_read_roots: Vec<PathBuf>,
@@ -63,13 +53,9 @@ impl Default for AiceConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            mode: AiceMode::SideBySide,
             surface_mode: AiceSurfaceMode::Cli,
             source_dir: "src".to_string(),
             out_dir: ".aice-build".to_string(),
-            target_language: "typescript".to_string(),
-            isolated: false,
-            watermark: true,
             idioms_enabled: false,
             idioms_config_path: None,
             allowed_read_roots: Vec::new(),
@@ -162,16 +148,12 @@ fn is_wsl_mount_boundary(dir: &Path) -> bool {
         || (b.len() == 6 && &b[..5] == b"/mnt/" && b[5].is_ascii_alphabetic())
 }
 
-pub fn discover_config_checked(project_root: &Path) -> Result<AiceConfig, String> {
+pub(crate) fn discover_config_checked(project_root: &Path) -> Result<AiceConfig, String> {
     let raw_map = load_primary_map(project_root)?;
     let mut cfg = AiceConfig::default();
     let explicit_idioms_enabled = if let Some(map) = raw_map {
         apply_config_map(&mut cfg, &map)?
     } else {
-        if project_root.join(".aice-build").exists() {
-            cfg.mode = AiceMode::Isolated;
-            cfg.isolated = true;
-        }
         None
     };
     merge_companion_idioms(project_root, &mut cfg, explicit_idioms_enabled)?;
@@ -210,31 +192,10 @@ fn apply_config_map(
             "cli" => cfg.surface_mode = AiceSurfaceMode::Cli,
             "mcp" => cfg.surface_mode = AiceSurfaceMode::Mcp,
             "both" => cfg.surface_mode = AiceSurfaceMode::Both,
-            "side-by-side" => cfg.mode = AiceMode::SideBySide,
-            "isolated" => cfg.mode = AiceMode::Isolated,
-            "twinless" => cfg.mode = AiceMode::Twinless,
+            // Legacy build modes tolerated safely on load; stripped on save_config
+            "side-by-side" | "isolated" | "twinless" => {}
             other => return Err(format!("Invalid mode: '{other}'")),
         }
-    }
-    if let Some(v) = map.get("isolated") {
-        cfg.isolated = v.as_bool().ok_or("Invalid isolated: expected boolean")?;
-        if !map.contains_key("mode") {
-            cfg.mode = if cfg.isolated { AiceMode::Isolated } else { AiceMode::SideBySide };
-        }
-    } else if map.contains_key("mode") {
-        cfg.isolated = cfg.mode == AiceMode::Isolated;
-    }
-    if let Some(v) = map.get("sourceDir") {
-        cfg.source_dir = v.as_str().ok_or("Invalid sourceDir: expected string")?.to_string();
-    }
-    if let Some(v) = map.get("outDir") {
-        cfg.out_dir = v.as_str().ok_or("Invalid outDir: expected string")?.to_string();
-    }
-    if let Some(v) = map.get("targetLanguage") {
-        cfg.target_language = v.as_str().ok_or("Invalid targetLanguage: expected string")?.to_string();
-    }
-    if let Some(v) = map.get("watermark") {
-        cfg.watermark = v.as_bool().ok_or("Invalid watermark: expected boolean")?;
     }
     if let Some(v) = map.get("allowedReadRoots") {
         let arr = v.as_array().ok_or("Invalid allowedReadRoots: expected array")?;
@@ -252,11 +213,7 @@ fn apply_config_map(
         None
     };
     for (k, v) in map {
-        if !matches!(
-            k.as_str(),
-            "enabled" | "mode" | "sourceDir" | "outDir"
-                | "targetLanguage" | "isolated" | "watermark" | "allowedReadRoots"
-        ) {
+        if !matches!(k.as_str(), "enabled" | "mode" | "allowedReadRoots") {
             cfg.extra_fields.insert(k.clone(), v.clone());
         }
     }

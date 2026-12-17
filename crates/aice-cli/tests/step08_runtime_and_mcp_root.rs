@@ -290,9 +290,9 @@ fn mcp_workspace_root_neutral_symlink_disabled_and_system_root_guards() {
         &[
             &init_symlink,
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"targets":["src/lib.rs"]}}}"#,
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"filesOnly":true,"path":"."}}}"#,
-            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"targets":["src/leak.txt"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/lib.rs"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"."}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/leak.txt"]}}}"#,
         ],
     );
     assert_eq!(code, 0, "stderr={stderr}");
@@ -332,7 +332,7 @@ fn mcp_workspace_root_neutral_symlink_disabled_and_system_root_guards() {
     );
     let explicit_en = real_en.join("src/lib.rs");
     let explicit_call = format!(
-        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"aice_read","arguments":{{"targets":["{}"]}}}}}}"#,
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"aice_read","arguments":{{"paths":["{}"]}}}}}}"#,
         explicit_en.display()
     );
     let (code_d, frames_d, _) = run_mcp(
@@ -340,7 +340,7 @@ fn mcp_workspace_root_neutral_symlink_disabled_and_system_root_guards() {
         &home,
         &[
             &init_dis_launch,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"targets":["src/lib.rs"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["src/lib.rs"]}}}"#,
             &explicit_call,
         ],
     );
@@ -386,7 +386,7 @@ fn mcp_workspace_root_neutral_symlink_disabled_and_system_root_guards() {
             &home,
             &[
                 &init_bad_dis,
-                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"targets":["stray.txt"]}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"paths":["stray.txt"]}}}"#,
             ],
         );
         assert_eq!(c_bd, 0);

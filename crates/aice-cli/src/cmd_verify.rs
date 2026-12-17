@@ -153,7 +153,7 @@ fn execute_command(
     })
 }
 
-pub fn run_verify(op: VerifyOp, cwd: &Path) -> i32 {
+pub(crate) fn run_verify(op: VerifyOp, cwd: &Path) -> i32 {
     let root = find_project_root(cwd);
     match load_config_checked(&root) {
         Ok(cfg) if !cfg.enabled => {

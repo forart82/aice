@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use aice_governance::{AdminAction, AdminOp, FindOp, ReadOp, SearchOp, WriteOp};
 
+use crate::cli_flags::{cmd_kind_from_name, flag_takes_value};
 use crate::cmd_admin::parse_admin_subcommand;
 use crate::cmd_discover::{parse_find_args, parse_search_args};
 use crate::cmd_doctor::{DoctorOp, parse_doctor_args};
@@ -90,69 +91,6 @@ pub fn parse_args(raw_args: &[String], cwd: &Path) -> Result<CliAction, CliParse
     }
 }
 
-fn flag_takes_value(cmd: &str, arg: &str) -> bool {
-    if arg.contains('=') {
-        return false;
-    }
-    match cmd {
-        "read" | "context" | "ctx" => matches!(
-            arg,
-            "-d" | "--depth"
-                | "-L"
-                | "-C"
-                | "--context"
-                | "--max-tokens"
-                | "-s"
-                | "--symbol"
-                | "--search"
-                | "--lines"
-                | "--range"
-        ),
-        "search" | "grep" => matches!(
-            arg,
-            "-C" | "--context"
-                | "-A"
-                | "-B"
-                | "--after-context"
-                | "--before-context"
-                | "--max-tokens"
-                | "-s"
-                | "--symbol"
-                | "--search"
-                | "-e"
-                | "--regexp"
-                | "-f"
-                | "--file"
-        ),
-        "find" | "tree" => matches!(
-            arg,
-            "-d" | "--depth" | "-L" | "--max-tokens" | "--search" | "-type" | "--type" | "--kind" | "--path"
-        ),
-        "splice" | "write" => matches!(
-            arg,
-            "-f"
-                | "--file"
-                | "-s"
-                | "--symbol"
-                | "-c"
-                | "--code"
-                | "-t"
-                | "--template"
-                | "-b"
-                | "--body"
-                | "--from"
-                | "--insert-after"
-                | "--insert-before"
-                | "--edits"
-                | "--batch"
-        ),
-        "agents" => matches!(arg, "-a" | "--agent"),
-        "gain" | "gains" | "stats" | "telemetry" => matches!(arg, "-p" | "--project"),
-        "analyze" => matches!(arg, "-p" | "--project" | "--transcripts-dir"),
-        _ => false,
-    }
-}
-
 fn has_help_flag(cmd: &str, rest: &[String]) -> bool {
     if cmd == "verify" {
         let mut i = 0;
@@ -167,6 +105,7 @@ fn has_help_flag(cmd: &str, rest: &[String]) -> bool {
         }
         return false;
     }
+    let kind = cmd_kind_from_name(cmd);
     let mut i = 0;
     while i < rest.len() {
         let arg = rest[i].as_str();
@@ -176,7 +115,7 @@ fn has_help_flag(cmd: &str, rest: &[String]) -> bool {
         if arg == "-h" || arg == "--help" {
             return true;
         }
-        if flag_takes_value(cmd, arg) {
+        if flag_takes_value(kind, arg) {
             i += 2;
         } else {
             i += 1;

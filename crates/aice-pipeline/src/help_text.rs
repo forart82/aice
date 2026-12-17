@@ -14,15 +14,15 @@ pub(crate) fn render_help() -> String {
         "  -V, --version  Print version and exit\n",
         "  -h, --help     Print help and exit\n\n",
         "COMMANDS:\n",
-        "  read       (context, ctx)          Read files, symbols, or ranges in compact AICE IR + 4Q context (--raw for verbatim)\n",
-        "  search     (grep)                  4-tier ranked search with 4Q context (symbol, git, relations, also-in, IR)\n",
+        "  read       (context, ctx)          Read files, symbols, or ranges (auto-IR + 4Q context; auto-outline >120L)\n",
+        "  search     (grep)                  Density-adaptive smart-case 4-tier ranked search with 4Q context\n",
         "  find       (tree)                  Parallel file discovery\n",
-        "  splice     (write)                 Partial-commit native AST/hunk/range splice (exit 0=ok, 1=partial, 2=none)\n",
+        "  splice     (write)                 Partial-commit native AST/hunk/range splice (auto-stdin; exit 0=ok, 1=partial, 2=none)\n",
         "  verify                             Opt-in compact build/test runner (2 MiB RAM cap, lossless on failure)\n",
         "  doctor                             Run fast (<50ms) in-process pre-flight diagnostics (--json)\n",
         "  enable                             Enable AICE, sync AGENTS.md (+ Tier-A pinned idioms if present)\n",
         "  disable                            Disable AICE in aice.config.json\n",
-        "  config     (status)                Inspect or update project configuration\n",
+        "  config     (status)                Inspect project configuration (read-only)\n",
         "  agents                             Configure MCP and agent integration rules\n",
         "  gain       (gains, stats, telemetry)  Show honest Turn-First BPE tokenomics ledger\n",
         "  analyze                            Cross-verify telemetry, transcripts, and boilerplate idiom candidates\n",
@@ -32,7 +32,7 @@ pub(crate) fn render_help() -> String {
         "  file:Sym | file#Struct::method | Sym@first|@1 | Sym@<block> | file:L10-L45\n",
         "  'file:/regex/' | :outline | :imports | :eof | :overwrite | f:s1,s2,L1-L20\n\n",
         "BATCH STREAM:\n",
-        "  aice splice --stdin << 'EOF'  (=== file:sel ===, --delete, <<< ... === ... >>>)\n\n",
+        "  aice splice << 'EOF'  (=== file:sel ===, :delete/:overwrite/:create/:eof, <<< ... === ... >>>)\n\n",
         "Run 'aice <COMMAND> --help' for command options and examples.\n",
     )
     .to_string()
@@ -89,7 +89,7 @@ OPTIONS:
 ";
 
 const CONFIG_HELP: &str = "\
-aice config - Inspect or update project configuration
+aice config - Inspect project configuration (read-only; use 'aice enable'/'aice disable' to toggle)
 
 USAGE:
   aice config [OPTIONS] [DIR]
@@ -101,9 +101,6 @@ ARGS:
   [DIR]                  Target project directory (default: .)
 
 OPTIONS:
-  --enable               Set \"enabled\": true and sync AGENTS.md
-  --disable              Set \"enabled\": false
-  -f, --force            Force AGENTS.md sync when combined with --enable
   --json                 Emit JSON status report
   -h, --help             Show this help and exit
 ";
@@ -143,7 +140,6 @@ OPTIONS:
   -p, --project <VAL>    Filter by project path or name
   --unique               Count unique files only
   --all                  Include full per-project breakdown
-  -i, --interactive      Enable interactive formatting
   --json                 Emit JSON telemetry report
   --reset                Reset telemetry history (requires -y/--yes)
   -y, --yes              Confirm telemetry reset

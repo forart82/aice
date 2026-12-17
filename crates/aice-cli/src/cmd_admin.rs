@@ -6,11 +6,12 @@ use aice_governance::{
 use aice_pipeline::{DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, meter_and_seal};
 
 use crate::cli::CliParseError;
+use crate::cli_flags::take_opt_val;
 use crate::cmd_admin_parse::{
-    parse_agents, parse_analyze, parse_benchmark, parse_gain, resolve_arg_path, take_opt_val,
+    parse_agents, parse_analyze, parse_benchmark, parse_gain, resolve_arg_path,
 };
 
-pub fn parse_admin_subcommand(
+pub(crate) fn parse_admin_subcommand(
     cmd: &str,
     args: &[String],
     cwd: &Path,
@@ -104,17 +105,28 @@ fn parse_disable(args: &[String], cwd: &Path) -> Result<AdminOp, CliParseError> 
 }
 
 fn parse_config(args: &[String], cwd: &Path) -> Result<AdminOp, CliParseError> {
-    let (mut dir, mut enable, mut disable, mut force, mut json, mut past_dd) =
-        (None, false, false, false, false, false);
+    let (mut dir, mut json, mut past_dd) = (None, false, false);
     for arg in args {
         if !past_dd && arg == "--" {
             past_dd = true;
         } else if !past_dd && arg.starts_with('-') {
             match arg.as_str() {
-                "--enable" => enable = true,
-                "--disable" => disable = true,
-                "-f" | "--force" => force = true,
                 "--json" => json = true,
+                "--enable" => {
+                    return Err(CliParseError::Message(
+                        "unknown option '--enable' for 'config' (use 'aice enable' instead)".into(),
+                    ));
+                }
+                "--disable" => {
+                    return Err(CliParseError::Message(
+                        "unknown option '--disable' for 'config' (use 'aice disable' instead)".into(),
+                    ));
+                }
+                "-f" | "--force" => {
+                    return Err(CliParseError::Message(format!(
+                        "unknown option '{arg}' for 'config' (use 'aice enable --force' instead)"
+                    )));
+                }
                 _ => {
                     return Err(CliParseError::Message(format!(
                         "unknown option '{arg}' for 'config'"
@@ -129,23 +141,15 @@ fn parse_config(args: &[String], cwd: &Path) -> Result<AdminOp, CliParseError> {
             )));
         }
     }
-    if enable && disable {
-        return Err(CliParseError::Message(
-            "cannot combine --enable and --disable".into(),
-        ));
-    }
     Ok(AdminOp {
         action: AdminAction::Config {
             dir: dir.unwrap_or_else(|| cwd.to_path_buf()),
-            enable,
-            disable,
-            force,
             json,
         },
     })
 }
 
-pub fn run_version(cwd: &Path) -> i32 {
+pub(crate) fn run_version(cwd: &Path) -> i32 {
     run_admin(
         AdminOp {
             action: AdminAction::Version,
@@ -154,7 +158,7 @@ pub fn run_version(cwd: &Path) -> i32 {
     )
 }
 
-pub fn run_help(topic: Option<&str>, cwd: &Path) -> i32 {
+pub(crate) fn run_help(topic: Option<&str>, cwd: &Path) -> i32 {
     let action = match topic {
         Some(cmd) => AdminAction::HelpTopic(cmd.to_string()),
         None => AdminAction::Help,
@@ -162,7 +166,7 @@ pub fn run_help(topic: Option<&str>, cwd: &Path) -> i32 {
     run_admin(AdminOp { action }, cwd)
 }
 
-pub fn run_admin(op: AdminOp, cwd: &Path) -> i32 {
+pub(crate) fn run_admin(op: AdminOp, cwd: &Path) -> i32 {
     let req = PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli);
     match authorize_admin(req) {
         Ok(gov) => match DefaultPipelineExecutor.execute_admin(gov) {

@@ -226,8 +226,6 @@ impl OperationTargets for WriteOp {
     fn inline_payloads(&self) -> Vec<&str> {
         [
             self.code.as_deref(),
-            self.template.as_deref(),
-            self.body.as_deref(),
             self.batch.as_deref(),
             self.edits.as_deref(),
         ]
@@ -252,9 +250,9 @@ pub enum AdminAction {
     HelpTopic(String),
     Enable { dir: PathBuf, mode: Option<AiceSurfaceMode>, force: bool, create_claude_md: bool, json: bool },
     Disable { dir: PathBuf, json: bool },
-    Config { dir: PathBuf, enable: bool, disable: bool, force: bool, json: bool },
+    Config { dir: PathBuf, json: bool },
     Agents { action: String, agent: Option<String>, all: bool, global_rules: bool, global_rules_explicit: Option<bool>, hook: Option<HookMode>, json: bool },
-    Gain { project: Option<String>, unique: bool, all: bool, interactive: bool, json: bool, reset: bool, yes: bool },
+    Gain { project: Option<String>, unique: bool, all: bool, json: bool, reset: bool, yes: bool },
     Analyze { project: Option<String>, transcripts_dir: Option<PathBuf>, json: bool },
     Mcp { generate_schemas: Option<PathBuf> },
     Benchmark { json: bool, markdown: bool },

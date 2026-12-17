@@ -9,7 +9,7 @@ use crate::env::{
 };
 use crate::ledger::{append_jsonl_line, is_telemetry_suppressed, stream_jsonl_lines};
 use crate::project_filter::{disambiguate_bare_project_filter, matches_project_with_disambiguated};
-use crate::time_hash::{current_epoch_ms, epoch_ms_to_iso, parse_iso_to_epoch_ms};
+use crate::time_hash::{current_epoch_ms, parse_iso_to_epoch_ms};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelemetryErrorEvent {
@@ -61,10 +61,6 @@ impl TelemetryErrorEvent {
         out
     }
 
-    pub fn timestamp_iso(&self) -> String {
-        epoch_ms_to_iso(self.timestamp_ms)
-    }
-
     pub fn from_json_line(line: &str) -> Option<Self> {
         let val = parse_json(line.trim()).ok()?;
         let map = val.as_object()?;
@@ -101,17 +97,7 @@ impl TelemetryErrorEvent {
     }
 }
 
-pub fn resolve_errors_path() -> PathBuf {
-    resolve_errors_path_with(None, &std_env)
-}
-
-pub fn append_error_event(event: &TelemetryErrorEvent) -> std::io::Result<PathBuf> {
-    let path = resolve_errors_path();
-    append_error_event_to(&path, event)?;
-    Ok(path)
-}
-
-pub fn append_error_event_to(path: &Path, event: &TelemetryErrorEvent) -> std::io::Result<()> {
+pub(crate) fn append_error_event_to(path: &Path, event: &TelemetryErrorEvent) -> std::io::Result<()> {
     append_jsonl_line(path, event.to_json_line())
 }
 

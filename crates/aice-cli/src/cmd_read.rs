@@ -9,24 +9,8 @@ use aice_pipeline::{
 use aice_telemetry::TelemetryOpKind;
 
 use crate::cli::CliParseError;
+use crate::cli_flags::{parse_usize_opt, take_opt_val};
 use crate::cmd_write_quotes::unquote_target_spec;
-
-fn take_opt_val(args: &[String], i: &mut usize, flag: &str) -> Result<String, CliParseError> {
-    if let Some((_, val)) = args[*i].split_once('=') {
-        return Ok(val.to_string());
-    }
-    let next = args
-        .get(*i + 1)
-        .ok_or_else(|| CliParseError::Message(format!("missing value for {flag}")))?;
-    *i += 1;
-    Ok(next.clone())
-}
-
-fn parse_usize_opt(args: &[String], i: &mut usize, flag: &str) -> Result<usize, CliParseError> {
-    let raw = take_opt_val(args, i, flag)?;
-    raw.parse::<usize>()
-        .map_err(|_| CliParseError::Message(format!("invalid integer '{raw}' for {flag}")))
-}
 
 fn parse_symbol_opt(args: &[String], i: &mut usize, flag: &str) -> Result<String, CliParseError> {
     let v = take_opt_val(args, i, flag)?;
@@ -118,7 +102,11 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                 "--outline" => op.outline = true,
                 "--outline-target" => op.outline_target = true,
                 "--full" => op.full = true,
-                "--files" => op.files_only = true,
+                "--files" | "--filesOnly" | "--files-only" | "--files=true" => {
+                    return Err(CliParseError::Message(
+                        "unknown option '--files' for 'read' (use 'aice find [pattern] [targets]' instead)".to_string(),
+                    ));
+                }
                 "--compact" => op.compact = true,
                 "--no-compact" => op.compact = false,
                 "--no-types" => op.include_types = false,
@@ -132,7 +120,11 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                 "-C" | "--context" => op.context_lines = Some(parse_usize_opt(args, &mut i, "-C/--context")?),
                 "--max-tokens" => op.max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
                 "-s" | "--symbol" => op.symbol = Some(parse_symbol_opt(args, &mut i, "-s/--symbol")?),
-                "--search" => op.search = Some(take_opt_val(args, &mut i, "--search")?),
+                "--search" => {
+                    return Err(CliParseError::Message(
+                        "unknown option '--search' for 'read' (use 'aice search <pattern> [targets]' instead)".to_string(),
+                    ));
+                }
                 "--lines" | "--range" => {
                     let v = take_opt_val(args, &mut i, arg)?;
                     apply_range_or_target_arg(v, arg, &mut pending_range, &mut op.targets)?;
@@ -141,7 +133,11 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                 _ if arg.starts_with("--context=") => op.context_lines = Some(parse_usize_opt(args, &mut i, "--context")?),
                 _ if arg.starts_with("--max-tokens=") => op.max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
                 _ if arg.starts_with("--symbol=") => op.symbol = Some(parse_symbol_opt(args, &mut i, "--symbol")?),
-                _ if arg.starts_with("--search=") => op.search = Some(take_opt_val(args, &mut i, "--search")?),
+                _ if arg.starts_with("--search=") => {
+                    return Err(CliParseError::Message(
+                        "unknown option '--search' for 'read' (use 'aice search <pattern> [targets]' instead)".to_string(),
+                    ));
+                }
                 _ if arg.starts_with("--lines=") || arg.starts_with("--range=") => {
                     let flag = if arg.starts_with("--lines=") { "--lines" } else { "--range" };
                     let v = take_opt_val(args, &mut i, flag)?;
@@ -161,7 +157,7 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
             if split_target_selector(t).1.is_none() { *t = format!("{t}:{rng}"); }
         }
     }
-    if op.targets.is_empty() && !op.files_only && op.search.is_none() {
+    if op.targets.is_empty() {
         return Err(CliParseError::Message("read requires at least one <target>".to_string()));
     }
     op.include_deps = explicit_deps
@@ -170,61 +166,16 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
     Ok(op)
 }
 
-fn extract_files_only_filter(op: &mut ReadOp, cwd: &Path) {
-    if !op.files_only || op.search.is_some() || op.targets.is_empty() {
-        return;
-    }
-    if op.targets.len() >= 2 {
-        let first_exists = cwd.join(&op.targets[0]).exists();
-        let second = &op.targets[1];
-        if first_exists && !second.contains("..") && !Path::new(second).is_absolute() && !cwd.join(second).exists() {
-            op.search = Some(op.targets.remove(1));
-            return;
-        }
-    }
-    if op.targets.len() == 1 {
-        let raw = op.targets[0].clone();
-        if raw.contains("..") || Path::new(&raw).is_absolute() || cwd.join(&raw).exists() {
-            return;
-        }
-        if !raw.contains('/') && !raw.contains('\\') {
-            op.targets.clear();
-            op.search = Some(raw);
-        } else if has_glob_magic(&raw)
-            && let Some(prefix) = existing_glob_prefix(&raw, cwd)
-        {
-            op.targets.clear();
-            if prefix != "." {
-                op.targets.push(prefix);
-            }
-            op.search = Some(raw);
-        }
-    }
-}
-
-fn has_glob_magic(s: &str) -> bool {
-    s.contains('*') || s.contains('?') || s.contains('[')
-}
-
-fn existing_glob_prefix(raw: &str, cwd: &Path) -> Option<String> {
-    let norm = raw.replace('\\', "/");
-    let parts: Vec<&str> = norm.split('/').take_while(|s| !has_glob_magic(s)).collect();
-    if parts.is_empty() { return Some(".".to_string()); }
-    let candidate = parts.join("/");
-    cwd.join(&candidate).is_dir().then_some(candidate)
-}
-
-pub fn run_read(mut op: ReadOp, cwd: &Path) -> i32 {
+pub(crate) fn run_read(mut op: ReadOp, cwd: &Path) -> i32 {
     for t in &mut op.targets {
         if !cwd.join(t.as_str()).exists() {
             let unq = unquote_target_spec(t);
             if unq != *t { *t = unq; }
         }
     }
-    extract_files_only_filter(&mut op, cwd);
     let op_kind = if op.outline || (op.outline_target && !op.include_deps && !op.include_callers && op.targets.len() <= 1) {
         TelemetryOpKind::Outline
-    } else if op.files_only || op.search.is_some() || op.targets.len() > 1 || op.include_deps || op.include_callers {
+    } else if op.targets.len() > 1 || op.include_deps || op.include_callers {
         TelemetryOpKind::Context
     } else {
         TelemetryOpKind::Read

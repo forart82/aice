@@ -1,0 +1,16 @@
+# Step 19_06: Full Test Suite, Tier A/C Benchmarks & `SPEC.md` SSOT Update
+- **Type:** Child (Parent: 19)
+- **SSOT Target:** `SPEC.md` §§1–4 (post-proof SSOT update with verified counts, benchmark results, and `Disproof & Limitations`)
+- **TDD (No Mocking Data):**
+  - `python3 tools/check_line_limits.py` (`<= 300L` across all 11 crates) & `bash -n install.sh && bash -n uninstall.sh`.
+  - `cargo clippy --workspace --all-targets -- -D warnings -W dead_code -W unused_imports -W unreachable_pub` -> `0` warnings.
+  - `cargo test --workspace --release --no-fail-fast -- --skip parallel_walk_performance_under_target`, `walker_perf`, `anti_bypass_audit`, `modularity_gate`, `golden_parity`, `golden_parity_ab`, `seal_enforcement`.
+- **BDD / HEBAR (No Mocking Data):**
+  - `python3 tests/e2e/run_e2e.py --bin "$CARGO_TARGET_DIR/release/aice" --tier all`.
+  - Live `aice --version`, `aice doctor`, `aice doctor --json`, `aice benchmark --markdown`.
+  - `LC_ALL=C sha256sum -c benchmarks/HOLDOUT_LOCK.sha256` (`124/124 OK`), `run_bench.py --validate`, `test_runner_hardening.py`, Tier A (`A01–A03`), and live Tier C OOS proofs (`HO16–HO26`).
+  - Update `SPEC.md` ONLY after all proofs pass.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Disclose exact live Tier C scope/repeats, any weekly model-quota ceiling, worst individual holdout metrics, and unverified platform boundaries (Windows WSL2 9p `/mnt/c`, Ubuntu 22.04 `glibc 2.35`).
+- **Verified Result:** `Pending`

@@ -1,5 +1,6 @@
 pub mod cli;
-pub mod cmd_admin;
+mod cli_flags;
+mod cmd_admin;
 pub mod cmd_admin_parse;
 pub mod cmd_discover;
 pub mod cmd_doctor;
@@ -8,24 +9,23 @@ mod cmd_doctor_hooks;
 pub mod cmd_read;
 pub mod cmd_verify;
 mod cmd_verify_args;
-pub mod cmd_verify_pipe;
+mod cmd_verify_pipe;
 pub mod cmd_write;
 mod cmd_write_quotes;
 pub mod cmd_write_targets;
 pub mod flags_norm;
-pub mod help_render;
+mod help_render;
 pub mod mcp_args;
 pub mod mcp_framing;
-pub mod mcp_framing_drain;
-pub mod mcp_framing_probe;
+mod mcp_framing_drain;
+mod mcp_framing_probe;
 pub mod mcp_map_read;
 pub mod mcp_map_write;
 mod mcp_read_targets;
 mod mcp_roots;
 pub mod mcp_schemas;
 pub mod mcp_server;
-mod mcp_write_manifest;
-pub mod verify_fmt;
+mod verify_fmt;
 
 use std::path::Path;
 

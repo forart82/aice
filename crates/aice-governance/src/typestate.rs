@@ -2,7 +2,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::binary_probe::{BinaryProbeResult, probe_file};
-use crate::config::{AiceConfig, find_project_root, load_config_checked};
+use crate::config::load_config_checked;
+use crate::config_discovery::{AiceConfig, find_project_root};
 use crate::heredoc_targets::has_non_drive_colon_slash;
 use crate::ops::{AdminOp, NonAdminOp, OperationKind};
 use crate::path_guard::{
@@ -98,10 +99,6 @@ impl<S, Op> PipelineRequest<S, Op> {
 
     pub fn surface(&self) -> OutputSurface {
         self.surface
-    }
-
-    pub fn into_parts(self) -> (S, Op, PathBuf, OutputSurface) {
-        (self.state, self.op, self.cwd, self.surface)
     }
 }
 

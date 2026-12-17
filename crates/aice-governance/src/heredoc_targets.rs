@@ -18,29 +18,27 @@ fn strip_flag_with_arg<'a>(s: &'a str, flag: &str) -> Option<&'a str> {
 
 fn strip_clone_suffix(s: &str) -> Option<&str> {
     let lower = s.to_ascii_lowercase();
-    for m in ["(clone", "@clone"] {
-        if let Some(idx) = lower.rfind(m) && s[..idx].ends_with(|c: char| c.is_ascii_whitespace()) {
-            let a = s[idx + m.len()..].trim();
-            let ok = if m == "(clone" { a.ends_with(')') && !a[..a.len() - 1].contains(['\n', '\r']) }
-                else { (a.starts_with('(') && a.ends_with(')')) || (!a.is_empty() && !a.contains(char::is_whitespace)) };
-            if ok { return Some(s[..idx].trim_end()); }
-        }
+    let idx = lower.rfind("@clone")?;
+    if !s[..idx].ends_with(|c: char| c.is_ascii_whitespace()) {
+        return None;
     }
-    None
+    let a = s[idx + "@clone".len()..].trim();
+    let ok = a.starts_with('(') && a.ends_with(')') && !a[1..a.len() - 1].trim().is_empty();
+    ok.then(|| s[..idx].trim_end())
 }
 
 fn strip_heredoc_modifiers(raw: &str) -> &str {
     let mut cur = raw.trim();
     loop {
         let (prev, lower) = (cur, cur.to_ascii_lowercase());
-        for sfx in [
-            "--delete", "(delete)", ":delete", "-d", "--force", "(force)", "--overwrite", "(overwrite)",
-            ":overwrite", "--create", "(create)", ":create", ":eof", "@replace-docs", "@strip-docs", "@drop-docs",
-        ] {
+        for sfx in [":delete", ":overwrite", ":create", ":eof", "@replace-docs", "--force"] {
             if lower.ends_with(sfx) && cur.len() > sfx.len() {
                 let pfx = &cur[..cur.len() - sfx.len()];
-                let ok_sep = matches!(sfx, "(delete)" | ":delete" | "(force)" | "(overwrite)" | ":overwrite" | "(create)" | ":create" | ":eof");
-                if ok_sep || pfx.ends_with(|c: char| c.is_ascii_whitespace()) || pfx.ends_with("===") { cur = pfx.trim_end(); break; }
+                let ok_sep = matches!(sfx, ":delete" | ":overwrite" | ":create" | ":eof");
+                if ok_sep || pfx.ends_with(|c: char| c.is_ascii_whitespace()) || pfx.ends_with("===") {
+                    cur = pfx.trim_end();
+                    break;
+                }
             }
         }
         if cur == prev && let Some(s) = strip_clone_suffix(cur) { cur = s; }
@@ -205,7 +203,6 @@ pub fn scan_code_lex_line(line: &str, ext: &str, st: &mut CodeLexState) -> bool 
     started || st.is_active()
 }
 
-pub fn starts_with_heredoc_header(payload: &str) -> bool { starts_with_heredoc_header_for(payload, None) }
 pub fn starts_with_heredoc_header_for(payload: &str, default_path: Option<&Path>) -> bool {
     let ext = default_path.map(path_ext).unwrap_or_default();
     split_lines_preservable(payload.trim_start_matches('\u{FEFF}')).into_iter()

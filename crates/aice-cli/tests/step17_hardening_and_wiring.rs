@@ -359,11 +359,9 @@ fn step17_mcp_initialize_pinned_idioms_and_seen_idioms_session_lifecycle() {
     assert!(t3.contains("$auditLog("), "third read should fold updated idiom:\n{t3}");
     assert!(t3.contains("// idioms:"), "hash change MUST re-emit legend:\n{t3}");
 
-    // 5. `raw: true` escape hatch returns verbatim native code without idiom folding
+    // 5. Pruned MCP `raw: true` key fails cleanly with -32602 (CLI `--raw` stays verbatim)
     let r4 = send(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/a.ts","raw":true}}}"#);
-    assert!(!mcp_is_error(&r4));
-    let t4 = mcp_text(&r4);
-    assert!(!t4.contains("$auditLog(") && t4.contains("const auditStart = Date.now();"), "raw must stay verbatim:\n{t4}");
+    assert!(r4.as_object().and_then(|o| o.get("error")).is_some(), "pruned MCP raw key must return -32602: {r4:?}");
 
     drop(stdin);
     let status = child.wait().unwrap();
@@ -590,7 +588,7 @@ fn step17_default_ir_on_cli_and_mcp_with_raw_escape_hatch() {
     assert!(raw_out.contains("export function computeTotal("), "expected native code on --raw:\n{raw_out}");
     assert!(!raw_out.contains("pub fn computeTotal"), "IR must be disabled on --raw:\n{raw_out}");
 
-    // MCP default aice_read emits AICE IR; raw: true returns verbatim native source
+    // MCP default aice_read emits AICE IR; pruned `raw` key returns -32602 (CLI `--raw` stays verbatim)
     let mcp = env.run_mcp_lines(&[
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{}}}"#.into(),
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/calc.ts"}}}"#.into(),
@@ -602,9 +600,7 @@ fn step17_default_ir_on_cli_and_mcp_with_raw_escape_hatch() {
         mcp_ir.contains("pub fn computeTotal") || mcp_ir.contains("ret "),
         "expected default AICE IR on MCP aice_read:\n{mcp_ir}"
     );
-    assert!(!mcp_is_error(&mcp[2]));
-    let mcp_raw = mcp_text(&mcp[2]);
-    assert!(mcp_raw.contains("export function computeTotal(") && !mcp_raw.contains("pub fn computeTotal"), "mcp raw:\n{mcp_raw}");
+    assert!(mcp[2].as_object().and_then(|o| o.get("error")).is_some(), "pruned MCP raw key must return -32602: {:?}", mcp[2]);
     let _ = Path::new(&env.ws);
 }
 
