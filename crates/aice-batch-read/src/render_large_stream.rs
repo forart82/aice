@@ -126,7 +126,12 @@ pub(crate) fn stream_regex_target(
         Err(LineReadStop::Io(msg)) => return err_result(msg, None),
     };
 
-    let opts = TranspileOpts { compact: op.compact, include_types: op.include_types, preserve_docs: true };
+    let opts = TranspileOpts {
+        compact: op.compact,
+        include_types: op.include_types,
+        preserve_docs: true,
+        emit_module_header: true,
+    };
     let mut header = format!("// file: {}\n", target.rel_path);
     if let Some(note) = &target.fuzzy_note {
         header.push_str(note);

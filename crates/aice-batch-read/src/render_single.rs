@@ -100,6 +100,7 @@ pub fn render_resolved_target(
         compact: op.compact,
         include_types: op.include_types,
         preserve_docs: true,
+        emit_module_header: true,
     };
     let total_lines = count_lines_exact(&src);
     let syms: Vec<SymbolNode> = tree

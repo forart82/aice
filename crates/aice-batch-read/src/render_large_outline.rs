@@ -88,7 +88,12 @@ pub(crate) fn stream_outline_or_ast_target(
         return stream_large_plain_outline(target, file_len, lang);
     }
 
-    let opts = TranspileOpts { compact: op.compact, include_types: op.include_types, preserve_docs: true };
+    let opts = TranspileOpts {
+        compact: op.compact,
+        include_types: op.include_types,
+        preserve_docs: true,
+        emit_module_header: true,
+    };
     let ctx = SelectorCtx {
         target, src: &src, total_lines, lang, tree: tree.as_ref(),
         syms: &syms, registry, transpiler, opts: &opts, op,

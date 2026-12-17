@@ -124,6 +124,7 @@ pub(crate) fn render_oversized_target(
         compact: op.compact,
         include_types: op.include_types,
         preserve_docs: true,
+        emit_module_header: true,
     };
     let mut header = format!("// file: {}\n", target.rel_path);
     if let Some(note) = &target.fuzzy_note {
