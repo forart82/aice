@@ -210,8 +210,9 @@ pub(crate) fn build_partial_or_final_report(
             format!("{pfx}OK {written_n}/{total_files} ({TOKENS_SAVED_PLACEHOLDER}t)\n")
         }
     } else if exit_code == 1 {
+        banner_needs_tokens = true;
         let mut out = String::new();
-        if op.diff { out.push_str(&render_dry_run_diff(committed_vfs)); } else { banner_needs_tokens = true; }
+        if op.diff { out.push_str(&render_dry_run_diff(committed_vfs)); }
         out.push_str(&format!("{pfx}PARTIAL {written_n}/{total_files} written ({TOKENS_SAVED_PLACEHOLDER}t)\n"));
         for wf in &written_files { out.push_str(&format!("OK {wf}\n")); }
         for f in &failed_files { out.push_str(&format_failure_block(f)); }

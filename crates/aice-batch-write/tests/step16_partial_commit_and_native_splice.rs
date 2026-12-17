@@ -460,3 +460,56 @@ fn adversarial_idiom_opt_out_line_range_expand_and_tx_partial_purity() {
         }
     }
 }
+
+#[test]
+fn redteam_markup_prose_no_false_positive_and_diff_partial_banner_tokens() {
+    let ws = TempWs::new("rt_markup_diff");
+
+    // 1. Valid HTML containing `module billing`, `class schedule:`, `type status:`, `model overview:`, `expr ::= term`
+    let html = "<div>\n  module billing\n  class schedule:\n  type status:\n  model overview:\n  <pre>expr ::= term</pre>\n</div>\n";
+    let mut op_html = base_op();
+    op_html.create = true;
+    op_html.path = Some(PathBuf::from("templates/page.html"));
+    op_html.code = Some(html.into());
+    let rep_html = ws.run_op(op_html);
+    assert_eq!(rep_html.exit_code, 0, "valid HTML falsely rejected: {}", rep_html.emitted_output);
+    assert_eq!(ws.read("templates/page.html"), html);
+
+    // 2. Valid Twig containing `module overview`
+    let twig = "<p>\n  module overview\n</p>\n";
+    let mut op_twig = base_op();
+    op_twig.create = true;
+    op_twig.path = Some(PathBuf::from("templates/show.html.twig"));
+    op_twig.code = Some(twig.into());
+    let rep_twig = ws.run_op(op_twig);
+    assert_eq!(rep_twig.exit_code, 0, "valid Twig falsely rejected: {}", rep_twig.emitted_output);
+    assert_eq!(ws.read("templates/show.html.twig"), twig);
+
+    // 3. Real AICE IR on HTML (`module html`) is still rejected as Native-only
+    let mut op_ir_html = base_op();
+    op_ir_html.overwrite = true;
+    op_ir_html.path = Some(PathBuf::from("templates/page.html"));
+    op_ir_html.code = Some("module html\ncomponent Card:\n  data \"x\"\n".into());
+    let rep_ir = ws.run_op(op_ir_html);
+    assert_eq!(rep_ir.exit_code, 2, "real HTML AICE IR must fail: {}", rep_ir.emitted_output);
+    assert!(rep_ir.emitted_output.contains("Native-only"), "out={}", rep_ir.emitted_output);
+    assert_eq!(ws.read("templates/page.html"), html);
+
+    // 4. `--diff` partial commit sets `banner_needs_tokens = true` so Wave 3 never leaks placeholder
+    ws.write("src/ok.rs", "pub fn ok() -> i32 { 1 }\n");
+    ws.write("src/bad.rs", "pub fn bad() -> i32 { 2 }\n");
+    let mut op_diff = base_op();
+    op_diff.diff = true;
+    op_diff.code = Some(concat!(
+        "=== src/ok.rs:ok ===\n",
+        "pub fn ok() -> i32 { 11 }\n",
+        "=== src/bad.rs:bad ===\n",
+        "pub fn bad( -> {\n",
+    ).into());
+    let rep_diff = ws.run_op(op_diff);
+    assert_eq!(rep_diff.exit_code, 1, "out={}", rep_diff.emitted_output);
+    assert!(rep_diff.banner_needs_tokens, "diff partial commit must set banner_needs_tokens = true");
+    assert!(rep_diff.emitted_output.contains("PARTIAL 1/2 written"), "out={}", rep_diff.emitted_output);
+    assert!(rep_diff.emitted_output.contains(aice_batch_write::TOKENS_SAVED_PLACEHOLDER));
+    assert!(rep_diff.emitted_output.contains("+pub fn ok() -> i32 { 11 }"));
+}

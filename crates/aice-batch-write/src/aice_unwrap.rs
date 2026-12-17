@@ -250,23 +250,30 @@ pub(crate) fn detect_aice_ir_marker(
         return None;
     }
     let code_lines = strip_code_comments_and_strings(raw, lang);
-    let allow_module_check = !matches!(lang, LanguageId::Ruby | LanguageId::Bash);
-    let allow_ret_check = !matches!(
+    let is_markup_or_data = matches!(
         lang,
-        LanguageId::Bash | LanguageId::Yaml | LanguageId::Toml | LanguageId::Json
-            | LanguageId::Html | LanguageId::Twig | LanguageId::Css | LanguageId::Xml
+        LanguageId::Html | LanguageId::Twig | LanguageId::Xml
+            | LanguageId::Yaml | LanguageId::Toml | LanguageId::Json | LanguageId::Css
     );
-    let allow_decl_always = matches!(lang, LanguageId::Php | LanguageId::Html) && !raw.contains("<?php");
+    let allow_module_check = !matches!(lang, LanguageId::Ruby | LanguageId::Bash);
+    let allow_ret_check = !is_markup_or_data && lang != LanguageId::Bash;
+    let allow_decl_always = lang == LanguageId::Php && !raw.contains("<?php");
 
+    let mut first_code_seen = false;
     for (line_no, line) in &code_lines {
         let t = line.trim();
         if t.is_empty() {
             continue;
         }
-        if allow_module_check && is_aice_module_header_line(t) {
+        let is_first = !first_code_seen;
+        first_code_seen = true;
+        if allow_module_check
+            && (!is_markup_or_data || is_first || syntax_failed)
+            && is_aice_module_header_line(t)
+        {
             return Some((*line_no, "'module ...' header"));
         }
-        if t.contains("::=") {
+        if (!is_markup_or_data || syntax_failed) && t.contains("::=") {
             return Some((*line_no, "'::=' binding"));
         }
         if allow_ret_check && (syntax_failed || allow_decl_always) && is_aice_ret_stmt(t) {
