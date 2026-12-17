@@ -6,7 +6,9 @@ use aice_governance::{
     GovernanceError, JsonValue, OperationTargets, OutputSurface, PipelineRequest, WriteOp,
     authorize, split_target_selector_in_dir,
 };
-use aice_pipeline::{DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, meter_and_seal};
+use aice_pipeline::{
+    DefaultPipelineExecutor, PipelineError, PipelineExecutor, StdoutWriter, meter_and_seal,
+};
 use aice_telemetry::{TelemetryOpKind, with_suppressed_telemetry};
 
 use crate::cmd_write_quotes::{
@@ -193,7 +195,8 @@ pub fn handle_write(
                     let _ = StdoutWriter::emit_mcp_tool_result(metered, id, framed);
                 }
                 Err(e) => {
-                    let err_msg = format_pre_tx_err(&label, &e.to_string());
+                    let raw = match &e { PipelineError::Execution(m) => m.as_str() };
+                    let err_msg = format_pre_tx_err(&label, raw);
                     emit_write_err(
                         cwd, op_kind, &label, &err_msg, wasted.as_deref(), dry_run, is_batch,
                         false, id, framed,

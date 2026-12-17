@@ -361,3 +361,56 @@ fn sfc_hostile_unclosed_blocks_and_binary_nul_fail_closed() {
         FirewallVerdict::Invalid { .. }
     ));
 }
+
+#[test]
+fn blocker3_valid_sfc_attrs_and_svelte_comparisons_have_zero_false_positives() {
+    let fw = DefaultSyntaxFirewall;
+
+    // All 4 exact auditor repros + spaced comparison variant MUST pass with zero false positives
+    let valid_cases: &[(&str, &str, &str)] = &[
+        (
+            "vue quoted </template> in attribute",
+            "src/Attr.vue",
+            "<template>\n  <div title=\"</template>\">hi</div>\n</template>\n<script lang=\"ts\">const a = 1;</script>\n",
+        ),
+        (
+            "svelte quoted <script> in attribute",
+            "src/Attr.svelte",
+            "<script lang=\"ts\">let a = 1;</script>\n<div title=\"<script>const broken = ;</script>\">hi</div>\n",
+        ),
+        (
+            "astro quoted <style> in component prop",
+            "src/Attr.astro",
+            "---\nconst x = 1;\n---\n<MyComp prop=\"<style>broken {</style>\" />\n",
+        ),
+        (
+            "svelte {#if a<script && a>0} comparison without spaces",
+            "src/Cmp.svelte",
+            "<script>let a = 1; let script = 2;</script>\n{#if a<script && a>0}\n  <p>ok</p>\n{/if}\n",
+        ),
+        (
+            "svelte {#if a < script && a > 0} comparison with spaces",
+            "src/CmpSpaced.svelte",
+            "<script>let a = 1; let script = 2;</script>\n{#if a < script && a > 0}\n  <p>ok</p>\n{/if}\n",
+        ),
+    ];
+    for (label, path, src) in valid_cases {
+        assert_eq!(
+            fw.verify(src, Path::new(path), LanguageId::PlainText),
+            FirewallVerdict::Valid,
+            "Blocker #3 false positive on valid SFC `{label}`"
+        );
+    }
+
+    // Negative gates: genuine broken <script>/<style> AFTER quoted attrs or Svelte {#if} MUST still be blocked!
+    let broken_after_attr = "<div title=\"<script>ok</script>\">hi</div>\n<script lang=\"ts\">\nconst bad = (;\n</script>\n";
+    assert!(
+        matches!(fw.verify(broken_after_attr, Path::new("src/AfterAttr.svelte"), LanguageId::PlainText), FirewallVerdict::Invalid { .. }),
+        "broken <script> after quoted attribute MUST still fail"
+    );
+    let broken_after_if = "{#if a<script && a>0}\n  <p>ok</p>\n{/if}\n<style>\np { color: red\n  margin: 0; }\n</style>\n";
+    assert!(
+        matches!(fw.verify(broken_after_if, Path::new("src/AfterIf.svelte"), LanguageId::PlainText), FirewallVerdict::Invalid { .. }),
+        "broken <style> after Svelte comparison MUST still fail"
+    );
+}

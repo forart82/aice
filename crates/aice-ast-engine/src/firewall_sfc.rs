@@ -3,8 +3,8 @@ use std::path::Path;
 use aice_lang_registry::LanguageId;
 
 use crate::firewall_sfc_scan::{
-    AstroFm, extract_lang_attr, find_nested_template_close, find_rawtext_close_span, line_col_at,
-    mask_vue_mustaches, scan_astro_frontmatter,
+    AstroFm, extract_lang_attr, find_balanced_brace_end, find_nested_template_close,
+    find_rawtext_close_span, line_col_at, mask_vue_mustaches, scan_astro_frontmatter,
 };
 use crate::firewall_span::refine_error_spans;
 use crate::r5::checks::{ErrorSpan, collect_r5_error_spans_with_tree};
@@ -87,10 +87,14 @@ fn scan_sfc_blocks(
     let b = src.as_bytes();
     let mut i = start;
     while i < b.len() {
-        let Some(rel_lt) = b[i..].iter().position(|&c| c == b'<') else {
+        let Some(rel) = b[i..].iter().position(|&c| c == b'<' || (kind != SfcKind::Vue && c == b'{')) else {
             break;
         };
-        i += rel_lt;
+        i += rel;
+        if b[i] == b'{' {
+            i = find_balanced_brace_end(src, i).unwrap_or(i + 1);
+            continue;
+        }
         if src[i..].starts_with("<!--") {
             match src[i + 4..].find("-->") {
                 Some(rel) => {
@@ -116,19 +120,24 @@ fn scan_sfc_blocks(
                 ));
                 i = find_tag_end(b, ne).map_or(b.len(), |e| e + 1);
             } else {
-                i += 2;
+                i = find_tag_end(b, ne).map_or(i + 2, |e| e + 1);
             }
             continue;
         }
+        if i > start && (b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'_' | b')' | b']')) {
+            i += 1;
+            continue;
+        }
         let ne = scan_tag_name(b, i + 1);
-        if ne == i + 1 {
+        let valid_delim = b.get(ne).is_none_or(|&c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'));
+        if ne == i + 1 || !valid_delim {
             i += 1;
             continue;
         }
         let raw_name = &src[i + 1..ne];
         let norm = raw_name.to_ascii_lowercase();
         if !is_tracked_root_tag(&norm, kind) {
-            i = ne;
+            i = find_tag_end(b, ne).map_or(ne, |e| e + 1);
             continue;
         }
         let (open_ln, open_col) = line_col_at(src, i);

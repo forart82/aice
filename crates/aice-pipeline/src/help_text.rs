@@ -18,7 +18,7 @@ pub(crate) fn render_help() -> String {
         "  search     (grep)                  Density-adaptive smart-case 4-tier ranked search with 4Q context\n",
         "  find       (tree)                  Parallel file discovery\n",
         "  splice     (write)                 Partial-commit native AST/hunk/range splice (auto-stdin; exit 0=ok, 1=partial, 2=none)\n",
-        "  verify                             Opt-in compact build/test runner (2 MiB RAM cap, lossless on failure)\n",
+        "  verify                             Opt-in compact build/test runner (2 MiB RAM cap; <=8KB priority errors + $TMPDIR spill)\n",
         "  doctor                             Run fast (<50ms) in-process pre-flight diagnostics (--json)\n",
         "  enable                             Enable AICE, sync AGENTS.md (+ Tier-A pinned idioms if present)\n",
         "  disable                            Disable AICE in aice.config.json\n",

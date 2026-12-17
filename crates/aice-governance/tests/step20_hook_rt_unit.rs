@@ -94,3 +94,65 @@ fn write_guard_edge_cases_dd_dev_null_install_dir_and_perl_readonly() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn blocker1_posix_gnu_shell_write_bypasses_all_hard_denied() {
+    let root = fresh_dir("blocker1_bypasses");
+    let repo = root.join("repo");
+    let ext = root.join("ext");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::create_dir_all(&ext).unwrap();
+    fs::write(repo.join("aice.config.json"), "{\"enabled\":true,\"mode\":\"cli\"}\n").unwrap();
+    fs::write(repo.join("src/lib.rs"), "pub fn a() -> i32 { 1 }\n").unwrap();
+    fs::write(ext.join("evil.rs"), "pub fn evil() {}\n").unwrap();
+
+    let eval_in = |cwd: &std::path::Path, cmd: &str| {
+        let esc = cmd.replace('\\', "\\\\").replace('"', "\\\"");
+        let payload = format!("{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"{esc}\"}}}}}}");
+        evaluate_hook_stdin_with_env(
+            &payload,
+            cwd,
+            &HookRunOptions { mode: HookMode::Active, force_agy: None },
+            &|_| None,
+        )
+    };
+
+    let ext_evil = ext.join("evil.rs");
+    let repo_lib = repo.join("src/lib.rs");
+    let repo_cmds = vec![
+        format!("cp -tsrc {}", ext_evil.display()),
+        format!("mv -tsrc {}", ext_evil.display()),
+        format!("install -tsrc {}", ext_evil.display()),
+        format!("cp -ft src {}", ext_evil.display()),
+        format!("install -Dt src {}", ext_evil.display()),
+        "sed -Ei 's/1/2/' src/lib.rs".to_string(),
+        "sed -ri 's/1/2/' src/lib.rs".to_string(),
+        "echo hacked >| src/lib.rs".to_string(),
+        "echo hacked 1>| src/lib.rs".to_string(),
+        "echo hacked &>> src/lib.rs".to_string(),
+    ];
+    for cmd in &repo_cmds {
+        assert!(
+            matches!(eval_in(&repo, cmd).decision, HookDecision::Deny { .. }),
+            "Blocker #1 bypass must be hard-denied in repo: `{cmd}`"
+        );
+    }
+
+    // External CWD `&>>` into governed repo file MUST also be hard-denied
+    let ext_append = format!("echo hacked &>> {}", repo_lib.display());
+    assert!(
+        matches!(eval_in(&ext, &ext_append).decision, HookDecision::Deny { .. }),
+        "Blocker #1 external-cwd `&>>` into repo must be hard-denied: `{ext_append}`"
+    );
+
+    // Negative controls: read-only `sed -es/a/i/` is NOT in-place write; outside cp is allowed
+    assert_eq!(
+        eval_in(&repo, "sed -es/a/i/ src/lib.rs").decision,
+        HookDecision::Allow,
+        "read-only `sed -es/a/i/` must not false-positive as `-i` write"
+    );
+    let ext_cp = format!("cp -f {} {}", ext_evil.display(), ext.join("copy.rs").display());
+    assert_eq!(eval_in(&ext, &ext_cp).decision, HookDecision::Allow);
+
+    let _ = fs::remove_dir_all(&root);
+}

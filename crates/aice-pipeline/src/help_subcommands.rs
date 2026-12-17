@@ -166,7 +166,7 @@ EXAMPLES:
 ";
 
 const VERIFY_HELP: &str = "\
-aice verify - Opt-in compact build and test runner (lossless on failure)
+aice verify - Opt-in compact build and test runner (<=8KB priority errors + $TMPDIR spill)
 
 USAGE:
   aice verify [--raw] [--timeout <SEC>] [--] <COMMAND> [ARGS...]

@@ -91,13 +91,18 @@ pub fn print_aice_guarded_detailed(
             ItemSpanKind::Unanchored => unreachable!(),
         }
     }
-    if fallback_blocks == 0 {
-        return GuardedPrint { text: print_aice_with_opts(module, opts), ir_blocks, fallback_blocks: 0 };
-    }
-    if ir_blocks == 0 {
+    let text = if ir_blocks == 0 {
         return GuardedPrint { text: native_src.to_string(), ir_blocks: 0, fallback_blocks };
+    } else if fallback_blocks == 0 {
+        print_aice_with_opts(module, opts)
+    } else {
+        assemble_mixed(module, native_src, opts, eff_lang, decisions, &all_ivs)
+    };
+    if ir_quality_guard_with(native_src, strip_opt_hdr(&text, opts), &measure) {
+        GuardedPrint { text, ir_blocks, fallback_blocks }
+    } else {
+        GuardedPrint { text: native_src.to_string(), ir_blocks: 0, fallback_blocks: module.items.len() }
     }
-    GuardedPrint { text: assemble_mixed(module, native_src, opts, eff_lang, decisions, &all_ivs), ir_blocks, fallback_blocks }
 }
 
 fn guard_whole_module(

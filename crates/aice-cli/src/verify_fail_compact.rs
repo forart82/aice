@@ -272,15 +272,11 @@ pub(crate) fn compact_fail(clean: &str, exit_code: i32, capture_dropped_bytes: u
 
     let stage2b: Vec<&str> = stage2a.iter().copied().filter(|l| is_priority_error_line(l.trim())).collect();
     let priority = if stage2b.is_empty() { stage2a.clone() } else { stage2b };
-    let stage2b_body = format!("{}\n", priority.join("\n"));
-    if stage2b_body.len() <= MAX_VERIFY_BYTES && effective_dropped == 0 {
-        return stage2b_body;
-    }
 
     let spill_res = write_verify_spill_log(&full_stripped);
     let display_src = if stage2a_body.len() <= MAX_VERIFY_BYTES && effective_dropped > 0 { &stage2a } else { &priority };
-    let total = display_src.len();
-    let size_capped = display_src.iter().map(|l| l.len() + 1).sum::<usize>() > MAX_VERIFY_BYTES;
+    let total = stage2a.len();
+    let size_capped = stage2a_body.len() > MAX_VERIFY_BYTES;
     let probe = format_tier3_banner(total, total, size_capped, effective_dropped, &spill_res);
     let (body, shown) = fit_head_tail_lines(display_src, MAX_VERIFY_BYTES.saturating_sub(probe.len()));
     let banner = format_tier3_banner(shown, total, size_capped || shown < total, effective_dropped, &spill_res);

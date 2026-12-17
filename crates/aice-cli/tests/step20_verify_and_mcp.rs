@@ -494,3 +494,75 @@ fn mcp_32602_unknown_keys_missing_required_conflicts_and_schema_lock() {
     assert!(read_out.contains("alpha") && read_out.contains("beta"), "read_out={read_out}");
     assert_eq!(fs::read_to_string(tw.dir.join("src/a.rs")).unwrap(), "pub fn alpha() -> i32 { 99 }\n");
 }
+
+#[test]
+fn blocker2_verify_stage2b_never_silently_drops_error_details_under_8kb() {
+    let tw = Tw::new("blocker2_stage2b");
+    let py = r#"
+import sys
+print("FAIL: billing_edge_check (12 schema mismatches)")
+for i in range(150):
+    print(f"diff[{i:03}]: field_alpha_{i:03} got=old_value_{i:03} want=new_value_{i:03}_extra_padding")
+sys.exit(1)
+"#;
+    let out = tw.run_verify(&["verify", "python3", "-c", py], None);
+    assert_eq!(out.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+
+    assert!(stdout.len() <= 8_000, "stdout exceeded 8KB: {}", stdout.len());
+    assert!(
+        stdout.contains("FAIL: billing_edge_check (12 schema mismatches)"),
+        "must preserve priority FAIL line:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("[TRUNCATED: showing 1/151 "),
+        "stage2b drop MUST emit loud [TRUNCATED: showing 1/151 ...] banner (never silent drop):\n{stdout}"
+    );
+    let spill_path = extract_spill_path(&stdout);
+    assert!(spill_path.is_file(), "stage2b drop MUST write spill log at {}", spill_path.display());
+    let full_log = fs::read_to_string(&spill_path).expect("read spill log");
+    assert!(full_log.contains("diff[000]:") && full_log.contains("diff[149]:"), "spill log must retain all 150 diff lines");
+}
+
+#[test]
+fn blocker4_benchmark_enforces_rule4_bpe_guard_and_help_reflects_rule11() {
+    let tw = Tw::new("blocker4_bench_help");
+
+    // 1. `aice benchmark --json` uses Rule 4 per-block <= 1.10x BPE guard + emit_module_header: false
+    let bench = tw.run_verify(&["benchmark", "--json"], None);
+    assert_eq!(bench.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&bench.stderr));
+    let raw_json = String::from_utf8_lossy(&bench.stdout);
+    let doc = parse_json(raw_json.trim()).expect("benchmark --json valid");
+    let root = doc.as_object().expect("json object");
+    assert_eq!(root.get("status").and_then(JsonValue::as_str), Some("ok"));
+    let totals = root.get("totals").and_then(JsonValue::as_object).expect("totals");
+    assert_eq!(totals.get("passthroughCases").and_then(JsonValue::as_i64), Some(0));
+    let saved_cl100k = totals.get("savedCl100k").and_then(JsonValue::as_i64).expect("savedCl100k");
+    assert!(
+        saved_cl100k >= 0,
+        "Rule 4 guarded benchmark totals must not show net cl100k bloat, got savedCl100k={saved_cl100k}:\n{raw_json}"
+    );
+    let cases = root.get("cases").and_then(JsonValue::as_array).expect("cases");
+    assert_eq!(cases.len(), 12);
+    for c in cases {
+        let obj = c.as_object().unwrap();
+        let name = obj["name"].as_str().unwrap();
+        let raw_t = obj["rawCl100k"].as_i64().unwrap();
+        let aice_t = obj["aiceCl100k"].as_i64().unwrap();
+        assert!(
+            aice_t * 100 <= raw_t * 110,
+            "benchmark case {name} exceeded Rule 4 1.10x BPE guard: {raw_t} -> {aice_t}"
+        );
+    }
+
+    // 2. Help text reflects Rule 11 Honest Physical Boundary #1 (not stale `(lossless on failure)`)
+    for help_args in [&["--help"][..], &["verify", "--help"][..]] {
+        let out = tw.run_verify(help_args, None);
+        assert_eq!(out.status.code(), Some(0));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !txt.contains("lossless on failure"),
+            "help {help_args:?} still contains stale 'lossless on failure':\n{txt}"
+        );
+    }
+}

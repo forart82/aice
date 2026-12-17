@@ -21,12 +21,15 @@ pub(crate) fn split_unquoted_redirs(seg: &str) -> String {
         if quote == Some('"') { if ch == '"' { quote = None; } out.push(ch); i += 1; continue; }
         if ch == '\'' || ch == '"' { quote = Some(ch); out.push(ch); i += 1; continue; }
         let next = chars.get(i + 1).copied();
+        let next2 = chars.get(i + 2).copied();
         if ch == '<' && next == Some('<') {
             out.push('<'); out.push('<'); i += 2; continue;
         }
-        let op_len = match (ch, next) {
-            ('>', Some('>')) | ('<', Some('>')) | ('&', Some('>')) | ('>', Some('&')) | ('<', Some('&')) => 2,
-            ('<' | '>', _) => 1,
+        let op_len = match (ch, next, next2) {
+            ('&', Some('>'), Some('>')) => 3,
+            ('>', Some('>'), _) | ('>', Some('|'), _) | ('<', Some('>'), _) | ('&', Some('>'), _)
+            | ('>', Some('&'), _) | ('<', Some('&'), _) => 2,
+            ('<' | '>', _, _) => 1,
             _ => 0,
         };
         if op_len > 0 {
@@ -38,8 +41,7 @@ pub(crate) fn split_unquoted_redirs(seg: &str) -> String {
             {
                 out.push(' ');
             }
-            out.push(ch);
-            if op_len == 2 { out.push(next.unwrap()); }
+            for step in 0..op_len { out.push(chars[i + step]); }
             i += op_len;
             continue;
         }
@@ -123,7 +125,7 @@ fn match_redir_tok(tok: &str) -> Option<(&str, &str, &str)> {
     let mut i = 0;
     while i < b.len() && b[i].is_ascii_digit() { i += 1; }
     let rest = &tok[i..];
-    for op in [">>", "<>", "&>", ">&", "<&", "<", ">"] {
+    for op in ["&>>", ">>", ">|", "<>", "&>", ">&", "<&", "<", ">"] {
         if let Some(after) = rest.strip_prefix(op) {
             return Some((&tok[..i], op, after));
         }
@@ -157,7 +159,7 @@ pub(crate) fn parse_redirs_and_tokens(seg: &str) -> ParsedSeg {
                 && (!fd.is_empty() || (!target.is_empty() && target.bytes().all(|b| b.is_ascii_digit())) || target == "-");
             if !target.is_empty() && !is_dup && target != "/dev/null" && !target.starts_with('&') {
                 if matches!(op, "<" | "<>") { r_redirs.push(target.to_string()); }
-                if matches!(op, ">" | ">>" | "&>" | "<>" | ">&") {
+                if matches!(op, ">" | ">>" | ">|" | "&>" | "&>>" | "<>" | ">&") {
                     w_redirs.push(target.to_string());
                     w_pairs.push((format!("{fd}{op}"), target.to_string()));
                 }

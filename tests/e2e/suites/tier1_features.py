@@ -527,6 +527,7 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
         new_code: str,
         expected_disk_substr: str,
         preserved_substr: str,
+        rule4_native_header: str | None = None,
     ) -> None:
         with Sandbox() as sb:
             sb.seed_config("enabled")
@@ -535,7 +536,12 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
 
             rd = self.adapter.read_file(sb, dest, ir=True)
             assert_exit_code(rd, 0, f"{lang} read")
-            assert_is_aice_transformed(rd.stdout, lang, raw, f"{lang} read")
+            if rule4_native_header is not None:
+                assert_stdout_contains(rd, rule4_native_header, f"{lang} header")
+                assert_stdout_not_contains(rd, "[ir:read-only]", f"{lang} native fallback header")
+                assert_stdout_contains(rd, preserved_substr, f"{lang} verbatim content")
+            else:
+                assert_is_aice_transformed(rd.stdout, lang, raw, f"{lang} read")
             assert_no_ast_fallback_marker(rd, f"{lang} read")
 
             sp = self.adapter.splice_single(sb, dest, symbol=symbol, code=new_code)
@@ -713,7 +719,7 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
         case_id="T1-F04-08",
         tier=1,
         feature="F04",
-        title="Dart (.dart): default read emits AICE IR and splice updates method cleanly",
+        title="Dart (.dart): default read enforces Rule 4 BPE guard and splice updates method cleanly",
         tags=("r5", "dart"),
     )
     def test_dart_read_and_splice(self) -> None:
@@ -730,6 +736,7 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
             ),
             expected_disk_substr="delta * 2",
             preserved_substr="class LedgerBalance",
+            rule4_native_header="(dart)",
         )
 
     @e2e_case(

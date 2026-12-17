@@ -12,7 +12,7 @@ fn extract_cp_mv_install(cmd: &str, args: &[String], w_paths: &mut Vec<String>) 
         let a = &args[i];
         if !past_dd && a == "--" { past_dd = true; i += 1; continue; }
         if !past_dd && a.starts_with('-') && a != "-" {
-            if a == "-t" || a == "--target-directory" {
+            if a == "--target-directory" {
                 if let Some(d) = args.get(i + 1) { target_dir = Some(d.clone()); }
                 i += 2; continue;
             }
@@ -20,18 +20,47 @@ fn extract_cp_mv_install(cmd: &str, args: &[String], w_paths: &mut Vec<String>) 
                 target_dir = Some(d.to_string());
                 i += 1; continue;
             }
-            if cmd == "install" && (a == "-d" || a == "--directory") {
+            if cmd == "install" && a == "--directory" {
                 dir_mode = true; i += 1; continue;
             }
-            let takes_val = match cmd {
-                "install" => matches!(
-                    a.as_str(),
-                    "-g" | "--group" | "-m" | "--mode" | "-o" | "--owner"
-                        | "-S" | "--suffix" | "-Z" | "--context" | "--strip-program"
-                ),
-                _ => matches!(a.as_str(), "-S" | "--suffix"),
-            };
-            i += if takes_val { 2 } else { 1 };
+            if a.starts_with("--") {
+                let takes_val = match cmd {
+                    "install" => matches!(
+                        a.as_str(),
+                        "--group" | "--mode" | "--owner" | "--suffix" | "--context" | "--strip-program"
+                    ),
+                    _ => a == "--suffix",
+                };
+                i += if takes_val { 2 } else { 1 };
+                continue;
+            }
+            let (mut takes_next, mut consumed_t) = (false, false);
+            let short = &a[1..];
+            for (off, ch) in short.char_indices() {
+                let rest = &short[off + ch.len_utf8()..];
+                if ch == 't' {
+                    if !rest.is_empty() {
+                        target_dir = Some(rest.to_string());
+                    } else {
+                        if let Some(d) = args.get(i + 1) { target_dir = Some(d.clone()); }
+                        takes_next = true;
+                    }
+                    consumed_t = true;
+                    break;
+                }
+                if cmd == "install" && ch == 'd' { dir_mode = true; continue; }
+                let val_ch = if cmd == "install" {
+                    matches!(ch, 'g' | 'm' | 'o' | 'S' | 'Z')
+                } else {
+                    ch == 'S'
+                };
+                if val_ch {
+                    if rest.is_empty() { takes_next = true; }
+                    break;
+                }
+            }
+            let _ = consumed_t;
+            i += if takes_next { 2 } else { 1 };
             continue;
         }
         pos.push(a.clone());
@@ -186,8 +215,24 @@ pub(crate) fn extract_operands(
     let (mut has_expr, mut skip, mut pos, mut in_place) = (false, false, Vec::new(), false);
     for a in args {
         if skip { skip = false; continue; }
-        if cmd == "sed" && (a == "-i" || a.starts_with("-i") || a.starts_with("--in-place")) {
+        if cmd == "sed" && a.starts_with("--in-place") {
             in_place = true; continue;
+        }
+        if cmd == "sed" && a.starts_with('-') && !a.starts_with("--") && a != "-" {
+            let short = &a[1..];
+            for (off, ch) in short.char_indices() {
+                let rest = &short[off + ch.len_utf8()..];
+                if ch == 'i' {
+                    in_place = true;
+                    break;
+                }
+                if matches!(ch, 'e' | 'f') {
+                    has_expr = true;
+                    if rest.is_empty() { skip = true; }
+                    break;
+                }
+            }
+            continue;
         }
         if cmd == "awk" && a == "-i" { skip = true; in_place = true; continue; }
         if matches!(a.as_str(), "-e" | "-f" | "--regexp" | "--file") { has_expr = true; skip = true; continue; }

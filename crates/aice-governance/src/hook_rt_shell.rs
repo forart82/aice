@@ -74,6 +74,10 @@ pub(crate) fn split_shell_chains(command: &str) -> Vec<(String, Vec<(bool, Strin
                 i += 2; continue;
             }
             if ch == '|' {
+                if prev == Some('>') {
+                    buf.push(ch);
+                    i += 1; continue;
+                }
                 cur.push((!cur.is_empty(), std::mem::take(&mut buf)));
                 i += 1; continue;
             }

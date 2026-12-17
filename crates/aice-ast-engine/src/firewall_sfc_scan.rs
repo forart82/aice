@@ -132,17 +132,24 @@ pub(crate) fn find_nested_template_close(src: &str, body_start: usize) -> Option
                 }
                 i = end + 1;
             } else {
-                i += 2;
+                i = find_tag_end(b, ne).map_or(i + 2, |e| e + 1);
             }
             continue;
         }
         let ne = scan_tag_name(b, i + 1);
-        if ne > i + 1 && src[i + 1..ne].eq_ignore_ascii_case("template") {
-            let end = find_tag_end(b, ne)?;
-            if !src[ne..end].trim_end().ends_with('/') {
-                depth += 1;
+        let is_tag_delim = b
+            .get(ne)
+            .is_some_and(|&c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'));
+        if ne > i + 1 && is_tag_delim {
+            if src[i + 1..ne].eq_ignore_ascii_case("template") {
+                let end = find_tag_end(b, ne)?;
+                if !src[ne..end].trim_end().ends_with('/') {
+                    depth += 1;
+                }
+                i = end + 1;
+            } else {
+                i = find_tag_end(b, ne).map_or(i + 1, |e| e + 1);
             }
-            i = end + 1;
         } else {
             i += 1;
         }
@@ -222,6 +229,42 @@ pub(crate) fn mask_vue_mustaches(body: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| body.to_string())
+}
+
+pub(crate) fn find_balanced_brace_end(src: &str, open_idx: usize) -> Option<usize> {
+    let b = src.as_bytes();
+    if b.get(open_idx) != Some(&b'{') {
+        return None;
+    }
+    let (mut i, mut depth, mut quote) = (open_idx + 1, 1usize, None::<u8>);
+    let (mut in_line, mut in_blk) = (false, false);
+    while i < b.len() {
+        let ch = b[i];
+        if in_line {
+            if ch == b'\n' { in_line = false; }
+            i += 1;
+        } else if in_blk {
+            if ch == b'*' && b.get(i + 1) == Some(&b'/') { in_blk = false; i += 2; } else { i += 1; }
+        } else if let Some(q) = quote {
+            if ch == b'\\' && i + 1 < b.len() { i += 2; }
+            else { if ch == q { quote = None; } i += 1; }
+        } else if ch == b'/' && b.get(i + 1) == Some(&b'/') {
+            in_line = true; i += 2;
+        } else if ch == b'/' && b.get(i + 1) == Some(&b'*') {
+            in_blk = true; i += 2;
+        } else if matches!(ch, b'"' | b'\'' | b'`') {
+            quote = Some(ch); i += 1;
+        } else if ch == b'{' {
+            depth += 1; i += 1;
+        } else if ch == b'}' {
+            depth -= 1;
+            i += 1;
+            if depth == 0 { return Some(i); }
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
 pub(crate) fn line_col_at(src: &str, byte_idx: usize) -> (usize, usize) {

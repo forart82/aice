@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use aice_aice_ir::printer::print_aice;
+use aice_aice_ir::printer::print_aice_guarded_items;
 use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOpts, TranspileOutcome};
 use aice_ast_engine::EngineRegistry;
 use aice_governance::{AdminGoverned, escape_json_str};
@@ -102,7 +102,7 @@ fn pct_saved(raw: usize, aice: usize) -> f64 {
 fn measure_samples() -> Result<Vec<BenchRow>, String> {
     let registry = EngineRegistry::new();
     let transpiler = DefaultAiceTranspiler;
-    let opts = TranspileOpts::default();
+    let opts = TranspileOpts { emit_module_header: false, ..TranspileOpts::default() };
     let mut rows = Vec::with_capacity(SAMPLES.len());
 
     for sample in SAMPLES {
@@ -117,7 +117,10 @@ fn measure_samples() -> Result<Vec<BenchRow>, String> {
             .to_aice(&tree, sample.source, &opts)
             .map_err(|e| format!("transpile failed for {}: {e}", sample.name))?
         {
-            TranspileOutcome::Transpiled(module) => (print_aice(&module), true),
+            TranspileOutcome::Transpiled(module) => (
+                print_aice_guarded_items(&module, sample.source, &opts, |s| count_both(s).cl100k),
+                true,
+            ),
             TranspileOutcome::UnsupportedPassthrough { raw_text, .. } => (raw_text, false),
         };
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
