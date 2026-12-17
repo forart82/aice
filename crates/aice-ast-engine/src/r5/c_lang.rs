@@ -155,11 +155,7 @@ pub fn walk_c_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdg
         {
             let target = path.trim_matches(['"', '<', '>']);
             if !target.is_empty() {
-                deps.push(DepEdge {
-                    source: "translation_unit".to_string(),
-                    target: target.to_string(),
-                    kind: DepKind::Import,
-                });
+                deps.push(DepEdge::new("translation_unit".to_string(), target.to_string(), DepKind::Import));
             }
         }
     });

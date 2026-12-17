@@ -129,7 +129,7 @@ fn walk_py_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge>)
     visit_named_preorder(root, |node| match node.kind() {
         "import_statement" => {
             if let Some(name) = field_text(node, "name", src) {
-                deps.push(DepEdge { source: "module".to_string(), target: name.to_string(), kind: DepKind::Import });
+                deps.push(DepEdge::new("module".to_string(), name.to_string(), DepKind::Import));
             }
         }
         "import_from_statement" => {
@@ -146,19 +146,15 @@ fn walk_py_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge>)
                             _ => None,
                         };
                         if let Some(name) = item && !name.is_empty() {
-                            deps.push(DepEdge {
-                                source: "module".to_string(),
-                                target: format!("{m}{name}"),
-                                kind: DepKind::Import,
-                            });
+                            deps.push(DepEdge::new("module", format!("{m}{name}"), DepKind::Import));
                             emitted = true;
                         }
                     }
                     if !emitted {
-                        deps.push(DepEdge { source: "module".to_string(), target: m.to_string(), kind: DepKind::Import });
+                        deps.push(DepEdge::new("module".to_string(), m.to_string(), DepKind::Import));
                     }
                 } else if !m.is_empty() {
-                    deps.push(DepEdge { source: "module".to_string(), target: m.to_string(), kind: DepKind::Import });
+                    deps.push(DepEdge::new("module".to_string(), m.to_string(), DepKind::Import));
                 }
             }
         }

@@ -40,11 +40,8 @@ pub fn collect_rd_deps(root: &RdNode, out: &mut Vec<DepEdge>) {
                 if let Some(rest) = lbl.strip_prefix(kw)
                     && let Some(target) = extract_quoted_path(rest)
                 {
-                    out.push(DepEdge {
-                        source: "template".to_string(),
-                        target,
-                        kind: DepKind::Import,
-                    });
+                    let tool = if kw == "extends " { "twig-extends" } else { "twig-include" };
+                    out.push(DepEdge::bridge("template", target, DepKind::Import, tool, Vec::new()));
                 }
             }
         }
@@ -52,14 +49,11 @@ pub fn collect_rd_deps(root: &RdNode, out: &mut Vec<DepEdge>) {
             && let Some(lbl) = &node.label
             && let Some(target) = extract_quoted_path(lbl)
         {
-            out.push(DepEdge {
-                source: "template".to_string(),
-                target,
-                kind: DepKind::Import,
-            });
+            out.push(DepEdge::bridge("template", target, DepKind::Import, "twig-include", Vec::new()));
         }
         stack.extend(node.children.iter().rev());
     }
+    crate::dep_bridges_twig_expr::collect_twig_expr_bridges(root, out);
 }
 
 fn extract_quoted_path(s: &str) -> Option<String> {

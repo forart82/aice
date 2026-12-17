@@ -2,6 +2,7 @@ use std::path::Path;
 
 use aice_lang_registry::LanguageId;
 
+use crate::dep_bridges_composer::resolve_twig_template;
 use crate::dep_callers_other_ext::{split_as_ci, strip_kw_ci, strip_php_kind};
 use crate::dep_resolve::{WorkspaceIndex, parent_dir, probe_contained};
 use crate::dep_resolve_cs::resolve_csharp;
@@ -33,6 +34,7 @@ pub(crate) fn resolve_import(
         LanguageId::Php => resolve_php(from_dir, spec, idx, root),
         LanguageId::Ruby => resolve_ruby(from_dir, spec, idx, root).into_iter().collect(),
         LanguageId::Dart => resolve_dart(from_dir, spec, idx, root).into_iter().collect(),
+        LanguageId::Twig => resolve_twig_template(from_dir, spec, idx, root),
         _ => resolve_web_or_markup(from_dir, spec, idx, root).into_iter().collect(),
     }
 }
@@ -125,6 +127,27 @@ fn resolve_c_cpp(from_dir: &str, spec: &str, idx: &WorkspaceIndex, root: &Path) 
 }
 
 fn probe_php_paths(from_dir: &str, clean: &str, allow_parent: bool, idx: &WorkspaceIndex, root: &Path) -> Option<String> {
+    for (prefix, dirs) in &idx.php_psr4 {
+        let rest_opt = clean.strip_prefix(prefix.as_str()).or_else(|| {
+            clean
+                .get(..prefix.len())
+                .filter(|p| p.eq_ignore_ascii_case(prefix))
+                .map(|_| &clean[prefix.len()..])
+        });
+        if let Some(rest) = rest_opt {
+            let sub = rest.trim_start_matches('/');
+            for dir in dirs {
+                let hit = probe_contained(dir, sub, idx, root)
+                    .or_else(|| probe_contained(dir, &format!("{sub}.php"), idx, root))
+                    .or_else(|| {
+                        allow_parent
+                            .then(|| sub.rsplit_once('/').and_then(|(p, _)| probe_contained(dir, &format!("{p}.php"), idx, root)))
+                            .flatten()
+                    });
+                if let Some(p) = hit { return Some(p); }
+            }
+        }
+    }
     for b in [from_dir, "", "src", "app"] {
         let hit = probe_contained(b, clean, idx, root)
             .or_else(|| probe_contained(b, &format!("{clean}.php"), idx, root))
@@ -134,7 +157,7 @@ fn probe_php_paths(from_dir: &str, clean: &str, allow_parent: bool, idx: &Worksp
     None
 }
 
-fn resolve_php(from_dir: &str, spec: &str, idx: &WorkspaceIndex, root: &Path) -> Vec<String> {
+pub(crate) fn resolve_php(from_dir: &str, spec: &str, idx: &WorkspaceIndex, root: &Path) -> Vec<String> {
     let trimmed = spec.trim();
     let stripped;
     let mut s = "";

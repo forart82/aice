@@ -140,7 +140,7 @@ fn walk_html_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge
                     if let Some(attr_name) = attr
                         && let Some(target) = find_attr_value(c, attr_name, src)
                     {
-                        deps.push(DepEdge { source: "html".to_string(), target, kind: DepKind::Import });
+                        deps.push(DepEdge::new("html".to_string(), target, DepKind::Import));
                     }
                 }
             }

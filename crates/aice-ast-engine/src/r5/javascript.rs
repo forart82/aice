@@ -84,7 +84,7 @@ pub(crate) fn walk_js_requires(root: tree_sitter::Node<'_>, src: &str, deps: &mu
             && let Some(clean) = static_js_string(arg, src)
             && seen.insert(clean.clone())
         {
-            deps.push(DepEdge { source: "module".to_string(), target: clean, kind: DepKind::Import });
+            deps.push(DepEdge::new("module".to_string(), clean, DepKind::Import));
         }
     });
 }

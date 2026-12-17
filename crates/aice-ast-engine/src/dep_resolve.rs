@@ -3,6 +3,10 @@ use std::path::{Component, Path, PathBuf};
 
 use aice_lang_registry::{DepEdge, DepKind, LanguageFamily, LanguageId, SymbolKind};
 
+use crate::dep_bridges_composer::{
+    load_composer_psr4, resolve_route_ref, resolve_schema_query, resolve_schema_ref,
+    resolve_twig_template, resolve_unique_schema_definer,
+};
 use crate::dep_graph::FileDepInput;
 use crate::dep_resolve_jvm::index_jvm_file;
 use crate::dep_resolve_lang::resolve_import;
@@ -20,12 +24,15 @@ pub enum ResolveOutcome {
 pub struct WorkspaceIndex {
     canon_root: Option<PathBuf>,
     pub(crate) known_files: HashMap<String, usize>,
+    pub(crate) file_langs: Vec<LanguageId>,
     pub(crate) type_definers: HashMap<String, Vec<usize>>,
-    schema_definers: HashMap<String, Vec<usize>>,
+    pub(crate) schema_definers: HashMap<String, Vec<usize>>,
     pub(crate) module_definers: HashMap<String, Vec<usize>>,
     pub(crate) go_pkg_dirs: HashMap<String, Vec<usize>>,
     pub(crate) jvm_defs: HashMap<String, Vec<usize>>,
     pub(crate) rust_crates: HashMap<String, Vec<String>>,
+    pub(crate) php_psr4: Vec<(String, Vec<String>)>,
+    pub(crate) route_definers: HashMap<String, Vec<usize>>,
 }
 
 impl WorkspaceIndex {
@@ -37,6 +44,8 @@ impl WorkspaceIndex {
         let mut module_definers: HashMap<String, Vec<usize>> = HashMap::new();
         let mut go_pkg_dirs: HashMap<String, Vec<usize>> = HashMap::new();
         let mut jvm_defs: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut route_definers: HashMap<String, Vec<usize>> = HashMap::new();
+        let file_langs: Vec<LanguageId> = files.iter().map(|f| f.lang).collect();
 
         for (idx, f) in files.iter().enumerate() {
             let norm = normalize_rel_path(&f.path, project_root, canon_root.as_deref());
@@ -45,14 +54,17 @@ impl WorkspaceIndex {
                 go_pkg_dirs.entry(parent_dir(&norm).to_string()).or_default().push(idx);
             }
             index_jvm_file(f, idx, &mut jvm_defs);
+            for e in &f.edges {
+                if e.kind == DepKind::RouteRef && e.bridge_tool == Some("symfony-route-def") {
+                    route_definers.entry(e.target.clone()).or_default().push(idx);
+                } else if e.bridge_tool == Some("prisma-map") {
+                    schema_definers.entry(e.target.to_ascii_lowercase()).or_default().push(idx);
+                }
+            }
             for sym in &f.symbols {
                 match sym.kind {
-                    SymbolKind::Struct
-                    | SymbolKind::Class
-                    | SymbolKind::Interface
-                    | SymbolKind::Trait
-                    | SymbolKind::Enum
-                    | SymbolKind::Function
+                    SymbolKind::Struct | SymbolKind::Class | SymbolKind::Interface | SymbolKind::Trait
+                    | SymbolKind::Enum | SymbolKind::Function
                         if sym.kind != SymbolKind::Function || f.lang == LanguageId::CSharp =>
                     {
                         type_definers.entry(sym.name.clone()).or_default().push(idx);
@@ -68,17 +80,15 @@ impl WorkspaceIndex {
                 }
                 if matches!(f.lang.family(), LanguageFamily::Database | LanguageFamily::Query) {
                     schema_definers.entry(sym.name.to_ascii_lowercase()).or_default().push(idx);
-                    schema_definers
-                        .entry(sym.qualified_name.to_ascii_lowercase())
-                        .or_default()
-                        .push(idx);
+                    schema_definers.entry(sym.qualified_name.to_ascii_lowercase()).or_default().push(idx);
                 }
             }
         }
         let rust_crates = index_rust_crates(&known_files, project_root);
+        let php_psr4 = load_composer_psr4(project_root);
         Self {
-            canon_root, known_files, type_definers, schema_definers,
-            module_definers, go_pkg_dirs, jvm_defs, rust_crates,
+            canon_root, known_files, file_langs, type_definers, schema_definers,
+            module_definers, go_pkg_dirs, jvm_defs, rust_crates, php_psr4, route_definers,
         }
     }
 
@@ -171,7 +181,10 @@ pub(crate) fn resolve_dep_edges(
         DepKind::Call if from.lang == LanguageId::Rust && spec.contains("::") => {
             resolve_rust_scoped_ref(&from_norm, from_dir, spec, idx, project_root)
         }
-        DepKind::Call => Vec::new(),
+        DepKind::TemplateRender => resolve_twig_template(from_dir, spec, idx, project_root),
+        DepKind::RouteRef => resolve_route_ref(from_idx, from_dir, spec, edge.bridge_tool, idx, project_root),
+        DepKind::SchemaQuery => resolve_schema_query(from_idx, spec, edge.bridge_tool, idx),
+        DepKind::Call | DepKind::TemplateVar => Vec::new(),
     };
     if resolved_paths.is_empty() {
         return vec![classify_miss(from.lang, edge)];
@@ -211,54 +224,25 @@ fn classify_miss(lang: LanguageId, edge: &DepEdge) -> ResolveOutcome {
     }
 }
 
-fn resolve_schema_ref(
-    from_idx: usize,
-    from_dir: &str,
-    spec: &str,
-    idx: &WorkspaceIndex,
-    root: &Path,
-) -> Vec<String> {
-    if is_remote_url(spec) {
-        return Vec::new();
-    }
-    if spec.contains('/') || spec.contains('.') {
-        for base in [from_dir, ""] {
-            if let Some(p) = probe_contained(base, spec, idx, root) {
-                return vec![p];
-            }
-        }
-    }
-    let key = spec.to_ascii_lowercase();
-    let short = key.rsplit('.').next().unwrap_or(&key);
-    for lookup in [&key, short] {
-        if let Some(list) = idx.schema_definers.get(lookup)
-            && let Some(&ti) = list.iter().find(|&&i| i != from_idx)
-            && let Some(path) = idx.path_for_idx(ti)
-        {
-            return vec![path];
-        }
-    }
-    Vec::new()
-}
-
 fn resolve_type_ref(
     from_idx: usize,
     from: &FileDepInput,
     spec: &str,
     idx: &WorkspaceIndex,
 ) -> Vec<String> {
+    let defines_local = from.symbols.iter().any(|s| s.name == spec || s.qualified_name == spec);
     let cross = matches!(from.lang, LanguageId::Prisma | LanguageId::GraphQl)
-        || (!from.symbols.iter().any(|s| s.name == spec || s.qualified_name == spec)
-            && from.edges.iter().all(|e| e.kind != DepKind::Import));
-    if !cross {
-        return Vec::new();
-    }
-    if let Some(list) = idx.type_definers.get(spec)
+        || (!defines_local && from.edges.iter().all(|e| e.kind != DepKind::Import));
+    if cross
+        && let Some(list) = idx.type_definers.get(spec)
         && list.iter().filter(|&&i| i != from_idx).count() == 1
         && let Some(&ti) = list.iter().find(|&&i| i != from_idx)
         && let Some(path) = idx.path_for_idx(ti)
     {
         return vec![path];
+    }
+    if !defines_local {
+        return resolve_unique_schema_definer(from_idx, spec, idx);
     }
     Vec::new()
 }

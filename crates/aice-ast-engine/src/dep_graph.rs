@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
-use aice_lang_registry::{DepEdge, LanguageFamily, LanguageId, SymbolKind, SymbolNode};
+use aice_lang_registry::{DepEdge, DepKind, LanguageFamily, LanguageId, SymbolKind, SymbolNode};
 
 use crate::dep_callers::find_callers_impl;
 use crate::dep_resolve::{ResolveOutcome, WorkspaceIndex, normalize_rel_path, resolve_dep_edges};
@@ -27,6 +27,15 @@ pub struct CallerHit {
     pub caller_path: String,
     pub imported_symbols: Vec<String>,
     pub call_lines: Vec<usize>,
+    pub bridge_tool: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UseHit {
+    pub target_path: String,
+    pub symbols: Vec<String>,
+    pub kind: DepKind,
+    pub bridge_tool: Option<&'static str>,
 }
 
 pub fn sort_by_dependency(items: Vec<String>, edges: &[DepEdge]) -> Vec<String> {
@@ -141,6 +150,37 @@ pub fn find_workspace_callers(
     project_root: &Path,
 ) -> Vec<CallerHit> {
     find_callers_impl(target_path, target_symbol, workspace, project_root)
+}
+
+pub fn find_workspace_uses(
+    source_path: &str,
+    workspace: &[FileDepInput],
+    project_root: &Path,
+) -> Vec<UseHit> {
+    let ws = WorkspaceIndex::build(workspace, project_root);
+    let norm_src = normalize_rel_path(source_path, project_root, ws.canon_root());
+    let Some(&u) = ws.known_files.get(&norm_src) else { return Vec::new(); };
+    let mut hits: Vec<UseHit> = Vec::new();
+    for edge in &workspace[u].edges {
+        for outcome in resolve_dep_edges(u, &workspace[u], edge, &ws, project_root) {
+            if let ResolveOutcome::WorkspaceFile(tgt) = outcome {
+                if let Some(ex) = hits.iter_mut().find(|h| h.target_path == tgt && h.kind == edge.kind) {
+                    for s in &edge.imported_symbols {
+                        if !ex.symbols.contains(s) { ex.symbols.push(s.clone()); }
+                    }
+                } else {
+                    hits.push(UseHit {
+                        target_path: tgt,
+                        symbols: edge.imported_symbols.clone(),
+                        kind: edge.kind,
+                        bridge_tool: edge.bridge_tool,
+                    });
+                }
+            }
+        }
+    }
+    hits.sort_by(|a, b| a.target_path.cmp(&b.target_path));
+    hits
 }
 
 fn classify_tier(f: &FileDepInput) -> DepNodeTier {

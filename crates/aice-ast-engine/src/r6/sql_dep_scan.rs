@@ -133,11 +133,7 @@ pub(crate) fn scan_sql_token_deps(
                     j += 2;
                 }
                 if !target.is_empty() && seen.insert(target.clone()) {
-                    out.push(DepEdge {
-                        source: scope.to_string(),
-                        target,
-                        kind: DepKind::SchemaRef,
-                    });
+                    out.push(DepEdge::new(scope.to_string(), target, DepKind::SchemaRef));
                 }
                 i = j;
                 continue;

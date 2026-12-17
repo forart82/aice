@@ -93,7 +93,7 @@ fn walk_md_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge>)
         if node.kind() == "link_reference_definition"
             && let Some(dest) = child_kind_text(node, "link_destination", src)
         {
-            deps.push(DepEdge { source: "document".to_string(), target: dest.to_string(), kind: DepKind::Import });
+            deps.push(DepEdge::new("document".to_string(), dest.to_string(), DepKind::Import));
         }
     });
 }

@@ -173,7 +173,7 @@ fn walk_java_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge
                 raw_clean
             };
             if !target.is_empty() {
-                deps.push(DepEdge { source: "class".to_string(), target, kind: DepKind::Import });
+                deps.push(DepEdge::new("class".to_string(), target, DepKind::Import));
             }
         }
     });

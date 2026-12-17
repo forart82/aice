@@ -1,7 +1,8 @@
 use std::path::Path;
 
+pub use crate::ast_dto::{DepEdge, DepKind, RelationKind, SiblingHit};
 use crate::ast_dto::{
-    AstSlice, DepEdge, FirewallVerdict, IntraBlockSelector, OutlineView, ParseError, SliceError,
+    AstSlice, FirewallVerdict, IntraBlockSelector, OutlineView, ParseError, SliceError,
     SymbolNode, SymbolSelector,
 };
 use crate::cst::ParsedTree;

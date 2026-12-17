@@ -79,7 +79,8 @@ fn collect_lang_spans_with_tree(
 ) -> (Vec<ErrorSpan>, Option<tree_sitter::Tree>) {
     use LanguageId::*;
     match lang {
-        PlainText | Aice => (Vec::new(), None),
+        PlainText => (Vec::new(), None),
+        Aice => (crate::firewall_aice::verify_aice_spans(src), None),
         AnsiSql | PostgreSql | MySql | Sqlite | TSql | Prisma | GraphQl | Cypher
         | DbMigration => crate::r6::collect_r6_error_spans_with_tree(lang, src, pool),
         _ => match collect_r5_error_spans_with_tree(lang, src, path, pool) {
