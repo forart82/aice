@@ -13,6 +13,7 @@ use crate::hunk_diag::{
     disambiguate_by_hint, find_inline_collapse_ws_hits, format_ambiguous, format_no_match,
     leading_ws, splice_inline_span, try_multiline_inline_match,
 };
+use crate::hunk_structural::find_structural_match;
 use crate::types::{join_lines_keep, split_lines_keep};
 
 #[derive(Clone, Copy)]
@@ -210,6 +211,19 @@ fn try_apply_search(
                 }
             }
         }
+    }
+    if let Some((s, e)) = find_structural_match(scope_lines, search, env.lang)
+        .map_err(|amb| format_ambiguous(&amb, scope_lines, offset, path))?
+    {
+        let adapted = adapt_repl_indent(repl, &scope_lines[s..e], search, false);
+        let (next_lines, next_orig) = replace_span(scope_lines, orig_lines, s, e, adapted);
+        if !passes_firewall(&next_lines, trailing_nl, env) {
+            return Err(format!(
+                "SyntaxFirewall rejected structural hunk splice in {}: replacement introduces syntax errors",
+                path.display()
+            ));
+        }
+        return Ok(Some((next_lines, next_orig)));
     }
     Ok(None)
 }

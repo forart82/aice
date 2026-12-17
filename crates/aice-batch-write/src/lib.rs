@@ -11,6 +11,7 @@ mod hunk_clean;
 mod hunk_diag;
 mod hunk_fence;
 pub mod hunk_match;
+mod hunk_structural;
 pub(crate) mod imports_splice;
 pub mod json_manifest;
 pub mod line_splice;
