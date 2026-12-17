@@ -1,0 +1,33 @@
+# Step 20_04: Universal `file:line:col` Splice Errors & Zero-Dep SFC `SyntaxFirewall` (Rule 7)
+- **Type:** Child (Parent: 20)
+- **SSOT Target:** `SPEC.md` §§1–2 (Rule 7 / Pillar 4: broken syntax never touches disk, `--force` never skips firewall, exact `file:line:col` errors on every splice failure, honest PlainText disclosure)
+- **Honest Physical Boundary #2 (Verbatim):**
+  - **Rule 7:** zero-dep `.vue`/`.svelte`/`.astro` SFC `SyntaxFirewall` (`firewall_sfc.rs <= 300L`) + explicit `[PlainText: binary/size checked; no AST grammar]` disclosure on PlainText commits.
+- **Scope:**
+  - **Universal `ERR <file>:<line>:<col> - <reason>` format (`crates/aice-cli/src/cmd_write.rs` & `crates/aice-pipeline/src/write_guard.rs`):**
+    - Standardize ALL pre-transaction splice failures (governance deny, path/selector error, manifest parse error, binary/size guard, read-only/unwritable path, empty payload) to emit `ERR <file>:<line>:<col> - <reason>` matching `crates/aice-batch-write/src/tx_report.rs` (using `1:1` when a failure is file-wide rather than token-localized, and preserving exact line/col when known).
+    - Keep multi-file partial-commit exit codes (`0`/`1`/`2`), JSON `writtenFiles`/`failedFiles`, and MCP `isError: true` intact.
+  - **Zero-dep SFC `SyntaxFirewall` (`crates/aice-ast-engine/src/firewall_sfc.rs <= 300L` + `crates/aice-ast-engine/src/firewall.rs` + `crates/aice-lang-registry/src/detect.rs` as needed):**
+    - Validate `.vue`, `.svelte`, and `.astro` Single-File Components with **zero new Cargo dependencies** and `0` `unsafe`:
+      - Extract `<script>` (`lang="ts"`/`"tsx"` -> TypeScript/TSX, default -> JavaScript), `<style>` (`lang="css"` or plain `<style>` -> CSS; skip/disclose unsupported preprocessors like `lang="scss"`/`"sass"`/`"less"` without false positives), `<template>` (`.vue` -> HTML), and `.astro` `--- ... ---` frontmatter (-> TypeScript).
+      - Validate each extracted block through existing bundled `ParserPool` tree-sitter grammars and remap reported `(line, col)` offsets accurately back to the original SFC file coordinates.
+      - Ensure `--force` NEVER bypasses SFC `SyntaxFirewall`.
+  - **Explicit PlainText Honesty Disclosure (`crates/aice-batch-write/src/tx_report.rs`):**
+    - On commits to `LanguageId::PlainText` files (`.txt`, `.env`, custom DSLs without AST grammars), append explicit `[PlainText: binary/size checked; no AST grammar]` disclosure so AICE never silently implies AST syntax validation occurred.
+- **TDD (No Mocking Data):**
+  - **Adversarial SFC `SyntaxFirewall` tests (real `.vue`, `.svelte`, `.astro` files, real `ParserPool`):**
+    - Broken `.vue` `<script lang="ts">` syntax error on line 18 → assert `SyntaxFirewall` blocks write even under `--force`, leaves file byte-identical on disk, and reports exact remapped `ERR <file>:18:<col> - ...`.
+    - Broken `.svelte` `<style>` CSS syntax error → assert blocked with remapped `file:line:col`.
+    - Broken `.astro` `---` TypeScript frontmatter → assert blocked with remapped `file:line:col`.
+    - Valid `.vue`, `.svelte`, `.astro` files (including `<style lang="scss">` non-CSS preprocessor block & Svelte `{#if ...}` template directives that are not raw HTML errors) → assert clean commit (`exit 0`) with zero false rejections.
+    - Hostile unclosed `<script>` / `<style>` / `---` tag or binary NUL byte inside SFC → assert fail-closed rejection with exact coordinates.
+  - **Universal pre-tx `ERR <file>:<line>:<col>` tests:** Trigger governance deny, bad selector, malformed heredoc manifest, binary file guard, and read-only target → assert every failure emits `ERR <file>:<line>:<col> - <reason>` consistently.
+  - **PlainText disclosure test:** Splice valid `.txt` and `.env` files → assert commit succeeds AND output contains `[PlainText: binary/size checked; no AST grammar]`; splice binary NUL payload into `.txt` → assert binary guard still rejects it.
+- **BDD / HEBAR (No Mocking Data):**
+  - Execute compiled `aice splice` (CLI + `aice mcp` `aice_splice`) against real `.vue`, `.svelte`, `.astro`, and `.txt` targets in an isolated temp repo, verifying `--force` cannot bypass SFC failures and disk contents remain byte-identical on rejection (`tests/e2e/run_e2e.py --tier all` + Tier A `A01` safety check).
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - **SFC Scope Boundary:** Zero-dep SFC validation uses bundled `tree-sitter` HTML/JS/TS/CSS grammars — preprocessor dialects (`lang="scss"`, `lang="sass"`, `lang="less"`, `lang="pug"`) and Svelte/Astro-specific template control-flow syntax (`{#each}`, JSX expressions in Astro markup) are NOT fully parsed by plain HTML/CSS grammars and are intentionally guarded against false positives rather than falsely claiming full Svelte/SCSS compiler parity.
+  - **PlainText Boundary (Honest Physical Boundary #2):** Truly unparsed plain-text files (`.txt`, `.env`, custom DSLs) have no universal AST grammar; AICE enforces binary/size/atomic safety and discloses `[PlainText: binary/size checked; no AST grammar]` explicitly.
+  - **Modularity Guard:** `firewall_sfc.rs` and all modified files under `crates/*/src/**` MUST remain `<= 300L` (`tools/check_line_limits.py`).
+- **Verified Result:** `Pending`

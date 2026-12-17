@@ -1,0 +1,42 @@
+# Step 20_05: Pure-Rust `aice agents hook` (Zero `python3` Dep) & Governed Shell-Write Guards (Rules 2, 8, 9, 10)
+- **Type:** Child (Parent: 20)
+- **SSOT Target:** `SPEC.md` §§1–2 (Rule 2: strictly `14` CLI commands & `2` MCP tools; Rule 8 / Pillar 5: one standalone zero-dep Rust binary with zero `python3` runtime dependency; Rule 9 / Pillar 5: `<= 300L` production files, single `StdoutWriter` stdout boundary, strictly `2` audited `Command::new` files; Rule 10 / Pillar 4: simple reads route to AICE, tricky reads pass through, governed raw shell writes hard-blocked)
+- **Locked Decisions #3, #4 & #5 (Verbatim):**
+  - **Decision #3 — Rule 10 (Hook default & `mode="mcp"` reads):** keep hooks opt-in (`--hook=off` default, enabled via `--hook=active`), and keep blocking translatable `cat`/`grep` in `mode="mcp"`.
+  - **Decision #4 — Rule 10 (Write enforcement):** keep Hard-Block (`deny`) on governed shell writes (1:1 with Rule 10 & Pillar 4). *(No `--hook=remind` mode added; valid hook modes stay `active` | `off`.)*
+  - **Decision #5 — Rule 8 (Pure-Rust hook subagent lookup):** payload/env role fields first + tiny pure-Rust read-only SQLite reader (~120L, zero external deps) for AGY `conversation_summaries.db`.
+- **Scope:**
+  - **Pure-Rust Hook Engine (`crates/aice-governance/src/hook_rt_*.rs`, each `<= 300L`) & Pipeline Dispatch (`crates/aice-pipeline/src/hook_flow.rs <= 300L`):**
+    - Port the 3-lane hook router (`cfg`, shell tokenizer/operand extractor, `translate`, `rewrite`, `fallback`, protocol emitter for `agy` & `claude`) natively into pure Rust with `0` `unsafe`, `0` external crates, and `0` `Command::new` invocations.
+    - Dispatch via the existing canonical CLI command **`aice agents hook --hook=active|off`** (`crates/aice-cli/src/cmd_admin_parse.rs`), preserving strictly **`14` canonical CLI subcommands** and **`11` workspace crates**.
+    - Route 100% of hook stdout JSON through `StdoutWriter` (`crates/aice-pipeline/src/writer.rs`) and append `routing.jsonl` solely via `aice-telemetry` so `tests/integration/anti_bypass_audit.rs` stays 100% green.
+    - Implement Antigravity subagent detection (`is_subagent_no_aice`): inspect hook payload & environment role fields first, then fall back to a tiny (~120L) pure-Rust read-only SQLite B-tree/record reader (zero external deps, `0` `unsafe`) for `conversation_summaries.db` (failing safely to `false` on corrupt/missing/locked/WAL-unreadable DBs without panicking).
+  - **Close Governed Shell-Write Bypass Gaps (`hook_rt_*` / `agents_hooks_shell.rs`):**
+    - Detect and Hard-Block (`deny`) raw shell writes targeting governed source files via `cp`, `mv`, `rm`, `dd of=`, `truncate`, and `install` (in addition to `>`, `>>`, `tee`, `sed -i`, `perl -i`, `python -c` writes, etc.).
+    - Safely exempt build/cache/temp paths (`target/`, `build/`, `dist/`, `node_modules/`, `__pycache__/`, `.pytest_cache/`, `*.tmp`, `*.o`) so `make clean` / `cargo clean` / test artifact cleanup pass untouched.
+    - Keep `mode="mcp"` blocking translatable `cat`/`grep` reads (`mcp_mode_shell_io`) while passing through tricky/compound pipelines (`cat | jq`, `awk`, etc.) cleanly.
+  - **Setup, Doctor & Uninstall Migration (`crates/aice-governance/src/agents_hooks.rs`, `crates/aice-cli/src/cmd_doctor_hooks.rs`, `install.sh`, `uninstall.sh`):**
+    - Wire resolved absolute `<aice-bin> agents hook --hook=active` into `~/.gemini/config/hooks.json` and `~/.claude/settings.json` when `--hook=active` is passed (keeping `--hook=off` default per Locked Decision #3).
+    - Auto-migrate legacy `python3 ~/.aice/hooks/pre_tool_use.py` entries on `aice agents setup`, report legacy Python hooks clearly in `aice doctor`, and keep `uninstall.sh` cleaning both legacy `pre_tool_use.py` and new `aice agents hook` entries.
+    - Remove runtime `pre_tool_use.py` generation/execution (deleting dead embedded Python generator code if unreferenced so strict `-W dead_code` Clippy stays at `0` warnings).
+- **TDD (No Mocking Data):**
+  - **Zero-`python3` runtime test:** Invoke compiled `aice agents hook --hook=active` with `PATH` stripped of `python3` (empty/minimal `PATH`); feed real `agy` (`toolCall`) and `claude` (`PreToolUse`) JSON payloads on stdin → assert valid JSON stdout, `< 15ms` wall time, `0` subprocess spawns.
+  - **3-Lane routing & Locked Decisions #3/#4 tests:**
+    - `cli` mode: `cat src/lib.rs` / `grep -rn foo src/` silently rewrite to `aice read`/`aice search`; tricky reads (`cat data.json | jq .`, `awk ...`) pass through untouched.
+    - `mcp` mode: translatable `cat src/lib.rs` / `grep foo src/` are blocked (`mcp_mode_shell_io`, Locked Decision #3); tricky reads pass through.
+    - Governed write Hard-Block (`deny`, Locked Decision #4): `sed -i`, `echo x > src/lib.rs`, `tee src/lib.rs`, `cp a.rs src/lib.rs`, `mv tmp.rs src/lib.rs`, `rm src/lib.rs`, `dd if=a of=src/lib.rs`, `truncate -s 0 src/lib.rs`, `install a.rs src/lib.rs` → ALL hard-denied.
+    - Build/cache exemptions: `rm -rf target/`, `rm -rf build/ dist/`, `mv out.o target/out.o`, `rm -f foo.tmp` → ALL allowed.
+    - Default opt-in (`--hook=off`): `aice agents setup -a agy` without `--hook=active` does NOT enable active hooks (Locked Decision #3).
+  - **Pure-Rust SQLite subagent reader adversarial tests (Locked Decision #5):**
+    - Real SQLite v3 database file created with authentic `conversation_summaries` schema (both inline/small leaf pages and multi-page/overflow cases) → assert exact subagent role lookup.
+    - Payload/env role field precedence → assert payload/env short-circuits before reading disk.
+    - Hostile/corrupt inputs: empty file, truncated header, non-SQLite magic bytes, oversized varints, cyclic interior page pointers → assert safe bounded return (`false`, zero panic, zero infinite loop, `0` `unsafe`).
+  - **Architectural invariant gates:** `cargo test --test anti_bypass_audit` (strictly `2` `Command::new` files: `git_meta.rs` + `cmd_verify.rs`; `StdoutWriter`-only stdout; `0` prohibited deps), `cargo test --test modularity_gate` (`11` crates, all `crates/*/src/**/*.rs <= 300L`), and CLI subcommand count test (`14` canonical subcommands).
+- **BDD / HEBAR (No Mocking Data):**
+  - End-to-end isolated `HOME`/`AICE_AGENT_HOME` test of `aice agents setup --hook=active` (verifying migration from legacy `pre_tool_use.py`), real stdin hook invocations for `agy` & `claude`, `aice doctor --json`, and `aice agents remove` / `uninstall.sh` cleanup (`tests/e2e/run_e2e.py --tier all`).
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - **SQLite Reader Physical Scope:** The ~120L pure-Rust read-only SQLite reader supports standard SQLite v3 B-tree table scanning for `conversation_summaries.db`; uncheckpointed WAL-only rows (`-wal` file without main DB checkpoint) or encrypted/SQLCipher DBs fall back cleanly to payload/env fields (`false`), which MUST be documented rather than claimed as full SQLite engine parity.
+  - **Shell Parser Bounds:** Static shell command parsing cannot catch arbitrarily obfuscated shell writes (e.g., `eval "$(base64 -d ...)"` or opaque external scripts); Rule 10 targets honest direct shell write patterns (`>`, `tee`, `sed -i`, `cp`/`mv`/`rm`/`dd`/`truncate`/`install`), not sandboxing malicious code execution.
+  - **Live Host Session Limit:** Live `claude` CLI hook execution remains `UNVERIFIED` if Claude quota stays at `0%`; `agy` live hook behavior is verified in `20_07` Tier C / pilot runs.
+- **Verified Result:** `Pending`

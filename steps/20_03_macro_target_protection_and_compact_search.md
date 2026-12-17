@@ -1,0 +1,30 @@
+# Step 20_03: Macro Target Protection (`file:Symbol`) & Compact Search Whole-Picture Frame (Rule 5 & Rule 6)
+- **Type:** Child (Parent: 20)
+- **SSOT Target:** `SPEC.md` §§1–2 (Rule 5: macros/idioms opt-in, never hide edited/target lines, fold only break-even boilerplate, expand before saving; Rule 6 / Pillar 3: one search returns location, cross-language callers/uses, code, copies/`also-in`, and git history inside budget)
+- **Locked Decision #2 (Verbatim):**
+  - **Rule 5 (Idioms default):** keep idioms opt-in (`idiomsEnabled: false` unless `.aice-idioms.json` / config enables them) and state opt-in explicitly in Rule 5 wording.
+- **Scope:**
+  - **Macro target protection (`crates/aice-batch-read/src/render_selector.rs`):**
+    - Replace `&[]` protected-line slices on BOTH exact (`render_selector.rs:232`) and fuzzy (`render_selector.rs:255`) `Symbol` selectors with `&[(slice.start_line, slice.end_line)]` passed into `emit_slice` / `fold_code_with_idioms`, guaranteeing explicitly requested `file:Symbol` lines are NEVER folded into `$idiom(...)`.
+    - Confirm idioms remain strictly opt-in (`idiomsEnabled: false` default unless `.aice-idioms.json` or config enables them) and that `$idiom(...)` expansion before `SyntaxFirewall` on splice remains intact.
+  - **Compact Search whole-picture frame (`crates/aice-batch-read/src/search_adapt.rs` & `crates/aice-batch-read/src/search.rs`):**
+    - Thread `WorkspaceEnrichCtx` into `Compact` (`6–20` matching files) rendering (`render_compact_hits`) so the top `5` ranked hits include compact 1-line `// uses:` / `// used-by:` / `// also-in:` / `// git:` metadata inside the `8,800 B` / `5,000`-token budget.
+    - Gracefully shed optional metadata lines (via `strip_optional_frame_lines` or deterministic priority shedding) ONLY when the byte/token ceiling would otherwise truncate actual match snippets or paths.
+    - On `FileListSummary` (`>20` matching files), keep the ranked file list under the `8,800 B` ceiling and include a concise top-hit metadata/narrowing cue without truncating top-ranked paths.
+- **TDD (No Mocking Data):**
+  - **Rule 5 exact & fuzzy `file:Symbol` protection test (real `.aice-idioms.json` + real Rust/TS source):**
+    - Enable idioms via real `.aice-idioms.json` with a break-even idiom matching boilerplate inside `target_fn` AND outside `target_fn`.
+    - Read `file.rs:target_fn` (exact match) and fuzzy symbol name → assert ZERO `$idiom(...)` folding inside `(slice.start_line..=slice.end_line)` while non-target full-file context folds ONLY when `gross_saved > legend_cost`.
+    - Negative gate: without `.aice-idioms.json` / config (`idiomsEnabled: false` default), assert zero folding occurs; when splicing `$idiom(...)` with idioms enabled, assert expansion occurs BEFORE `SyntaxFirewall` (and invalid expanded code is rejected).
+  - **Rule 6 `Compact` (`6–20` files) whole-picture search test (real temp git repo with `12` matching files + cross-file callers + duplicated siblings):**
+    - Run real `aice search` hitting `12` files (`Compact` tier); assert top `5` hits carry compact `// uses:` / `// also-in:` / `// git:` lines AND total output stays strictly `<= 8,800 B` and `<= 5,000` tokens.
+    - **Stress / boundary test:** Create `20` matching files with long paths/matches pushing past `8,800 B`; assert optional metadata lines shed gracefully BEFORE any match path/snippet is lost, never exceeding `8,800 B`.
+    - **Non-git workspace negative test:** Run the same `12`-file search outside a git repo; assert zero `git` subprocess spawns (`git_meta.rs` guard) and clean omission of `// git:` without error.
+- **BDD / HEBAR (No Mocking Data):**
+  - Execute compiled `aice read file:Symbol` (with and without `.aice-idioms.json`) and `aice search` across real `12`-file and `25`-file git repos; verify via `tests/e2e/run_e2e.py --tier all` and `cargo test -p aice-batch-read --release`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - **Budget & Non-Git Bounds:** Compact metadata enrichment is bounded by the `8,800 B` / `5,000`-token cap (optional metadata sheds first under extreme match density), top-`5` hit cap in `Compact` tier, `>20`-file `FileListSummary` narrowing cap, and absence of `// git:` outside git repositories.
+  - **Static Cross-Language Bounds:** Dynamic runtime dispatch (`$this->render($var)`, reflection, dynamic imports) cannot be statically inferred for `// uses:`/`// used-by:`.
+  - **Opt-In Idioms Scope:** Idioms are strictly opt-in (`idiomsEnabled: false` by default per Locked Decision #2); repos without `.aice-idioms.json` or explicit config experience zero macro folding, which MUST be stated verbatim in Rule 5 wording (`20_07`).
+- **Verified Result:** `Pending`

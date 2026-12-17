@@ -1,0 +1,28 @@
+# Step 20_02: Universal Per-Block `> 1.10x` IR Quality Guard (Rule 3 & Rule 4)
+- **Type:** Child (Parent: 20)
+- **SSOT Target:** `SPEC.md` §§1–2 (Rule 3 / Pillar 2: zero `.aice` twin/mirror files on disk, plain code on disk; Rule 4 / Pillar 2: drop shorthand for that block whenever `> 1.10x` normal code)
+- **Locked Decision #1 (Verbatim):**
+  - **Rule 4 (`> 1.10x` metric):** exact `cl100k_base` BPE tokens via `ir_quality_guard_with` callback from `aice-batch-read`, keeping `aice-aice-ir` dep-free.
+- **Scope:**
+  - **`crates/aice-aice-ir/src/quality_guard.rs`:**
+    - Remove the `has_wrapper` (`raw "` / `directive "`) bypass so ANY AICE IR block expanding beyond `1.10x` normal code falls back to native code.
+    - Add `ir_quality_guard_with(native: &str, ir: &str, measure: impl Fn(&str) -> usize) -> bool` (keeping `crates/aice-aice-ir` strictly dep-free while `ir_quality_guard` uses byte/fallback measurement when called standalone and `aice-batch-read` supplies exact `cl100k_base` BPE token counting).
+  - **`crates/aice-aice-ir/src/printer.rs` (plus `printer_guard.rs <= 300L` if needed):**
+    - Implement per-block guarded printing (`print_aice_guarded_items(module, native_src, opts, measure)`): emit the optional 1-line `module <lang>` header outside per-block ratio comparison; for each top-level `AiceItem`, extract its exact native slice (via `item.span` / line range) and compare `measure(ir_item)` vs `measure(native_item)`; if `> 1.10x`, emit verbatim native code for that block (preserving line anchors) while keeping compact sibling blocks in AICE IR.
+  - **`crates/aice-batch-read/src/transpile.rs` & `crates/aice-batch-read/src/search_aice.rs`:**
+    - Wire per-block guarded printing with exact `cl100k_base` BPE measurement (`count_cl100k_exact`) into full-file reads, slice/symbol reads, and search windows.
+  - **Rule 3 Disk Invariant:** Lock explicit regression checks proving AICE never creates `.aice` twin/mirror files on disk for any code read, search, or splice target.
+- **TDD (No Mocking Data):**
+  - Update `crates/aice-aice-ir/tests/step14_ir_hygiene.rs` and add real multi-language fixtures:
+    - **Adversarial per-block mixed-file test (zero wrappers):** Construct a real source file containing (a) 1 compact function that compresses `< 1.00x` in IR and (b) 1 syntax-heavy block expanding `> 1.10x` in `cl100k_base` BPE tokens **without** any `raw "` or `directive "` wrappers. Assert the bloated block falls back to verbatim native code while the compact sibling stays in AICE IR.
+    - **Negative gate against old `has_wrapper` bypass:** Assert `ir_quality_guard_with` returns `false` whenever `measure(ir) * 100 > measure(native) * 110` even when `ir` has zero `raw "`/`directive "` substrings, and returns `true` at exact `<= 1.10x` boundary (`110/100`), plus empty/zero-token edge cases without divide-by-zero or panic.
+    - **Crate dependency boundary test:** Verify `crates/aice-aice-ir/Cargo.toml` adds zero dependencies (`bpe-openai` stays outside `aice-aice-ir`).
+    - **Rule 3 zero-`.aice`-mirror test:** Run real reads/splices on `.rs`/`.ts`/`.py`/`.go` targets in a temp workspace and assert zero `*.aice` files are created anywhere on disk.
+- **BDD / HEBAR (No Mocking Data):**
+  - Execute compiled `aice read` and `aice search` against real mixed-density Rust/TS/Go/CSS files in a temp workspace; verify mixed per-block native fallback + IR sibling output end-to-end and verify `golden_parity` + `tests/e2e/run_e2e.py --tier all` pass cleanly.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - **Per-Item Granularity Boundary:** Per-block guarding operates at top-level `AiceItem` granularity; a single massive top-level item (e.g., one 200-line monolithic `impl` or class) is evaluated as one block rather than per-statement inside the block, which is disclosed honestly.
+  - **Span-Alignment Edge Cases:** If an `AiceItem` lacks an exact native span (e.g., synthetic/unanchored item), the guard MUST fail conservative (fall back safely to native rather than silently emitting bloated IR).
+  - **File-Size & Latency Cost:** Running `cl100k_base` BPE per block adds small CPU overhead vs raw byte length; verify performance stays well within existing E2E/benchmark envelopes without regressing `walker_perf` or `aice benchmark`.
+- **Verified Result:** `Pending`
