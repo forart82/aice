@@ -10,12 +10,33 @@ use aice_pipeline::{
 };
 use aice_telemetry::TelemetryOpKind;
 
-use crate::mcp_args::{RpcErr, opt_line_range_selectors, opt_str};
+use crate::mcp_args::{
+    RpcErr, format_unknown_keys, opt_line_range_selectors, opt_str, with_valid_keys,
+};
 use crate::mcp_read_targets::{
     all_targets_are_bare_dirs, collect_read_targets, extract_glob_dir_prefix,
 };
 
 const KNOWN_READ_KEYS: &[&str] = &["glob", "lines", "path", "paths", "search", "symbol"];
+pub(crate) const READ_VALID_KEYS: &str = "path, paths, search, glob, lines, symbol";
+
+pub(crate) fn suggest_read_key_hint(k: &str) -> Option<&'static str> {
+    match k {
+        "f" | "file" | "filePath" | "file_path" | "filepath" | "target" | "dir" | "directory" | "folder" => {
+            Some("use 'path' (or 'paths' for multi-file batch)")
+        }
+        "files" | "targets" | "filePaths" | "file_paths" => Some("use 'paths' (array of 2-4 targets)"),
+        "pattern" | "query" | "grep" | "regex" | "q" | "text" => Some("use 'search'"),
+        "line" | "range" | "ranges" | "lineRange" | "line_range" | "startLine" | "start_line"
+        | "endLine" | "end_line" | "start" | "end" => Some("use 'lines' (e.g. \"1-80\" or [1, 80])"),
+        "sym" | "fn" | "func" | "function" | "class" | "selector" => Some("use 'symbol'"),
+        "ext" | "extension" | "filter" | "include" | "filesOnly" | "files_only" | "find" => {
+            Some("use 'glob' (e.g. \"*.rs\") or bare dir 'path'")
+        }
+        "outline" | "full" | "raw" => Some("use 'path' selector like \"file:outline\" or \"file:L1-L80\""),
+        _ => None,
+    }
+}
 
 pub fn handle_read(
     args: &BTreeMap<String, JsonValue>,
@@ -26,33 +47,33 @@ pub fn handle_read(
     handle_read_with_session(args, id, cwd, framed, None)
 }
 
-pub(crate) fn handle_read_with_session(
-    args: &BTreeMap<String, JsonValue>,
-    id: &JsonValue,
-    cwd: &Path,
-    framed: bool,
-    seen_idioms: Option<&mut SeenIdiomsMap>,
-) -> Result<(), RpcErr> {
+fn parse_read_op(args: &BTreeMap<String, JsonValue>, cwd: &Path) -> Result<ReadOp, RpcErr> {
     let unknown: Vec<&str> = args
         .keys()
         .map(String::as_str)
         .filter(|k| !KNOWN_READ_KEYS.contains(k))
         .collect();
     if !unknown.is_empty() {
-        return Err((
-            -32602,
-            format!(
-                "Unknown argument(s) for aice_read: {}. Valid keys: path, paths, search, glob, lines, symbol.",
-                unknown.join(", ")
-            ),
+        return Err(format_unknown_keys(
+            "aice_read",
+            &unknown,
+            READ_VALID_KEYS,
+            suggest_read_key_hint,
         ));
     }
 
     let mut targets = collect_read_targets(args, cwd)?;
     let mut symbol = opt_str(args, &["symbol"])?.filter(|s| !s.trim().is_empty());
     let has_lines = args.get("lines").is_some_and(|v| !matches!(v, JsonValue::Null));
+    let sels = opt_line_range_selectors(args)?;
+    if symbol.is_some() && !sels.is_empty() {
+        return Err((
+            -32602,
+            "Conflicting arguments for aice_read: cannot combine 'symbol' and 'lines' — use one selector per call"
+                .to_string(),
+        ));
+    }
     if symbol.is_none() {
-        let sels = opt_line_range_selectors(args)?;
         if sels.len() == 1 {
             symbol = sels.into_iter().next();
         } else if sels.len() > 1 && !targets.is_empty() {
@@ -69,9 +90,13 @@ pub(crate) fn handle_read_with_session(
 
     if targets.is_empty() && search.is_none() && glob.is_none() {
         if has_lines {
+            return Err((-32602, "aice_read with 'lines' requires 'path' or 'paths'".to_string()));
+        }
+        if symbol.is_some() {
             return Err((
                 -32602,
-                "aice_read with 'lines' requires 'path' or 'paths'".to_string(),
+                "aice_read with 'symbol' requires 'path' or 'paths' (use 'search' to find symbols across files)"
+                    .to_string(),
             ));
         }
         targets.push(".".to_string());
@@ -94,7 +119,7 @@ pub(crate) fn handle_read_with_session(
         targets.push(g);
     }
 
-    let op = ReadOp {
+    Ok(ReadOp {
         targets,
         target_paths: Vec::new(),
         outline: false,
@@ -114,7 +139,17 @@ pub(crate) fn handle_read_with_session(
         max_tokens: None,
         json: false,
         stats: false,
-    };
+    })
+}
+
+pub(crate) fn handle_read_with_session(
+    args: &BTreeMap<String, JsonValue>,
+    id: &JsonValue,
+    cwd: &Path,
+    framed: bool,
+    seen_idioms: Option<&mut SeenIdiomsMap>,
+) -> Result<(), RpcErr> {
+    let op = parse_read_op(args, cwd).map_err(|e| with_valid_keys(e, READ_VALID_KEYS))?;
     let op_kind = if op.files_only || op.search.is_some() || op.targets.len() > 1 {
         TelemetryOpKind::Context
     } else {

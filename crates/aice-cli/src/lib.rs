@@ -25,7 +25,9 @@ mod mcp_read_targets;
 mod mcp_roots;
 pub mod mcp_schemas;
 pub mod mcp_server;
+mod verify_fail_compact;
 mod verify_fmt;
+mod verify_spill;
 
 use std::path::Path;
 

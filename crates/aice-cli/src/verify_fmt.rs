@@ -1,4 +1,4 @@
-const MAX_VERIFY_BYTES: usize = 8_000;
+pub(crate) const MAX_VERIFY_BYTES: usize = 8_000;
 const CAP_HEAD_BYTES: usize = 5_500;
 const CAP_TAIL_BYTES: usize = 2_000;
 
@@ -34,27 +34,86 @@ pub(crate) fn strip_ansi_and_cr(raw: &str) -> String {
     lines.join("\n")
 }
 
-fn is_build_progress_noise(t: &str) -> bool {
+pub(crate) fn is_diagnostic_line(t: &str) -> bool {
+    let low = t.to_ascii_lowercase();
     [
-        "Compiling ", "Downloading ", "Downloaded ", "Updating ", "Locking ",
-        "Checking ", "Fresh ", "Finished ", "Blocking waiting for file lock",
-        "Creating ", "Packaging ", "Running `",
+        "error:", "error[", "fatal error", "undefined reference", "cannot find ",
+        "unresolved import", "mismatched types", "syntaxerror", "typeerror",
+        "referenceerror", "assertionerror", "valueerror", "runtimeerror",
+        "keyerror", "attributeerror", "importerror", "nameerror", "zerodivisionerror",
+        "exception:",
     ]
     .iter()
-    .any(|p| t.starts_with(p))
+    .any(|p| low.contains(p))
+        || t.contains("Error:")
+        || t.starts_with("ERR ")
+        || t.contains("[-Werror")
 }
 
-fn is_passing_test_line(t: &str) -> bool {
-    (t.starts_with("test ") && (t.ends_with(" ... ok") || t.ends_with(" ... ignored")))
-        || ["--- PASS:", "--- SKIP:", "=== PAUSE", "=== CONT", "✔ ", "ok  \t", "ok\t", "PASS\t"]
-            .iter()
-            .any(|p| t.starts_with(p))
+pub(crate) fn is_build_progress_noise(t: &str) -> bool {
+    !is_diagnostic_line(t)
+        && [
+            "Compiling ", "Downloading ", "Downloaded ", "Updating ", "Locking ",
+            "Checking ", "Fresh ", "Finished ", "Blocking waiting for file lock",
+            "Creating ", "Packaging ", "Running `",
+        ]
+        .iter()
+        .any(|p| t.starts_with(p))
+}
+
+pub(crate) fn is_test_runner_chatter(t: &str) -> bool {
+    !is_diagnostic_line(t)
+        && ((t.starts_with("running ") && (t.ends_with(" test") || t.ends_with(" tests")))
+            || t.starts_with("Doc-tests "))
+}
+
+fn is_phpunit_passing_dots(t: &str) -> bool {
+    let mut parts = t.splitn(2, char::is_whitespace);
+    let Some(prefix) = parts.next() else {
+        return false;
+    };
+    if !prefix.bytes().all(|b| b == b'.') {
+        return false;
+    }
+    let rest = parts.next().map_or("", str::trim);
+    if rest.is_empty() {
+        return prefix.len() >= 5;
+    }
+    prefix.len() >= 3
+        && rest.contains('/')
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'/' | b'(' | b')' | b'%' | b' '))
+}
+
+pub(crate) fn is_passing_test_line(t: &str) -> bool {
+    if is_diagnostic_line(t)
+        || t.contains("FAILED")
+        || t.contains("FAIL:")
+        || t.starts_with("--- FAIL:")
+        || t.starts_with("FAIL\t")
+    {
+        return false;
+    }
+    t.ends_with(" ... ok")
+        || t.ends_with(" ... ignored")
+        || t.contains(" ... skipped")
+        || t.ends_with(" PASSED")
+        || (t.contains(" PASSED [") && t.ends_with("%]"))
+        || [
+            "--- PASS:", "--- SKIP:", "=== PAUSE", "=== CONT", "✔ ", "✓ ", "[x] ",
+            "ok  \t", "ok\t", "PASS\t",
+        ]
+        .iter()
+        .any(|p| t.starts_with(p))
         || t == "PASS"
+        || is_phpunit_passing_dots(t)
 }
 
-fn is_warning_line(t: &str) -> bool {
+pub(crate) fn is_warning_line(t: &str) -> bool {
     let low = t.to_ascii_lowercase();
-    low.starts_with("warning:") || low.starts_with("warning[")
+    low.starts_with("warning:")
+        || low.starts_with("warning[")
         || (low.contains(": warning:") && !low.contains("0 warnings"))
 }
 
@@ -66,11 +125,32 @@ fn is_summary_line(t: &str) -> bool {
         || t.contains(" failed")
 }
 
-fn is_compiler_echo_line(t: &str) -> bool {
-    ["g++ ", "gcc ", "clang++ ", "clang ", "cc ", "c++ ", "mkdir -p ", "rm -f "]
-        .iter()
-        .any(|p| t.starts_with(p))
-        && !t.contains("error:")
+pub(crate) fn is_compiler_echo_line(t: &str) -> bool {
+    if is_diagnostic_line(t) || is_warning_line(t) {
+        return false;
+    }
+    let mut toks = t.split_whitespace();
+    let Some(first) = toks.next() else {
+        return false;
+    };
+    let cmd_tok = if matches!(first, "ccache" | "distcc") {
+        let Some(next) = toks.next() else {
+            return false;
+        };
+        next
+    } else {
+        first
+    };
+    let Some(arg1) = toks.next() else {
+        return false;
+    };
+    let bin = cmd_tok.rsplit('/').next().unwrap_or(cmd_tok);
+    match bin {
+        "g++" | "gcc" | "clang++" | "clang" | "cc" | "c++" | "javac" | "rustc" | "ar" | "ld" => true,
+        "mkdir" => arg1 == "-p",
+        "rm" => matches!(arg1, "-f" | "-rf"),
+        _ => false,
+    }
 }
 
 fn cap_head_tail(text: &str) -> String {
@@ -114,11 +194,8 @@ fn compact_pass(clean: &str, cmd_label: &str) -> String {
         };
     }
 
-    let mut warnings: Vec<&str> = Vec::new();
-    let mut summaries: Vec<&str> = Vec::new();
-    let mut ok_tests = 0usize;
-    let mut go_pkgs = 0usize;
-    let mut in_warn_ctx = 0usize;
+    let (mut warnings, mut summaries) = (Vec::new(), Vec::new());
+    let (mut ok_tests, mut go_pkgs, mut in_warn_ctx) = (0usize, 0usize, 0usize);
 
     for &ln in &lines {
         let t = ln.trim();
@@ -140,10 +217,7 @@ fn compact_pass(clean: &str, cmd_label: &str) -> String {
         if is_build_progress_noise(t) || is_compiler_echo_line(t) {
             continue;
         }
-        if (t.starts_with("test ") && t.ends_with(" ... ok"))
-            || t.starts_with("--- PASS:")
-            || t.starts_with("✔ ")
-        {
+        if t.ends_with(" ... ok") || t.starts_with("--- PASS:") || t.starts_with("✔ ") {
             ok_tests += 1;
             continue;
         }
@@ -152,9 +226,8 @@ fn compact_pass(clean: &str, cmd_label: &str) -> String {
             continue;
         }
         if t.starts_with("=== RUN")
-            || t.starts_with("running ")
+            || is_test_runner_chatter(t)
             || t.starts_with("Running ")
-            || t.starts_with("Doc-tests ")
             || is_passing_test_line(t)
         {
             continue;
@@ -176,9 +249,7 @@ fn compact_pass(clean: &str, cmd_label: &str) -> String {
             out.push_str(&format!("  ... ({} total test suites passed)\n", summaries.len()));
         }
     } else if go_pkgs > 0 || ok_tests > 0 {
-        out.push_str(&format!(
-            "PASS ({cmd_label}): {go_pkgs} pkg(s), {ok_tests} test(s) ok\n"
-        ));
+        out.push_str(&format!("PASS ({cmd_label}): {go_pkgs} pkg(s), {ok_tests} test(s) ok\n"));
     } else {
         out.push_str(&format!("PASS ({cmd_label}, {} lines compacted):\n", lines.len()));
         let non_empty: Vec<&str> = lines
@@ -208,81 +279,13 @@ fn compact_pass(clean: &str, cmd_label: &str) -> String {
     cap_head_tail(&out)
 }
 
-fn compact_fail(clean: &str, exit_code: i32) -> String {
-    let lines: Vec<&str> = clean.lines().collect();
-    let mut kept: Vec<&str> = Vec::new();
-    let mut passed_tests_omitted = 0usize;
-    let mut i = 0;
-    while i < lines.len() {
-        let ln = lines[i];
-        let t = ln.trim();
-        if is_build_progress_noise(t) {
-            i += 1;
-            continue;
-        }
-        if t.starts_with("=== RUN") {
-            let next_is_pass = lines
-                .get(i + 1)
-                .is_some_and(|n| n.trim().starts_with("--- PASS:") || n.trim().starts_with("--- SKIP:"));
-            if next_is_pass {
-                passed_tests_omitted += 1;
-                i += 2;
-                continue;
-            }
-        }
-        if is_passing_test_line(t) {
-            passed_tests_omitted += 1;
-            i += 1;
-            continue;
-        }
-        if t.starts_with("test result: ok.") && t.contains("0 failed") {
-            i += 1;
-            continue;
-        }
-        kept.push(ln);
-        i += 1;
-    }
-
-    // Trim leading/trailing blank runs and collapse consecutive blank lines
-    let mut collapsed: Vec<&str> = Vec::with_capacity(kept.len());
-    let mut prev_blank = true;
-    for ln in kept {
-        let blank = ln.trim().is_empty();
-        if blank && prev_blank {
-            continue;
-        }
-        collapsed.push(ln);
-        prev_blank = blank;
-    }
-    while collapsed.last().is_some_and(|l| l.trim().is_empty()) {
-        collapsed.pop();
-    }
-
-    // Hard safety fallback: NEVER return empty output on nonzero exit code!
-    if collapsed.is_empty() {
-        let fallback = cap_head_tail(clean);
-        if fallback.trim().is_empty() {
-            return format!("FAIL (exit code {exit_code}; command produced no output)\n");
-        }
-        return if fallback.ends_with('\n') {
-            fallback
-        } else {
-            format!("{fallback}\n")
-        };
-    }
-
-    let mut body = String::new();
-    if passed_tests_omitted > 0 {
-        body.push_str(&format!(
-            "[aice verify: exit={exit_code}, omitted {passed_tests_omitted} passing test line(s)]\n"
-        ));
-    }
-    body.push_str(&collapsed.join("\n"));
-    body.push('\n');
-    cap_head_tail(&body)
-}
-
-pub(crate) fn compact_verify_output(raw: &str, exit_code: i32, raw_mode: bool, cmd_label: &str) -> String {
+pub(crate) fn compact_verify_output(
+    raw: &str,
+    exit_code: i32,
+    raw_mode: bool,
+    cmd_label: &str,
+    capture_dropped_bytes: u64,
+) -> String {
     if raw_mode {
         return raw.to_string();
     }
@@ -290,6 +293,6 @@ pub(crate) fn compact_verify_output(raw: &str, exit_code: i32, raw_mode: bool, c
     if exit_code == 0 {
         compact_pass(&clean, cmd_label)
     } else {
-        compact_fail(&clean, exit_code)
+        crate::verify_fail_compact::compact_fail(&clean, exit_code, capture_dropped_bytes)
     }
 }

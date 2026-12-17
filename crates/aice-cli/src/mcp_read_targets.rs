@@ -4,8 +4,14 @@ use std::path::Path;
 use aice_governance::{JsonValue, parse_json, split_target_selector_in_dir};
 
 use crate::mcp_args::{
-    RpcErr, opt_line_range_selectors, opt_str, split_read_target_string,
+    RpcErr, format_unknown_keys, opt_line_range_selectors, opt_str, split_read_target_string,
 };
+use crate::mcp_map_read::{READ_VALID_KEYS, suggest_read_key_hint};
+
+const KNOWN_PATH_OBJ_KEYS: &[&str] = &[
+    "path", "symbol", "lines", "lineRange", "line_range", "range", "startLine", "start_line",
+    "start", "from", "endLine", "end_line", "end", "to",
+];
 
 pub(crate) fn collect_read_targets(
     args: &BTreeMap<String, JsonValue>,
@@ -62,9 +68,28 @@ fn collect_paths_arg(
                 out.extend(parts);
             }
             JsonValue::Object(obj) => {
+                let unknown: Vec<&str> = obj
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|k| !KNOWN_PATH_OBJ_KEYS.contains(k))
+                    .collect();
+                if !unknown.is_empty() {
+                    return Err(format_unknown_keys(
+                        "aice_read paths[] item",
+                        &unknown,
+                        READ_VALID_KEYS,
+                        suggest_read_key_hint,
+                    ));
+                }
                 let path = opt_str(obj, &["path"])?
                     .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| (-32602, "Target object in 'paths' must specify 'path'".to_string()))?;
+                    .ok_or_else(|| {
+                        (
+                            -32602,
+                            "Target object in 'paths' must specify 'path' (e.g. {\"path\":\"src/lib.rs\"})"
+                                .to_string(),
+                        )
+                    })?;
                 let sym = opt_str(obj, &["symbol"])?.filter(|s| !s.trim().is_empty());
                 let lrs = if sym.is_none() { opt_line_range_selectors(obj)? } else { Vec::new() };
                 if let Some(ref s) = sym {
