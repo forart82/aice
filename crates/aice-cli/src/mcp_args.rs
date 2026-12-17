@@ -5,6 +5,32 @@ use aice_governance::{JsonValue, split_target_selector_in_dir};
 
 pub type RpcErr = (i64, String);
 
+pub(crate) fn with_valid_keys(err: RpcErr, valid_keys: &str) -> RpcErr {
+    let (code, msg) = err;
+    if code != -32602 || msg.contains("Valid keys:") {
+        return (code, msg);
+    }
+    let sep = if msg.ends_with('.') { " " } else { ". " };
+    (code, format!("{msg}{sep}Valid keys: {valid_keys}."))
+}
+
+pub(crate) fn format_unknown_keys(
+    tool: &str,
+    unknown: &[&str],
+    valid_keys: &str,
+    hint_fn: fn(&str) -> Option<&'static str>,
+) -> RpcErr {
+    let quoted: Vec<String> = unknown.iter().map(|k| format!("\"{k}\"")).collect();
+    let mut hints: Vec<&'static str> = Vec::new();
+    for &k in unknown {
+        if let Some(h) = hint_fn(k) && !hints.contains(&h) {
+            hints.push(h);
+        }
+    }
+    let tail = if hints.is_empty() { String::new() } else { format!(" Hint: {}.", hints.join("; ")) };
+    (-32602, format!("Unknown argument(s) for {tool}: {}. Valid keys: {valid_keys}.{tail}", quoted.join(", ")))
+}
+
 pub fn opt_str(map: &BTreeMap<String, JsonValue>, keys: &[&str]) -> Result<Option<String>, RpcErr> {
     for &k in keys {
         if let Some(v) = map.get(k) {
@@ -40,18 +66,12 @@ pub fn opt_usize(map: &BTreeMap<String, JsonValue>, keys: &[&str]) -> Result<Opt
                     let f = v
                         .as_f64()
                         .filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0)
-                        .ok_or_else(|| {
-                            (-32602, format!("Expected non-negative integer for '{k}'"))
-                        })?;
+                        .ok_or_else(|| (-32602, format!("Expected non-negative integer for '{k}'")))?;
                     if f > usize::MAX as f64 {
                         return Err((-32602, format!("Integer overflow for '{k}'")));
                     }
-                    let n = v
-                        .as_u64()
-                        .ok_or_else(|| (-32602, format!("Integer overflow for '{k}'")))?;
-                    usize::try_from(n)
-                        .map(Some)
-                        .map_err(|_| (-32602, format!("Integer overflow for '{k}'")))
+                    let n = v.as_u64().ok_or_else(|| (-32602, format!("Integer overflow for '{k}'")))?;
+                    usize::try_from(n).map(Some).map_err(|_| (-32602, format!("Integer overflow for '{k}'")))
                 }
             };
         }

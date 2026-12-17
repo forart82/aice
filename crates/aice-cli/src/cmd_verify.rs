@@ -69,6 +69,7 @@ struct ExecResult {
     wall_secs: u64,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    capture_dropped_bytes: u64,
 }
 
 fn terminate_child_process_group(child: &mut std::process::Child) {
@@ -133,23 +134,29 @@ fn execute_command(
     };
 
     wait_pipes_bounded(out_pipe.as_ref(), err_pipe.as_ref());
-    let collect = |pipe: Option<PipeCapture>| -> Vec<u8> {
+    let collect = |pipe: Option<PipeCapture>| -> (Vec<u8>, u64) {
         let Some(cap) = pipe else {
-            return Vec::new();
+            return (Vec::new(), 0);
         };
         if cap.done.load(Ordering::Acquire) {
             let _ = cap.handle.join();
         }
-        cap.buf.lock().map(|g| g.finalize()).unwrap_or_default()
+        cap.buf
+            .lock()
+            .map(|g| (g.finalize(), g.dropped_bytes()))
+            .unwrap_or_default()
     };
+    let (stdout, out_dropped) = collect(out_pipe);
+    let (stderr, err_dropped) = collect(err_pipe);
 
     Ok(ExecResult {
         exit_code,
         timeout_verdict,
         idle_secs: idle_timeout.map_or(0, |d| d.as_secs()),
         wall_secs: wall_limit.map_or(0, |d| d.as_secs()),
-        stdout: collect(out_pipe),
-        stderr: collect(err_pipe),
+        stdout,
+        stderr,
+        capture_dropped_bytes: out_dropped.saturating_add(err_dropped),
     })
 }
 
@@ -208,9 +215,13 @@ pub(crate) fn run_verify(op: VerifyOp, cwd: &Path) -> i32 {
     }
 
     let compacted = match res.timeout_verdict {
-        WatchdogVerdict::Running => {
-            compact_verify_output(&combined, res.exit_code, op.raw, &short_label)
-        }
+        WatchdogVerdict::Running => compact_verify_output(
+            &combined,
+            res.exit_code,
+            op.raw,
+            &short_label,
+            res.capture_dropped_bytes,
+        ),
         verdict => {
             let mut msg = match verdict {
                 WatchdogVerdict::WallCeilingTimedOut => format!(
@@ -228,6 +239,7 @@ pub(crate) fn run_verify(op: VerifyOp, cwd: &Path) -> i32 {
                     res.exit_code,
                     op.raw,
                     &short_label,
+                    res.capture_dropped_bytes,
                 ));
             }
             msg

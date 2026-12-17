@@ -6,35 +6,51 @@ use aice_governance::{
     GovernanceError, JsonValue, OperationTargets, OutputSurface, PipelineRequest, WriteOp,
     authorize, split_target_selector_in_dir,
 };
-use aice_pipeline::{
-    DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, meter_and_seal,
-};
+use aice_pipeline::{DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, meter_and_seal};
 use aice_telemetry::{TelemetryOpKind, with_suppressed_telemetry};
 
 use crate::cmd_write_quotes::{normalize_quoted_heredoc_headers, unquote_target_spec};
-use crate::mcp_args::{RpcErr, opt_bool, opt_str};
+use crate::mcp_args::{RpcErr, format_unknown_keys, opt_bool, opt_str, with_valid_keys};
 use crate::{record_batch_error_only, record_write_failure};
 
 const KNOWN_WRITE_KEYS: &[&str] = &["code", "delete", "diff", "dryRun", "filePath", "symbol"];
+const SPLICE_VALID_KEYS: &str = "code, filePath, symbol, delete, dryRun, diff";
 
-pub fn handle_write(
+fn suggest_splice_key_hint(k: &str) -> Option<&'static str> {
+    match k {
+        "f" | "file" | "path" | "filepath" | "file_path" | "target" => {
+            Some("use 'filePath' (or batch via 'code' with === file === headers)")
+        }
+        "paths" | "files" | "edits" | "batch" | "changes" => {
+            Some("use 'code' with === file === headers to batch 2-4 files")
+        }
+        "content" | "body" | "source" | "text" | "patch" | "newCode" | "new_code"
+        | "newAiceCode" | "replacement" => Some("use 'code'"),
+        "sym" | "fn" | "func" | "function" | "selector" => Some("use 'symbol'"),
+        "dry_run" | "check" | "preview" => Some("use 'dryRun'"),
+        "overwrite" | "create" | "append" | "eof" => {
+            Some("use 'code' with '=== file:overwrite ===' or ':eof' header")
+        }
+        "remove" | "rm" => Some("use 'delete'"),
+        _ => None,
+    }
+}
+
+fn parse_write_op(
     args: &BTreeMap<String, JsonValue>,
-    id: &JsonValue,
     cwd: &Path,
-    framed: bool,
-) -> Result<(), RpcErr> {
+) -> Result<(WriteOp, Option<String>), RpcErr> {
     let unknown: Vec<&str> = args
         .keys()
         .map(String::as_str)
         .filter(|k| !KNOWN_WRITE_KEYS.contains(k))
         .collect();
     if !unknown.is_empty() {
-        return Err((
-            -32602,
-            format!(
-                "Unknown argument(s) for aice_splice: {}. Valid keys: code, filePath, symbol, delete, dryRun, diff.",
-                unknown.join(", ")
-            ),
+        return Err(format_unknown_keys(
+            "aice_splice",
+            &unknown,
+            SPLICE_VALID_KEYS,
+            suggest_splice_key_hint,
         ));
     }
     let raw_target = opt_str(args, &["filePath"])?;
@@ -59,6 +75,31 @@ pub fn handle_write(
         && let Some(sym) = &symbol
     {
         delete = Some(sym.clone());
+    }
+
+    if delete.is_some() && code.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+        return Err((
+            -32602,
+            "Conflicting arguments for aice_splice: cannot combine 'code' and 'delete'".into(),
+        ));
+    }
+    if code.is_none() && delete.is_none() {
+        let msg = match &path {
+            Some(p) => format!(
+                "aice_splice requires 'code' (hunks/content) or 'delete' for target '{}'",
+                p.display()
+            ),
+            None => "aice_splice requires 'code' (single-file or === file === batch) or 'filePath' with 'delete'"
+                .to_string(),
+        };
+        return Err((-32602, msg));
+    }
+    if delete.is_some() && path.is_none() {
+        return Err((
+            -32602,
+            "aice_splice with 'delete' requires 'filePath' (or use 'code' with '=== file:delete ===')"
+                .into(),
+        ));
     }
 
     let mut create = false;
@@ -94,7 +135,18 @@ pub fn handle_write(
         preserve_docs: true,
         target_paths,
     };
+    Ok((op, conflict_err))
+}
 
+pub fn handle_write(
+    args: &BTreeMap<String, JsonValue>,
+    id: &JsonValue,
+    cwd: &Path,
+    framed: bool,
+) -> Result<(), RpcErr> {
+    let (op, conflict_err) =
+        parse_write_op(args, cwd).map_err(|e| with_valid_keys(e, SPLICE_VALID_KEYS))?;
+    let dry_run = op.dry_run;
     let op_kind = if op.create { TelemetryOpKind::Create } else { TelemetryOpKind::Splice };
     let label = op
         .path
@@ -174,7 +226,7 @@ fn split_target_and_symbol(
                 && existing != sel
             {
                 conflict = Some(format!(
-                    "conflicting symbol '{existing}' and selector '{sel}' on target '{raw}'"
+                    "conflicting symbol '{existing}' and selector '{sel}' on target '{raw}' — pass either 'filePath' with ':selector' or separate 'symbol', not both. Valid keys: {SPLICE_VALID_KEYS}."
                 ));
             }
             if symbol.is_none() {

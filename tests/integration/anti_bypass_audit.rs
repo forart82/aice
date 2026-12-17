@@ -307,6 +307,7 @@ fn stdout_and_disk_write_bypass_guard() {
         "crates/aice-telemetry/src/error_log.rs",
         "crates/aice-governance/src/config.rs",
         "crates/aice-governance/src/rules_sync.rs",
+        "crates/aice-cli/src/verify_spill.rs",
     ];
 
     for path in files {
@@ -371,6 +372,47 @@ fn stdout_and_disk_write_bypass_guard() {
             "Unsealed ExecutedOutcome trait must not exist anywhere ({rel})"
         );
     }
+
+    // Narrow audited boundary for Rule 11 verify overflow spill: must write ONLY under
+    // $TMPDIR/temp_dir() `aice-verify-<uid>/last-fail.log` with no caller-supplied destination path.
+    let spill_src = strip_comments(
+        &fs::read_to_string(root.join("crates/aice-cli/src/verify_spill.rs"))
+            .expect("read verify_spill.rs"),
+    );
+    let spill_norm = normalize_ws(&spill_src);
+    assert!(
+        !spill_norm.contains("pub fn "),
+        "verify_spill.rs must not expose any public pub fn"
+    );
+    assert_eq!(
+        spill_norm.matches("pub(crate) fn ").count(),
+        1,
+        "verify_spill.rs must expose strictly one pub(crate) fn entry point"
+    );
+    let spill_sig = extract_fn_signature(&spill_src, "pub(crate) fn write_verify_spill_log");
+    let spill_sig_norm = normalize_ws(spill_sig);
+    assert!(
+        spill_sig_norm.contains("write_verify_spill_log(content: &str)"),
+        "write_verify_spill_log must accept only content: &str (no caller path), got: {spill_sig_norm}"
+    );
+    for req in [
+        "\"TMPDIR\"",
+        "std::env::temp_dir()",
+        "aice-verify-",
+        "\"last-fail.log\"",
+        "0o700",
+        "0o600",
+        "symlink_metadata",
+    ] {
+        assert!(
+            spill_norm.contains(req),
+            "verify_spill.rs missing required temp-only spill invariant '{req}'"
+        );
+    }
+    assert!(
+        !contains_exact_ident(&spill_norm, "unsafe"),
+        "verify_spill.rs must contain zero unsafe blocks"
+    );
 }
 
 #[test]
