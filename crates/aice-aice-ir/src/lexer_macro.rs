@@ -222,3 +222,54 @@ fn skip_rust_char_or_lifetime(src: &str, b: &[u8], pos: usize) -> usize {
     }
     k
 }
+
+fn find_char_lit_end(src: &str, b: &[u8], q_pos: usize) -> Option<usize> {
+    if b.get(q_pos) != Some(&b'\'') || (b.get(q_pos + 1) == Some(&b'\'') && b.get(q_pos + 2) == Some(&b'\'')) {
+        return None;
+    }
+    let k = q_pos + 1;
+    let first = *b.get(k)?;
+    if first == b'\'' || first == b'\n' || first == b'\r' {
+        return None;
+    }
+    if first == b'\\' {
+        let esc = *b.get(k + 1)?;
+        if esc == b'\n' || esc == b'\r' { return None; }
+        let mut j = k + 2;
+        if esc == b'u' && b.get(j) == Some(&b'{') {
+            j += 1;
+            let h0 = j;
+            while j < b.len() && b[j].is_ascii_hexdigit() { j += 1; }
+            if j == h0 || b.get(j) != Some(&b'}') { return None; }
+            j += 1;
+        } else if matches!(esc, b'x' | b'u' | b'U') {
+            let h0 = j;
+            while j < b.len() && b[j].is_ascii_hexdigit() && j - h0 < 8 { j += 1; }
+            if j == h0 { return None; }
+        } else if (b'0'..=b'7').contains(&esc) {
+            while j < b.len() && (b'0'..=b'7').contains(&b[j]) && j < k + 4 { j += 1; }
+        }
+        return (b.get(j) == Some(&b'\'')).then_some(j + 1);
+    }
+    let ch = src[k..].chars().next()?;
+    let after = k + ch.len_utf8();
+    (b.get(after) == Some(&b'\'')).then_some(after + 1)
+}
+
+pub(crate) fn try_scan_char_lit(s: &mut Scanner<'_>, start: usize) -> bool {
+    let Some(end) = find_char_lit_end(s.src, s.b, start) else { return false };
+    s.i = end;
+    s.push_tok(TokenKind::CharLit, s.src[start..end].to_string(), start, end);
+    true
+}
+
+pub(crate) fn try_scan_prefixed_char_lit(s: &mut Scanner<'_>, start: usize) -> bool {
+    let word = &s.src[start..s.i];
+    if !matches!(word, "b" | "L" | "u" | "U" | "u8") || s.b.get(s.i) != Some(&b'\'') {
+        return false;
+    }
+    let Some(end) = find_char_lit_end(s.src, s.b, s.i) else { return false };
+    s.i = end;
+    s.push_tok(TokenKind::CharLit, s.src[start..end].to_string(), start, end);
+    true
+}

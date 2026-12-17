@@ -111,6 +111,7 @@ fn is_walrus_or_typed_at(p: &Parser<'_>, idx: usize) -> bool {
 }
 
 pub(crate) fn is_decl_kw_stmt_ahead(p: &Parser<'_>) -> bool {
+    if crate::parser_native_stmt::has_let_else_ahead(p) { return false; }
     let mut idx = p.pos + 1;
     if p.peek_kind() != TokenKind::Mut
         && p.tokens.get(idx).is_some_and(|t| t.kind == TokenKind::Mut)

@@ -238,7 +238,7 @@ extend type User @extra {
         LanguageId::GraphQl,
         "full_nc.graphql",
         gql_full,
-        &TranspileOpts { compact: false, include_types: true, preserve_docs: true },
+        &TranspileOpts { compact: false, include_types: true, preserve_docs: true, ..TranspileOpts::default() },
     );
     assert!(native_nc.contains("union SearchResult @tag(name: \"search\") = User | Post | Comment"), "{native_nc}");
 

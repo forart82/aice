@@ -57,6 +57,7 @@ pub(crate) fn step_expr_cont(
                 return Ok(());
             }
             if min_prec <= 17 && try_attach_new_init(p, min_prec, stack, vals) { return Ok(()); }
+            if crate::parser_native_raw::try_parse_infix_native_raw(p, min_prec, stack, vals) { return Ok(()); }
             let Some((prec, right_assoc)) = infix_prec(p.peek_kind()) else { return Ok(()); };
             if prec < min_prec { return Ok(()); }
             let lhs = pop_expr(vals);
@@ -115,12 +116,8 @@ pub(crate) fn step_expr_cont(
             let else_expr = pop_expr(vals);
             vals.push(ParseVal::Expr(Expr::Conditional { cond: Box::new(cond), then_expr: Box::new(then_expr), else_expr: Box::new(else_expr) }));
         }
-        ParseCont::ExprAssign { target, op } => {
-            let v = pop_expr(vals); vals.push(ParseVal::Expr(Expr::Assign { target: Box::new(target), op, value: Box::new(v) }));
-        }
-        ParseCont::ExprBinary { left, op } => {
-            let r = pop_expr(vals); vals.push(ParseVal::Expr(Expr::Binary { op, left: Box::new(left), right: Box::new(r) }));
-        }
+        ParseCont::ExprAssign { target, op } => { let v = pop_expr(vals); vals.push(ParseVal::Expr(Expr::Assign { target: Box::new(target), op, value: Box::new(v) })); }
+        ParseCont::ExprBinary { left, op } => { let r = pop_expr(vals); vals.push(ParseVal::Expr(Expr::Binary { op, left: Box::new(left), right: Box::new(r) })); }
         ParseCont::ExprMatchWrap => {
             let sp = p.peek().span;
             let ParseVal::Stmt(mut m) = vals.pop().expect("match stmt") else { unreachable!("expected Stmt") };
@@ -129,12 +126,14 @@ pub(crate) fn step_expr_cont(
                 vals.push(ParseVal::Expr(Expr::Match { target: Box::new(tgt), cases: std::mem::take(cases) }));
             } else { return Err(TranspileError::at("Invalid match expression", sp)); }
         }
+        ParseCont::ExprRangeEnd { prefix, rhs_start } => crate::parser_native_raw::finish_range_end(p, prefix, rhs_start, vals),
         _ => unreachable!(),
     }
     Ok(())
 }
 
 fn step_prefix(p: &mut Parser<'_>, stack: &mut Vec<ParseCont>, vals: &mut Vec<ParseVal>) -> Result<(), TranspileError> {
+    if crate::parser_native_raw::try_parse_prefix_native_raw(p, stack, vals) { return Ok(()); }
     let tok = p.peek().clone();
     match tok.kind {
         TokenKind::Not | TokenKind::Bang => { p.advance(); stack.push(ParseCont::ExprUnary { op: UnaryOp::Not }); stack.push(ParseCont::Expr(16)); }

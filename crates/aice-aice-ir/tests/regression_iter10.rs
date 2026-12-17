@@ -174,7 +174,7 @@ fn iter10_trailing_comments_preserved_across_all_challenger_languages() {
 
         let no_docs = print_aice_with_opts(
             &m,
-            &TranspileOpts { compact: true, include_types: true, preserve_docs: false },
+            &TranspileOpts { compact: true, include_types: true, preserve_docs: false, ..TranspileOpts::default() },
         );
         assert!(!no_docs.contains(marker), "{lang:?} emitted {marker:?} with preserve_docs=false:\n{no_docs}");
     }

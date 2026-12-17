@@ -47,6 +47,9 @@ pub(crate) fn escape_template(s: &str) -> String {
 }
 
 pub(crate) fn format_raw_expr(s: &str) -> String {
+    if let Some(compact) = crate::printer_raw_compact::format_compact_raw_expr(s) {
+        return compact;
+    }
     if s.contains('\n') && !s.contains('\r') && !s.contains("\"\"\"") {
         format!("raw \"\"\"\n{s}\n\"\"\"")
     } else {
@@ -71,7 +74,8 @@ fn bin_prec(op: BinaryOp) -> u8 {
 
 pub(crate) fn needs_binary_parens(child: &Expr, parent_op: BinaryOp, is_right: bool) -> bool {
     let Expr::Binary { op: child_op, .. } = child else {
-        return matches!(child, Expr::Conditional { .. } | Expr::Assign { .. });
+        return matches!(child, Expr::Conditional { .. } | Expr::Assign { .. })
+            || crate::printer_raw_compact::needs_compact_raw_parens(child);
     };
     if matches!(
         (parent_op, *child_op),

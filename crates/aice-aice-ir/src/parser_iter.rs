@@ -43,6 +43,7 @@ pub(crate) enum ParseCont {
     ExprClosureParamDefault { is_async: bool, params: Vec<ParamDecl>, cur: ParamDecl },
     ExprClosureFinish { is_async: bool, params: Vec<ParamDecl>, ret: Option<AiceType>, is_block: bool },
     ExprMatchWrap,
+    ExprRangeEnd { prefix: String, rhs_start: usize },
     ExprBraceCompKey,
     ExprBraceCompVal { key: Expr },
     ExprCompIter {
@@ -151,7 +152,8 @@ pub(crate) fn run_parse_loop(p: &mut Parser<'_>, init: ParseCont) -> Result<Pars
             | ParseCont::ExprAssign { .. } | ParseCont::ExprBinary { .. }
             | ParseCont::ExprTemplate { .. } | ParseCont::ExprArray(_)
             | ParseCont::ExprRecord { .. } | ParseCont::ExprClosureParamDefault { .. }
-            | ParseCont::ExprClosureFinish { .. } | ParseCont::ExprMatchWrap => {
+            | ParseCont::ExprClosureFinish { .. } | ParseCont::ExprMatchWrap
+            | ParseCont::ExprRangeEnd { .. } => {
                 step_expr_cont(p, cont, &mut stack, &mut vals)?;
             }
             ParseCont::ExprNewArrayRankCont

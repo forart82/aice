@@ -252,7 +252,7 @@ pub(crate) fn try_parse_raw_stmt(p: &mut Parser<'_>) -> Option<Stmt> {
         let text = p.advance().lexeme;
         return Some(Stmt::Raw { text, trivia: crate::ir::Trivia::default() });
     }
-    None
+    crate::parser_native_stmt::try_parse_native_stmt(p)
 }
 
 pub(crate) fn is_var_decl_stmt_ahead(p: &Parser<'_>) -> bool {

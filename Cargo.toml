@@ -15,6 +15,7 @@ aice-telemetry = { path = "crates/aice-telemetry" }
 aice-lang-registry = { path = "crates/aice-lang-registry" }
 aice-ast-engine = { path = "crates/aice-ast-engine" }
 aice-aice-ir = { path = "crates/aice-aice-ir" }
+aice-idioms = { path = "crates/aice-idioms" }
 aice-find-engine = { path = "crates/aice-find-engine" }
 aice-batch-read = { path = "crates/aice-batch-read" }
 aice-batch-write = { path = "crates/aice-batch-write" }

@@ -5,7 +5,7 @@ pub enum TokenKind {
     // Structural
     Newline, Indent, Dedent, Eof, Comment, RawLine,
     // Identifiers & Literals
-    Ident, Number, String, TripleString, Boolean, Nil, HexColor, Regex,
+    Ident, Number, String, TripleString, CharLit, Boolean, Nil, HexColor, Regex,
     TemplateHead, TemplateMiddle, TemplateTail, TemplateNoSubst, MacroBody, Turbofish,
     // Keywords
     Module, From, Import, As, Type, Enum, Struct, Interface, Trait, Class,
@@ -104,7 +104,7 @@ impl Token {
     pub fn is_literal(&self) -> bool {
         matches!(
             self.kind,
-            TokenKind::Number | TokenKind::String | TokenKind::TripleString
+            TokenKind::Number | TokenKind::String | TokenKind::TripleString | TokenKind::CharLit
                 | TokenKind::Boolean | TokenKind::Nil | TokenKind::HexColor
                 | TokenKind::Regex | TokenKind::TemplateNoSubst
         )

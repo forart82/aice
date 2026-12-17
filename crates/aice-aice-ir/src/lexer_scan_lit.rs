@@ -51,7 +51,7 @@ impl<'a> Scanner<'a> {
         self.at_stmt_start = false;
         self.prev_val_tok = matches!(
             kind,
-            TokenKind::Ident | TokenKind::Number | TokenKind::String | TokenKind::TripleString
+            TokenKind::Ident | TokenKind::Number | TokenKind::String | TokenKind::TripleString | TokenKind::CharLit
                 | TokenKind::Boolean | TokenKind::Nil | TokenKind::HexColor | TokenKind::Regex
                 | TokenKind::TemplateTail | TokenKind::TemplateNoSubst | TokenKind::MacroBody | TokenKind::Turbofish
                 | TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace
@@ -166,6 +166,9 @@ impl<'a> Scanner<'a> {
     pub fn scan_quote(&mut self, start: usize, q: u8) -> Result<(), TranspileError> {
         if self.peek(1) == Some(q) && self.peek(2) == Some(q) {
             return self.scan_triple_quote(start, q);
+        }
+        if q == b'\'' && crate::lexer_macro::try_scan_char_lit(self, start) {
+            return Ok(());
         }
         self.i += 1;
         let mut val = String::new();

@@ -251,6 +251,7 @@ pub(crate) fn lit_expr_from_tok(p: &Parser<'_>, tok: &Token) -> Option<Expr> {
         }),
         TokenKind::String => Expr::Literal(LiteralVal::Str { value: tok.lexeme.clone(), multiline: false }),
         TokenKind::TripleString => Expr::Literal(LiteralVal::Str { value: tok.lexeme.clone(), multiline: true }),
+        TokenKind::CharLit => Expr::Raw(tok.lexeme.clone()),
         TokenKind::Boolean => Expr::Literal(LiteralVal::Bool(tok.lexeme == "true")),
         TokenKind::Nil => {
             let k1 = p.peek_n(1).kind;
