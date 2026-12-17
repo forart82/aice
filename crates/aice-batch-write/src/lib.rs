@@ -11,6 +11,7 @@ mod hunk_clean;
 mod hunk_diag;
 mod hunk_fence;
 pub mod hunk_match;
+mod hunk_mismatch;
 mod hunk_structural;
 pub(crate) mod imports_splice;
 pub mod json_manifest;
@@ -51,7 +52,7 @@ pub fn execute_batch_write(governed: &Governed, op: &WriteOp) -> Result<BatchWri
         .unwrap_or_else(|| "<batch-splice>".to_string());
     if governed.op_kind() != OperationKind::Write {
         return Err(format!(
-            "governance op_kind mismatch for {label}: expected Write, got {:?}",
+            "ERR {label}:1:1 - governance op_kind mismatch: expected Write, got {:?}",
             governed.op_kind()
         ));
     }
@@ -63,19 +64,19 @@ pub fn execute_batch_write(governed: &Governed, op: &WriteOp) -> Result<BatchWri
     let authorized = governed.authorized_paths();
     if has_raw && authorized.is_empty() {
         return Err(format!(
-            "governance rejected write targets for {label}: empty authorized_paths"
+            "ERR {label}:1:1 - governance rejected write targets: empty authorized_paths"
         ));
     }
     if authorized.len() != expected.len() {
         return Err(format!(
-            "governance target mismatch for {label}: {} authorized vs {} requested",
+            "ERR {label}:1:1 - governance target mismatch: {} authorized vs {} requested",
             authorized.len(),
             expected.len()
         ));
     }
     for target in &expected {
         if target.as_os_str().is_empty() {
-            return Err(format!("governance rejected empty write target for {label}"));
+            return Err(format!("ERR {label}:1:1 - governance rejected empty write target"));
         }
         let resolved = if target.is_absolute() {
             target.to_path_buf()
@@ -87,29 +88,24 @@ pub fn execute_batch_write(governed: &Governed, op: &WriteOp) -> Result<BatchWri
             .any(|ap| ap.requested == resolved || ap.canonical == resolved);
         if !matched {
             return Err(format!(
-                "governance rejected unauthorized write target: {}",
+                "ERR {}:1:1 - governance rejected unauthorized write target",
                 target.display()
             ));
         }
     }
     if authorized.iter().any(|p| p.is_binary) {
-        return Err(format!("governance rejected binary write targets for {label}"));
+        return Err(format!("ERR {label}:1:1 - governance rejected binary write targets"));
     }
     let items = match manifest::parse_manifest_in_dir(op, governed.cwd()) {
         Ok(items) => items,
         Err(msg) => {
-            let failure = FileSpliceFailure {
-                path: label.clone(),
-                line: 1,
-                column: 1,
-                message: msg.clone(),
-                context: String::new(),
-            };
+            let failure = tx_report::make_failure_from_error(label.clone(), msg, None);
+            let emitted = tx_report::format_failure_block(&failure);
             return Ok(BatchWriteReport {
                 raw_baseline: String::new(),
                 native_write_input: String::new(),
                 aice_write_input: String::new(),
-                emitted_output: msg,
+                emitted_output: emitted,
                 file_label: label,
                 exit_code: 2,
                 multi_files: Vec::new(),

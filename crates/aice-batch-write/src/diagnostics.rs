@@ -92,7 +92,25 @@ pub(crate) fn format_diagnostics_context(src: &str, diagnostics: &[FirewallDiagn
     out
 }
 
+fn firewall_lang_label(path: Option<&Path>, lang: LanguageId) -> &'static str {
+    if lang == LanguageId::PlainText
+        && let Some(p) = path
+        && let Some(sfc) = aice_ast_engine::sfc_lang_label(p)
+    {
+        return sfc;
+    }
+    lang.canonical_name()
+}
+
 pub(crate) fn summarize_firewall_diagnostics(
+    lang: LanguageId,
+    diagnostics: &[FirewallDiagnostic],
+) -> (usize, usize, String) {
+    summarize_firewall_diagnostics_for_path(None, lang, diagnostics)
+}
+
+pub(crate) fn summarize_firewall_diagnostics_for_path(
+    path: Option<&Path>,
     lang: LanguageId,
     diagnostics: &[FirewallDiagnostic],
 ) -> (usize, usize, String) {
@@ -111,7 +129,7 @@ pub(crate) fn summarize_firewall_diagnostics(
     (
         first_line,
         first_col,
-        format!("SyntaxFirewall rejected ({}): {summary}", lang.canonical_name()),
+        format!("SyntaxFirewall rejected ({}): {summary}", firewall_lang_label(path, lang)),
     )
 }
 
@@ -135,7 +153,7 @@ pub fn format_firewall_diagnostics(
     format!(
         "SyntaxFirewall rejected {} ({}): {}\n{}",
         display_path.display(),
-        lang.canonical_name(),
+        firewall_lang_label(Some(display_path), lang),
         summary,
         ctx
     )

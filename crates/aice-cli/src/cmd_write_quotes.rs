@@ -1,6 +1,33 @@
+use std::path::Path;
+
+use aice_governance::GovernanceError;
 use aice_governance::heredoc_targets::{
     is_hunk_fence_line, is_md_fence_close, parse_md_fence_open,
 };
+
+pub(crate) fn format_pre_tx_err(target: &str, msg: &str) -> String {
+    let trimmed = msg.trim_end();
+    if trimmed.starts_with("ERR ") {
+        return trimmed.to_string();
+    }
+    let file = if target.trim().is_empty() { "<splice>" } else { target };
+    format!("ERR {file}:1:1 - {trimmed}")
+}
+
+pub(crate) fn format_governance_err(err: &GovernanceError, fallback: &str, cwd: &Path) -> String {
+    let target = match err {
+        GovernanceError::PathOutsideAllowedRoots(p) | GovernanceError::BinaryWriteForbidden(p)
+            if !p.as_os_str().is_empty() =>
+        {
+            p.strip_prefix(cwd)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .replace('\\', "/")
+        }
+        _ => fallback.to_string(),
+    };
+    format_pre_tx_err(&target, &err.to_string())
+}
 
 pub(crate) fn unquote_target_spec(raw: &str) -> String {
     let t = raw.trim();

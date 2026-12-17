@@ -6,7 +6,10 @@ use aice_idioms::IdiomSet;
 use aice_lang_registry::{FirewallVerdict, LanguageId, SyntaxFirewall, detect_language};
 
 use crate::aice_lower::reject_aice_ir_if_detected;
-use crate::diagnostics::{format_diagnostics_context, summarize_firewall_diagnostics};
+use crate::diagnostics::{
+    format_diagnostics_context, summarize_firewall_diagnostics,
+    summarize_firewall_diagnostics_for_path,
+};
 use crate::span_patch::apply_item_to_vfs_with_idioms;
 use crate::tx_order::order_file_items;
 pub(crate) use crate::tx_report::{
@@ -93,7 +96,11 @@ pub(crate) fn evaluate_files(
                     ));
                     continue;
                 }
-                let (line, column, message) = summarize_firewall_diagnostics(lang, &diagnostics);
+                let (line, column, message) = summarize_firewall_diagnostics_for_path(
+                    Some(&vf.canonical),
+                    lang,
+                    &diagnostics,
+                );
                 let context = format_diagnostics_context(&vf.current, &diagnostics);
                 failed_files.push(FileSpliceFailure {
                     path: vf.rel_label.clone(), line, column, message, context,

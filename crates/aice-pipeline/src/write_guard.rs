@@ -5,6 +5,11 @@ use aice_governance::{
     parse_json, split_target_selector_in_dir,
 };
 
+fn err_fmt(target: &str, reason: impl std::fmt::Display) -> String {
+    let file = if target.trim().is_empty() { "<splice>" } else { target };
+    format!("ERR {file}:1:1 - {reason}")
+}
+
 fn is_windows_drive_prefix(raw: &str) -> bool {
     let b = raw.as_bytes();
     b.len() >= 3
@@ -22,13 +27,15 @@ pub fn is_disallowed_write_selector(sel: &str) -> bool {
 
 pub fn validate_raw_write_target(raw: &str, cwd: &Path) -> Result<(), String> {
     if raw.is_empty() {
-        return Err("empty splice target".to_string());
+        return Err(err_fmt("<splice>", "empty splice target"));
     }
     let (file, maybe_sel) = split_target_selector_in_dir(raw, cwd);
     if let Some(sel) = maybe_sel {
         if file.is_empty() || is_disallowed_write_selector(sel) {
-            return Err(format!(
-                "regex selector '{sel}' is not supported for splice target '{raw}'"
+            let loc = if file.is_empty() { raw } else { file };
+            return Err(err_fmt(
+                loc,
+                format!("regex selector '{sel}' is not supported for splice target '{raw}'"),
             ));
         }
         return Ok(());
@@ -42,12 +49,14 @@ pub fn validate_raw_write_target(raw: &str, cwd: &Path) -> Result<(), String> {
             cwd.join(raw)
         };
         if !abs.exists() {
-            let tail = after_drive
+            let (head, tail) = after_drive
                 .rsplit_once([':', '#'])
-                .map(|(_, t)| t)
-                .unwrap_or(after_drive);
-            return Err(format!(
-                "invalid selector '{tail}' in splice target '{raw}'"
+                .map(|(h, t)| (&raw[..offset + h.len()], t))
+                .unwrap_or((raw, after_drive));
+            let loc = if head.is_empty() { raw } else { head };
+            return Err(err_fmt(
+                loc,
+                format!("invalid selector '{tail}' in splice target '{raw}'"),
             ));
         }
     }
@@ -90,8 +99,16 @@ fn check_json_selector_fields(val: &JsonValue) -> Result<(), String> {
                     && !s.is_empty()
                     && is_disallowed_write_selector(s)
                 {
-                    return Err(format!(
-                        "regex or invalid selector '{s}' is not supported in splice manifest"
+                    let item_file = map
+                        .get("filePath")
+                        .or_else(|| map.get("file_path"))
+                        .or_else(|| map.get("path"))
+                        .or_else(|| map.get("file"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("<batch-splice>");
+                    return Err(err_fmt(
+                        item_file,
+                        format!("regex or invalid selector '{s}' is not supported in splice manifest"),
                     ));
                 }
             }
@@ -115,43 +132,56 @@ pub fn has_write_targets(op: &WriteOp) -> bool {
 }
 
 pub fn validate_write_op_selectors(cwd: &Path, op: &WriteOp) -> Result<(), String> {
+    let op_label = op
+        .path
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "<splice>".to_string());
     if let Some(p) = &op.path {
         let raw = p
             .to_str()
-            .ok_or_else(|| "non-UTF-8 splice target path".to_string())?;
+            .ok_or_else(|| err_fmt("<splice>", "non-UTF-8 splice target path"))?;
         validate_raw_write_target(raw, cwd)?;
     }
     for p in &op.target_paths {
         let raw = p
             .to_str()
-            .ok_or_else(|| "non-UTF-8 splice target path".to_string())?;
+            .ok_or_else(|| err_fmt("<splice>", "non-UTF-8 splice target path"))?;
         validate_raw_write_target(raw, cwd)?;
     }
     if let Some(sym) = &op.symbol
         && is_disallowed_write_selector(sym)
     {
-        return Err(format!("regex or invalid selector '{sym}' is not supported for splice"));
+        return Err(err_fmt(
+            &op_label,
+            format!("regex or invalid selector '{sym}' is not supported for splice"),
+        ));
     }
     if let Some(del) = &op.delete
         && !del.is_empty()
         && is_disallowed_write_selector(del)
     {
-        return Err(format!("regex or invalid selector '{del}' is not supported for splice --delete"));
+        return Err(err_fmt(
+            &op_label,
+            format!("regex or invalid selector '{del}' is not supported for splice --delete"),
+        ));
     }
     if let Some(ins) = &op.insert_after
         && !ins.is_empty()
         && is_disallowed_write_selector(ins)
     {
-        return Err(format!(
-            "regex or invalid selector '{ins}' is not supported for splice --insert-after"
+        return Err(err_fmt(
+            &op_label,
+            format!("regex or invalid selector '{ins}' is not supported for splice --insert-after"),
         ));
     }
     if let Some(ins) = &op.insert_before
         && !ins.is_empty()
         && is_disallowed_write_selector(ins)
     {
-        return Err(format!(
-            "regex or invalid selector '{ins}' is not supported for splice --insert-before"
+        return Err(err_fmt(
+            &op_label,
+            format!("regex or invalid selector '{ins}' is not supported for splice --insert-before"),
         ));
     }
     for raw in op.raw_target_strings() {
@@ -161,10 +191,10 @@ pub fn validate_write_op_selectors(cwd: &Path, op: &WriteOp) -> Result<(), Strin
         validate_json_manifest_selectors(payload)?;
     }
     if !has_write_targets(op) {
-        return Err(
-            "splice requires a target file, --batch, --edits, or heredoc --code targets"
-                .to_string(),
-        );
+        return Err(err_fmt(
+            "<splice>",
+            "splice requires a target file, --batch, --edits, or heredoc --code targets",
+        ));
     }
     Ok(())
 }

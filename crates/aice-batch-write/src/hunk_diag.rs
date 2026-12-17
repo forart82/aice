@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::Path;
 
 use crate::types::split_lines_keep;
@@ -20,6 +19,58 @@ pub(crate) fn short_file_label(path: &Path) -> String {
     }
 }
 
+fn render_ambiguous_preview(
+    lines: &[String],
+    s: usize,
+    e: usize,
+    before: usize,
+    after: usize,
+    offset: usize,
+    anchor: Option<usize>,
+) -> String {
+    let cs = s.saturating_sub(before);
+    let ce = (e + after).min(s + before + after + 4).min(lines.len());
+    let mut parts = Vec::new();
+    if let Some(anc) = anchor
+        && anc < cs
+    {
+        parts.push(format!("{}│ {}", anc + offset, lines[anc]));
+        if anc + 1 < cs {
+            parts.push("...".to_string());
+        }
+    }
+    for (i, l) in lines[cs..ce].iter().enumerate() {
+        parts.push(format!("{}│ {l}", cs + i + offset));
+    }
+    parts.join("\n")
+}
+
+fn raw_window(lines: &[String], s: usize, e: usize, before: usize, after: usize) -> &[String] {
+    let cs = s.saturating_sub(before);
+    let ce = (e + after).min(s + before + after + 4).min(lines.len());
+    &lines[cs..ce]
+}
+
+fn find_distinguishing_anchors(matches: &[(usize, usize)], lines: &[String], before: usize) -> Vec<Option<usize>> {
+    let shown: Vec<(usize, usize)> = matches.iter().take(4).copied().collect();
+    let mut anchors = vec![None; shown.len()];
+    if shown.len() < 2 {
+        return anchors;
+    }
+    for back in (before + 1)..=16 {
+        let mut cands: Vec<Option<usize>> = Vec::with_capacity(shown.len());
+        for &(s, _) in &shown {
+            cands.push(s.checked_sub(back).filter(|&i| !lines[i].trim().is_empty()));
+        }
+        let first = cands[0].map(|i| lines[i].trim());
+        if cands.iter().skip(1).any(|c| c.map(|i| lines[i].trim()) != first) {
+            anchors = cands;
+            break;
+        }
+    }
+    anchors
+}
+
 pub(crate) fn format_ambiguous(
     matches: &[(usize, usize)],
     lines: &[String],
@@ -31,14 +82,24 @@ pub(crate) fn format_ambiguous(
         matches.len(),
         short_file_label(path)
     );
-    for (idx, (s, e)) in matches.iter().take(4).enumerate() {
-        let cs = s.saturating_sub(2);
-        let preview = lines[cs..(*e).min(*s + 3).min(lines.len())]
-            .iter()
-            .enumerate()
-            .map(|(i, l)| format!("{}│ {l}", cs + i + offset))
-            .collect::<Vec<_>>()
-            .join("\n");
+    let (mut before, mut after) = (2usize, 2usize);
+    if matches.len() >= 2
+        && raw_window(lines, matches[0].0, matches[0].1, before, after)
+            == raw_window(lines, matches[1].0, matches[1].1, before, after)
+    {
+        before = 4;
+        after = 4;
+    }
+    let anchors = if matches.len() >= 2
+        && raw_window(lines, matches[0].0, matches[0].1, before, after)
+            == raw_window(lines, matches[1].0, matches[1].1, before, after)
+    {
+        find_distinguishing_anchors(matches, lines, before)
+    } else {
+        vec![None; matches.len().min(4)]
+    };
+    for (idx, &(s, e)) in matches.iter().take(4).enumerate() {
+        let preview = render_ambiguous_preview(lines, s, e, before, after, offset, anchors[idx]);
         out.push_str(&format!(
             "Match #{} [L{}-L{}]:\n{}\n",
             idx + 1,
@@ -47,68 +108,10 @@ pub(crate) fn format_ambiguous(
             preview
         ));
     }
-    out
-}
-
-pub(crate) fn format_no_match(
-    search: &[String],
-    lines: &[String],
-    offset: usize,
-    path: &Path,
-) -> String {
-    let mut msg = format!(
-        "Hunk search block did not match target scope.\nFile: {}\n",
-        short_file_label(path)
+    out.push_str(
+        "Hint: include 1-2 unique surrounding lines in <<< ... ===, or target a line range (file:Lstart-Lend).\n",
     );
-    if lines.is_empty() {
-        return msg;
-    }
-    let search_trimmed: Vec<&str> = search
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    let search_toks: HashSet<String> = search_trimmed
-        .iter()
-        .flat_map(|l| {
-            l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .filter(|w| w.len() >= 2)
-                .map(str::to_string)
-        })
-        .collect();
-    let mut best: Option<(i32, usize)> = None;
-    for (i, line) in lines.iter().enumerate() {
-        let lt = line.trim();
-        let mut sc = if search_trimmed.contains(&lt) { 25 } else { 0 };
-        if sc == 0
-            && !lt.is_empty()
-            && search_trimmed
-                .iter()
-                .any(|st| lt.contains(st) || st.contains(lt))
-        {
-            sc += 8;
-        }
-        for tok in lt.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-            if search_toks.contains(tok) {
-                sc += 3;
-            }
-        }
-        if best.is_none_or(|(b, _)| sc > b) {
-            best = Some((sc, i));
-        }
-    }
-    let center = best.map(|(_, i)| i).unwrap_or(0);
-    let win_s = center.saturating_sub(6);
-    let win_e = (win_s + 22).min(lines.len());
-    msg.push_str(&format!(
-        "Closest disk context [L{}-L{}] (retry splice directly without re-reading):\n",
-        win_s + offset,
-        (win_e + offset).saturating_sub(1)
-    ));
-    for (idx, line) in lines.iter().enumerate().take(win_e).skip(win_s) {
-        msg.push_str(&format!("{}│ {line}\n", idx + offset));
-    }
-    msg
+    out
 }
 
 /// Safe, strictly-unique multi-line exact substring match (e.g. a 2-line hunk
