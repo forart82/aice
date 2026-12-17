@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use aice_governance::rules_markdown::extract_version_from_markdown;
 use aice_governance::{
-    AgentSetupOptions, escape_json_str, find_project_root, get_agents_status, load_config_checked,
+    AdminAction, AdminOp, AgentSetupOptions, OutputSurface, PipelineRequest, authorize_admin,
+    escape_json_str, find_project_root, get_agents_status, load_config_checked,
 };
 use aice_pipeline::{StdoutWriter, seal_verify_output};
 use aice_telemetry::{RoutingHealthSummary, check_routing_ledger_health, with_suppressed_telemetry};
@@ -90,8 +91,10 @@ pub fn parse_doctor_args(args: &[String]) -> Result<DoctorOp, CliParseError> {
 pub fn run_doctor(op: DoctorOp, cwd: &Path) -> i32 {
     let report = collect_doctor_report(cwd);
     let rendered = if op.json { render_doctor_json(&report) } else { render_doctor_text(&report) };
+    let req = PipelineRequest::new(AdminOp { action: AdminAction::Version }, cwd.to_path_buf(), OutputSurface::Cli);
+    let Ok(gov) = authorize_admin(req) else { return 1; };
     let sealed = with_suppressed_telemetry(|| {
-        seal_verify_output(&report.workspace_root, "<doctor>", "", rendered, String::new(), report.exit_code)
+        seal_verify_output(gov.state(), "<doctor>", "", rendered, String::new(), report.exit_code)
     });
     StdoutWriter::emit(sealed)
 }
@@ -130,14 +133,7 @@ fn check_agents_rules(root: &Path) -> DoctorCheck {
     let disabled = load_config_checked(root).is_ok_and(|c| !c.enabled);
     if !p.is_file() {
         if disabled {
-            return make_check(
-                id,
-                name,
-                CheckStatus::Pass,
-                "AICE disabled in workspace; AGENTS.md omitted cleanly".into(),
-                Vec::new(),
-                None,
-            );
+            return make_check(id, name, CheckStatus::Pass, "AICE disabled in workspace; AGENTS.md omitted cleanly".into(), Vec::new(), None);
         }
         return make_check(id, name, CheckStatus::Warn, "AGENTS.md missing in workspace root".into(), Vec::new(), Some("aice enable"));
     }

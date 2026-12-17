@@ -34,7 +34,7 @@ fn verify_anti_bypass(id: &str) {
             let out = sb.run_cli(&["read", "--ir", "src/math.ts"], None, false);
             assert_eq!(out.status.code(), Some(0));
             let s = s_out(&out);
-            assert!(s.contains("module typescript") && !s.contains("export interface"), "{s}");
+            assert!(s.contains("(typescript)") && !s.contains("export interface"), "{s}");
         }
         "B-R2" => {
             let out = sb.run_cli(&["search", "Calculator"], None, false);
@@ -54,13 +54,13 @@ fn verify_anti_bypass(id: &str) {
             let out = sb.run_cli(&["read", "--ir", "src/card.twig", "src/config.toml", "src/schema_ansi.sql"], None, false);
             assert_eq!(out.status.code(), Some(0));
             let s = s_out(&out);
-            assert!(s.contains("module twig") && s.contains("module toml") && s.contains("module sql"), "{s}");
+            assert!(s.contains("(twig)") && s.contains("(toml)") && s.contains("(sql)"), "{s}");
         }
         "B-R5" => {
             fs::write(sb.ws.join("src/tiny.ts"), "export const x = 1;\n").unwrap();
             let out = sb.run_cli(&["read", "--ir", "src/tiny.ts"], None, false);
             assert_eq!(out.status.code(), Some(0));
-            assert!(s_out(&out).contains("module typescript"));
+            assert!(s_out(&out).contains("(typescript)"));
         }
         "B-R6" => {
             let out = sb.run_cli(&["read", "src/app.ts:missingSym"], None, false);
@@ -71,7 +71,7 @@ fn verify_anti_bypass(id: &str) {
             let out = sb.run_cli(&["read", "--ir", "src/Service.java", "src/build.sh", "src/config.xml", "src/guide.md"], None, false);
             assert_eq!(out.status.code(), Some(0));
             let s = s_out(&out);
-            assert!(s.contains("module com.aice.golden") && s.contains("pub class Service") && s.contains("module bash") && s.contains("module xml") && s.contains("module markdown"), "{s}");
+            assert!(s.contains("(java)") && s.contains("pub class Service") && s.contains("(bash)") && s.contains("(xml)") && s.contains("(markdown)"), "{s}");
         }
         "B-R8" => {
             fs::write(sb.ws.join("src/tiny.ts"), "export const x = 1;\n").unwrap();
@@ -81,29 +81,29 @@ fn verify_anti_bypass(id: &str) {
         "B-W1" => {
             let orig = fs::read_to_string(sb.ws.join("src/app.ts")).unwrap();
             let out = sb.run_cli(&["splice", "src/app.ts", "-s", "App.inc", "-c", "public inc(: { broken ===", "--force"], None, false);
-            assert_eq!(out.status.code(), Some(1));
+            assert_eq!(out.status.code(), Some(2));
             assert_eq!(fs::read_to_string(sb.ws.join("src/app.ts")).unwrap(), orig);
         }
         "B-W2" => {
             let broken = "export function broken( {\n  return 1;\n}\nexport function ok(): number {\n  return 2;\n}\n";
             fs::write(sb.ws.join("src/broken.ts"), broken).unwrap();
             let out = sb.run_cli(&["splice", "src/broken.ts", "-s", "ok", "-c", "export function ok(): number {\n  return {\n"], None, false);
-            assert_eq!(out.status.code(), Some(1));
+            assert_eq!(out.status.code(), Some(2));
             assert_eq!(fs::read_to_string(sb.ws.join("src/broken.ts")).unwrap(), broken);
         }
         "B-W3" => {
             let rs = sb.run_cli(&["splice", "src/engine.rs", "--overwrite", "-c", "pub fn broken( { } -> ;"], None, false);
             let go = sb.run_cli(&["splice", "src/server.go", "--overwrite", "-c", "package main\nfunc ( { }"], None, false);
-            assert_eq!(rs.status.code(), Some(1));
-            assert_eq!(go.status.code(), Some(1));
+            assert_eq!(rs.status.code(), Some(2));
+            assert_eq!(go.status.code(), Some(2));
         }
         "B-W4" => {
             let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_aice"));
             cmd.args(["splice", "src/worker.py", "--overwrite", "-c", "def bad(:\n    pass"])
                 .current_dir(&sb.ws).env("PATH", "").env("HOME", &sb.home).env("AICE_TELEMETRY_PATH", &sb.telemetry_path);
-            assert_eq!(cmd.output().unwrap().status.code(), Some(1));
+            assert_eq!(cmd.output().unwrap().status.code(), Some(2));
             let toml = sb.run_cli(&["splice", "src/config.toml", "--overwrite", "-c", "bad = [1, 2"], None, false);
-            assert_eq!(toml.status.code(), Some(1));
+            assert_eq!(toml.status.code(), Some(2));
         }
         "B-W5" => {
             fs::write(sb.ws.join("src/ch.go"), "package main\nfunc drain(ch <-chan string) string {\n\treturn \"<-ok\"\n}\n").unwrap();

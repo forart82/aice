@@ -1,3 +1,4 @@
+use aice_batch_read::SeenIdiomsMap;
 use aice_governance::{
     AdminGoverned, AdminOp, FindOp, Governed, PipelineRequest, ReadOp, SearchOp, WriteOp,
 };
@@ -16,6 +17,14 @@ pub trait PipelineExecutor: Send + Sync {
         req: PipelineRequest<Governed, ReadOp>,
     ) -> Result<PipelineResult<Executed>, PipelineError>;
 
+    fn execute_read_with_session(
+        &self,
+        req: PipelineRequest<Governed, ReadOp>,
+        _seen_idioms: Option<&mut SeenIdiomsMap>,
+    ) -> Result<PipelineResult<Executed>, PipelineError> {
+        self.execute_read(req)
+    }
+
     fn execute_write(
         &self,
         req: PipelineRequest<Governed, WriteOp>,
@@ -30,6 +39,14 @@ pub trait PipelineExecutor: Send + Sync {
         &self,
         req: PipelineRequest<Governed, SearchOp>,
     ) -> Result<PipelineResult<Executed>, PipelineError>;
+
+    fn execute_search_with_session(
+        &self,
+        req: PipelineRequest<Governed, SearchOp>,
+        _seen_idioms: Option<&mut SeenIdiomsMap>,
+    ) -> Result<PipelineResult<Executed>, PipelineError> {
+        self.execute_search(req)
+    }
 
     fn execute_admin(
         &self,
@@ -46,6 +63,14 @@ impl PipelineExecutor for DefaultPipelineExecutor {
         req: PipelineRequest<Governed, ReadOp>,
     ) -> Result<PipelineResult<Executed>, PipelineError> {
         read_flow::run(req.state(), req.op())
+    }
+
+    fn execute_read_with_session(
+        &self,
+        req: PipelineRequest<Governed, ReadOp>,
+        seen_idioms: Option<&mut SeenIdiomsMap>,
+    ) -> Result<PipelineResult<Executed>, PipelineError> {
+        read_flow::run_with_session(req.state(), req.op(), seen_idioms)
     }
 
     fn execute_write(
@@ -67,6 +92,14 @@ impl PipelineExecutor for DefaultPipelineExecutor {
         req: PipelineRequest<Governed, SearchOp>,
     ) -> Result<PipelineResult<Executed>, PipelineError> {
         search_flow::run(req.state(), req.op())
+    }
+
+    fn execute_search_with_session(
+        &self,
+        req: PipelineRequest<Governed, SearchOp>,
+        seen_idioms: Option<&mut SeenIdiomsMap>,
+    ) -> Result<PipelineResult<Executed>, PipelineError> {
+        search_flow::run_with_session(req.state(), req.op(), seen_idioms)
     }
 
     fn execute_admin(

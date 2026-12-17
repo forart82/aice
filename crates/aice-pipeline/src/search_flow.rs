@@ -1,4 +1,5 @@
-use aice_batch_read::search::execute_search;
+use aice_batch_read::SeenIdiomsMap;
+use aice_batch_read::search::execute_search_with_session;
 use aice_governance::{Governed, SearchOp};
 use aice_telemetry::TelemetryOpKind;
 
@@ -8,7 +9,16 @@ pub(crate) fn run(
     governed: &Governed,
     op: &SearchOp,
 ) -> Result<PipelineResult<Executed>, PipelineError> {
-    let pack = execute_search(governed, op).map_err(PipelineError::Execution)?;
+    run_with_session(governed, op, None)
+}
+
+pub(crate) fn run_with_session(
+    governed: &Governed,
+    op: &SearchOp,
+    seen_idioms: Option<&mut SeenIdiomsMap>,
+) -> Result<PipelineResult<Executed>, PipelineError> {
+    let pack = execute_search_with_session(governed, op, seen_idioms)
+        .map_err(PipelineError::Execution)?;
     let multi_files = pack.multi_files;
 
     Ok(PipelineResult::seal_rich(

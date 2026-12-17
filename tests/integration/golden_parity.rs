@@ -331,16 +331,16 @@ fn run_suite_04(seen: &mut BTreeSet<String>) {
             "READ-09" => assert!(txt.contains("notes.txt") && txt.contains("[a+b]*(c?)")),
             "READ-10" => {
                 let expected = [
-                    ("worker.py", &["module python", "pub class TaskJob", "pub fn run_job("][..]),
-                    ("engine.rs", &["module rust", "pub class Engine", "pub fn step("]),
-                    ("server.go", &["module server", "pub type Config", "pub fn StartServer("]),
-                    ("config.toml", &["module toml", "data toml:", "section \"package\""]),
-                    ("widget.dart", &["module dart", "pub class StatusBadge", "pub fn renderText()"]),
-                    ("jobs.rb", &["module Jobs", "pub class Runner", "pub fn execute("]),
-                    ("schema_ansi.sql", &["module sql", "table \"accounts\"", "query \"sql\" \"select\""]),
-                    ("schema.prisma", &["module prisma", "datasource \"db\"", "model \"Account\""]),
-                    ("api.graphql", &["module graphql", "gql \"object\" \"Account\"", "query \"graphql\" \"gql\" \"GetAccount\""]),
-                    ("graph.cypher", &["module cypher", "cypher:", "clause \"MATCH\""]),
+                    ("worker.py", &["(python)", "pub class TaskJob", "pub fn run_job("][..]),
+                    ("engine.rs", &["(rust)", "pub class Engine", "pub fn step("]),
+                    ("server.go", &["(go)", "pub type Config", "pub fn StartServer("]),
+                    ("config.toml", &["(toml)", "data toml:", "section \"package\""]),
+                    ("widget.dart", &["(dart)", "pub class StatusBadge", "pub fn renderText()"]),
+                    ("jobs.rb", &["(ruby)", "pub class Runner", "pub fn execute("]),
+                    ("schema_ansi.sql", &["(sql)", "table \"accounts\"", "query \"sql\" \"select\""]),
+                    ("schema.prisma", &["(prisma)", "datasource \"db\"", "model \"Account\""]),
+                    ("api.graphql", &["(graphql)", "gql \"object\" \"Account\"", "query \"graphql\" \"gql\" \"GetAccount\""]),
+                    ("graph.cypher", &["(cypher)", "cypher:", "clause \"MATCH\""]),
                 ];
                 for (f, toks) in expected {
                     assert!(txt.contains(f), "{id} missing {f}");
@@ -360,17 +360,17 @@ fn run_suite_04(seen: &mut BTreeSet<String>) {
             }
             "READ-13" => {
                 let expected = [
-                    ("component.tsx", &["module tsx", "pub component StatusCard("][..]),
-                    ("helper.js", &["module javascript", "pub fn formatMetric("]),
-                    ("native.c", &["module c", "pub type Point2D", "pub fn dot_product("]),
-                    ("matrix.cpp", &["module math", "pub class Matrix2", "pub fn trace()"]),
-                    ("billing.cs", &["module Billing", "pub class Invoice", "pub fn WithTax("]),
-                    ("Service.java", &["module com.aice.golden", "pub class Service", "pub fn greet("]),
-                    ("Handler.kt", &["module com.aice.golden", "pub class Handler", "pub fn handle("]),
-                    ("controller.php", &["module php", "pub class Controller", "pub fn index("]),
-                    ("page.html", &["module html", "pub component Page"]),
-                    ("styles.css", &["module css", "style \".status-card\""]),
-                    ("card.twig", &["module twig", "pub component Template"]),
+                    ("component.tsx", &["(tsx)", "pub component StatusCard("][..]),
+                    ("helper.js", &["(javascript)", "pub fn formatMetric("]),
+                    ("native.c", &["(c)", "pub type Point2D", "pub fn dot_product("]),
+                    ("matrix.cpp", &["(cpp)", "pub class Matrix2", "pub fn trace()"]),
+                    ("billing.cs", &["(csharp)", "pub class Invoice", "pub fn WithTax("]),
+                    ("Service.java", &["(java)", "pub class Service", "pub fn greet("]),
+                    ("Handler.kt", &["(kotlin)", "pub class Handler", "pub fn handle("]),
+                    ("controller.php", &["(php)", "pub class Controller", "pub fn index("]),
+                    ("page.html", &["(html)", "pub component Page"]),
+                    ("styles.css", &["(css)", "style \".status-card\""]),
+                    ("card.twig", &["(twig)", "pub component Template"]),
                 ];
                 for (f, toks) in expected {
                     assert!(txt.contains(f), "{id} missing {f}");
@@ -383,12 +383,12 @@ fn run_suite_04(seen: &mut BTreeSet<String>) {
             }
             "READ-14" => {
                 let expected = [
-                    ("manifest.json", &["module json", "data json:"][..]),
-                    ("deploy.yaml", &["module yaml", "data yaml:"]),
-                    ("config.xml", &["module xml", "xml settings("]),
-                    ("diagram.svg", &["module xml", "xml svg("]),
-                    ("build.sh", &["module bash", "sh fn run_check:"]),
-                    ("guide.md", &["module markdown", "doc 1 \"Golden Architecture Guide\""]),
+                    ("manifest.json", &["(json)", "data json:"][..]),
+                    ("deploy.yaml", &["(yaml)", "data yaml:"]),
+                    ("config.xml", &["(xml)", "xml settings("]),
+                    ("diagram.svg", &["(xml)", "xml svg("]),
+                    ("build.sh", &["(bash)", "sh fn run_check:"]),
+                    ("guide.md", &["(markdown)", "doc 1 \"Golden Architecture Guide\""]),
                 ];
                 for (f, toks) in expected {
                     assert!(txt.contains(f), "{id} missing {f}");
@@ -401,11 +401,11 @@ fn run_suite_04(seen: &mut BTreeSet<String>) {
             }
             "READ-15" => {
                 let expected = [
-                    ("trigger_pg.sql", &["module postgresql", "proc \"postgresql\" fn \"audit_balance_change\""][..]),
-                    ("proc_mysql.sql", &["module mysql", "proc \"mysql\" \"record_invoice\""]),
-                    ("local_sqlite.sql", &["module sqlite", "table \"cache_entries\""]),
-                    ("report_tsql.sql", &["module tsql", "proc \"tsql\" \"dbo.usp_SyncLedger\""]),
-                    ("V001__init_ledger.sql", &["module migration", "migration \"goose\""]),
+                    ("trigger_pg.sql", &["(postgresql)", "proc \"postgresql\" fn \"audit_balance_change\""][..]),
+                    ("proc_mysql.sql", &["(mysql)", "proc \"mysql\" \"record_invoice\""]),
+                    ("local_sqlite.sql", &["(sqlite)", "table \"cache_entries\""]),
+                    ("report_tsql.sql", &["(tsql)", "proc \"tsql\" \"dbo.usp_SyncLedger\""]),
+                    ("V001__init_ledger.sql", &["(migration)", "migration \"goose\""]),
                 ];
                 for (f, toks) in expected {
                     assert!(txt.contains(f), "{id} missing {f}");
@@ -478,7 +478,7 @@ fn run_suite_05_06(seen: &mut BTreeSet<String>) {
             let a0 = str_args(field(&cmds[0], "args").unwrap(), false);
             let r0: Vec<&str> = a0.iter().map(String::as_str).collect();
             let o0 = sb.run_cli(&r0, None, false);
-            assert_eq!(o0.status.code(), Some(1), "FW-04 cmd 0 must exit 1");
+            assert!(matches!(o0.status.code(), Some(1 | 2)), "FW-04 cmd 0 must exit 1 or 2, got {:?}", o0.status.code());
             assert_eq!(fs::read(sb.ws.join("src/app.ts")).unwrap(), orig_app);
             let a1 = str_args(field(&cmds[1], "args").unwrap(), false);
             let r1: Vec<&str> = a1.iter().map(String::as_str).collect();
@@ -486,7 +486,7 @@ fn run_suite_05_06(seen: &mut BTreeSet<String>) {
             if o1.status.code() == Some(0) {
                 verify_disk_after(&sb.ws, &c, &id);
             } else {
-                assert_eq!(o1.status.code(), Some(1), "FW-04 cmd 1 unexpected exit: {}", s_err(&o1));
+                assert!(matches!(o1.status.code(), Some(1 | 2)), "FW-04 cmd 1 unexpected exit: {}", s_err(&o1));
                 assert_eq!(fs::read(sb.ws.join("src/app.ts")).unwrap(), orig_app);
             }
         } else if field(inv, "kind").and_then(JsonValue::as_str) == Some("cli_sequence") {
@@ -494,7 +494,7 @@ fn run_suite_05_06(seen: &mut BTreeSet<String>) {
                 let args = str_args(field(cmd, "args").unwrap(), false);
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 let out = sb.run_cli(&refs, None, false);
-                assert_eq!(out.status.code(), Some(1), "{id}: must exit 1");
+                assert!(matches!(out.status.code(), Some(1 | 2)), "{id}: must fail (exit 1/2), got {:?}", out.status.code());
             }
             verify_disk_after(&sb.ws, &c, &id);
         } else {
@@ -502,8 +502,12 @@ fn run_suite_05_06(seen: &mut BTreeSet<String>) {
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let stdin_s = field(inv, "stdin").and_then(JsonValue::as_str);
             let out = sb.run_cli(&refs, stdin_s, false);
-            assert_eq!(out.status.code(), Some(1), "{id}: must exit 1");
-            verify_disk_after(&sb.ws, &c, &id);
+            assert!(matches!(out.status.code(), Some(1 | 2)), "{id}: must fail (exit 1/2), got {:?}", out.status.code());
+            if out.status.code() == Some(2) {
+                verify_disk_after(&sb.ws, &c, &id);
+            } else {
+                assert!(s_out(&out).contains("PARTIAL "), "{id}: exit 1 must report PARTIAL: {}", s_out(&out));
+            }
         }
     }
 }

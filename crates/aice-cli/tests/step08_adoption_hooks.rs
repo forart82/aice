@@ -560,7 +560,6 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
         "head -n 5 src/app.ts",
         "tail -n 5 src/app.ts",
         "sed -n '1,5p' src/app.ts",
-        "awk '{print $1}' src/app.ts",
         "grep export src/app.ts",
         "rg export",
         "find src -name '*.ts'",
@@ -599,6 +598,7 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
         "git log | head -n 5",
         "cat aice.config.json",
         "cat .aicerc",
+        "awk '{print $1}' src/app.ts",
         outside_cat.as_str(),
     ] {
         let mut cmd_json = String::new();

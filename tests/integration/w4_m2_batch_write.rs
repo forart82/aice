@@ -106,7 +106,7 @@ fn w4_m2_spl_create_overwrite_symbol_line_imports_eof_delete_insert_hunk() {
     let c = tw.run(&["splice", "src/new.ts", "--create", "-c", "export const X = 1;\n"], None);
     assert_eq!(c.status.code(), Some(0));
     assert_eq!(tw.read("src/new.ts"), "export const X = 1;\n");
-    assert_eq!(tw.run(&["splice", "src/new.ts", "--create", "-c", "export const X = 2;\n"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "src/new.ts", "--create", "-c", "export const X = 2;\n"], None).status.code(), Some(2));
     assert_eq!(tw.run(&["splice", "src/new.ts", "--overwrite", "-c", "export const X = 2;\n"], None).status.code(), Some(0));
     assert_eq!(tw.read("src/new.ts"), "export const X = 2;\n");
 
@@ -161,22 +161,32 @@ fn w4_m2_batch_file_governance_intrablock_clone_and_atomic_rollback() {
     // --batch <outside> blocked by governance
     assert_eq!(tw.run(&["splice", "--batch", "../../etc/passwd"], None).status.code(), Some(1));
 
-    // Rollback across newly created subdir + modified file + broken Rust file
-    let math_before = tw.read("src/math.ts");
+    // Partial commit across newly created subdir + modified file + broken Rust file
     let bad_stream = "=== new_dir/created.ts ===\nexport const X = 1;\n=== src/math.ts:Calc.mul ===\n  mul(a: number, b: number): number { return a * b + 1; }\n=== src/bad.rs:ok ===\npub fn ok() -> i32 { let x = ; }\n";
     let fail = tw.run(&["splice", "--stdin"], Some(bad_stream));
     assert_eq!(fail.status.code(), Some(1));
-    assert!(!tw.ws.join("new_dir/created.ts").exists());
-    assert!(!tw.ws.join("new_dir").exists());
-    assert_eq!(tw.read("src/math.ts"), math_before);
-    let err = String::from_utf8_lossy(&fail.stderr);
-    assert!(err.contains("Line ") && err.contains("Context around"));
+    assert!(tw.ws.join("new_dir/created.ts").exists());
+    assert!(tw.read("src/math.ts").contains("return a * b + 1;"));
+    assert_eq!(tw.read("src/bad.rs"), "pub fn ok() -> i32 { 1 }\n");
+    let out_partial = String::from_utf8_lossy(&fail.stdout);
+    assert!(
+        out_partial.contains("PARTIAL 2/3 written")
+            && out_partial.contains("OK new_dir/created.ts")
+            && out_partial.contains("ERR src/bad.rs:")
+            && out_partial.contains("Line ")
+            && out_partial.contains("Context around"),
+        "out={out_partial}"
+    );
     assert_no_tmp_artifacts(&tw.ws);
 
-    // T3-05: failed multi-file batch appends ZERO rows to gains.jsonl
+    // T3-05: 0-written multi-file batch exits 2, leaves zero created dirs/files, and appends ZERO rows to gains.jsonl
     let rows_before = fs::read_to_string(&tw.gains).unwrap().lines().count();
-    let fail2 = tw.run(&["splice", "--stdin"], Some(bad_stream));
-    assert_eq!(fail2.status.code(), Some(1));
+    let all_bad_stream = "=== new_dir2/bad.ts ===\nexport function broken( {\n=== src/bad.rs:ok ===\npub fn ok() -> i32 { let x = ; }\n";
+    let fail2 = tw.run(&["splice", "--stdin"], Some(all_bad_stream));
+    assert_eq!(fail2.status.code(), Some(2));
+    assert!(!tw.ws.join("new_dir2/bad.ts").exists());
+    assert!(!tw.ws.join("new_dir2").exists());
+    assert_eq!(tw.read("src/bad.rs"), "pub fn ok() -> i32 { 1 }\n");
     let rows_after = fs::read_to_string(&tw.gains).unwrap().lines().count();
     assert_eq!(rows_after, rows_before);
 
@@ -208,15 +218,27 @@ fn w4_m2_readonly_rollback_honest_json_bpe_and_t305_batch_rejection() {
     fs::set_permissions(tw.ws.join("0_existing.ts"), fs::Permissions::from_mode(0o444)).unwrap();
     fs::create_dir_all(tw.ws.join("a")).unwrap();
 
-    // 0o444 post-rename rollback: 0_existing.ts renames first, then 'a' fails EISDIR
-    let fail_rb = tw.run(
+    // All-failing batch (existing overwrite rejected + EISDIR) -> exit 2, 0 mutations, 0o444 preserved
+    let fail_all = tw.run(
         &["splice", "--stdin"],
-        Some("=== 0_existing.ts ===\nexport const ORIG = 2;\n=== a/b/c/new.ts ===\nexport const N = 1;\n=== a ===\nfail\n"),
+        Some("=== 0_existing.ts ===\nexport const ORIG = 2;\n=== a ===\nfail\n"),
     );
-    assert_eq!(fail_rb.status.code(), Some(1));
+    assert_eq!(fail_all.status.code(), Some(2));
     assert_eq!(tw.read("0_existing.ts"), "export const ORIG = 1;\n");
     assert_eq!(fs::metadata(tw.ws.join("0_existing.ts")).unwrap().permissions().mode() & 0o777, 0o444);
-    assert!(!tw.ws.join("a/b").exists());
+    assert_no_tmp_artifacts(&tw.ws);
+
+    // Partial commit: 0_existing.ts:overwrite (0o444 preserved!) + a/b/c/new.ts commit while 'a' fails EISDIR
+    let fail_rb = tw.run(
+        &["splice", "--stdin"],
+        Some("=== 0_existing.ts:overwrite ===\nexport const ORIG = 2;\n=== a/b/c/new.ts ===\nexport const N = 1;\n=== a ===\nfail\n"),
+    );
+    assert_eq!(fail_rb.status.code(), Some(1));
+    assert_eq!(tw.read("0_existing.ts"), "export const ORIG = 2;\n");
+    assert_eq!(fs::metadata(tw.ws.join("0_existing.ts")).unwrap().permissions().mode() & 0o777, 0o444);
+    assert_eq!(tw.read("a/b/c/new.ts"), "export const N = 1;\n");
+    let rb_out = String::from_utf8_lossy(&fail_rb.stdout);
+    assert!(rb_out.contains("PARTIAL 2/3 written") && rb_out.contains("ERR a:"), "out={rb_out}");
     assert_no_tmp_artifacts(&tw.ws);
     // Restore writable before Drop cleans up
     fs::set_permissions(tw.ws.join("0_existing.ts"), fs::Permissions::from_mode(0o644)).unwrap();
@@ -257,7 +279,7 @@ fn w4_m2_readonly_rollback_honest_json_bpe_and_t305_batch_rejection() {
     let a1_2 = rmap2.get("a1").and_then(JsonValue::as_i64).unwrap();
     assert_eq!(map2.get("tokensSaved").and_then(JsonValue::as_i64), Some(n1_2 - a1_2));
 
-    // T3-05 pre-commit batch rejection telemetry (binary target & outside root -> 0 gains rows)
+    // T3-05 pre-commit batch rejection telemetry (binary target & outside root -> governance exit 1, 0 gains rows)
     fs::write(tw.ws.join("bin.dat"), b"\x00\x01\x02\x03").unwrap();
     let rows_before = fs::read_to_string(&tw.gains).unwrap().lines().count();
     assert_eq!(tw.run(&["splice", "--stdin"], Some("=== src/a.ts:alpha ===\nexport function alpha(): number { return 11; }\n=== bin.dat ===\nhi\n")).status.code(), Some(1));
@@ -265,8 +287,8 @@ fn w4_m2_readonly_rollback_honest_json_bpe_and_t305_batch_rejection() {
     assert_eq!(tw.run(&["splice", "--batch", "../../etc/passwd"], None).status.code(), Some(1));
     assert_eq!(fs::read_to_string(&tw.gains).unwrap().lines().count(), rows_before);
 
-    // Single-file failure still appends <cli-error>
-    assert_eq!(tw.run(&["splice", "src/a.ts", "-c", "export function broken( {"], None).status.code(), Some(1));
+    // Single-file failure exits 2 and still appends <cli-error>
+    assert_eq!(tw.run(&["splice", "src/a.ts", "-c", "export function broken( {"], None).status.code(), Some(2));
     let last_err_row = fs::read_to_string(&tw.gains).unwrap().lines().last().unwrap().to_string();
     assert!(last_err_row.contains("\"<cli-error>\""));
 }
@@ -279,7 +301,7 @@ fn w4_m2_line_shift_create_bw2_heredoc_guards_and_hunk_fixes() {
     assert_eq!(tw.run(&["splice", "l.rs:L2,L4", "--delete"], None).status.code(), Some(0));
     let l_after = tw.read("l.rs");
     assert!(!l_after.contains("l2") && !l_after.contains("l4") && l_after.contains("l5"), "got={l_after}");
-    assert_eq!(tw.run(&["splice", "l.rs:L1-L2,L2-L3", "--delete"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "l.rs:L1-L2,L2-L3", "--delete"], None).status.code(), Some(2));
 
     tw.write("a.rs", "fn f() {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n    let d = 4;\n    let e = 5;\n}\n");
     let edits_ok = r#"{"filePath":"a.rs","edits":[{"range":"L2","code":"    let a = 10;\n    let a2 = 11;\n    let a3 = 12;"},{"range":"L6","code":"    let e = 50;"}]}"#;
@@ -288,12 +310,12 @@ fn w4_m2_line_shift_create_bw2_heredoc_guards_and_hunk_fixes() {
     assert!(a_after.contains("let a3 = 12;") && a_after.contains("let e = 50;") && a_after.trim_end().ends_with('}'));
 
     let edits_ov = r#"[{"file":"a.rs","range":"L2-L4","code":"    let x = 1;"},{"file":"a.rs","range":"L3-L5","code":"    let y = 2;"}]"#;
-    assert_eq!(tw.run(&["splice", "--edits", edits_ov], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "--edits", edits_ov], None).status.code(), Some(2));
     assert_eq!(tw.read("a.rs"), a_after);
 
     // :create on existing file rejected; :create on missing file succeeds
     tw.write("small.rs", "pub fn s() -> i32 { 1 }\n");
-    assert_eq!(tw.run(&["splice", "small.rs:create", "-c", "pub fn s() -> i32 { 2 }\n"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "small.rs:create", "-c", "pub fn s() -> i32 { 2 }\n"], None).status.code(), Some(2));
     assert_eq!(tw.run(&["splice", "fresh.rs:create", "-c", "pub fn f() -> i32 { 3 }\n"], None).status.code(), Some(0));
     assert!(tw.read("fresh.rs").contains("pub fn f()"));
 
@@ -301,7 +323,7 @@ fn w4_m2_line_shift_create_bw2_heredoc_guards_and_hunk_fixes() {
     tw.write("bw2.ts", "export function broken( {\n  return 1;\n}\n\nexport function clean(x: number): number {\n  return x + 1;\n}\n");
     assert_eq!(tw.run(&["splice", "bw2.ts", "-s", "clean", "-c", "export function clean(x: number): number {\n  return x + 99;\n}"], None).status.code(), Some(0));
     assert!(tw.read("bw2.ts").contains("return x + 99;"));
-    assert_eq!(tw.run(&["splice", "bw2.ts", "-s", "clean", "-c", "export function clean( {\n  return 0;"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "bw2.ts", "-s", "clean", "-c", "export function clean( {\n  return 0;"], None).status.code(), Some(2));
 
     // -c fenced markdown, python triple quotes, P4/P5, 123: 456 hunk, Tier 2 duplicate
     tw.write("doc.md", "# Title\n");
@@ -323,7 +345,7 @@ fn w4_m2_line_shift_create_bw2_heredoc_guards_and_hunk_fixes() {
 
     tw.write("dup.ts", "let x = val + val;\n");
     let dup_res = tw.run(&["splice", "dup.ts", "-c", "<<<\nval\n===\nother\n>>>"], None);
-    assert_eq!(dup_res.status.code(), Some(1));
+    assert_eq!(dup_res.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&dup_res.stderr).contains("Ambiguous hunk matched 2 locations"));
 }
 
@@ -378,27 +400,42 @@ fn w4_m2_r4_aice_ir_unwrapping_heredoc_spoofs_and_batch_edge_telemetry() {
     tw.write("a.dart", "int add(int a, int b) {\n  return a + b;\n}\n");
     tw.write("App.cs", "public class App {\n    public static int add(int a, int b) {\n        return a + b;\n    }\n}\n");
 
-    let go_res = tw.run(&["splice", "--edits", r#"[{"filePath":"d.go","symbol":"div","newAiceCode":"fn div(a: int, b: int) -> int:\n  ret a / b + 1"}]"#], None);
+    // Native-only write contract: AICE IR payloads are explicitly rejected (exit 2, disk untouched)
+    for ir_payload in [
+        r#"[{"filePath":"d.go","symbol":"div","newAiceCode":"fn div(a: int, b: int) -> int:\n  ret a / b + 1"}]"#,
+        r#"[{"filePath":"App.java","symbol":"App.add","newAiceCode":"pub fn add(a: int, b: int) -> int:\n  ret a + b + 1"}]"#,
+        r#"[{"filePath":"a.php","symbol":"add","newAiceCode":"fn add(a: int, b: int) -> int:\n  ret a + b + 1"}]"#,
+        r#"[{"filePath":"a.kt","symbol":"add","newAiceCode":"fn add(a: int, b: int) -> int:\n  ret a + b + 1"}]"#,
+        r#"[{"filePath":"a.dart","symbol":"add","newAiceCode":"fn add(a: int, b: int) -> int:\n  ret a + b + 1"}]"#,
+        r#"[{"filePath":"App.cs","symbol":"App.add","newAiceCode":"pub fn add(a: int, b: int) -> int:\n  ret a + b + 1"}]"#,
+    ] {
+        let rej = tw.run(&["splice", "--edits", ir_payload], None);
+        assert_eq!(rej.status.code(), Some(2), "expected native-only rejection for {ir_payload}");
+        assert!(String::from_utf8_lossy(&rej.stderr).contains("Native-only write rejected AICE IR"));
+    }
+
+    // Native symbol splices across all 6 languages succeed cleanly and preserve file headers
+    let go_res = tw.run(&["splice", "--edits", r#"[{"filePath":"d.go","symbol":"div","code":"func div(a int, b int) int {\n\tfmt.Println(a)\n\treturn a / b + 1\n}"}]"#], None);
     assert_eq!(go_res.status.code(), Some(0), "go stderr={}", String::from_utf8_lossy(&go_res.stderr));
     let go_disk = tw.read("d.go");
     assert_eq!(go_disk.matches("package main").count(), 1, "go_disk={go_disk}");
     assert!(go_disk.contains("import \"fmt\"") && go_disk.contains("return a / b + 1"));
 
-    let java_res = tw.run(&["splice", "--edits", r#"[{"filePath":"App.java","symbol":"App.add","newAiceCode":"pub fn add(a: int, b: int) -> int:\n  ret a + b + 1"}]"#], None);
+    let java_res = tw.run(&["splice", "--edits", r#"[{"filePath":"App.java","symbol":"App.add","code":"public static int add(int a, int b) {\n        return a + b + 1;\n    }"}]"#], None);
     assert_eq!(java_res.status.code(), Some(0), "java stderr={}", String::from_utf8_lossy(&java_res.stderr));
     let java_disk = tw.read("App.java");
     assert!(!java_disk.contains("class Module"), "java_disk={java_disk}");
     assert!(java_disk.contains("return a + b + 1;"));
 
-    let php_res = tw.run(&["splice", "--edits", r#"[{"filePath":"a.php","symbol":"add","newAiceCode":"fn add(a: int, b: int) -> int:\n  ret a + b + 1"}]"#], None);
+    let php_res = tw.run(&["splice", "--edits", r#"[{"filePath":"a.php","symbol":"add","code":"function add(int $a, int $b): int {\n    return $a + $b + 1;\n}"}]"#], None);
     assert_eq!(php_res.status.code(), Some(0), "php stderr={}", String::from_utf8_lossy(&php_res.stderr));
     let php_disk = tw.read("a.php");
     assert_eq!(php_disk.matches("<?php").count(), 1, "php_disk={php_disk}");
     assert!(php_disk.contains("return $a + $b + 1;"));
 
-    assert_eq!(tw.run(&["splice", "--edits", r#"[{"filePath":"a.kt","symbol":"add","newAiceCode":"fn add(a: int, b: int) -> int:\n  ret a + b + 1"}]"#], None).status.code(), Some(0));
-    assert_eq!(tw.run(&["splice", "--edits", r#"[{"filePath":"a.dart","symbol":"add","newAiceCode":"fn add(a: int, b: int) -> int:\n  ret a + b + 1"}]"#], None).status.code(), Some(0));
-    assert_eq!(tw.run(&["splice", "--edits", r#"[{"filePath":"App.cs","symbol":"App.add","newAiceCode":"pub fn add(a: int, b: int) -> int:\n  ret a + b + 1"}]"#], None).status.code(), Some(0));
+    assert_eq!(tw.run(&["splice", "--edits", r#"[{"filePath":"a.kt","symbol":"add","code":"fun add(a: Int, b: Int): Int {\n    return a + b + 1\n}"}]"#], None).status.code(), Some(0));
+    assert_eq!(tw.run(&["splice", "--edits", r#"[{"filePath":"a.dart","symbol":"add","code":"int add(int a, int b) {\n  return a + b + 1;\n}"}]"#], None).status.code(), Some(0));
+    assert_eq!(tw.run(&["splice", "--edits", r#"[{"filePath":"App.cs","symbol":"App.add","code":"public static int add(int a, int b) {\n        return a + b + 1;\n    }"}]"#], None).status.code(), Some(0));
 
     // 2. Heredoc spoofing: md closed heading, Rust multiline /* */, TS template literal + /* */
     let md_res = tw.run(&["splice", "--stdin"], Some("=== README.md ===\n# Title\n\n=== Section Inside Markdown ===\nBody text.\n"));
@@ -437,26 +474,44 @@ fn w4_m2_r4_aice_ir_unwrapping_heredoc_spoofs_and_batch_edge_telemetry() {
 fn w4_m2_r5_standalone_class_ir_go_import_strip_and_java_comment_tq_precedence() {
     let tw = Tw::new("r5_remediation");
 
-    // 1A: Standalone `pub class` AICE IR for symbol splice and :create
+    // 1A: Standalone `pub class` AICE IR rejected under native-only contract; native Java class splice & :create succeed
     tw.write("App.java", "public class App {\n    public static int add(int a, int b) { return a + b; }\n}\n");
-    let app_res = tw.run(
+    let app_ir = tw.run(
         &["splice", "--edits", r#"[{"filePath":"App.java","symbol":"App","newAiceCode":"pub class App:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b + 2"}]"#],
+        None,
+    );
+    assert_eq!(app_ir.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&app_ir.stderr).contains("Native-only write rejected AICE IR"));
+    let app_res = tw.run(
+        &["splice", "--edits", r#"[{"filePath":"App.java","symbol":"App","code":"public class App {\n    public static int add(int a, int b) { return a + b + 2; }\n}"}]"#],
         None,
     );
     assert_eq!(app_res.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&app_res.stderr));
     assert!(tw.read("App.java").contains("a + b + 2"));
 
-    let new_res = tw.run(
+    let new_ir = tw.run(
         &["splice", "--stdin"],
         Some("=== NewApp.java:create ===\npub class NewApp:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b\n"),
+    );
+    assert_eq!(new_ir.status.code(), Some(2));
+    assert!(!tw.ws.join("NewApp.java").exists());
+    let new_res = tw.run(
+        &["splice", "--stdin"],
+        Some("=== NewApp.java:create ===\npublic class NewApp {\n    public static int add(int a, int b) { return a + b; }\n}\n"),
     );
     assert_eq!(new_res.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&new_res.stderr));
     assert!(tw.read("NewApp.java").contains("public class NewApp") && tw.read("NewApp.java").contains("return a + b;"));
 
-    // 1B: Go symbol splice after another func strips top-level `import "fmt"`
+    // 1B: Go AICE IR rejected; native Go symbol splice preserves single `package main` & `import "fmt"`
     tw.write("d.go", "package main\n\nimport \"fmt\"\n\nfunc add(a int, b int) int { return a + b }\n\nfunc div(a int, b int) int {\n\tfmt.Println(a)\n\treturn a / b\n}\n");
-    let go_res = tw.run(
+    let go_ir = tw.run(
         &["splice", "--edits", r#"[{"filePath":"d.go","symbol":"div","newAiceCode":"module main\nimport \"fmt\"\nfn div(a: int, b: int) -> int:\n  fmt.Println(a)\n  ret a / b + 1"}]"#],
+        None,
+    );
+    assert_eq!(go_ir.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&go_ir.stderr).contains("Native-only write rejected AICE IR"));
+    let go_res = tw.run(
+        &["splice", "--edits", r#"[{"filePath":"d.go","symbol":"div","code":"func div(a int, b int) int {\n\tfmt.Println(a)\n\treturn a / b + 1\n}"}]"#],
         None,
     );
     assert_eq!(go_res.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&go_res.stderr));
@@ -519,7 +574,7 @@ fn w4_m2_r6_plaintext_non_truncation_and_python_subclass_preservation() {
     assert_eq!(py_splice.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&py_splice.stderr));
     assert!(tw.read("user.py").contains("class User(BaseModel):"));
 
-    // Existing AICE IR constructs across Python, Java, Go, TypeScript, Rust, Kotlin, PHP still work
+    // Full AICE IR batch across Python, TypeScript, Rust, Kotlin, PHP is explicitly rejected; native batch succeeds
     tw.write("c.py", "class Calc:\n    def add(self, a: int, b: int) -> int:\n        return a + b\n");
     tw.write("app.ts", "export class User {\n  name: string = '';\n}\n");
     tw.write("a.rs", "pub struct Point {\n    pub x: i32,\n}\n");
@@ -534,7 +589,19 @@ fn w4_m2_r6_plaintext_non_truncation_and_python_subclass_preservation() {
         "=== a.php:Calc ===\npub class Calc:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b + 1\n",
     );
     let ir_res = tw.run(&["splice", "--stdin"], Some(ir_batch));
-    assert_eq!(ir_res.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&ir_res.stderr));
+    assert_eq!(ir_res.status.code(), Some(2), "stderr={}", String::from_utf8_lossy(&ir_res.stderr));
+    assert!(String::from_utf8_lossy(&ir_res.stderr).contains("Native-only write rejected AICE IR"));
+    assert!(!tw.read("c.py").contains("a + b + 1"));
+
+    let native_batch = concat!(
+        "=== c.py:Calc ===\nclass Calc:\n    def add(self, a: int, b: int) -> int:\n        return a + b + 1\n",
+        "=== app.ts:User ===\nexport class User {\n  name: string = '';\n}\n",
+        "=== a.rs:Point ===\npub struct Point {\n    pub x: i32,\n    pub y: i32,\n}\n",
+        "=== a.kt:Calc ===\nclass Calc {\n    fun add(a: Int, b: Int): Int {\n        return a + b + 1\n    }\n}\n",
+        "=== a.php:Calc ===\nclass Calc {\n    public function add(int $a, int $b): int {\n        return $a + $b + 1;\n    }\n}\n",
+    );
+    let nat_res = tw.run(&["splice", "--stdin"], Some(native_batch));
+    assert_eq!(nat_res.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&nat_res.stderr));
     assert!(tw.read("c.py").contains("return a + b + 1"));
     assert!(tw.read("app.ts").contains("export class User") && tw.read("app.ts").contains("name: string"));
     assert!(tw.read("a.rs").contains("pub struct Point") && tw.read("a.rs").contains("y: i32"));
@@ -546,16 +613,22 @@ fn w4_m2_r6_plaintext_non_truncation_and_python_subclass_preservation() {
 fn w4_m2_r7_cpp_c_include_non_standalone_splices_and_makefile_guards() {
     let tw = Tw::new("r7_remediation");
 
-    // 1. C & C++ #include stripping + leading // comment preserved
+    // 1. C & C++ AICE IR rejected; native symbol splices preserve single #include + leading // comment
     tw.write("main.c", "#include <stdio.h>\n\nint add(int a, int b) {\n    return a + b;\n}\n");
-    let c_res = tw.run(&["splice", "main.c", "-s", "add", "-c", "// note\nmodule main\nimport \"<stdio.h>\"\nfn add(a: int, b: int) -> int:\n  ret a + b + 1\n"], None);
+    let c_ir = tw.run(&["splice", "main.c", "-s", "add", "-c", "// note\nmodule main\nimport \"<stdio.h>\"\nfn add(a: int, b: int) -> int:\n  ret a + b + 1\n"], None);
+    assert_eq!(c_ir.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&c_ir.stderr).contains("Native-only write rejected AICE IR"));
+    let c_res = tw.run(&["splice", "main.c", "-s", "add", "-c", "// note\nint add(int a, int b) {\n    return a + b + 1;\n}\n"], None);
     assert_eq!(c_res.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&c_res.stderr));
     let main_c = tw.read("main.c");
     assert_eq!(main_c.matches("#include <stdio.h>").count(), 1, "main_c={main_c}");
     assert!(main_c.contains("// note") && main_c.contains("return a + b + 1;"), "main_c={main_c}");
 
     tw.write("math.cpp", "#include <vector>\n\nclass Math {\npublic:\n    int add(int a, int b) {\n        return a + b;\n    }\n};\n");
-    let cpp_res = tw.run(&["splice", "math.cpp", "-s", "Math.add", "-c", "// note\nmodule main\nimport \"<vector>\"\nfn add(a: int, b: int) -> int:\n  ret a + b + 2\n"], None);
+    let cpp_ir = tw.run(&["splice", "math.cpp", "-s", "Math.add", "-c", "// note\nmodule main\nimport \"<vector>\"\nfn add(a: int, b: int) -> int:\n  ret a + b + 2\n"], None);
+    assert_eq!(cpp_ir.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&cpp_ir.stderr).contains("Native-only write rejected AICE IR"));
+    let cpp_res = tw.run(&["splice", "math.cpp", "-s", "Math.add", "-c", "// note\nint add(int a, int b) {\n    return a + b + 2;\n}\n"], None);
     assert_eq!(cpp_res.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&cpp_res.stderr));
     let math_cpp = tw.read("math.cpp");
     assert_eq!(math_cpp.matches("#include <vector>").count(), 1, "math_cpp={math_cpp}");
@@ -630,21 +703,30 @@ fn w4_m2_r7_cpp_c_include_non_standalone_splices_and_makefile_guards() {
 fn w4_m2_r8_challenger1_repros_and_all_7_lang_class_unwrap() {
     let tw = Tw::new("r8_fixes");
 
-    // Bug 1: Python/Ruby # comments, Rust directive #[inline], and native preservations
+    // Bug 1: AICE IR rejected across Python/Ruby/Rust; native splices with # comments & #[inline] preserved
     tw.write("p.py", "import os\n\ndef f(x: int) -> int:\n    return x\n");
-    let py_res = tw.run(&["splice", "p.py:f", "-c", "# note\nimport \"os\"\nfn f(x: int) -> int:\n  ret x + 1\n"], None);
+    let py_ir = tw.run(&["splice", "p.py:f", "-c", "# note\nimport \"os\"\nfn f(x: int) -> int:\n  ret x + 1\n"], None);
+    assert_eq!(py_ir.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&py_ir.stderr).contains("Native-only write rejected AICE IR"));
+    let py_res = tw.run(&["splice", "p.py:f", "-c", "# note\ndef f(x: int) -> int:\n    return x + 1\n"], None);
     assert_eq!(py_res.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&py_res.stderr));
     let p_py = tw.read("p.py");
     assert!(!p_py.contains("import \"os\"") && p_py.matches("import os").count() == 1 && p_py.contains("# note") && p_py.contains("return x + 1"));
 
     tw.write("app.rb", "require 'json'\n\ndef greet(name)\n  name\nend\n");
-    let rb_res = tw.run(&["splice", "app.rb:greet", "-c", "# rb-note\nimport \"json\"\nfn greet(name: str) -> str:\n  ret name\n"], None);
+    let rb_ir = tw.run(&["splice", "app.rb:greet", "-c", "# rb-note\nimport \"json\"\nfn greet(name: str) -> str:\n  ret name\n"], None);
+    assert_eq!(rb_ir.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rb_ir.stderr).contains("Native-only write rejected AICE IR"));
+    let rb_res = tw.run(&["splice", "app.rb:greet", "-c", "# rb-note\ndef greet(name)\n  name.upcase\nend\n"], None);
     assert_eq!(rb_res.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&rb_res.stderr));
     let app_rb = tw.read("app.rb");
     assert!(!app_rb.contains("import \"json\"") && app_rb.matches("require 'json'").count() == 1 && app_rb.contains("def greet(name)"));
 
     tw.write("lib.rs", "use std::fmt;\n\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n");
-    let rs_res = tw.run(&["splice", "lib.rs:add", "-c", "// rs-note\nimport \"std::fmt\"\ndirective #[inline]\npub fn add(a: i32, b: i32) -> i32:\n  ret a + b + 1\n"], None);
+    let rs_ir = tw.run(&["splice", "lib.rs:add", "-c", "// rs-note\nimport \"std::fmt\"\ndirective #[inline]\npub fn add(a: i32, b: i32) -> i32:\n  ret a + b + 1\n"], None);
+    assert_eq!(rs_ir.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rs_ir.stderr).contains("Native-only write rejected AICE IR"));
+    let rs_res = tw.run(&["splice", "lib.rs:add", "-c", "// rs-note\n#[inline]\npub fn add(a: i32, b: i32) -> i32 {\n    a + b + 1\n}\n"], None);
     assert_eq!(rs_res.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&rs_res.stderr));
     let lib_rs = tw.read("lib.rs");
     assert_eq!(lib_rs.matches("use std::fmt;").count(), 1);
@@ -657,33 +739,40 @@ fn w4_m2_r8_challenger1_repros_and_all_7_lang_class_unwrap() {
     assert_eq!(tw.run(&["splice", "nat.rs:create", "-c", nat_rs], None).status.code(), Some(0));
     assert_eq!(tw.read("nat.rs"), nat_rs);
 
-    // Bug 2: Single-class unwrapping across C++, TS, TSX, JS, Python, Dart, Rust
+    // Bug 2: AICE IR module/class wrappers rejected; native method splices across all 7 languages preserve single class
     tw.write("math.cpp", "#include <vector>\n\nclass Math {\npublic:\n    int add(int a, int b) {\n        return a + b;\n    }\n};\n");
-    assert_eq!(tw.run(&["splice", "math.cpp:Math::add", "-c", "module main\nimport \"<vector>\"\nclass Math:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b + 3\n"], None).status.code(), Some(0));
+    assert_eq!(tw.run(&["splice", "math.cpp:Math::add", "-c", "module main\nimport \"<vector>\"\nclass Math:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b + 3\n"], None).status.code(), Some(2));
+    assert_eq!(tw.run(&["splice", "math.cpp:Math::add", "-c", "int add(int a, int b) {\n    return a + b + 3;\n}\n"], None).status.code(), Some(0));
     assert_eq!(tw.read("math.cpp").matches("class Math").count(), 1);
 
     tw.write("app.ts", "export class App {\n  public inc(x: number): number {\n    return x + 1;\n  }\n}\n");
-    assert_eq!(tw.run(&["splice", "app.ts:App.inc", "-c", "module ts\npub class App:\n  pub fn inc(x: number) -> number:\n    ret x + 2\n"], None).status.code(), Some(0));
+    assert_eq!(tw.run(&["splice", "app.ts:App.inc", "-c", "module ts\npub class App:\n  pub fn inc(x: number) -> number:\n    ret x + 2\n"], None).status.code(), Some(2));
+    assert_eq!(tw.run(&["splice", "app.ts:App.inc", "-c", "public inc(x: number): number {\n  return x + 2;\n}\n"], None).status.code(), Some(0));
     assert_eq!(tw.read("app.ts").matches("class App").count(), 1);
 
     tw.write("card.tsx", "export class Card {\n  public render(): string {\n    return \"hi\";\n  }\n}\n");
-    assert_eq!(tw.run(&["splice", "card.tsx:Card.render", "-c", "module tsx\npub class Card:\n  pub fn render() -> string:\n    ret \"ok\"\n"], None).status.code(), Some(0));
+    assert_eq!(tw.run(&["splice", "card.tsx:Card.render", "-c", "module tsx\npub class Card:\n  pub fn render() -> string:\n    ret \"ok\"\n"], None).status.code(), Some(2));
+    assert_eq!(tw.run(&["splice", "card.tsx:Card.render", "-c", "public render(): string {\n  return \"ok\";\n}\n"], None).status.code(), Some(0));
     assert_eq!(tw.read("card.tsx").matches("class Card").count(), 1);
 
     tw.write("calc.js", "export class Calc {\n  add(a, b) {\n    return a + b;\n  }\n}\n");
-    assert_eq!(tw.run(&["splice", "calc.js:Calc.add", "-c", "module js\npub class Calc:\n  fn add(a, b):\n    ret a + b + 2\n"], None).status.code(), Some(0));
+    assert_eq!(tw.run(&["splice", "calc.js:Calc.add", "-c", "module js\npub class Calc:\n  fn add(a, b):\n    ret a + b + 2\n"], None).status.code(), Some(2));
+    assert_eq!(tw.run(&["splice", "calc.js:Calc.add", "-c", "add(a, b) {\n  return a + b + 2;\n}\n"], None).status.code(), Some(0));
     assert_eq!(tw.read("calc.js").matches("class Calc").count(), 1);
 
     tw.write("calc.py", "class Calc:\n    def add(self, a: int, b: int) -> int:\n        return a + b\n");
-    assert_eq!(tw.run(&["splice", "calc.py:Calc.add", "-c", "module python\nclass Calc:\n  fn add(self, a: int, b: int) -> int:\n    ret a + b + 2\n"], None).status.code(), Some(0));
+    assert_eq!(tw.run(&["splice", "calc.py:Calc.add", "-c", "module python\nclass Calc:\n  fn add(self, a: int, b: int) -> int:\n    ret a + b + 2\n"], None).status.code(), Some(2));
+    assert_eq!(tw.run(&["splice", "calc.py:Calc.add", "-c", "def add(self, a: int, b: int) -> int:\n    return a + b + 2\n"], None).status.code(), Some(0));
     assert_eq!(tw.read("calc.py").matches("class Calc:").count(), 1);
 
     tw.write("calc.dart", "class Calc {\n  int add(int a, int b) {\n    return a + b;\n  }\n}\n");
-    assert_eq!(tw.run(&["splice", "calc.dart:Calc.add", "-c", "module dart\nclass Calc:\n  fn add(a: int, b: int) -> int:\n    ret a + b + 2\n"], None).status.code(), Some(0));
+    assert_eq!(tw.run(&["splice", "calc.dart:Calc.add", "-c", "module dart\nclass Calc:\n  fn add(a: int, b: int) -> int:\n    ret a + b + 2\n"], None).status.code(), Some(2));
+    assert_eq!(tw.run(&["splice", "calc.dart:Calc.add", "-c", "int add(int a, int b) {\n  return a + b + 2;\n}\n"], None).status.code(), Some(0));
     assert_eq!(tw.read("calc.dart").matches("class Calc").count(), 1);
 
     tw.write("calc.rs", "pub struct Calc;\n\nimpl Calc {\n    pub fn add(&self, a: i32, b: i32) -> i32 {\n        a + b\n    }\n}\n");
-    assert_eq!(tw.run(&["splice", "calc.rs:Calc::add", "-c", "module rust\npub class Calc:\n  pub fn add(&self, a: i32, b: i32) -> i32:\n    ret a + b + 2\n"], None).status.code(), Some(0));
+    assert_eq!(tw.run(&["splice", "calc.rs:Calc::add", "-c", "module rust\npub class Calc:\n  pub fn add(&self, a: i32, b: i32) -> i32:\n    ret a + b + 2\n"], None).status.code(), Some(2));
+    assert_eq!(tw.run(&["splice", "calc.rs:Calc::add", "-c", "pub fn add(&self, a: i32, b: i32) -> i32 {\n    a + b + 2\n}\n"], None).status.code(), Some(0));
     assert_eq!(tw.read("calc.rs").matches("struct Calc;").count(), 1);
     assert_eq!(tw.read("calc.rs").matches("impl Calc").count(), 1);
 
@@ -695,11 +784,11 @@ fn w4_m2_r8_challenger1_repros_and_all_7_lang_class_unwrap() {
 
     let before_bad = tw.read("hyb_py.py");
     let bad_hunk = tw.run(&["splice", "hyb_py.py:old", "-c", "<<<\n    return y\n===\n    z := 2\n    return z\n>>>"], None);
-    assert_eq!(bad_hunk.status.code(), Some(1));
+    assert_eq!(bad_hunk.status.code(), Some(2));
     assert_eq!(tw.read("hyb_py.py"), before_bad);
 
     let bad_ret = tw.run(&["splice", "hyb_py.py:old", "-c", "def old(x):\n    return y := 1"], None);
-    assert_eq!(bad_ret.status.code(), Some(1));
+    assert_eq!(bad_ret.status.code(), Some(2));
     assert_eq!(tw.read("hyb_py.py"), before_bad);
 }
 
@@ -719,7 +808,7 @@ fn w4_m2_r9_challenger_fixes_walrus_bw2_kotlin_and_mixed_walrus() {
         "def f(a, v, xs):\n    return [x for x in xs if y := x]",
     ] {
         let res = tw.run(&["splice", "blk.py:f", "-c", bad], None);
-        assert_eq!(res.status.code(), Some(1), "expected rc=1 for:\n{bad}");
+        assert_eq!(res.status.code(), Some(2), "expected rc=2 for:\n{bad}");
         assert_eq!(tw.read("blk.py"), blk_orig);
     }
     let ok_comp = tw.run(&["splice", "blk.py:f", "-c", "def f(a, v, xs):\n    if (a and (y := 1)):\n        pass\n    return [x for x in xs if (z := x)]"], None);
@@ -728,15 +817,15 @@ fn w4_m2_r9_challenger_fixes_walrus_bw2_kotlin_and_mixed_walrus() {
     // 2. B-W2 unclosed '(' and '"""' before target block illegal := (with/without --force & :hunk)
     let bw2_init = "def broken(:\n    pass\n\ndef ok(x):\n    return x\n";
     tw.write("bw2.py", bw2_init);
-    assert_eq!(tw.run(&["splice", "bw2.py:ok", "--force", "-c", "def ok(x):\n    return y := 1"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "bw2.py:ok", "--force", "-c", "def ok(x):\n    return y := 1"], None).status.code(), Some(2));
     assert_eq!(tw.read("bw2.py"), bw2_init);
-    assert_eq!(tw.run(&["splice", "bw2.py:ok", "-c", "<<<\n    return x\n===\n    z := 2\n    return z\n>>>"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "bw2.py:ok", "-c", "<<<\n    return x\n===\n    z := 2\n    return z\n>>>"], None).status.code(), Some(2));
     assert_eq!(tw.read("bw2.py"), bw2_init);
     assert_eq!(tw.run(&["splice", "bw2.py:ok", "-c", "def ok(x):\n    return x + 1"], None).status.code(), Some(0));
 
     let tq_init = "s = \"\"\"unclosed\n\ndef ok(x):\n    return x\n";
     tw.write("bw2_tq.py", tq_init);
-    assert_eq!(tw.run(&["splice", "bw2_tq.py:ok", "-c", "def ok(x):\n    return y := 1"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "bw2_tq.py:ok", "-c", "def ok(x):\n    return y := 1"], None).status.code(), Some(2));
     assert_eq!(tw.read("bw2_tq.py"), tq_init);
 
     let bw2_w = "broken_walrus := 1\n\ndef ok(x):\n    return x\n";
@@ -744,18 +833,24 @@ fn w4_m2_r9_challenger_fixes_walrus_bw2_kotlin_and_mixed_walrus() {
     assert_eq!(tw.run(&["splice", "bw2_w.py:ok", "-c", "def ok(x):\n    return x + 2"], None).status.code(), Some(0));
     assert!(tw.read("bw2_w.py").contains("broken_walrus := 1") && tw.read("bw2_w.py").contains("return x + 2"));
 
-    // 3. Kotlin `module kotlin` + `import "..."` + `class App:` round-trip & :create
+    // 3. Kotlin AICE IR rejected; native Kotlin symbol splice & :create preserve single import & class
     tw.write("K.kt", "import kotlin.math.abs\n\nclass App {\n    fun add(a: Int, b: Int): Int {\n        return a + b\n    }\n}\n");
     let kt_read = tw.run(&["read", "K.kt"], None);
     assert_eq!(kt_read.status.code(), Some(0));
-    let kt_sp = tw.run(&["splice", "K.kt:App.add", "-c", "module kotlin\nimport \"kotlin.math.abs\"\npub class App:\n  pub fn add(a: int, b: int) -> int = a + b + 1\n"], None);
+    let kt_ir = tw.run(&["splice", "K.kt:App.add", "-c", "module kotlin\nimport \"kotlin.math.abs\"\npub class App:\n  pub fn add(a: int, b: int) -> int = a + b + 1\n"], None);
+    assert_eq!(kt_ir.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&kt_ir.stderr).contains("Native-only write rejected AICE IR"));
+    let kt_sp = tw.run(&["splice", "K.kt:App.add", "-c", "fun add(a: Int, b: Int): Int {\n    return a + b + 1\n}\n"], None);
     assert_eq!(kt_sp.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&kt_sp.stderr));
     let k_disk = tw.read("K.kt");
     assert_eq!(k_disk.matches("class App").count(), 1, "K.kt={k_disk}");
     assert_eq!(k_disk.matches("import kotlin.math.abs").count(), 1, "K.kt={k_disk}");
     assert!(!k_disk.contains("module kotlin") && k_disk.contains("a + b + 1"), "K.kt={k_disk}");
 
-    let kt_cr = tw.run(&["splice", "kt_c.kt:create", "-c", "module kotlin\nimport \"kotlin.math.abs\"\nclass App:\n  fn add(a: int, b: int) -> int:\n    ret a + b + 1\n"], None);
+    let kt_cr_ir = tw.run(&["splice", "kt_c.kt:create", "-c", "module kotlin\nimport \"kotlin.math.abs\"\nclass App:\n  fn add(a: int, b: int) -> int:\n    ret a + b + 1\n"], None);
+    assert_eq!(kt_cr_ir.status.code(), Some(2));
+    assert!(!tw.ws.join("kt_c.kt").exists());
+    let kt_cr = tw.run(&["splice", "kt_c.kt:create", "-c", "import kotlin.math.abs\n\nclass App {\n    fun add(a: Int, b: Int): Int {\n        return a + b + 1\n    }\n}\n"], None);
     assert_eq!(kt_cr.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&kt_cr.stderr));
     let kt_c_disk = tw.read("kt_c.kt");
     assert!(kt_c_disk.contains("import kotlin.math.abs") && kt_c_disk.contains("class App") && kt_c_disk.contains("return a + b + 1") && !kt_c_disk.contains("module kotlin"), "kt_c={kt_c_disk}");
@@ -784,16 +879,16 @@ fn w4_m2_r10_module_lang_non_wipe_walrus_parity_and_match_decorator() {
 
     let cfg_res = tw.run(&["splice", "cfg.yaml:overwrite", "-c", "module yaml\nfn foo():\n  ret 1\n"], None);
     assert!(!tw.read("cfg.yaml").is_empty());
-    if cfg_res.status.code() == Some(1) {
+    if cfg_res.status.code() == Some(2) {
         assert_eq!(tw.read("cfg.yaml"), "service: api\nport: 8080\n");
     }
 
     let sql_res = tw.run(&["splice", "q.sql:overwrite", "-c", "module sql\nfn foo():\n  ret 1\n"], None);
-    assert_eq!(sql_res.status.code(), Some(1));
+    assert_eq!(sql_res.status.code(), Some(2));
     assert_eq!(tw.read("q.sql"), "SELECT 1;\n");
 
     let sh_res = tw.run(&["splice", "mod.sh:create", "-c", "#!/usr/bin/env bash\nmodule bash\nfn hi():\n  ret 0\n"], None);
-    assert_eq!(sh_res.status.code(), Some(1));
+    assert_eq!(sh_res.status.code(), Some(2));
     assert!(!tw.ws.join("mod.sh").exists());
 
     // 2. Bug 2: CPython SyntaxError `:=` and hybrid fallback corruption prevented
@@ -812,12 +907,12 @@ fn w4_m2_r10_module_lang_non_wipe_walrus_parity_and_match_decorator() {
         "def f(arr, xs, v):\n    type X := int\n    return X",
     ] {
         let r = tw.run(&["splice", "p.py:f", "-c", bad], None);
-        assert_eq!(r.status.code(), Some(1), "expected rc=1 for:\n{bad}");
+        assert_eq!(r.status.code(), Some(2), "expected rc=2 for:\n{bad}");
         assert_eq!(tw.read("p.py"), py_orig);
     }
 
     // Also block via :L line-range splice
-    assert_eq!(tw.run(&["splice", "p.py:L2", "-c", "    y ::= 1"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "p.py:L2", "-c", "    y ::= 1"], None).status.code(), Some(2));
     assert_eq!(tw.read("p.py"), py_orig);
 
     // 3. Bug 3: Valid `match y := v:`, `@y := 1`, f-string format spec, set literal accepted
@@ -852,19 +947,19 @@ fn w4_m2_r11_cst_walrus_bw2_nested_fstr_and_context_lowering() {
         "def g(*, a := 1):\n    return a\n",
     ].into_iter().enumerate() {
         let f = format!("bad_{i}.py:create");
-        assert_eq!(tw.run(&["splice", &f, "--stdin"], Some(bad)).status.code(), Some(1), "bad={bad}");
+        assert_eq!(tw.run(&["splice", &f, "--stdin"], Some(bad)).status.code(), Some(2), "bad={bad}");
         assert!(!tw.ws.join(format!("bad_{i}.py")).exists());
     }
 
     // 2. Challenge 2 :L positional lowering trap & kw_pos preservation
     let kw_init = "def f():\n    return g(\n        a=1,\n        b=2\n    )\n";
     tw.write("kw.py", kw_init);
-    assert_eq!(tw.run(&["splice", "kw.py:L4", "-c", "        y := 1"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "kw.py:L4", "-c", "        y := 1"], None).status.code(), Some(2));
     assert_eq!(tw.read("kw.py"), kw_init);
 
     let df_init = "def f(\n    a=1,\n    b=2\n):\n    return a + b\n";
     tw.write("df.py", df_init);
-    assert_eq!(tw.run(&["splice", "df.py:L3", "-c", "    y := 1"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "df.py:L3", "-c", "    y := 1"], None).status.code(), Some(2));
     assert_eq!(tw.read("df.py"), df_init);
 
     tw.write("kw_pos.py", "def f():\n    return g(\n        a,\n        b\n    )\n");
@@ -893,8 +988,8 @@ fn w4_m2_r11_cst_walrus_bw2_nested_fstr_and_context_lowering() {
     let nf_init = "s = f\"outer { f'''unclosed\n\ndef ok(x):\n    return x\n";
     tw.write("nf.py", nf_init);
     for bad_l4 in ["    return y := 1", "    return {y := 1: 2}", "    return [(x := 1) for x in [1]]", "    if x and y := 1:"] {
-        assert_eq!(tw.run(&["splice", "nf.py:L4", "-c", bad_l4], None).status.code(), Some(1));
-        assert_eq!(tw.run(&["splice", "nf.py:L4", "--force", "-c", bad_l4], None).status.code(), Some(1));
+        assert_eq!(tw.run(&["splice", "nf.py:L4", "-c", bad_l4], None).status.code(), Some(2));
+        assert_eq!(tw.run(&["splice", "nf.py:L4", "--force", "-c", bad_l4], None).status.code(), Some(2));
         assert_eq!(tw.read("nf.py"), nf_init);
     }
     assert_eq!(tw.run(&["splice", "nf.py:L4", "-c", "    y := x + 1\n    return y"], None).status.code(), Some(0));
@@ -907,7 +1002,7 @@ fn w4_m2_r11_cst_walrus_bw2_nested_fstr_and_context_lowering() {
 
     let strad_init = "def ok1(x):\n    return x\n\ns = f\"outer { f'''unclosed\n\ndef ok2(x):\n    return x\n";
     tw.write("straddle.py", strad_init);
-    assert_eq!(tw.run(&["splice", "--edits", "[{\"file\":\"straddle.py\",\"range\":\"L2\",\"code\":\"    return x + 1\"},{\"file\":\"straddle.py\",\"range\":\"L7\",\"code\":\"    return y := 1\"}]"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "--edits", "[{\"file\":\"straddle.py\",\"range\":\"L2\",\"code\":\"    return x + 1\"},{\"file\":\"straddle.py\",\"range\":\"L7\",\"code\":\"    return y := 1\"}]"], None).status.code(), Some(2));
     assert_eq!(tw.read("straddle.py"), strad_init);
 }
 
@@ -940,7 +1035,7 @@ fn w4_m2_r12_fixes_1_to_6_cli_regression() {
     ].into_iter().enumerate() {
         let tgt = format!("bad_{i}.py:create");
         let r = tw.run(&["splice", &tgt, "--stdin"], Some(bad));
-        assert_eq!(r.status.code(), Some(1), "expected rc=1 for:\n{bad}");
+        assert_eq!(r.status.code(), Some(2), "expected rc=2 for:\n{bad}");
         assert!(!tw.ws.join(format!("bad_{i}.py")).exists());
     }
 
@@ -965,21 +1060,21 @@ fn w4_m2_r12_fixes_1_to_6_cli_regression() {
     tw.write("h.py", &big);
     let hunk_illegal = "<<<\n    return alpha_unique\n===\n    return alpha_unique + 1\n>>>\n<<<\n    return beta_unique\n===\n    return y := 1\n>>>\n";
     let hunk_hybrid = "<<<\n    return alpha_unique\n===\n    return alpha_unique + 1\n>>>\n<<<\n    return beta_unique\n===\n    y := 1\n    return y\n>>>\n";
-    assert_eq!(tw.run(&["splice", "h.py", "--stdin"], Some(hunk_illegal)).status.code(), Some(1));
-    assert_eq!(tw.run(&["splice", "h.py", "--force", "--stdin"], Some(hunk_illegal)).status.code(), Some(1));
-    assert_eq!(tw.run(&["splice", "h.py", "--stdin"], Some(hunk_hybrid)).status.code(), Some(1));
-    assert_eq!(tw.run(&["splice", "h.py:L1-L426", "--stdin"], Some(hunk_illegal)).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "h.py", "--stdin"], Some(hunk_illegal)).status.code(), Some(2));
+    assert_eq!(tw.run(&["splice", "h.py", "--force", "--stdin"], Some(hunk_illegal)).status.code(), Some(2));
+    assert_eq!(tw.run(&["splice", "h.py", "--stdin"], Some(hunk_hybrid)).status.code(), Some(2));
+    assert_eq!(tw.run(&["splice", "h.py:L1-L426", "--stdin"], Some(hunk_illegal)).status.code(), Some(2));
     assert_eq!(tw.read("h.py"), big);
 
     let big2 = format!("s = f\"outer {{ f'''unclosed\n{big}");
     tw.write("h2.py", &big2);
-    assert_eq!(tw.run(&["splice", "h2.py", "--stdin"], Some(hunk_illegal)).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "h2.py", "--stdin"], Some(hunk_illegal)).status.code(), Some(2));
     assert_eq!(tw.read("h2.py"), big2);
 
     // Fix 6: B-W2 same-indent call
     let si = "def f():\n    bad = (\n    return g(\n    a=1,\n    b=2\n    )\n";
     tw.write("bw2_same_ind.py", si);
-    assert_eq!(tw.run(&["splice", "bw2_same_ind.py:L5", "-c", "    y := 1"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "bw2_same_ind.py:L5", "-c", "    y := 1"], None).status.code(), Some(2));
     assert_eq!(tw.read("bw2_same_ind.py"), si);
 }
 

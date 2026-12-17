@@ -6,6 +6,7 @@ mod find_flow;
 mod find_walk;
 mod help_subcommands;
 mod help_text;
+mod idiom_support;
 mod lang_meta;
 mod mcp_schemas;
 mod read_flow;
@@ -17,7 +18,9 @@ mod write_diff;
 mod write_flow;
 mod write_guard;
 
+pub use aice_batch_read::SeenIdiomsMap;
 pub use executor::{DefaultPipelineExecutor, PipelineExecutor};
+pub use idiom_support::format_pinned_idioms_for_mcp;
 pub use mcp_schemas::{build_tools_list_result, render_mcp_schema_files};
 pub use seal::{
     MeteredOutput, meter_and_seal, meter_and_seal_to, record_failure_for_cli, seal_verify_output,

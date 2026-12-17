@@ -1,20 +1,20 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use aice_governance::{AdminAction, AdminOp, JsonValue, parse_json};
-use aice_pipeline::StdoutWriter;
+use aice_governance::{AdminAction, AdminOp, JsonValue, find_project_root, parse_json};
+use aice_pipeline::{StdoutWriter, format_pinned_idioms_for_mcp};
 
 use crate::cmd_admin::run_admin;
 use crate::mcp_framing::{FrameEvent, McpFrameReader};
-use crate::mcp_map_read::handle_read;
+use crate::mcp_map_read::handle_read_with_session;
 use crate::mcp_map_write::handle_write;
 use crate::mcp_roots::{
     McpSessionState, apply_roots_list_result, record_mcp_error, resolve_call_cwd,
     send_roots_list_request,
 };
 use crate::mcp_schemas::{
-    WorkspaceRootsResolution, build_initialize_result_with_note, build_tools_list_result,
-    resolve_workspace_roots_detailed,
+    WorkspaceRootsResolution, build_initialize_result_with_note_and_idioms,
+    build_tools_list_result, resolve_workspace_roots_detailed,
 };
 
 pub const MCP_EXPOSED_TOOLS: [&str; 2] = ["aice_read", "aice_splice"];
@@ -153,7 +153,13 @@ fn handle_message(msg: &JsonValue, state: &mut McpSessionState, framed: bool, em
                 }
                 state.initialized = true;
             }
-            let result = build_initialize_result_with_note(obj.get("params"), init_note.as_deref());
+            let idioms_table =
+                format_pinned_idioms_for_mcp(&find_project_root(state.default_cwd()));
+            let result = build_initialize_result_with_note_and_idioms(
+                obj.get("params"),
+                init_note.as_deref(),
+                idioms_table.as_deref(),
+            );
             *emitted = true;
             StdoutWriter::emit_mcp_result(&req_id, &result, framed);
         }
@@ -181,7 +187,7 @@ fn handle_message(msg: &JsonValue, state: &mut McpSessionState, framed: bool, em
 fn dispatch_tools_call(
     params: Option<&JsonValue>,
     id: &JsonValue,
-    state: &McpSessionState,
+    state: &mut McpSessionState,
     framed: bool,
 ) {
     let err_cwd = state.default_cwd();
@@ -239,7 +245,7 @@ fn dispatch_tools_call(
         state.disabled_default_root.as_deref(),
     );
     let res = match tool_name {
-        "aice_read" => handle_read(args, id, &call_cwd, framed),
+        "aice_read" => handle_read_with_session(args, id, &call_cwd, framed, Some(&mut state.seen_idioms)),
         "aice_splice" => handle_write(args, id, &call_cwd, framed),
         _ => Err((-32602, format!("Unknown tool: {tool_name}"))),
     };

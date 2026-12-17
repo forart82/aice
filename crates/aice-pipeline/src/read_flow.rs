@@ -1,4 +1,4 @@
-use aice_batch_read::execute_batch_read;
+use aice_batch_read::{SeenIdiomsMap, execute_batch_read_with_session};
 use aice_governance::{Governed, ReadOp};
 use aice_lang_registry::detect_language;
 use aice_telemetry::TelemetryOpKind;
@@ -10,7 +10,16 @@ pub(crate) fn run(
     governed: &Governed,
     op: &ReadOp,
 ) -> Result<PipelineResult<Executed>, PipelineError> {
-    let pack = execute_batch_read(governed, op).map_err(PipelineError::Execution)?;
+    run_with_session(governed, op, None)
+}
+
+pub(crate) fn run_with_session(
+    governed: &Governed,
+    op: &ReadOp,
+    seen_idioms: Option<&mut SeenIdiomsMap>,
+) -> Result<PipelineResult<Executed>, PipelineError> {
+    let pack = execute_batch_read_with_session(governed, op, seen_idioms)
+        .map_err(PipelineError::Execution)?;
     let kind = if op.outline
         || (op.outline_target
             && !op.include_deps

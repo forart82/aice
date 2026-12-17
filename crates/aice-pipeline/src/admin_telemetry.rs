@@ -81,10 +81,18 @@ pub(crate) fn run_telemetry_admin(
                 telemetry_path: None,
                 transcripts_dir: transcripts_dir.clone(),
             });
+            let candidates = crate::idiom_support::scan_workspace_idiom_candidates(
+                std::path::Path::new(&report.project_root),
+            );
             let out = if *json {
-                analyze_report_to_json(&report)
+                crate::idiom_support::inject_idiom_candidates_json(
+                    analyze_report_to_json(&report),
+                    &candidates,
+                )
             } else {
-                format_analyze_report(&report)
+                let mut txt = format_analyze_report(&report);
+                txt.push_str(&crate::idiom_support::format_idiom_candidates_text(&candidates));
+                txt
             };
             Ok(seal_simple(governed, out, String::new(), 0))
         }

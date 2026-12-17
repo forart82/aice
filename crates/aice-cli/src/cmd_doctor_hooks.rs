@@ -1,3 +1,4 @@
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use aice_governance::agents_hooks_script::render_pre_tool_use_script;
@@ -127,19 +128,33 @@ pub(crate) fn linked_path_target(cwd: &Path, root: &Path) -> Option<(PathBuf, Pa
 }
 
 fn count_telemetry_ops(path: &Path) -> Option<usize> {
+    const FAST_PATH_BYTES: u64 = 256 * 1024;
+    const TAIL_SAMPLE_BYTES: u64 = 64 * 1024;
     let meta = std::fs::metadata(path).ok()?;
-    if meta.len() <= 256 * 1024 {
+    let len = meta.len();
+    if len <= FAST_PATH_BYTES {
         return Some(load_telemetry_events(path, false).len());
     }
-    let raw = std::fs::read(path).ok()?;
-    let ops = raw
+    let mut file = std::fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(len - TAIL_SAMPLE_BYTES)).ok()?;
+    let mut tail = Vec::with_capacity(TAIL_SAMPLE_BYTES as usize);
+    file.read_to_end(&mut tail).ok()?;
+    let slice = match tail.iter().position(|&b| b == b'\n') {
+        Some(idx) if idx + 1 < tail.len() => &tail[idx + 1..],
+        _ => tail.as_slice(),
+    };
+    let tail_ops = slice
         .split(|&b| b == b'\n')
         .filter(|line| {
             let s = line.trim_ascii();
             s.first() == Some(&b'{') && s.last() == Some(&b'}')
         })
         .count();
-    Some(ops)
+    if tail_ops == 0 || slice.is_empty() {
+        return Some(tail_ops);
+    }
+    let est = ((len as u128 * tail_ops as u128) / slice.len() as u128).max(tail_ops as u128);
+    Some(est.min(usize::MAX as u128) as usize)
 }
 
 pub(crate) fn check_telemetry_ledger(routing: &RoutingHealthSummary) -> DoctorCheck {

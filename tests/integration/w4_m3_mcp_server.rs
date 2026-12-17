@@ -394,12 +394,31 @@ fn mcp_splice_single_stream_files_dryrun_rollback_disabled_and_telemetry() {
     assert!(!ws.read("src/app.ts").contains("99"));
 
     assert!(resp_is_error(&msgs[4]));
-    assert!(resp_text(&msgs[4]).contains("Line"));
-    assert!(!ws.exists("src/rollback_new.ts"));
+    let partial_txt = resp_text(&msgs[4]);
+    assert!(
+        partial_txt.contains("PARTIAL 1/2 written")
+            && partial_txt.contains("OK src/rollback_new.ts")
+            && partial_txt.contains("ERR src/app.ts:"),
+        "expected partial commit report: {partial_txt}"
+    );
+    // Partial commit commits valid file while leaving broken target untouched
+    assert!(ws.exists("src/rollback_new.ts"));
+    assert!(!ws.read("src/app.ts").contains("broken"));
+
+    // 0-written all-broken batch leaves disk untouched and emits 0 gains rows for failed target
+    let (code_rb, msgs_rb, _) = run_mcp_newline(
+        ws.path(),
+        &[
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aice_splice","arguments":{"code":"=== src/rollback_never.ts ===\nexport const broken = ({{{\n=== src/app.ts:App.inc ===\npublic inc(: { broken ==="}}}"#,
+        ],
+    );
+    assert_eq!(code_rb, 0);
+    assert!(resp_is_error(&msgs_rb[0]));
+    assert!(!ws.exists("src/rollback_never.ts"));
 
     let gains = ws.read(".aice_home/telemetry/gains.jsonl");
     assert!(gains.contains("\"s\":\"mcp\""), "gains missing s:mcp: {gains}");
-    let rollback_rows = gains.lines().filter(|l| l.contains("rollback_new")).count();
+    let rollback_rows = gains.lines().filter(|l| l.contains("rollback_never")).count();
     assert_eq!(rollback_rows, 0);
 
     // Trigger single-file failure telemetry and check errors.jsonl

@@ -8,6 +8,7 @@ mod cmd_doctor_hooks;
 pub mod cmd_read;
 pub mod cmd_verify;
 mod cmd_verify_args;
+pub mod cmd_verify_pipe;
 pub mod cmd_write;
 mod cmd_write_quotes;
 pub mod cmd_write_targets;
@@ -23,6 +24,7 @@ mod mcp_read_targets;
 mod mcp_roots;
 pub mod mcp_schemas;
 pub mod mcp_server;
+mod mcp_write_manifest;
 pub mod verify_fmt;
 
 use std::path::Path;

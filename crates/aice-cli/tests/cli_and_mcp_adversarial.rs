@@ -301,10 +301,10 @@ fn wave1_f16_failed_batch_splice_logs_honest_errors_across_cli_and_mcp() {
     let errs_path = cli_home.join("telemetry/errors.jsonl");
     let gains_before = std::fs::read_to_string(&gains_path).unwrap().lines().count();
 
-    // Failed multi-file batch rollback (SyntaxFirewall) -> 0 new gains rows, +1 errors.jsonl row
-    let bad_batch = "=== src/a.rs:alpha ===\npub fn alpha() -> i32 { 99 }\n=== src/b.rs:beta ===\npub fn beta( { {{{{\n";
+    // Failed multi-file batch rollback (0 written -> exit 2) -> 0 new gains rows, +1 errors.jsonl row
+    let bad_batch = "=== src/a.rs:alpha ===\npub fn alpha( { {{{{\n=== src/b.rs:beta ===\npub fn beta( { {{{{\n";
     let fail = run_aice(&["splice", "--stdin"], Some(bad_batch), &cli_dir, &cli_home);
-    assert_eq!(fail.status.code(), Some(1));
+    assert_eq!(fail.status.code(), Some(2));
     assert_eq!(std::fs::read_to_string(&gains_path).unwrap().lines().count(), gains_before);
     let errs_cli = std::fs::read_to_string(&errs_path).expect("CLI batch failure must create errors.jsonl");
     assert!(errs_cli.contains("\"surface\":\"cli\"") && errs_cli.contains("\"operation\":\"splice\""), "{errs_cli}");
@@ -313,7 +313,7 @@ fn wave1_f16_failed_batch_splice_logs_honest_errors_across_cli_and_mcp() {
     // Dry-run failed batch must NOT append to errors.jsonl
     let err_lines_before_dry = errs_cli.lines().count();
     let dry_fail = run_aice(&["splice", "--stdin", "--dry-run"], Some(bad_batch), &cli_dir, &cli_home);
-    assert_eq!(dry_fail.status.code(), Some(1));
+    assert_eq!(dry_fail.status.code(), Some(2));
     assert_eq!(std::fs::read_to_string(&errs_path).unwrap().lines().count(), err_lines_before_dry);
 
     // Pre-commit batch failure (--batch malformed JSON) also logs to errors.jsonl, 0 gains rows
@@ -342,7 +342,7 @@ fn wave1_f16_failed_batch_splice_logs_honest_errors_across_cli_and_mcp() {
     let mcp_msgs = concat!(
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"aice_splice\",\"arguments\":{\"filePath\":\"src/a.ts\",\"symbol\":\"alpha\",\"code\":\"export function alpha(): number { return 11; }\"}}}\n",
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"aice_splice\",\"arguments\":{\"filePath\":\"src/b.ts\",\"symbol\":\"beta\",\"code\":\"export function beta(): number { return 22; }\"}}}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"aice_splice\",\"arguments\":{\"code\":\"=== src/a.ts:alpha ===\\nexport function alpha(): number { return 33; }\\n=== src/b.ts:beta ===\\nexport function beta( { broken ===\\n\"}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"aice_splice\",\"arguments\":{\"code\":\"=== src/a.ts:alpha ===\\nexport function alpha( { broken ===\\n=== src/b.ts:beta ===\\nexport function beta( { broken ===\\n\"}}}\n",
     );
     let mcp_out = run_aice(&["mcp"], Some(mcp_msgs), &mcp_dir, &mcp_home);
     assert_eq!(mcp_out.status.code(), Some(0), "mcp stderr={}", String::from_utf8_lossy(&mcp_out.stderr));
@@ -585,11 +585,11 @@ fn wave3_f38_f39_f46_f49_dup_content_length_schema_mcp_dedup_and_error_only_gain
         "expected 3 failedRetryTurns (not 5): {f46_str}"
     );
 
-    // 4. F-49 E2E: Only 1 failing batch splice into fresh AICE_HOME (no gains.jsonl) -> failedRetryTurns: 1, spliceErrorRatePct: 100
+    // 4. F-49 E2E: Only 1 all-failing batch splice (0 written -> exit 2) into fresh AICE_HOME (no gains.jsonl) -> failedRetryTurns: 1, spliceErrorRatePct: 100
     let f49_home = dir.join("f49_home");
-    let bad_batch = "=== src/a.ts:alpha ===\nexport function alpha(): number { return 99; }\n=== src/b.ts:beta ===\nexport function beta( { broken ===\n";
+    let bad_batch = "=== src/a.ts:alpha ===\nexport function alpha( { broken ===\n=== src/b.ts:beta ===\nexport function beta( { broken ===\n";
     let f49_fail = run_aice(&["splice", "--stdin"], Some(bad_batch), &dir, &f49_home);
-    assert_eq!(f49_fail.status.code(), Some(1));
+    assert_eq!(f49_fail.status.code(), Some(2));
     assert!(!f49_home.join("telemetry/gains.jsonl").exists());
     assert!(f49_home.join("telemetry/errors.jsonl").is_file());
 

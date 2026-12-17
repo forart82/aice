@@ -14,17 +14,21 @@ fn w3_m4_universal_aice_read_full_auto_outline_binary_and_empty() {
     tw.write_bytes("bin/logo.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR");
     tw.write_bytes("src/disguised.txt", b"hello\x00world\xff\xfe");
 
-    // B-R1 & T2-F02-04: --ir and --ir --full emit AICE IR; default read emits native-first
-    for args in [&["read", "--ir", "src/math.ts"][..], &["read", "--ir", "--full", "src/math.ts"][..]] {
+    // B-R1 & T2-F02-04: default read, --ir, and --full emit AICE IR; --raw emits verbatim native
+    for args in [
+        &["read", "src/math.ts"][..],
+        &["read", "--ir", "src/math.ts"][..],
+        &["read", "--ir", "--full", "src/math.ts"][..],
+    ] {
         let out = tw.run_with_empty_path(args);
         assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr_str(&out));
         let txt = stdout_str(&out);
-        assert!(txt.contains("// file: src/math.ts\n"));
-        assert!(txt.contains("module typescript"));
-        assert!(txt.contains("Calculator"));
-        assert!(!txt.contains("export interface CalcResult {"));
+        assert!(txt.contains("// file: src/math.ts"), "{txt}");
+        assert!(txt.contains("(typescript)"), "{txt}");
+        assert!(txt.contains("Calculator"), "{txt}");
+        assert!(!txt.contains("export interface CalcResult {"), "{txt}");
     }
-    let nat = tw.run_with_empty_path(&["read", "src/math.ts"]);
+    let nat = tw.run_with_empty_path(&["read", "--raw", "src/math.ts"]);
     assert_eq!(nat.status.code(), Some(0));
     assert!(stdout_str(&nat).contains("export interface CalcResult {"));
 
@@ -354,18 +358,18 @@ fn w3_m4_polyglot_aice_read_cyclic_diamond_and_path_fuzzy() {
     );
     assert_eq!(poly.status.code(), Some(0), "{}", stderr_str(&poly));
     let pt = stdout_str(&poly);
-    for mod_hdr in [
-        "module python",
-        "module rust",
-        "module main",
-        "module toml",
-        "module sql",
-        "module prisma",
-        "module graphql",
-        "module cypher",
-        "module twig",
+    for lang_tag in [
+        "(python)",
+        "(rust)",
+        "(go)",
+        "(toml)",
+        "(sql)",
+        "(prisma)",
+        "(graphql)",
+        "(cypher)",
+        "(twig)",
     ] {
-        assert!(pt.contains(mod_hdr), "Missing '{mod_hdr}' in polyglot AICE output:\n{pt}");
+        assert!(pt.contains(lang_tag), "Missing '{lang_tag}' in polyglot AICE output:\n{pt}");
     }
 }
 
@@ -485,7 +489,7 @@ fn w3_m4_r2_multiline_search_line_bounds_ordinals_late_nul_and_cli_fixes() {
     // Fix 7: read --outline -d 2 does not trigger --deps
     let ro = tw.run_isolated(&["read", "src/app.ts", "--outline", "-d", "2"], true);
     assert_eq!(ro.status.code(), Some(0));
-    assert!(!stdout_str(&ro).contains("src/math.ts"));
+    assert!(!stdout_str(&ro).contains("// file: src/math.ts"));
 
     // Fix 8: find --max-tokens 20 & --max-tokens 0 stay within budget
     for i in 0..10 {

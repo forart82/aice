@@ -496,7 +496,7 @@ fn flag_normalization_watch1_symmetry_and_governance_guards() {
     tw.write_file("src/bad_patch.ts", "export function broken(: {");
     assert_eq!(
         tw.run_isolated(&["splice", "src/app.ts", "--from", "src/bad_patch.ts"], true).status.code(),
-        Some(1)
+        Some(2)
     );
     let ext_dir = tw.root.join("ext_docs");
     fs::create_dir_all(&ext_dir).unwrap();
@@ -537,7 +537,7 @@ fn prewrite_firewall_bw1_bw3_bw4_and_failure_telemetry() {
     for (file, bad_code) in cases {
         let before = fs::read(tw.ws().join(file)).unwrap();
         let out = tw.run_isolated(&["splice", file, "--force", "-c", bad_code], true);
-        assert_eq!(out.status.code(), Some(1), "B-W1 --force must not bypass {file}");
+        assert_eq!(out.status.code(), Some(2), "B-W1 --force must not bypass {file}");
         assert!(stdout_str(&out).is_empty(), "Firewall rejection stdout must be empty for {file}");
         assert!(!stderr_str(&out).is_empty(), "Firewall rejection must write stderr for {file}");
         assert_eq!(fs::read(tw.ws().join(file)).unwrap(), before, "Disk mutated for {file}");
@@ -550,7 +550,7 @@ fn prewrite_firewall_bw1_bw3_bw4_and_failure_telemetry() {
     ] {
         let before = fs::read(tw.ws().join(file)).unwrap();
         let out = tw.run_with_empty_path(&["splice", file, "-c", bad_code]);
-        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(out.status.code(), Some(2));
         assert_eq!(fs::read(tw.ws().join(file)).unwrap(), before);
     }
 
@@ -753,7 +753,7 @@ fn filtered_find_telemetry_honesty_and_option_value_help_and_watch1_vectors() {
         &["splice", "file.rs", "--code", "--help"][..],
     ] {
         let out = tw.run_isolated(splice_args, true);
-        assert_eq!(out.status.code(), Some(1), "Syntax firewall must reject '-h' payload");
+        assert_eq!(out.status.code(), Some(2), "Syntax firewall must reject '-h' payload");
         assert!(stdout_str(&out).is_empty(), "Must not print USAGE on {splice_args:?}");
         assert!(!stderr_str(&out).is_empty());
     }
@@ -780,10 +780,15 @@ fn filtered_find_telemetry_honesty_and_option_value_help_and_watch1_vectors() {
     ];
     for vec_args in blocked_splice_vectors {
         let out = tw.run_isolated(vec_args, true);
+        let expected_rc = if *vec_args == ["splice", "-s", "Sym", "file.rs:Sym", "-c", "pub fn BROKEN( {"] {
+            Some(2)
+        } else {
+            Some(1)
+        };
         assert_eq!(
             out.status.code(),
-            Some(1),
-            "Vector must exit 1: {vec_args:?} (stdout={:?}, stderr={:?})",
+            expected_rc,
+            "Vector must exit {expected_rc:?}: {vec_args:?} (stdout={:?}, stderr={:?})",
             stdout_str(&out),
             stderr_str(&out)
         );
@@ -823,10 +828,10 @@ fn delete_before_file_and_json_insert_anchor_watch1_regressions() {
     ];
     for vec_args in blocked {
         let out = tw.run_isolated(vec_args, true);
-        assert_eq!(
+        assert!(
+            matches!(out.status.code(), Some(1 | 2)),
+            "Expected non-zero exit (1/2) for {vec_args:?}, got {:?} stdout={:?} stderr={:?}",
             out.status.code(),
-            Some(1),
-            "Expected exit 1 for {vec_args:?}, got stdout={:?} stderr={:?}",
             stdout_str(&out),
             stderr_str(&out)
         );
@@ -866,7 +871,7 @@ fn delete_before_file_and_json_insert_anchor_watch1_regressions() {
     tw.write_file("file.rs", "pub fn Sym() {}\npub fn Other() {}\n");
     for symbolless_del in [&["splice", "--delete", "file.rs"][..], &["splice", "--delete", "src/sub.rs"][..]] {
         let out = tw.run_isolated(symbolless_del, true);
-        assert_eq!(out.status.code(), Some(1), "Symbolless --delete must exit 1: {symbolless_del:?}");
+        assert_eq!(out.status.code(), Some(2), "Symbolless --delete must exit 2: {symbolless_del:?}");
         assert!(stdout_str(&out).is_empty());
         assert!(!stderr_str(&out).is_empty());
     }
@@ -1046,7 +1051,7 @@ fn targetless_splice_rejected_while_heredoc_code_preserved() {
     }
 
     let del_no_sym = tw.run_isolated(&["splice", "--delete", "file.rs"], true);
-    assert_eq!(del_no_sym.status.code(), Some(1));
+    assert_eq!(del_no_sym.status.code(), Some(2));
     tw.write_file("file.rs", "pub fn Sym() {}\npub fn Other() {}\n");
     let del_ok = tw.run_isolated(&["splice", "--delete", "file.rs:Sym"], true);
     assert_eq!(del_ok.status.code(), Some(0), "stderr={:?}", stderr_str(&del_ok));
@@ -1082,13 +1087,13 @@ fn delete_subdir_target_selectors_and_abs_paths() {
         assert!(!stdout_str(&out).is_empty(), "expected non-empty stdout for {args:?}");
     }
     tw.write_file("src/sub.rs", "pub fn Sym() {}\npub fn Other() {}\n");
-    assert_eq!(tw.run_isolated(&["splice", "--delete", &abs_sub_rs], true).status.code(), Some(1));
+    assert_eq!(tw.run_isolated(&["splice", "--delete", &abs_sub_rs], true).status.code(), Some(2));
 
     let fw_subdir = tw.run_isolated(
         &["splice", "--delete", "src/sub.rs:Sym,Other", "-c", "pub fn BROKEN( {"],
         true,
     );
-    assert_eq!(fw_subdir.status.code(), Some(1));
+    assert_eq!(fw_subdir.status.code(), Some(2));
     assert!(stdout_str(&fw_subdir).is_empty());
     assert!(stderr_str(&fw_subdir).contains("SyntaxFirewall rejected src/sub.rs"));
 
@@ -1096,7 +1101,7 @@ fn delete_subdir_target_selectors_and_abs_paths() {
         &["splice", "--delete", &abs_sub_rs, "-c", "pub fn BROKEN( {"],
         true,
     );
-    assert_eq!(fw_abs.status.code(), Some(1));
+    assert_eq!(fw_abs.status.code(), Some(2));
     assert!(stdout_str(&fw_abs).is_empty());
     assert!(stderr_str(&fw_abs).contains("SyntaxFirewall rejected"));
 

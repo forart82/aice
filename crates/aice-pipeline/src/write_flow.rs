@@ -102,7 +102,8 @@ pub(crate) fn run(
         .as_deref()
         .map(|p| (count_cl100k(p) as isize).min(base_tok))
         .unwrap_or(base_tok);
-    let (native_wire_tok, aice_wire_tok) = if report.exit_code == 0 {
+    let has_written = report.exit_code == 0 || !report.written_files.is_empty();
+    let (native_wire_tok, aice_wire_tok) = if has_written {
         (
             count_cl100k(&report.native_write_input),
             count_cl100k(&report.aice_write_input),
@@ -111,7 +112,7 @@ pub(crate) fn run(
         (0, 0)
     };
     let wire_out_delta = native_wire_tok as isize - aice_wire_tok as isize;
-    let write_wire_payloads = (report.exit_code == 0).then(|| {
+    let write_wire_payloads = has_written.then(|| {
         (
             report.native_write_input.clone(),
             report.aice_write_input.clone(),
@@ -126,18 +127,26 @@ pub(crate) fn run(
         ..SealRichMeta::default()
     };
 
-    let stdout_payload = if report.exit_code != 0 {
-        let diag = if report.emitted_output.ends_with('\n') {
-            report.emitted_output
-        } else {
-            format!("{}\n", report.emitted_output)
-        };
-        meta.stderr_payload = format!("❌ Error splicing {file_label}: {diag}");
+    let stdout_payload = if report.exit_code == 2 || (!has_written && report.exit_code != 0) {
         let payloads = effective_op.inline_payloads();
         if !payloads.is_empty() {
             meta.wasted_input_tokens = Some(count_cl100k(&payloads.join("\n")));
         }
-        String::new()
+        if let Some(info) = report.json_info {
+            format_splice_json_with_wire(&info, 0, 0, 0, None)
+        } else {
+            let diag = if report.emitted_output.ends_with('\n') {
+                report.emitted_output
+            } else {
+                format!("{}\n", report.emitted_output)
+            };
+            meta.stderr_payload = if diag.starts_with("ERR ") {
+                format!("❌ Error splicing {file_label}:\n{diag}")
+            } else {
+                format!("❌ Error splicing {file_label}: {diag}")
+            };
+            String::new()
+        }
     } else if let Some(mut info) = report.json_info {
         refine_hunk_json_info(&mut info, &pre_disk);
         let diff_str = op.diff.then(|| compute_splice_diff(&info, &pre_disk, op.dry_run));
@@ -198,14 +207,18 @@ pub(crate) fn run(
                 .emitted_output
                 .replace(TOKENS_SAVED_PLACEHOLDER, &saved.to_string());
         }
-        rendered
+        if op.diff && !op.dry_run {
+            strip_false_dry_run_prefix(&rendered)
+        } else {
+            rendered
+        }
     } else if op.diff && !op.dry_run {
         strip_false_dry_run_prefix(&report.emitted_output)
     } else {
         report.emitted_output
     };
 
-    let record_ledger = if report.exit_code != 0 && report.is_batch_rollback {
+    let record_ledger = if report.exit_code == 2 && report.is_batch_rollback {
         false
     } else {
         !op.dry_run

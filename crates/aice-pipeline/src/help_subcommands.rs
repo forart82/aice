@@ -10,7 +10,7 @@ pub(crate) fn render_core_subcommand_help(cmd: &str) -> Option<&'static str> {
 }
 
 const READ_HELP: &str = "\
-aice read - Read files, symbols, intra-blocks, or ranges in universal AICE IR
+aice read - Read files, symbols, intra-blocks, or ranges in default AICE IR + 4Q context
 
 USAGE:
   aice read [OPTIONS] <TARGETS>...
@@ -26,6 +26,7 @@ OPTIONS:
   --outline              Emit structural AST outline across targets
   --outline-target       Emit outline for the primary target only
   --full                 Expand 120L auto-outline threshold (still emits AICE IR)
+  --raw                  Emit verbatim native disk lines (disables AICE IR, git, relations, idioms)
   --files                List matched workspace files (optional filter pattern)
   --compact              Compact AICE IR output (default)
   --no-compact           Disable compact formatting in AICE IR
@@ -55,7 +56,7 @@ EXAMPLES:
 ";
 
 const SEARCH_HELP: &str = "\
-aice search - 4-tier ranked search with AICE IR transformation
+aice search - 4-tier ranked search with Turn-First 4Q context (symbol, git, relations, also-in, IR)
 
 USAGE:
   aice search [OPTIONS] <PATTERN> [TARGETS]...
@@ -114,7 +115,7 @@ EXAMPLES:
 ";
 
 const SPLICE_HELP: &str = "\
-aice splice - Atomic AST, hunk, range, and multi-file batch write engine
+aice splice - Partial-commit native AST, hunk, range, and batch write engine (exit 0=ok, 1=partial, 2=none)
 
 USAGE:
   aice splice [OPTIONS] [PATH] [SYMBOL]
@@ -151,9 +152,14 @@ OPTIONS:
   -h, --help             Show this help and exit
 
 HEREDOC & HUNKS:
-  === path/to/file.rs:Sym ===         Target file + selector header
+  === path/to/file.rs:Sym ===         Target file + selector header (native code; active $idiom(...) auto-expands)
   === path/to/file.rs:Sym === --delete  Delete target section
   <<< ... === ... >>>                 Contextual search/replace hunk block
+
+EXIT CODES:
+  0  All target files validated and committed atomically
+  1  Partial commit: valid files committed (OK), broken files untouched (ERR file:line:col)
+  2  Zero files written (all failed validation/matching)
 
 EXAMPLES:
   aice splice src/app.rs -s greet -c 'pub fn greet() -> i32 { 42 }'

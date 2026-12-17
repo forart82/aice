@@ -143,7 +143,7 @@ fn cli_search_accepts_file_flag_ignore_case_fixed_strings_and_context_aliases() 
     let r1 = tw.run(&["search", "-f", "codec.go", "DecodeHeaderBlock|EncodeHeaderBlock"], None);
     let out1 = stdout_str(&r1);
     assert_eq!(r1.status.code(), Some(0), "search -f failed: stderr={}", String::from_utf8_lossy(&r1.stderr));
-    assert!(out1.contains("codec.go") && !out1.contains("other.go"), "expected only codec.go:\n{out1}");
+    assert!(out1.contains("// #1") && out1.contains("codec.go") && !out1.contains("// #2"), "expected only codec.go as search hit:\n{out1}");
 
     // Case-insensitive search -i
     let r2 = tw.run(&["search", "-i", "--file=codec.go", "decodeheaderblock"], None);
@@ -244,12 +244,15 @@ fn batch_splice_handles_spurious_close_before_sep_multiline_inline_and_reports_f
         ">>>\n",
     );
     let r4 = tw.run(&["splice", "--stdin"], Some(stream4));
-    let err4 = String::from_utf8_lossy(&r4.stderr);
-    assert_ne!(r4.status.code(), Some(0));
-    assert!(err4.contains("Hunk search block did not match target scope"), "err4={err4}");
-    assert!(err4.contains("ring.hpp"), "batch mismatch must identify failing file ring.hpp: {err4}");
-    // Atomicity: codec.go must NOT have been mutated!
-    assert!(tw.read_file("codec.go").contains("return x + 1"), "atomic rollback violated");
+    let out4 = stdout_str(&r4);
+    assert_eq!(r4.status.code(), Some(1), "partial commit must exit 1");
+    assert!(out4.contains("PARTIAL 1/2 written"), "out4={out4}");
+    assert!(out4.contains("OK codec.go"), "out4={out4}");
+    assert!(out4.contains("Hunk search block did not match target scope"), "out4={out4}");
+    assert!(out4.contains("ERR ring.hpp:"), "batch mismatch must identify failing file ring.hpp: {out4}");
+    // Partial commit: valid codec.go commits cleanly while failing ring.hpp stays untouched
+    assert!(tw.read_file("codec.go").contains("return x + 2"), "valid sibling should commit");
+    assert!(tw.read_file("ring.hpp").contains("int oldest = head_;"), "failing file must stay untouched");
 
     // 5. Hostile: empty search block with spurious >>> (`<<<\n>>>\n===\nnew\n>>>`) MUST still fail
     let stream5 = "=== codec.go ===\n<<<\n>>>\n===\n// bad\n>>>\n";

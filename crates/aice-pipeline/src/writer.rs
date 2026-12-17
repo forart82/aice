@@ -83,14 +83,18 @@ impl StdoutWriter {
         let payload = out.payload();
         let err = out.stderr_payload();
         if code != 0 {
-            let msg = if !err.trim().is_empty() {
-                err.trim()
-            } else if !payload.trim().is_empty() {
-                payload.trim()
+            let err_trim = err.trim();
+            let pay_trim = payload.trim();
+            let msg = if !pay_trim.is_empty() && !err_trim.is_empty() {
+                format!("{pay_trim}\n{err_trim}")
+            } else if !err_trim.is_empty() {
+                err_trim.to_string()
+            } else if !pay_trim.is_empty() {
+                pay_trim.to_string()
             } else {
-                "AICE tool execution failed"
+                "AICE tool execution failed".to_string()
             };
-            Self::emit_mcp_tool_error(id, msg, framed);
+            Self::emit_mcp_tool_error(id, &msg, framed);
         } else {
             let err_trim = err.trim();
             let text = if !payload.is_empty() && !err_trim.is_empty() {

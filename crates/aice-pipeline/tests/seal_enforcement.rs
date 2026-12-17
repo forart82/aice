@@ -431,7 +431,7 @@ fn meter_and_seal_error_path_telemetry_invariants_and_operation_targets() {
     let gov3 = authorize(PipelineRequest::new(bad_write, dir.clone(), OutputSurface::Cli)).unwrap();
     let exec3 = DefaultPipelineExecutor.execute_write(gov3).unwrap();
     let m3 = meter_and_seal_to(exec3, Some(&gains));
-    assert_eq!(m3.exit_code(), 1);
+    assert_eq!(m3.exit_code(), 2);
     let expected_wasted = Some(count_cl100k("pub fn missing_fn() { let x = 1; }"));
     assert_eq!(m3.summary().native_cl100k, 0);
     assert_eq!(m3.summary().saved_cl100k, -(m3.summary().aice_cl100k as isize));
@@ -645,4 +645,41 @@ fn wave3_f39_mcp_schemas_expose_required_empty_array_on_both_tools() {
         aice_telemetry::economics_reconcile::mcp_schema_budget_cl100k(),
         aice_telemetry::count_cl100k(&tools_val.to_compact_string())
     );
+}
+
+#[test]
+fn step17_seal_verify_output_requires_admin_governed_token() {
+    use aice_pipeline::seal_verify_output;
+
+    let dir = make_temp_project("seal_verify_token", true);
+    let admin_req = PipelineRequest::new(
+        AdminOp { action: AdminAction::Version },
+        dir.clone(),
+        OutputSurface::Cli,
+    );
+    let gov = authorize_admin(admin_req).expect("authorize admin token");
+    let ok_out = seal_verify_output(
+        gov.state(),
+        "cargo test",
+        "test result: ok. 5 passed; 0 failed",
+        "PASS (cargo test): 5 test(s) ok\n".to_string(),
+        String::new(),
+        0,
+    );
+    assert_eq!(ok_out.exit_code(), 0);
+    assert!(ok_out.payload().contains("PASS (cargo test)"));
+    assert!(ok_out.summary().native_chars > 0);
+    assert!(ok_out.summary().aice_chars > 0);
+
+    let fail_out = seal_verify_output(
+        gov.state(),
+        "cargo test",
+        "error[E0308]: mismatched types",
+        "error[E0308]: mismatched types\n".to_string(),
+        String::new(),
+        101,
+    );
+    assert_eq!(fail_out.exit_code(), 101);
+    assert!(fail_out.payload().contains("E0308"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

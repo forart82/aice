@@ -131,6 +131,7 @@ dependencies = [
  "aice-batch-write",
  "aice-find-engine",
  "aice-governance",
+ "aice-idioms",
  "aice-lang-registry",
  "aice-telemetry",
 ]

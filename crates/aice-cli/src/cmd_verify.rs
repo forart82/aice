@@ -1,8 +1,8 @@
 //! Opt-in `aice verify` compact test & build runner.
 //!
-//! Architectural invariant (`SPEC.md`): this is the SOLE module in `crates/*/src/**`
-//! permitted to invoke `std::process::Command`, strictly opt-in via `aice verify`
-//! and never reachable from `read`, `search`, `find`, `splice`, or `mcp`.
+//! Architectural invariant (`SPEC.md`): one of strictly two audited `std::process::Command`
+//! boundaries (`cmd_verify.rs` opt-in runner and read-only `git_meta.rs`), never reachable
+//! from `read`, `search`, `find`, `splice`, or `mcp`.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -11,7 +11,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use aice_governance::{GovernanceError, find_project_root, load_config_checked};
+use aice_governance::{
+    AdminAction, AdminOp, GovernanceError, OutputSurface, PipelineRequest, authorize_admin,
+    find_project_root, load_config_checked,
+};
 use aice_pipeline::{StdoutWriter, seal_verify_output};
 use aice_telemetry::{RecordTelemetryErrorInput, record_error_event};
 
@@ -20,9 +23,12 @@ pub use crate::cmd_verify_args::{
     check_watchdog_deadline, parse_verify_args,
 };
 use crate::cmd_verify_args::{
-    PipeCapture, command_needs_bash, effective_timeout, elapsed_millis_u64,
-    is_simple_shell_command, needs_shell_single_arg, spawn_pipe_reader, wait_pipes_bounded,
+    command_needs_bash, effective_timeout, is_simple_shell_command, needs_shell_single_arg,
 };
+pub use crate::cmd_verify_pipe::{
+    BoundedPipeBuffer, MAX_PIPE_CAPTURE_BYTES, MAX_VERIFY_CAPTURE_BYTES,
+};
+use crate::cmd_verify_pipe::{PipeCapture, elapsed_millis_u64, spawn_pipe_reader, wait_pipes_bounded};
 use crate::verify_fmt::compact_verify_output;
 
 const TIMEOUT_EXIT_CODE: i32 = 124;
@@ -134,7 +140,7 @@ fn execute_command(
         if cap.done.load(Ordering::Acquire) {
             let _ = cap.handle.join();
         }
-        cap.buf.lock().map(|g| g.clone()).unwrap_or_default()
+        cap.buf.lock().map(|g| g.finalize()).unwrap_or_default()
     };
 
     Ok(ExecResult {
@@ -227,8 +233,16 @@ pub fn run_verify(op: VerifyOp, cwd: &Path) -> i32 {
             msg
         }
     };
+    let gov_req = PipelineRequest::new(
+        AdminOp { action: AdminAction::Version },
+        cwd.to_path_buf(),
+        OutputSurface::Cli,
+    );
+    let Ok(gov) = authorize_admin(gov_req) else {
+        return 1;
+    };
     let sealed = seal_verify_output(
-        &root,
+        gov.state(),
         &short_label,
         &combined,
         compacted,

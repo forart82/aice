@@ -91,7 +91,7 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
         outline_target: false,
         full: false,
         raw: false,
-        ir: false,
+        ir: true,
         depth: None,
         symbol: None,
         search: None,

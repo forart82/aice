@@ -39,9 +39,18 @@ pub(crate) fn run(
             create_claude_md,
             json,
         } => {
-            let (report, sync) =
+            let (mut report, mut sync) =
                 set_project_enabled_with_opts(dir, true, *mode, *force, *create_claude_md)
                     .map_err(PipelineError::Execution)?;
+            if let Some(idiom_sync) = crate::idiom_support::sync_pinned_idioms_for_enable(
+                &report.project_root,
+                report.mode,
+                *force,
+                *create_claude_md,
+            ) {
+                report = report.with_sync(&idiom_sync);
+                sync = idiom_sync;
+            }
             let out = if *json {
                 report.to_json_string()
             } else {
@@ -137,8 +146,17 @@ fn run_config(
     }
     let mut err = String::new();
     let report = if enable {
-        let (rep, sync) =
+        let (mut rep, mut sync) =
             set_project_enabled(dir, true, force).map_err(PipelineError::Execution)?;
+        if let Some(idiom_sync) = crate::idiom_support::sync_pinned_idioms_for_enable(
+            &rep.project_root,
+            rep.mode,
+            force,
+            false,
+        ) {
+            rep = rep.with_sync(&idiom_sync);
+            sync = idiom_sync;
+        }
         if let Some(reason) = sync.skipped_reason {
             err = format!("warning: {reason}\n");
         }

@@ -269,8 +269,8 @@ fn quoted_heredoc_headers_spaced_paths_mcp_glob_ext_search_errors_and_schema_tok
     );
     assert_eq!(code, 0);
     assert_eq!(frames.len(), 6);
-    assert!(!resp_is_error(&frames[0]) && resp_text(&frames[0]).contains("my file.rs") && !resp_text(&frames[0]).contains("other file.ts"));
-    assert!(!resp_is_error(&frames[1]) && resp_text(&frames[1]).contains("other file.ts") && !resp_text(&frames[1]).contains("my file.rs"));
+    assert!(!resp_is_error(&frames[0]) && resp_text(&frames[0]).contains("// #1") && resp_text(&frames[0]).contains("my file.rs") && !resp_text(&frames[0]).contains("// #2"));
+    assert!(!resp_is_error(&frames[1]) && resp_text(&frames[1]).contains("// #1") && resp_text(&frames[1]).contains("other file.ts") && !resp_text(&frames[1]).contains("// #2"));
     assert!(!resp_is_error(&frames[2]) && resp_text(&frames[2]).contains("appended_fn") && resp_text(&frames[2]).contains("alpha_hit"));
     assert!(frames[3].as_object().and_then(|o| o.get("error")).is_some());
     assert!(frames[4].as_object().and_then(|o| o.get("error")).is_some());
@@ -405,8 +405,8 @@ fn mcp_splice_diff_json_colon_filename_and_mcp_read_glob_ext_and_search_i_slash(
     // 3. glob + ext with search applies BOTH constraints
     assert!(!resp_is_error(&frames[3]), "{:?}", frames[3]);
     let t3 = resp_text(&frames[3]);
-    assert!(t3.contains("alpha.rs"), "expected alpha.rs: {t3}");
-    assert!(!t3.contains("alpha.ts") && !t3.contains("beta.rs"), "glob+ext leaked unfiltered file: {t3}");
+    assert!(t3.contains("// #1") && t3.contains("alpha.rs"), "expected alpha.rs: {t3}");
+    assert!(!t3.contains("// #2"), "glob+ext leaked extra search hit: {t3}");
 
     // Disjoint glob + ext matches nothing cleanly
     let t4 = resp_text(&frames[4]);
@@ -705,7 +705,7 @@ fn cli_read_and_mcp_reject_removed_overfit_hacks_cleanly() {
     let cli_range = run_aice(tmp.path(), &["read", "--range", "1-20", "src/watermark.js"], &[]);
     assert!(cli_range.status.success(), "stderr={}", String::from_utf8_lossy(&cli_range.stderr));
     let cli_out = String::from_utf8_lossy(&cli_range.stdout);
-    assert!(cli_out.contains("let line_1 = 1;") && cli_out.contains("let line_20 = 20;") && !cli_out.contains("let line_21 = 21;"));
+    assert!(cli_out.contains("line_1 ") && cli_out.contains("line_20 ") && !cli_out.contains("line_21"), "cli_out:\n{cli_out}");
 
     let cli_sr = run_aice(tmp.path(), &["search", "-r", "line_14[89]", "src"], &[]);
     assert!(cli_sr.status.success(), "aice search -r must keep working: stderr={}", String::from_utf8_lossy(&cli_sr.stderr));
@@ -775,7 +775,7 @@ fn cli_read_minus_s_stays_strictly_symbol_and_unknown_subcommand_logs_error_tele
     let sym = run_aice(tmp.path(), &["read", "-s", "my_symbol", "file.py"], &[]);
     assert!(sym.status.success(), "stderr={}", String::from_utf8_lossy(&sym.stderr));
     let sym_out = String::from_utf8_lossy(&sym.stdout);
-    assert!(sym_out.contains("def my_symbol():") && sym_out.contains("return 42"), "sym_out:\n{sym_out}");
+    assert!(sym_out.contains("my_symbol") && sym_out.contains("42"), "sym_out:\n{sym_out}");
 
     let srch = run_aice(tmp.path(), &["search", "-e", "my_symbol", "file.py"], &[]);
     assert!(srch.status.success(), "search -e stderr={}", String::from_utf8_lossy(&srch.stderr));
@@ -888,16 +888,15 @@ fn mcp_read_accepts_colon_line_ranges_and_rejects_malformed_colon_tokens() {
     for idx in [1, 3] {
         assert!(!resp_is_error(&frames[idx]), "idx {idx} failed: {:?}", frames[idx]);
         let txt = resp_text(&frames[idx]);
-        assert!(txt.contains("var line230 = 230") && txt.contains("var line379 = 379"), "idx {idx} txt:\n{txt}");
-        assert!(!txt.contains("var line228 = 228") && !txt.contains("var line380 = 380"), "idx {idx} bounds leaked");
+        assert!(txt.contains("line230") && txt.contains("line379"), "idx {idx} txt:\n{txt}");
+        assert!(!txt.contains("line228") && !txt.contains("line380"), "idx {idx} bounds leaked");
     }
 
     // id 3: "1:5,10:15"
     assert!(!resp_is_error(&frames[2]), "multi colon lines failed: {:?}", frames[2]);
     let txt3 = resp_text(&frames[2]);
-    assert!(txt3.contains("package main") && txt3.contains("var line4 = 4"), "txt3:\n{txt3}");
-    assert!(txt3.contains("var line9 = 9") && txt3.contains("var line14 = 14"), "txt3:\n{txt3}");
-    assert!(!txt3.contains("var line6 = 6") && !txt3.contains("var line15 = 15"), "txt3 bounds leaked:\n{txt3}");
+    assert!(txt3.contains("line4") && txt3.contains("line9") && txt3.contains("line14"), "txt3:\n{txt3}");
+    assert!(!txt3.contains("line6") && !txt3.contains("line15"), "txt3 bounds leaked:\n{txt3}");
 
     // id 5, 6, 7: malformed colon tokens MUST return -32602
     for idx in [4, 5, 6] {

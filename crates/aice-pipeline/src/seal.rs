@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use aice_governance::{OutputSurface, find_project_root};
+use aice_governance::{AdminGoverned, OutputSurface, find_project_root};
 use aice_telemetry::{
     RecordTelemetryErrorInput, TelemetryOpKind, TelemetryRichInput, TelemetrySummary, count_cl100k,
     meter_rich_payload, meter_rich_payload_with_write_wire, record_cli_failure_telemetry,
@@ -67,7 +67,30 @@ pub fn meter_and_seal_to(
             wasted_input_tokens: exec.wasted_input_tokens(),
             explicit_telemetry_path,
         });
-        if exec.wasted_input_tokens().is_some() {
+        if exec.write_wire_payloads().is_some() {
+            meter_rich_payload_with_write_wire(
+                &TelemetryRichInput {
+                    project_root: exec.project_root(),
+                    file_label: exec.file_label(),
+                    op_kind: exec.op_kind(),
+                    surface_label,
+                    raw_baseline: exec.raw_baseline_payload(),
+                    emitted_payload: exec.emitted_payload(),
+                    realistic_native_payload: exec.realistic_native_payload(),
+                    multi_files: exec.multi_files(),
+                    language: exec.language(),
+                    agent: None,
+                    is_search_mode: exec.is_search_mode(),
+                    preserved_trivia_tokens: exec.preserved_trivia_tokens(),
+                    wasted_input_tokens: exec.wasted_input_tokens(),
+                    explicit_telemetry_path,
+                    record_ledger: exec.record_ledger(),
+                    should_meter_bpe: exec.should_meter_bpe(),
+                },
+                exec.write_wire_payloads(),
+            )
+            .summary
+        } else if exec.wasted_input_tokens().is_some() {
             meter_rich_payload(&TelemetryRichInput {
                 project_root: exec.project_root(),
                 file_label: "<cli-error>",
@@ -134,13 +157,18 @@ pub fn meter_and_seal_to(
 }
 
 pub fn seal_verify_output(
-    project_root: &Path,
+    governed: &AdminGoverned,
     cmd_label: &str,
     raw_combined: &str,
     emitted_payload: String,
     stderr_payload: String,
     exit_code: i32,
 ) -> MeteredOutput {
+    let project_root = governed.project_root();
+    let surface_label = match governed.surface() {
+        OutputSurface::Cli => "cli",
+        OutputSurface::Mcp => "mcp",
+    };
     if exit_code != 0 {
         let err_msg = if !stderr_payload.trim().is_empty() {
             stderr_payload.as_str()
@@ -159,7 +187,7 @@ pub fn seal_verify_output(
             project_root: Some(project_root),
             file_path: Some(cmd_label),
             operation: "verify",
-            surface: "cli",
+            surface: surface_label,
             agent: None,
             error_message: msg,
             wasted_input_tokens: None,
@@ -170,7 +198,7 @@ pub fn seal_verify_output(
         project_root,
         file_label: cmd_label,
         op_kind: TelemetryOpKind::Context,
-        surface_label: "cli",
+        surface_label,
         raw_baseline: raw_combined,
         emitted_payload: &emitted_payload,
         realistic_native_payload: Some(raw_combined),

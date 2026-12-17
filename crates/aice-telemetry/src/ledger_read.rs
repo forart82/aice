@@ -1,11 +1,14 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::env::{is_ephemeral_path, resolve_routing_path_with, std_env};
 use crate::ledger::resolve_gains_path;
 use crate::record::TelemetryEvent;
 use crate::routing::{RoutingEvent, RoutingHealthSummary, compute_routing_stats};
+
+pub const DOCTOR_LEDGER_FAST_PATH_BYTES: u64 = 256 * 1024;
+const DOCTOR_TAIL_SAMPLE_BYTES: u64 = 64 * 1024;
 
 pub(crate) fn stream_jsonl_lines(path: &Path, mut on_line: impl FnMut(&str)) -> std::io::Result<()> {
     let file = File::open(path)?;
@@ -77,6 +80,59 @@ pub fn load_routing_events_for_ledger(
     out
 }
 
+fn stream_tail_jsonl_lines(
+    path: &Path,
+    max_bytes: u64,
+    mut on_line: impl FnMut(&str),
+) -> std::io::Result<()> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let skipped_head = len > max_bytes;
+    if skipped_head {
+        file.seek(SeekFrom::Start(len - max_bytes))?;
+    }
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut buf = Vec::with_capacity(4096);
+    if skipped_head {
+        let _ = reader.read_until(b'\n', &mut buf)?;
+    }
+    loop {
+        buf.clear();
+        let n = reader.read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            continue;
+        };
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            on_line(trimmed);
+        }
+    }
+    Ok(())
+}
+
+fn load_tail_telemetry_events(ledger_path: &Path, max_bytes: u64) -> Vec<TelemetryEvent> {
+    let mut events = Vec::new();
+    let _ = stream_tail_jsonl_lines(ledger_path, max_bytes, |trimmed| {
+        if let Some(ev) = TelemetryEvent::from_json_line(trimmed) {
+            events.push(ev);
+        }
+    });
+    events
+}
+
+fn load_tail_routing_events(routing_path: &Path, max_bytes: u64) -> Vec<RoutingEvent> {
+    let mut events = Vec::new();
+    let _ = stream_tail_jsonl_lines(routing_path, max_bytes, |trimmed| {
+        if let Some(ev) = RoutingEvent::from_json_line(trimmed) {
+            events.push(ev);
+        }
+    });
+    events
+}
+
 pub fn check_routing_ledger_health() -> RoutingHealthSummary {
     let gains_path = resolve_gains_path();
     let routing_path = resolve_routing_path_with(None, &std_env);
@@ -92,8 +148,16 @@ pub fn check_routing_ledger_health() -> RoutingHealthSummary {
     let exists = routing_path.is_file();
     let (readable, writable, routing_events) = if exists {
         let r = File::open(&routing_path).is_ok();
-        let w = std::fs::metadata(&routing_path).is_ok_and(|m| !m.permissions().readonly());
-        let evs = if r { load_routing_events(&routing_path, false) } else { Vec::new() };
+        let meta = std::fs::metadata(&routing_path).ok();
+        let w = meta.as_ref().is_some_and(|m| !m.permissions().readonly());
+        let len = meta.as_ref().map_or(0, std::fs::Metadata::len);
+        let evs = if !r {
+            Vec::new()
+        } else if len <= DOCTOR_LEDGER_FAST_PATH_BYTES {
+            load_routing_events(&routing_path, false)
+        } else {
+            load_tail_routing_events(&routing_path, DOCTOR_TAIL_SAMPLE_BYTES)
+        };
         (r, w, evs)
     } else if routing_path.exists() {
         (false, false, Vec::new())
@@ -101,7 +165,13 @@ pub fn check_routing_ledger_health() -> RoutingHealthSummary {
         (parent_writable, parent_writable, Vec::new())
     };
     let gains_events = if gains_path.is_file() {
-        load_telemetry_events(&gains_path, false)
+        match std::fs::metadata(&gains_path).map(|m| m.len()) {
+            Ok(len) if len <= DOCTOR_LEDGER_FAST_PATH_BYTES => {
+                load_telemetry_events(&gains_path, false)
+            }
+            Ok(_) => load_tail_telemetry_events(&gains_path, DOCTOR_TAIL_SAMPLE_BYTES),
+            Err(_) => Vec::new(),
+        }
     } else {
         Vec::new()
     };

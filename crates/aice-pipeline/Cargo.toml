@@ -11,6 +11,7 @@ aice-telemetry.workspace = true
 aice-lang-registry.workspace = true
 aice-ast-engine.workspace = true
 aice-aice-ir.workspace = true
+aice-idioms.workspace = true
 aice-find-engine.workspace = true
 aice-batch-read.workspace = true
 aice-batch-write.workspace = true

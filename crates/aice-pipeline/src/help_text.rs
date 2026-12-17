@@ -12,22 +12,20 @@ pub(crate) fn render_help() -> String {
         "  aice <COMMAND> [OPTIONS]\n\n",
         "GLOBAL FLAGS:\n",
         "  -V, --version  Print version and exit\n",
-        "  -h, --help     Print help and exit\n",
-        "  --color        Force ANSI colors\n",
-        "  --no-color     Disable ANSI colors\n\n",
+        "  -h, --help     Print help and exit\n\n",
         "COMMANDS:\n",
-        "  read       (context, ctx)          Read files, symbols, intra-blocks, or ranges in AICE IR\n",
-        "  search     (grep)                  4-tier ranked search with AICE transformation\n",
+        "  read       (context, ctx)          Read files, symbols, or ranges in compact AICE IR + 4Q context (--raw for verbatim)\n",
+        "  search     (grep)                  4-tier ranked search with 4Q context (symbol, git, relations, also-in, IR)\n",
         "  find       (tree)                  Parallel file discovery\n",
-        "  splice     (write)                 Atomic AST/hunk/range write & batch splice\n",
-        "  verify                             Opt-in compact build/test runner (lossless on failure)\n",
-        "  doctor                             Run fast in-process pre-flight diagnostics (--json)\n",
-        "  enable                             Enable AICE in aice.config.json\n",
+        "  splice     (write)                 Partial-commit native AST/hunk/range splice (exit 0=ok, 1=partial, 2=none)\n",
+        "  verify                             Opt-in compact build/test runner (2 MiB RAM cap, lossless on failure)\n",
+        "  doctor                             Run fast (<50ms) in-process pre-flight diagnostics (--json)\n",
+        "  enable                             Enable AICE, sync AGENTS.md (+ Tier-A pinned idioms if present)\n",
         "  disable                            Disable AICE in aice.config.json\n",
         "  config     (status)                Inspect or update project configuration\n",
         "  agents                             Configure MCP and agent integration rules\n",
-        "  gain       (gains, stats, telemetry)  Show honest BPE tokenomics ledger\n",
-        "  analyze                            Cross-verify telemetry against transcripts\n",
+        "  gain       (gains, stats, telemetry)  Show honest Turn-First BPE tokenomics ledger\n",
+        "  analyze                            Cross-verify telemetry, transcripts, and boilerplate idiom candidates\n",
         "  mcp                                Start strict 2-tool stdio MCP server\n",
         "  benchmark  (bench)                 Run multi-language tokenomics benchmark\n\n",
         "SELECTORS:\n",
@@ -60,7 +58,7 @@ pub(crate) fn render_subcommand_help(cmd: &str) -> String {
 }
 
 const ENABLE_HELP: &str = "\
-aice enable - Enable AICE in aice.config.json and sync AGENTS.md
+aice enable - Enable AICE in aice.config.json and sync AGENTS.md (+ Tier-A pinned idioms)
 
 USAGE:
   aice enable [OPTIONS] [DIR]
@@ -153,7 +151,7 @@ OPTIONS:
 ";
 
 const ANALYZE_HELP: &str = "\
-aice analyze - Cross-verify telemetry ledger against session transcripts
+aice analyze - Cross-verify telemetry, transcripts, and boilerplate idiom candidates
 
 USAGE:
   aice analyze [OPTIONS] [PROJECT]

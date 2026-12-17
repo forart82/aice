@@ -319,7 +319,10 @@ fn stdout_and_disk_write_bypass_guard() {
         let norm = normalize_ws(&stripped);
 
         if rel != "crates/aice-pipeline/src/writer.rs" {
-            let stdout_check = if rel == "crates/aice-cli/src/cmd_verify.rs" {
+            let stdout_check = if matches!(
+                rel.as_str(),
+                "crates/aice-cli/src/cmd_verify.rs" | "crates/aice-ast-engine/src/git_meta.rs"
+            ) {
                 norm.replace(".stdout(Stdio::piped())", "")
             } else {
                 norm.clone()
@@ -420,6 +423,16 @@ fn typestate_seal_and_firewall_integrity() {
     assert!(
         !metered_block.contains("pub "),
         "MeteredOutput must have zero pub fields"
+    );
+    let seal_verify_sig = extract_fn_signature(&seal, "pub fn seal_verify_output");
+    let seal_verify_norm = normalize_ws(seal_verify_sig);
+    assert!(
+        seal_verify_norm.contains("&AdminGoverned") || seal_verify_norm.contains("&Governed"),
+        "seal_verify_output must require a sealed governance token (&AdminGoverned or &Governed), got: {seal_verify_norm}"
+    );
+    assert!(
+        !seal_verify_norm.contains("project_root: &Path") && !seal_verify_norm.contains("project_root:&Path"),
+        "seal_verify_output must not accept an unsealed bare project_root: &Path: {seal_verify_norm}"
     );
 
     assert!(
@@ -522,8 +535,10 @@ fn watch1_comma_selector_symmetry_and_no_process_spawn() {
     for entry in fs::read_dir(root.join("crates")).expect("read crates").flatten() {
         collect_rs_files(&entry.path().join("src"), &mut files);
     }
-    const ALLOWED_SPAWN_MODULE: &str = "crates/aice-cli/src/cmd_verify.rs";
-    let mut spawn_module_seen = false;
+    const ALLOWED_VERIFY_SPAWN: &str = "crates/aice-cli/src/cmd_verify.rs";
+    const ALLOWED_GIT_SPAWN: &str = "crates/aice-ast-engine/src/git_meta.rs";
+    let mut verify_spawn_seen = false;
+    let mut git_spawn_seen = false;
     for path in files {
         let rel = path
             .strip_prefix(&root)
@@ -533,13 +548,36 @@ fn watch1_comma_selector_symmetry_and_no_process_spawn() {
         let stripped = normalize_ws(&strip_comments(
             &fs::read_to_string(&path).expect("read source"),
         ));
-        if rel == ALLOWED_SPAWN_MODULE {
-            spawn_module_seen = true;
+        if rel == ALLOWED_VERIFY_SPAWN {
+            verify_spawn_seen = true;
+            continue;
+        }
+        if rel == ALLOWED_GIT_SPAWN {
+            git_spawn_seen = true;
+            assert!(
+                stripped.contains("Command::new(\"git\")"),
+                "{ALLOWED_GIT_SPAWN} must invoke literal Command::new(\"git\")"
+            );
+            assert_eq!(
+                stripped.matches("Command::new(").count(),
+                1,
+                "{ALLOWED_GIT_SPAWN} must contain strictly one Command::new(\"git\") call"
+            );
+            assert!(
+                stripped.contains("\"--no-pager\""),
+                "{ALLOWED_GIT_SPAWN} must pass \"--no-pager\" to git"
+            );
+            for shell in ["\"sh\"", "\"bash\"", "\"cmd\"", "\"/bin/sh\"", "\"powershell\"", "\"pwsh\""] {
+                assert!(
+                    !stripped.contains(shell),
+                    "{ALLOWED_GIT_SPAWN} must NEVER invoke shell {shell}"
+                );
+            }
             continue;
         }
         assert!(
             !stripped.contains("process::Command"),
-            "External process spawn (std::process::Command) is forbidden in {rel} (allowed ONLY in {ALLOWED_SPAWN_MODULE})"
+            "External process spawn (std::process::Command) is forbidden in {rel} (allowed ONLY in {ALLOWED_VERIFY_SPAWN} and {ALLOWED_GIT_SPAWN})"
         );
         if matches!(
             rel.as_str(),
@@ -555,9 +593,20 @@ fn watch1_comma_selector_symmetry_and_no_process_spawn() {
         }
     }
     assert!(
-        spawn_module_seen,
-        "Expected opt-in spawn boundary {ALLOWED_SPAWN_MODULE} to exist"
+        verify_spawn_seen,
+        "Expected opt-in spawn boundary {ALLOWED_VERIFY_SPAWN} to exist"
     );
+    assert!(
+        git_spawn_seen,
+        "Expected audited read-only git boundary {ALLOWED_GIT_SPAWN} to exist"
+    );
+}
+
+fn extract_fn_signature<'a>(src: &'a str, marker: &str) -> &'a str {
+    let start = src.find(marker).expect("fn marker");
+    let rest = &src[start..];
+    let open = rest.find('{').expect("fn open brace");
+    &rest[..open]
 }
 
 fn extract_struct_body<'a>(src: &'a str, marker: &str) -> &'a str {
@@ -586,44 +635,190 @@ fn has_derive_clone(src: &str, marker: &str) -> bool {
 }
 
 #[test]
-fn r7_idiom_removal_hygiene() {
-    fn assert_no_idiom_refs(dir: &Path) {
-        for entry in fs::read_dir(dir).expect("read src dir").flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                assert_no_idiom_refs(&p);
-            } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
-                let low = fs::read_to_string(&p)
-                    .expect("read rs")
-                    .to_ascii_lowercase();
-                assert!(!low.contains("idiom"), "Leftover idiom ref in {}", p.display());
-            }
+fn idioms_crate_boundary_hygiene() {
+    let root = workspace_root();
+    let idioms_dir = root.join("crates/aice-idioms");
+    assert!(idioms_dir.is_dir(), "crates/aice-idioms crate must exist");
+    let manifest = fs::read_to_string(idioms_dir.join("Cargo.toml")).expect("read aice-idioms Cargo.toml");
+    let mut in_deps = false;
+    for (line_no, raw_line) in manifest.lines().enumerate() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let sec = &line[1..line.len() - 1];
+            in_deps = sec.ends_with("dependencies") || sec.contains("dependencies.");
+            continue;
+        }
+        if !in_deps {
+            continue;
+        }
+        if let Some((lhs, _)) = line.split_once('=') {
+            let dep = lhs.trim().trim_matches('"').trim_matches('\'').split('.').next().unwrap_or("");
+            assert!(
+                !PROHIBITED_CRATES.contains(&dep),
+                "Prohibited dep '{dep}' in aice-idioms/Cargo.toml line {}",
+                line_no + 1
+            );
+        }
+        for pkg in extract_package_aliases(line) {
+            assert!(
+                !PROHIBITED_CRATES.contains(&pkg.as_str()),
+                "Prohibited aliased dep '{pkg}' in aice-idioms/Cargo.toml line {}",
+                line_no + 1
+            );
         }
     }
 
-    let root = workspace_root();
-    assert!(
-        !root.join("crates/aice-idioms").exists(),
-        "crates/aice-idioms must stay removed"
-    );
-    let root_toml = fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml");
-    assert!(
-        !root_toml.contains("aice-idioms"),
-        "Cargo.toml must not reference aice-idioms"
-    );
-    for entry in fs::read_dir(root.join("crates")).expect("read crates").flatten() {
-        let c_toml = entry.path().join("Cargo.toml");
-        if c_toml.is_file() {
-            let txt = fs::read_to_string(&c_toml).expect("read crate Cargo.toml");
-            assert!(
-                !txt.contains("aice-idioms"),
-                "{} must not reference aice-idioms",
-                c_toml.display()
-            );
+    let mut files = Vec::new();
+    collect_rs_files(&idioms_dir.join("src"), &mut files);
+    assert!(!files.is_empty(), "aice-idioms/src must contain Rust sources");
+    for path in files {
+        let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let norm = normalize_ws(&strip_comments(&fs::read_to_string(&path).expect("read idioms src")));
+        for pat in ["println!", "print!", "io::stdout", "stdout("] {
+            assert!(!contains_ident_call(&norm, pat), "Forbidden stdout '{pat}' in {rel}");
         }
-        let src = entry.path().join("src");
-        if src.is_dir() {
-            assert_no_idiom_refs(&src);
+        for ident in ["Stdout", "from_raw_fd"] {
+            assert!(!contains_exact_ident(&norm, ident), "Forbidden stdout ident '{ident}' in {rel}");
+        }
+        for pat in [
+            "fs::write", "OpenOptions", "File::create", "File::options", "fs::copy",
+            "fs::rename", "fs::remove_file", "fs::remove_dir", "fs::remove_dir_all",
+            "fs::create_dir", "fs::hard_link", "symlink", "process::Command", "Command::new",
+        ] {
+            assert!(!norm.contains(pat), "Forbidden side effect '{pat}' in {rel}");
         }
     }
+
+    let tools_list = aice_pipeline::build_tools_list_result().to_compact_string().to_ascii_lowercase();
+    assert!(
+        !tools_list.contains("idiom"),
+        "aice-idioms must never surface as an MCP tool or schema parameter: {tools_list}"
+    );
+}
+
+#[test]
+fn zero_new_flags_14_subcommands_and_strict_2_tool_mcp_schema() {
+    let root = workspace_root();
+    // 1. Strictly 14 CLI subcommands
+    let expected_cmds = [
+        "read", "search", "find", "splice", "verify", "doctor", "enable", "disable", "config",
+        "agents", "gain", "analyze", "mcp", "benchmark",
+    ];
+    assert_eq!(expected_cmds.len(), 14);
+    for cmd in expected_cmds {
+        assert_eq!(
+            aice_cli::cli::canonical_command_name(cmd),
+            Some(cmd),
+            "canonical subcommand '{cmd}' missing"
+        );
+    }
+    for bogus in ["idioms", "git", "status-all", "check", "lint", "patch"] {
+        assert_eq!(
+            aice_cli::cli::canonical_command_name(bogus),
+            None,
+            "unexpected subcommand '{bogus}' added"
+        );
+    }
+    let help_text = fs::read_to_string(root.join("crates/aice-pipeline/src/help_text.rs"))
+        .expect("read help_text.rs");
+    let footer_line = help_text
+        .lines()
+        .find(|l| l.contains("ALL COMMANDS:"))
+        .expect("ALL COMMANDS footer");
+    let listed: Vec<&str> = footer_line
+        .split("ALL COMMANDS:")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches(['"', ';', 'n', '\\'])
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(listed, expected_cmds, "help ALL COMMANDS must stay strictly 14 commands");
+    assert!(!help_text.contains("--color"), "dead --color claim must be removed from help_text.rs");
+    let help_sub = fs::read_to_string(root.join("crates/aice-pipeline/src/help_subcommands.rs"))
+        .expect("read help_subcommands.rs");
+    assert!(!help_sub.contains("--color"), "dead --color claim must not appear in help_subcommands.rs");
+
+    // 2. Reject newly invented CLI flags across read/search/splice/enable/analyze
+    for bad_argv in [
+        &["read", "--git", "a.rs"][..],
+        &["read", "--no-git", "a.rs"][..],
+        &["read", "--idioms", "a.rs"][..],
+        &["search", "--git", "foo"][..],
+        &["splice", "--partial", "a.rs"][..],
+        &["splice", "--atomic", "a.rs"][..],
+        &["enable", "--idioms"][..],
+        &["analyze", "--idioms"][..],
+    ] {
+        let args: Vec<String> = bad_argv.iter().map(|s| (*s).to_string()).collect();
+        assert!(
+            aice_cli::cli::parse_args(&args, &root).is_err(),
+            "unexpected new CLI flag accepted: {bad_argv:?}"
+        );
+    }
+
+    // 3. Strictly 2 MCP tools with ZERO added schema property keys
+    let tools_val = aice_pipeline::build_tools_list_result();
+    let tools = tools_val
+        .as_object()
+        .and_then(|o| o.get("tools"))
+        .and_then(aice_governance::JsonValue::as_array)
+        .expect("tools array");
+    assert_eq!(tools.len(), 2, "MCP must expose strictly 2 tools");
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|t| t.as_object().unwrap().get("name").unwrap().as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["aice_read", "aice_splice"]);
+
+    let read_keys: Vec<&str> = tools[0]
+        .as_object()
+        .unwrap()
+        .get("inputSchema")
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .get("properties")
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        read_keys,
+        vec![
+            "contextLines", "depth", "ext", "filesOnly", "filesWithMatches", "full", "glob",
+            "json", "lines", "maxTokens", "outline", "path", "paths", "raw", "search", "stats",
+            "symbol",
+        ],
+        "aice_read MCP schema must have ZERO added keys"
+    );
+
+    let splice_keys: Vec<&str> = tools[1]
+        .as_object()
+        .unwrap()
+        .get("inputSchema")
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .get("properties")
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        splice_keys,
+        vec![
+            "batch", "code", "delete", "diff", "dryRun", "edits", "filePath", "force", "json",
+            "preserveDocs",
+        ],
+        "aice_splice MCP schema must have ZERO added keys"
+    );
 }

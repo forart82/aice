@@ -7,7 +7,7 @@ use aice_governance::{
     JsonValue, find_project_root, load_config, load_config_checked, parse_json,
     split_target_selector, split_target_selector_in_dir,
 };
-use aice_pipeline::StdoutWriter;
+use aice_pipeline::{SeenIdiomsMap, StdoutWriter};
 use aice_telemetry::{RecordTelemetryErrorInput, record_error_event};
 
 use crate::cmd_write_quotes::unquote_target_spec;
@@ -24,6 +24,7 @@ pub(crate) struct McpSessionState {
     pub client_supports_roots: bool,
     pub pending_roots_req_id: Option<i64>,
     pub next_server_req_id: i64,
+    pub seen_idioms: SeenIdiomsMap,
 }
 
 impl McpSessionState {
@@ -36,6 +37,7 @@ impl McpSessionState {
             client_supports_roots: false,
             pending_roots_req_id: None,
             next_server_req_id: 900_001,
+            seen_idioms: SeenIdiomsMap::new(),
         }
     }
 

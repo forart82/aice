@@ -1,14 +1,9 @@
-use std::io::Read;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::cli::CliParseError;
 
 pub const DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 60;
 pub const MAX_VERIFY_WALL_SECS: u64 = 600;
-const PIPE_DRAIN_DEADLINE: Duration = Duration::from_millis(150);
 
 const POSIX_SHELL_BUILTINS: &[&str] = &[
     "cd", "export", ".", "source", "unset", "set", "alias", "unalias", "eval", "readonly",
@@ -227,60 +222,4 @@ pub(crate) fn effective_timeout(explicit: Option<u64>) -> Option<Duration> {
         })
         .unwrap_or(DEFAULT_VERIFY_TIMEOUT_SECS);
     (secs > 0).then(|| Duration::from_secs(secs))
-}
-
-pub(crate) struct PipeCapture {
-    pub buf: Arc<Mutex<Vec<u8>>>,
-    pub done: Arc<AtomicBool>,
-    pub handle: thread::JoinHandle<()>,
-}
-
-struct DoneOnDrop(Arc<AtomicBool>);
-impl Drop for DoneOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
-
-pub(crate) fn elapsed_millis_u64(start: Instant) -> u64 {
-    start.elapsed().as_millis().min(u64::MAX as u128) as u64
-}
-
-pub(crate) fn spawn_pipe_reader<R: Read + Send + 'static>(
-    mut reader: R,
-    start: Instant,
-    last_activity_ms: Arc<AtomicU64>,
-) -> PipeCapture {
-    let buf = Arc::new(Mutex::new(Vec::new()));
-    let done = Arc::new(AtomicBool::new(false));
-    let shared = Arc::clone(&buf);
-    let done_flag = Arc::clone(&done);
-    let handle = thread::spawn(move || {
-        let _guard = DoneOnDrop(done_flag);
-        let mut chunk = [0u8; 4096];
-        loop {
-            match reader.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    last_activity_ms.fetch_max(elapsed_millis_u64(start), Ordering::Relaxed);
-                    if let Ok(mut guard) = shared.lock() {
-                        guard.extend_from_slice(&chunk[..n]);
-                    }
-                }
-            }
-        }
-    });
-    PipeCapture { buf, done, handle }
-}
-
-pub(crate) fn wait_pipes_bounded(out_pipe: Option<&PipeCapture>, err_pipe: Option<&PipeCapture>) {
-    let deadline = Instant::now() + PIPE_DRAIN_DEADLINE;
-    while Instant::now() < deadline {
-        let out_done = out_pipe.is_none_or(|p| p.done.load(Ordering::Acquire));
-        let err_done = err_pipe.is_none_or(|p| p.done.load(Ordering::Acquire));
-        if out_done && err_done {
-            break;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
 }

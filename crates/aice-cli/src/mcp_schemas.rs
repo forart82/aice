@@ -20,6 +20,14 @@ pub fn build_initialize_result_for(params: Option<&JsonValue>) -> JsonValue {
 }
 
 pub fn build_initialize_result_with_note(params: Option<&JsonValue>, note: Option<&str>) -> JsonValue {
+    build_initialize_result_with_note_and_idioms(params, note, None)
+}
+
+pub fn build_initialize_result_with_note_and_idioms(
+    params: Option<&JsonValue>,
+    note: Option<&str>,
+    pinned_idioms_table: Option<&str>,
+) -> JsonValue {
     let negotiated = match params
         .and_then(JsonValue::as_object)
         .and_then(|m| m.get("protocolVersion"))
@@ -29,10 +37,16 @@ pub fn build_initialize_result_with_note(params: Option<&JsonValue>, note: Optio
         Some(v) if SUPPORTED_MCP_VERSIONS.contains(&v) => v,
         Some(_) => LATEST_MCP_VERSION,
     };
-    let instructions = match note {
+    let mut instructions = match note {
         Some(n) if !n.is_empty() => format!("{MCP_INIT_INSTRUCTIONS} {n}"),
         _ => MCP_INIT_INSTRUCTIONS.to_string(),
     };
+    if let Some(table) = pinned_idioms_table
+        && !table.trim().is_empty()
+    {
+        instructions.push('\n');
+        instructions.push_str(table.trim_end());
+    }
     obj(vec![
         ("protocolVersion", jstr(negotiated)),
         ("capabilities", obj(vec![("tools", obj(vec![]))])),

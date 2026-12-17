@@ -5,7 +5,8 @@ use aice_governance::{
     GovernanceError, JsonValue, OutputSurface, PipelineRequest, ReadOp, SearchOp, authorize,
 };
 use aice_pipeline::{
-    DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, meter_and_seal, record_failure_for_cli,
+    DefaultPipelineExecutor, PipelineExecutor, SeenIdiomsMap, StdoutWriter, meter_and_seal,
+    record_failure_for_cli,
 };
 use aice_telemetry::TelemetryOpKind;
 
@@ -32,6 +33,16 @@ pub fn handle_read(
     id: &JsonValue,
     cwd: &Path,
     framed: bool,
+) -> Result<(), RpcErr> {
+    handle_read_with_session(args, id, cwd, framed, None)
+}
+
+pub fn handle_read_with_session(
+    args: &BTreeMap<String, JsonValue>,
+    id: &JsonValue,
+    cwd: &Path,
+    framed: bool,
+    seen_idioms: Option<&mut SeenIdiomsMap>,
 ) -> Result<(), RpcErr> {
     let unknown: Vec<&str> = args
         .keys()
@@ -125,7 +136,7 @@ pub fn handle_read(
         }
     }
     let raw = opt_bool(args, &["raw"])?.unwrap_or(false);
-    let ir = opt_bool(args, &["ir"])?.unwrap_or(false);
+    let ir = opt_bool(args, &["ir"])?.unwrap_or(true);
     let depth = opt_usize(args, &["depth"])?;
     let max_tokens = opt_usize(args, &["maxTokens", "max_tokens"])?;
     let compact = opt_bool(args, &["compact"])?.unwrap_or(true);
@@ -165,7 +176,7 @@ pub fn handle_read(
         };
         let req = PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Mcp);
         match authorize(req) {
-            Ok(gov) => match DefaultPipelineExecutor.execute_search(gov) {
+            Ok(gov) => match DefaultPipelineExecutor.execute_search_with_session(gov, seen_idioms) {
                 Ok(res) => {
                     let _ = StdoutWriter::emit_mcp_tool_result(meter_and_seal(res), id, framed);
                 }
@@ -227,7 +238,7 @@ pub fn handle_read(
     let label = op.targets.first().cloned().unwrap_or_else(|| "<read>".to_string());
     let req = PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Mcp);
     match authorize(req) {
-        Ok(gov) => match DefaultPipelineExecutor.execute_read(gov) {
+        Ok(gov) => match DefaultPipelineExecutor.execute_read_with_session(gov, seen_idioms) {
             Ok(res) => {
                 let _ = StdoutWriter::emit_mcp_tool_result(meter_and_seal(res), id, framed);
             }

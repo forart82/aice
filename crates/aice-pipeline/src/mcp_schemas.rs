@@ -71,20 +71,22 @@ const AICE_SPLICE_DESCRIPTION: &str = "Edit/create/delete via === file === (2-4/
 const MCP_INSTRUCTIONS_MD: &str = "\
 # AICE MCP Server Instructions
 
-AICE exposes strictly 2 stdio tools: `aice_read` (read/outline/search/find) and `aice_splice` (atomic create/edit/delete).
+AICE exposes strictly 2 stdio tools: `aice_read` (read/outline/search/find) and `aice_splice` (partial-commit edit/create/delete).
 
-## Zero-Turn Inline Batching (`aice_read`)
-- Keep EACH `aice_read` call to `2-4` targets (`<= 200` lines / `< 8 KB`) so host tool-output caps (`~10 KB`) never spill to `output.txt`.
-- For `5+` files/slices, issue `2-4` **parallel** `aice_read` calls in the **SAME turn** (`~2 ms` each on persistent `aice mcp`, 100% inline, zero paging turns). Never loop 1-by-1 across turns or cram 5+ slices into one `> 10 KB` call.
+## Turn-First Inline Batching (`aice_read`)
+- Keep EACH `aice_read` call to `2-4` targets (`<= 200` lines / `< 8 KB`) so host caps (`~10 KB`) never spill to `output.txt`.
+- For `5+` files/slices, issue `2-4` **parallel** `aice_read` calls in the **SAME turn** (`~2 ms` each on persistent `aice mcp`, 100% inline, zero paging turns).
+- Reads default to compact AICE IR + 4Q context (`// git:`, `// uses:`, `// used-by:`, `// also-in:`); pass `raw: true` for verbatim native lines.
 - Prefer `file:Symbol`, `outline: true`, or `search` over `200+` line `:L` dumps; use `full: true` only on 1-2 files `< 8 KB`.
-- Inputs: `path` (single or space-separated targets like `\"a.rs:foo b.rs:bar\"`), `paths` (array), `lines`, `search`, `outline`, `filesOnly`, `full`.
+- Inputs: `path` (single or space-separated targets like `\"a.rs:foo b.rs:bar\"`), `paths` (array), `lines`, `search`, `outline`, `filesOnly`, `full`, `raw`.
 - Binary (.png/.pdf) or outside-repo (../) paths: use native read_file.
 
-## Atomic Multi-File Edits (`aice_splice`)
-- Batch `2-4` files per `aice_splice` call (split `5+` files across calls to avoid full-batch rollback retries) using `=== file ===` + minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks for partial edits, or `=== file:sym ===` / `:eof` / `:overwrite` for full symbols/appends/new files. Reads return native disk lines with `[L1-LN]` headers.
+## Partial-Commit Edits (`aice_splice`)
+- Batch `2-4` files per `aice_splice` call using `=== file ===` + minimal `<<<\\nold\\n===\\nnew\\n>>>` hunks, or `=== file:sym ===` / `:eof` / `:overwrite`.
+- Write native code (active `$idiom(...)` calls auto-expand before the syntax firewall). Valid files commit atomically; broken files stay untouched with `ERR file:line:col` context (exit `0` ok, `1` partial, `2` none).
 
 ## Gate
-- Enforced automatically via project `aice.config.json` (do not read it first); use native tools or `aice disable`/`aice enable` if disabled.
+- Enforced via `aice.config.json` (do not read it first); use native tools or `aice disable`/`aice enable` if disabled.
 ";
 
 pub fn build_tools_list_result() -> JsonValue {
