@@ -26,7 +26,11 @@ HEREDOC_OPEN_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 RTK_CLI_RE = re.compile(r"(?:^|[;&|(\n]\s*)(?:[\w./-]+/)?rtk(?:\s|$)")
 VERIFY_CMD_RE = re.compile(
     r"\b(?:cargo\s+(?:test|check|clippy|build)|go\s+(?:test|vet|build)|"
-    r"pytest|unittest|node\s+--test|npm\s+test|make(?:\s|$)|g\+\+|ruff\s+check|tsc)\b"
+    r"pytest|unittest|node\s+(?:--test|--check)|npm\s+(?:test|run\s+(?:test|lint|build|check))|"
+    r"pnpm\s+(?:test|lint|build)|yarn\s+(?:test|lint|build)|vitest|jest|eslint|"
+    r"php\s+(?:-l\b|\S+\.php\b)|phpunit|composer\s+test|"
+    r"make(?:\s|$)|cmake|ctest|g\+\+|clang\+\+|ruff\s+check|mypy|tsc|"
+    r"dotnet\s+(?:test|build)|mvn\s+(?:test|verify|compile)|gradle\s+(?:test|check|build)|rspec)\b"
 )
 VERIFY_OUTPUT_RE = re.compile(
     r"(?:\[aice verify:|PASS \(|test result:|Ran \d+ tests?|--- PASS:|--- FAIL:|ok\s+\S+\s+[\d.]+s)"
@@ -43,8 +47,18 @@ SPLICE_OK_RE = re.compile(r"(?:^|[\r\n])OK\s+(?:\d+/\d+|\S+)\s*\(", re.M)
 SPLICE_PARTIAL_RE = re.compile(
     r'(?:(?:^|[\r\n"]|\\n)PARTIAL\s+[1-9]\d*/\d+\s+written\b|"partialCommit"\s*:\s*true\b(?=[^\n]*"writtenFiles"\s*:\s*\[\s*"))'
 )
+SPLICE_DRY_RUN_OUT_RE = re.compile(
+    r"(?:^|[\r\n])\[Dry Run\] (?:Successfully spliced |No changes(?:\r?\n|$)|OK |PARTIAL )"
+)
+MCP_RPC_ARG_ERR_RE = re.compile(
+    r"(?:Unknown argument|Expected (?:string|boolean|non-negative integer)|-32602)"
+)
+CLI_PARSE_ERR_RE = re.compile(
+    r"error:\s*(?:unknown option|unknown subcommand|missing value|unexpected argument)"
+)
 AICE_SPLICE_ERR_RE = re.compile(
-    r"(?:❌\s*Error splicing|SyntaxFirewall rejected|Hunk search block did not match|"
+    r"(?:❌\s*Error splicing|(?:^|[\r\n])ERR\s+\S+:\d+:\d+\s+-\s+|"
+    r"SyntaxFirewall rejected|Hunk search block did not match|"
     r"Ambiguous hunk matched|Malformed hunk:|Source file not found:|"
     r"Refusing to truncate|Target file .* already exists)"
 )
@@ -64,6 +78,7 @@ SIMPLE_FOR_LOOP_RE = re.compile(
 )
 QUOTED_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:[^\'\\]|\\.)*\'')
 HELP_OR_VERSION_FLAG_RE = re.compile(r"(?:^|\s)(?:--help|-h|--version|-V)(?=\s|$)")
+DRY_RUN_FLAG_RE = re.compile(r"(?:^|\s)(?:--dry-run|--dryRun(?:=true)?)(?=\s|$)")
 LOOPABLE_AICE_SUBCOMMANDS = frozenset({"read", "search", "find", "splice"})
 TELEMETRY_AICE_SUBCOMMANDS = frozenset({"read", "search", "find", "splice", "verify"})
 
@@ -113,6 +128,23 @@ def _segment_has_help_or_version_flag(segment: str) -> bool:
     return bool(HELP_OR_VERSION_FLAG_RE.search(unquoted))
 
 
+def _segment_has_dry_run_flag(segment: str) -> bool:
+    unquoted = QUOTED_LITERAL_RE.sub(" ", segment)
+    return bool(DRY_RUN_FLAG_RE.search(unquoted))
+
+
+def _is_mcp_splice_dry_run(mcp_args: object, out_txt: str) -> bool:
+    args_dict = mcp_args
+    if isinstance(args_dict, str):
+        try:
+            args_dict = json.loads(args_dict)
+        except Exception:
+            args_dict = None
+    if isinstance(args_dict, dict):
+        return args_dict.get("dryRun") is True
+    return bool(SPLICE_DRY_RUN_OUT_RE.search(out_txt))
+
+
 def _extract_non_help_aice_subcommands(cmd_no_heredoc: str) -> list[str]:
     found: list[str] = []
     tokens = re.split(r"(&&|\|\||;|\n)", cmd_no_heredoc)
@@ -149,7 +181,11 @@ def _extract_non_help_aice_subcommands(cmd_no_heredoc: str) -> list[str]:
         if _segment_has_help_or_version_flag(seg):
             prev_is_help_exit0 = True
             continue
-        found.extend(s for s in seg_subs if s in TELEMETRY_AICE_SUBCOMMANDS)
+        is_dry_run_seg = _segment_has_dry_run_flag(seg)
+        found.extend(
+            s for s in seg_subs
+            if s in TELEMETRY_AICE_SUBCOMMANDS and not (is_dry_run_seg and s == "splice")
+        )
     return found
 
 
@@ -218,6 +254,23 @@ AICE_GENUINE_ERR_RE = re.compile(
     r"Malformed hunk:|Source file not found:|Refusing to truncate|Target file .* already exists|"
     r"Benchmark isolation|AICE is disabled)"
 )
+AICE_CLI_FAIL_ONLY_ERR_RE = re.compile(
+    r"^(?:ERR\s+\S+:\d+:\d+\s+-\s+|"
+    r"File not found:\s+\S|"
+    r"Symbol '[^'\r\n]+' not found in\s+\S|"
+    r"Target (?:path|directory) does not exist:\s+\S|"
+    r"Invalid line range L\d+-L\d+ for\s+\S)"
+)
+CMD_OUTPUT_HEADER_RE = re.compile(r"^Command exited with code -?\d+\.\s*(?:Command output:\s*)?", re.S)
+
+
+def _has_cli_fail_only_aice_err(out_txt: str, err_txt: str) -> bool:
+    if err_txt and any(AICE_CLI_FAIL_ONLY_ERR_RE.match(ln) for ln in err_txt.splitlines()):
+        return True
+    body = CMD_OUTPUT_HEADER_RE.sub("", out_txt or "", count=1).lstrip("\r\n")
+    if not body:
+        return False
+    return bool(AICE_CLI_FAIL_ONLY_ERR_RE.match(body.splitlines()[0]))
 
 
 def _has_non_aice_chained_segment(cmd: str) -> bool:
@@ -226,6 +279,70 @@ def _has_non_aice_chained_segment(cmd: str) -> bool:
     if len(segs) <= 1:
         return False
     return any(not AICE_CLI_SUBCMD_RE.match(s) for s in segs)
+
+
+def _analyze_compound_non_aice_verify(
+    cmd_no_heredoc: str,
+    combined_err: str,
+    failed: bool,
+) -> tuple[bool, bool, str]:
+    """Detect non-aice verify/test segments in compound CLI commands and preserve `&&` ordering.
+
+    Returns `(has_non_aice_verify, aice_after_and_verify, prefix_before_verify)`.
+    """
+    tokens = re.split(r"(&&|\|\||;|\n)", cmd_no_heredoc)
+    has_non_aice = False
+    has_verify = False
+    verify_token_idx: int | None = None
+    seen_aice_before_verify = False
+    for idx, tok in enumerate(tokens):
+        stripped = tok.strip()
+        if not stripped or stripped in ("&&", "||", ";"):
+            continue
+        if AICE_CLI_SUBCMD_RE.search(stripped):
+            if not has_verify:
+                seen_aice_before_verify = True
+            continue
+        has_non_aice = True
+        if VERIFY_CMD_RE.search(stripped):
+            has_verify = True
+            verify_token_idx = idx
+            break
+    if (
+        not has_verify
+        and has_non_aice
+        and failed
+        and seen_aice_before_verify
+        and VERIFY_OUTPUT_RE.search(combined_err)
+    ):
+        seen_aice = False
+        for idx, tok in enumerate(tokens):
+            stripped = tok.strip()
+            if not stripped or stripped in ("&&", "||", ";"):
+                continue
+            if AICE_CLI_SUBCMD_RE.search(stripped):
+                seen_aice = True
+                continue
+            if seen_aice:
+                has_verify = True
+                verify_token_idx = idx
+                break
+    if not has_verify or verify_token_idx is None:
+        return False, False, ""
+    pending_op = ""
+    aice_after_and_verify = False
+    for tok in tokens[verify_token_idx + 1 :]:
+        stripped = tok.strip()
+        if not stripped and "\n" not in tok:
+            continue
+        if stripped in ("&&", "||", ";") or "\n" in tok:
+            pending_op = "\n" if "\n" in tok else stripped
+            continue
+        if pending_op == "&&" and AICE_CLI_SUBCMD_RE.search(stripped):
+            aice_after_and_verify = True
+            break
+        pending_op = ""
+    return True, aice_after_and_verify, "".join(tokens[:verify_token_idx])
 
 
 def _calc_pct_rust_parity(num: int, denom: int) -> float:
@@ -393,6 +510,7 @@ def parse_stream_and_audit(
     retry_turns = 0
     aice_retry_turns = 0
     aice_tool_failed = 0
+    aice_dry_run_failed = 0
     host_tool_call_errors = 0
     aice_splice_calls = 0
     aice_splice_failed = 0
@@ -528,14 +646,20 @@ def parse_stream_and_audit(
                         last_aice_step_failed = True
                     else:
                         is_partial_mcp_splice = False
+                        is_dry_run_mcp_splice = False
                         if tname == "aice_splice":
                             aice_splice_calls += 1
-                            is_partial_mcp_splice = bool(SPLICE_PARTIAL_RE.search(out_txt + "\n" + err_txt))
+                            is_dry_run_mcp_splice = _is_mcp_splice_dry_run(params, out_txt)
+                            is_partial_mcp_splice = (not is_dry_run_mcp_splice) and bool(
+                                SPLICE_PARTIAL_RE.search(out_txt + "\n" + err_txt)
+                            )
                             if failed:
                                 aice_splice_failed += 1
+                                if is_dry_run_mcp_splice and not MCP_RPC_ARG_ERR_RE.search(out_txt + "\n" + err_txt):
+                                    aice_dry_run_failed += 1
                                 if is_partial_mcp_splice:
                                     has_edited = True
-                            else:
+                            elif not is_dry_run_mcp_splice:
                                 has_edited = True
                         elif failed:
                             aice_read_failed += 1
@@ -545,7 +669,7 @@ def parse_stream_and_audit(
                             if is_partial_mcp_splice:
                                 # Partial commit (PARTIAL K/N written, K > 0) meters written files into gains.jsonl.
                                 stream_direct_ops += 1
-                        else:
+                        elif not is_dry_run_mcp_splice:
                             stream_direct_ops += 1
                 elif tname == "call_mcp_tool" and str(params.get("ServerName", "")).strip('"').lower() == "aice":
                     mcp_tool = str(params.get("ToolName") or "aice_unknown").strip('"')
@@ -554,14 +678,20 @@ def parse_stream_and_audit(
                         aice_mcp_calls += 1
                         aice_mcp_by_tool[mcp_tool] = aice_mcp_by_tool.get(mcp_tool, 0) + 1
                     is_partial_mcp_splice = False
+                    is_dry_run_mcp_splice = False
                     if mcp_tool == "aice_splice":
                         aice_splice_calls += 1
-                        is_partial_mcp_splice = bool(SPLICE_PARTIAL_RE.search(out_txt + "\n" + err_txt))
+                        is_dry_run_mcp_splice = _is_mcp_splice_dry_run(params.get("Arguments"), out_txt)
+                        is_partial_mcp_splice = (not is_dry_run_mcp_splice) and bool(
+                            SPLICE_PARTIAL_RE.search(out_txt + "\n" + err_txt)
+                        )
                         if failed:
                             aice_splice_failed += 1
+                            if is_dry_run_mcp_splice and not MCP_RPC_ARG_ERR_RE.search(out_txt + "\n" + err_txt):
+                                aice_dry_run_failed += 1
                             if is_partial_mcp_splice:
                                 has_edited = True
-                        else:
+                        elif not is_dry_run_mcp_splice:
                             has_edited = True
                     elif mcp_tool == "aice_read" and failed:
                         aice_read_failed += 1
@@ -570,7 +700,7 @@ def parse_stream_and_audit(
                         last_aice_step_failed = True
                         if is_valid_aice_mcp and is_partial_mcp_splice:
                             stream_direct_ops += 1
-                    else:
+                    elif not is_dry_run_mcp_splice:
                         stream_direct_ops += 1
                 elif tname == "run_command":
                     raw_cmd = str(params.get("CommandLine") or "")
@@ -586,8 +716,11 @@ def parse_stream_and_audit(
                     if aice_subs:
                         combined_pre = out_txt + "\n" + err_txt
                         splice_ok_in_out = bool(SPLICE_OK_RE.search(combined_pre))
+                        splice_dry_run_in_out = bool(SPLICE_DRY_RUN_OUT_RE.search(combined_pre))
                         genuine_pre_err = bool(AICE_GENUINE_ERR_RE.search(combined_pre))
-                        if cmd_is_truncated and "splice" in aice_subs and (splice_ok_in_out or genuine_pre_err):
+                        if cmd_is_truncated and "splice" in aice_subs and (
+                            splice_ok_in_out or splice_dry_run_in_out or genuine_pre_err
+                        ):
                             existing_v = sum(1 for s in aice_subs if s == "verify")
                             inferred_v = len(AICE_VERIFY_PASS_RE.findall(out_txt)) + len(
                                 AICE_VERIFY_FAIL_RE.findall(out_txt)
@@ -612,20 +745,22 @@ def parse_stream_and_audit(
                         non_hd = _strip_heredocs(effective_cmd)
                         has_aice_verify = "verify" in aice_subs
                         combined_err = out_txt + "\n" + err_txt
-                        genuine_aice_err = bool(AICE_GENUINE_ERR_RE.search(combined_err))
+                        genuine_aice_err = bool(AICE_GENUINE_ERR_RE.search(combined_err)) or (
+                            failed and _has_cli_fail_only_aice_err(out_txt, err_txt)
+                        )
                         splice_succeeded = (
                             "splice" in aice_subs
                             and not genuine_aice_err
                             and bool(SPLICE_OK_RE.search(combined_err))
                         )
+                        has_non_aice_verify, aice_after_and_verify, prefix_before_verify = (
+                            _analyze_compound_non_aice_verify(non_hd, combined_err, failed)
+                        )
                         is_compound_verify = (
                             not is_verify_only
                             and (
                                 has_aice_verify
-                                or (
-                                    _has_non_aice_chained_segment(effective_cmd)
-                                    and bool(VERIFY_CMD_RE.search(non_hd))
-                                )
+                                or has_non_aice_verify
                                 or (
                                     splice_succeeded
                                     and (failed or bool(VERIFY_OUTPUT_RE.search(combined_err)))
@@ -658,15 +793,28 @@ def parse_stream_and_audit(
                                         stream_direct_ops += len(telemetry_subs)
                         else:
                             splice_errored = genuine_aice_err and bool(AICE_SPLICE_ERR_RE.search(combined_err))
-                            partial_splice_hits = len(SPLICE_PARTIAL_RE.findall(combined_err)) if "splice" in aice_subs else 0
+                            is_dry_run_cli_splice = (
+                                "splice" in aice_subs
+                                and "splice" not in telemetry_subs
+                                and _segment_has_dry_run_flag(non_hd)
+                            )
+                            partial_splice_hits = (
+                                len(SPLICE_PARTIAL_RE.findall(combined_err)) if "splice" in telemetry_subs else 0
+                            )
                             splice_partial = partial_splice_hits > 0
                             if "splice" in aice_subs:
                                 aice_splice_calls += 1
                                 if splice_errored or splice_partial or (failed and not is_compound_verify):
                                     aice_splice_failed += 1
+                                    if is_dry_run_cli_splice and not CLI_PARSE_ERR_RE.search(combined_err):
+                                        aice_dry_run_failed += 1
                                     if splice_partial:
                                         has_edited = True
-                                elif not failed or (is_compound_verify and not genuine_aice_err):
+                                elif (
+                                    not is_dry_run_cli_splice
+                                    and not (failed and aice_after_and_verify)
+                                    and (not failed or (is_compound_verify and not genuine_aice_err))
+                                ):
                                     has_edited = True
                             elif (failed or genuine_aice_err) and any(sub in ("read", "search", "find") for sub in aice_subs):
                                 if genuine_aice_err or not is_compound_verify:
@@ -692,7 +840,11 @@ def parse_stream_and_audit(
                                     last_aice_step_failed = True
 
                             if not genuine_aice_err and not splice_partial and (not failed or is_compound_verify):
-                                non_verify_ok = sum(1 for s in telemetry_subs if s != "verify")
+                                if failed and aice_after_and_verify:
+                                    pre_subs = _extract_aice_telemetry_subcommands(prefix_before_verify)
+                                    non_verify_ok = sum(1 for s in pre_subs if s != "verify")
+                                else:
+                                    non_verify_ok = sum(1 for s in telemetry_subs if s != "verify")
                             elif splice_partial:
                                 # Partial commit (`PARTIAL K/N written`, K > 0, exit 1) meters written files into gains.jsonl.
                                 non_verify_subs = [s for s in telemetry_subs if s != "verify"]
@@ -867,6 +1019,7 @@ def parse_stream_and_audit(
             "tool_calls_total": tool_calls_total,
             "tool_calls_failed": tool_calls_failed,
             "aice_tool_failed": aice_tool_failed,
+            "aice_dry_run_failed": aice_dry_run_failed,
             "host_tool_call_errors": host_tool_call_errors,
             "aice_splice_calls": aice_splice_calls,
             "aice_splice_failed": aice_splice_failed,
