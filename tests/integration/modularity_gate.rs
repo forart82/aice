@@ -1,10 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const EXPECTED_CRATES: [&str; 10] = [
+const EXPECTED_CRATES: [&str; 11] = [
     "aice-governance",
     "aice-telemetry",
     "aice-lang-registry",
+    "aice-idioms",
     "aice-ast-engine",
     "aice-aice-ir",
     "aice-find-engine",
@@ -44,7 +45,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn all_ten_crates_present() {
+fn all_eleven_crates_present() {
     let root = workspace_root();
     for crate_name in EXPECTED_CRATES {
         let crate_dir = root.join("crates").join(crate_name);

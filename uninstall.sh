@@ -20,8 +20,9 @@ Usage: ./uninstall.sh [options]
 Options:
   -y, --yes                    Auto-confirm all removal steps
       --projects-dir <dir>     Root directory to scan and remove project aice.config.json files (default: $HOME)
-      --keep-project-configs   Do not delete aice.config.json files across projects
+      --keep-project-configs   Do not delete aice.config.json files across projects (implies --keep-telemetry unless --purge-telemetry is passed)
       --keep-telemetry         Keep ~/.aice telemetry data (gains.jsonl)
+      --purge-telemetry        Force deletion of ~/.aice telemetry data even when --keep-project-configs is set
       --keep-agents            Skip removing AICE MCP & system prompt entries from CLI agents
       --dry-run                Print actions that would be performed without mutating disk
   -h, --help                   Display this help message

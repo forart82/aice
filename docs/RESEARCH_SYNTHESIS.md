@@ -3,7 +3,7 @@
 > **Status**: Authoritative Architectural Knowledge Base  
 > **Source**: 5 Independent Deep-Research Subagent Studies (October 2026)  
 > **Target Tokenizers**: OpenAI `o200k_base` (GPT-4o, o1, o3), `cl100k_base` (GPT-4), Meta `Llama 3`, Anthropic Claude  
-> **Target Compilers**: TypeScript/NodeNext, Python 3.12+, Rust 2021, HTML5/CSS3  
+> **Target Compilers**: TypeScript (ES2022), Python 3.12+, Rust 2021/2024, Go, HTML5/CSS3  
 
 ---
 
@@ -125,12 +125,12 @@ $$C \cong A \times \Omega$$
 - Avoids volatile line/column coordinates. Uses **Hierarchical Canonical Node Identifiers (HCNI)**:
   `ScopePrefix "#" EntitySelector ("." PathSegment)*` (e.g. `mod:app/auth#fn:login.body.stmt:0`).
 - Classifies trivia into `leading`, `trailing`, and `dangling` (inside empty nodes).
-- Automated verification via property-based testing (`fast-check`) asserting 1,000 arbitrary source files roundtrip with zero git diff.
+- Automated verification via Rust parser/CST/firewall test suites asserting structural validity and lossless surgical edits with zero unintended git diff.
 
 ### 5.3 Active Doc-Preserving CST Trivia Lenses in `splice` & Asymmetric Codec
 - **Asymmetric Codec**: Read via high-density token-compact AICE syntax; write/edit via native target syntax (`.ts`, `.py`, `.rs`, `.go`, etc.) or `$idiom` macros directly in `aice splice` without cognitive translation overhead.
 - **Active Trivia Lens**: When an AI agent splices a declaration (TypeScript/Rust/C# doc comment or Python docstring) and omits the documentation in the replacement snippet, `aice splice` automatically extracts and re-attaches the original leading JSDoc / docstring with proper indentation. If the replacement explicitly provides updated documentation, the old doc comment is replaced rather than duplicated.
-- **Broad Multi-Language Coverage**: Lossless CST trivia retention and surgical splicing supported across **20 languages / 33 file extensions** (`.ts`, `.tsx`, `.d.ts`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.py`, `.pyi`, `.rs`, `.go`, `.cpp`, `.cc`, `.cxx`, `.hpp`, `.h`, `.cs`, `.kt`, `.kts`, `.php`, `.html`, `.twig`, `.css`, `.json`, `.yaml`, `.yml`, `.sh`, `.bash`, `.zsh`, `.ps1`, `.cmd`, `.bat`, `.md`, `.markdown`, `.aipl`).
+- **Broad Multi-Language Coverage**: Lossless surgical splicing and active doc-comment preservation supported across **32 AST-parsed languages & database dialects** (23 R5 languages/markup/data/shell + 9 R6 SQL/schema/query dialects) plus Universal UTF-8 `PlainText` passthrough.
 
 ### 5.4 The Symmetric Billable Quota Equation (End-to-End Session Economics)
 Single-call stdout compression alone overestimates real agent savings unless weighed against multi-turn context caching, asymmetric generation pricing, and turn-amplification taxes. Across modern LLM APIs, end-to-end session quota cost $Q(\mathcal{S})$ follows the **Symmetric Billable Quota Equation**:
