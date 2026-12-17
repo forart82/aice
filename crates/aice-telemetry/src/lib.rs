@@ -47,8 +47,8 @@ pub use gain_report::{
 };
 pub use ledger::{
     CompactionResult, ResetResult, append_routing_event, check_routing_ledger_health,
-    compact_telemetry_ledger, load_routing_events, load_telemetry_events, reset_telemetry_history,
-    with_suppressed_telemetry,
+    compact_telemetry_ledger, load_routing_events, load_telemetry_events,
+    record_hook_routing_event, reset_telemetry_history, with_suppressed_telemetry,
 };
 pub use meter::{
     TelemetryMeterInput, TelemetryOpKind, TelemetryRichInput, TelemetryRichSummary,

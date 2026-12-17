@@ -1,11 +1,13 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use aice_governance::agents_hooks_script::render_pre_tool_use_script;
+use aice_governance::agents_hooks::{
+    extract_native_hook_binary, extract_wired_hook_commands, is_legacy_python_hook_command,
+};
 use aice_governance::{AgentActionResult, HookMode, hook_script_path};
 use aice_telemetry::{RoutingHealthSummary, ledger::resolve_gains_path, load_telemetry_events};
 
-use crate::cmd_doctor::{CURRENT_VERSION, CheckStatus, DoctorCheck, make_check};
+use crate::cmd_doctor::{CheckStatus, DoctorCheck, make_check};
 
 fn resolve_claude_settings_path(home: &Path) -> PathBuf {
     if std::env::var("AICE_AGENT_HOME").ok().filter(|v| !v.trim().is_empty()).is_none()
@@ -25,64 +27,62 @@ fn resolve_claude_settings_path(home: &Path) -> PathBuf {
     home.join(".claude/settings.json")
 }
 
-fn extract_hook_script_version(content: &str) -> Option<&str> {
-    for line in content.lines().take(4) {
-        if let Some(rest) = line.strip_prefix("# aice-pre-tool-use-hook v") {
-            return rest.split_whitespace().next();
-        }
-    }
-    None
-}
-
 pub(crate) fn inspect_wired_hook_warnings(res: &AgentActionResult) -> Vec<String> {
     let mut warns = Vec::new();
     let any_hook_active = res.agents.iter().any(|a| a.hook_mode == Some(HookMode::Active));
     let script_path = hook_script_path(&res.home_dir);
+    let mut saw_legacy_ref = false;
 
-    if any_hook_active {
-        if !script_path.is_file() {
-            warns.push(format!("hook wired but script missing: {}", script_path.display()));
-        } else {
-            match std::fs::read_to_string(&script_path) {
-                Err(e) => warns.push(format!("cannot read {}: {e}", script_path.display())),
-                Ok(actual) => match extract_hook_script_version(&actual) {
-                    Some(v) if v != CURRENT_VERSION => warns.push(format!(
-                        "pre_tool_use.py stale (found v{v}, expected v{CURRENT_VERSION})"
-                    )),
-                    None => warns.push(format!(
-                        "pre_tool_use.py missing v{CURRENT_VERSION} version header"
-                    )),
-                    Some(_) => {
-                        let expected = render_pre_tool_use_script(HookMode::Active);
-                        if actual != expected {
-                            warns.push(format!(
-                                "pre_tool_use.py content out of sync with v{CURRENT_VERSION}"
-                            ));
-                        }
-                    }
-                },
+    let hook_cfg_files = [
+        (resolve_claude_settings_path(&res.home_dir), false),
+        (res.home_dir.join(".gemini/config/hooks.json"), true),
+        (res.home_dir.join(".gemini/settings.json"), false),
+    ];
+    for (p, agy_fmt) in hook_cfg_files {
+        let Ok(raw) = std::fs::read_to_string(&p) else { continue; };
+        for cmd in extract_wired_hook_commands(&raw, agy_fmt) {
+            if is_legacy_python_hook_command(&cmd) {
+                saw_legacy_ref = true;
+                warns.push(format!(
+                    "legacy python3 hook (pre_tool_use.py) in {} (upgrade to native 'aice agents hook --hook=active')",
+                    p.display()
+                ));
+                if !script_path.is_file() {
+                    warns.push(format!(
+                        "legacy hook wired but script missing: {}",
+                        script_path.display()
+                    ));
+                }
+            } else if let Some(bin) = extract_native_hook_binary(&cmd) {
+                let bp = Path::new(&bin);
+                if bp.is_absolute() && !bp.is_file() {
+                    warns.push(format!(
+                        "wired hook binary missing: {} in {}",
+                        bp.display(),
+                        p.display()
+                    ));
+                }
+            }
+            if cmd.contains("--hook=nudge")
+                || cmd.contains("--hook=strict")
+                || cmd.contains("--hook=remind")
+                || cmd.contains("--hook nudge")
+                || cmd.contains("--hook strict")
+                || cmd.contains("--hook remind")
+            {
+                warns.push(format!(
+                    "legacy hook mode flag in {} (upgrade to --hook=active)",
+                    p.display()
+                ));
             }
         }
     }
 
-    let hook_cfg_files = [
-        resolve_claude_settings_path(&res.home_dir),
-        res.home_dir.join(".gemini/config/hooks.json"),
-        res.home_dir.join(".gemini/settings.json"),
-    ];
-    for p in hook_cfg_files {
-        if let Ok(raw) = std::fs::read_to_string(&p)
-            && raw.contains("pre_tool_use.py")
-            && (raw.contains("--hook=nudge")
-                || raw.contains("--hook=strict")
-                || raw.contains("--hook nudge")
-                || raw.contains("--hook strict"))
-        {
-            warns.push(format!(
-                "legacy hook mode flag in {} (upgrade to --hook=active)",
-                p.display()
-            ));
-        }
+    if any_hook_active && !saw_legacy_ref && script_path.is_file() {
+        warns.push(format!(
+            "stale legacy hook script present: {} (run 'aice agents setup --hook=active' to clean up)",
+            script_path.display()
+        ));
     }
 
     warns

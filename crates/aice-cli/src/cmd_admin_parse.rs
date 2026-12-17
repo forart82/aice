@@ -55,7 +55,7 @@ pub fn parse_agents(args: &[String]) -> Result<AdminOp, CliParseError> {
                 }
             }
         } else if action.is_none() {
-            if !matches!(arg, "status" | "list" | "setup" | "install" | "remove" | "uninstall") {
+            if !matches!(arg, "status" | "list" | "setup" | "install" | "remove" | "uninstall" | "hook") {
                 return Err(CliParseError::Message(format!(
                     "unknown agents action '{arg}'"
                 )));

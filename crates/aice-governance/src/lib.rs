@@ -1,12 +1,6 @@
 pub mod agents;
 pub mod agents_formats;
 pub mod agents_hooks;
-mod agents_hooks_cfg;
-mod agents_hooks_fallback;
-mod agents_hooks_rewrite;
-pub mod agents_hooks_script;
-mod agents_hooks_shell;
-mod agents_hooks_translate;
 mod agents_inspect;
 mod agents_render;
 pub mod agents_yaml;
@@ -17,6 +11,20 @@ mod config_idioms;
 mod config_jsonc;
 mod config_report;
 pub mod heredoc_targets;
+pub mod hook_rt;
+mod hook_rt_cfg;
+mod hook_rt_files;
+mod hook_rt_operands;
+mod hook_rt_paths;
+mod hook_rt_rewrite;
+mod hook_rt_rewrite_helpers;
+mod hook_rt_script_io;
+mod hook_rt_shell;
+mod hook_rt_sqlite;
+mod hook_rt_sqlite_wal;
+mod hook_rt_subagent;
+mod hook_rt_tokens;
+mod hook_rt_translate;
 pub mod hunk_scan;
 mod json;
 mod json_parser;
@@ -46,6 +54,10 @@ pub use config_discovery::{
     AiceConfig, AiceSurfaceMode, IDIOMS_CONFIG_FILE, find_idioms_config_path,
     find_project_root, load_idioms_config_raw, strip_jsonc_comments,
     strip_jsonc_comments_checked,
+};
+pub use hook_rt::{
+    HookDecision, HookOutcome, HookRoutingRecord, HookRunOptions, evaluate_hook_stdin,
+    evaluate_hook_stdin_with_env, format_hook_output_json,
 };
 pub use json::{JsonError, JsonValue, escape_json_str, parse_json};
 pub use ops::{

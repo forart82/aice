@@ -1,9 +1,12 @@
 use std::path::Path;
 
 use aice_governance::{
-    AdminAction, AdminOp, AiceSurfaceMode, OutputSurface, PipelineRequest, authorize_admin,
+    AdminAction, AdminOp, AiceSurfaceMode, HookMode, OutputSurface, PipelineRequest,
+    authorize_admin,
 };
-use aice_pipeline::{DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, meter_and_seal};
+use aice_pipeline::{
+    DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, meter_and_seal, run_agents_hook,
+};
 
 use crate::cli::CliParseError;
 use crate::cli_flags::take_opt_val;
@@ -167,6 +170,11 @@ pub(crate) fn run_help(topic: Option<&str>, cwd: &Path) -> i32 {
 }
 
 pub(crate) fn run_admin(op: AdminOp, cwd: &Path) -> i32 {
+    if let AdminAction::Agents { action, agent, hook, .. } = &op.action
+        && action == "hook"
+    {
+        return run_agents_hook(cwd, hook.unwrap_or(HookMode::Active), agent.as_deref());
+    }
     let req = PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli);
     match authorize_admin(req) {
         Ok(gov) => match DefaultPipelineExecutor.execute_admin(gov) {
