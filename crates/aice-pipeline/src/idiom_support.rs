@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use aice_governance::path_guard::starts_with_contained;
 use aice_governance::{
     AiceSurfaceMode, BinaryProbeResult, MAX_PINNED_IDIOMS_COUNT, MAX_PINNED_IDIOMS_TABLE_TOKENS,
     PinnedIdiomEntry, RulesSyncStatus, escape_json_str, format_pinned_idioms_section,
@@ -17,13 +18,40 @@ const MAX_SCAN_FILES: usize = 128;
 const MAX_SCAN_FILE_BYTES: u64 = 32 * 1024;
 const MAX_SCAN_TOTAL_LINES: usize = 8_000;
 
-fn compact_template_body(template: &str) -> String {
-    template
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("; ")
+fn pinned_section_fits(entries: &[PinnedIdiomEntry]) -> bool {
+    format_pinned_idioms_section(entries).is_some_and(|rendered| {
+        rendered.lines().count() == 3 + entries.len()
+            && count_bpe_tokens(&rendered) <= MAX_PINNED_IDIOMS_TABLE_TOKENS
+    })
+}
+
+fn fit_truncated_pinned_entry(
+    fitted: &[PinnedIdiomEntry],
+    sig: &str,
+    summary: &str,
+) -> Option<PinnedIdiomEntry> {
+    let chars: Vec<char> = summary.chars().take(160).collect();
+    let (mut lo, mut hi, mut best) = (1usize, chars.len(), None);
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let mut cut: String = chars[..mid].iter().collect();
+        if mid < chars.len() {
+            cut.push_str("...");
+        }
+        let entry = PinnedIdiomEntry { signature: sig.to_string(), summary: cut };
+        let mut cand = fitted.to_vec();
+        cand.push(entry.clone());
+        if pinned_section_fits(&cand) {
+            best = Some(entry);
+            lo = mid + 1;
+        } else {
+            if mid == 0 {
+                break;
+            }
+            hi = mid - 1;
+        }
+    }
+    best
 }
 
 pub(crate) fn sync_pinned_idioms_for_enable(
@@ -48,25 +76,29 @@ pub(crate) fn sync_pinned_idioms_for_enable(
             .then_with(|| b.occurrences.cmp(&a.occurrences))
             .then_with(|| a.name.cmp(&b.name))
     });
-    let mut entries: Vec<PinnedIdiomEntry> = pinned
-        .into_iter()
-        .take(MAX_PINNED_IDIOMS_COUNT)
-        .map(|def| PinnedIdiomEntry {
-            signature: def.signature(),
-            summary: def
-                .description
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| compact_template_body(&def.template)),
-        })
-        .collect();
-    while !entries.is_empty() {
-        let rendered = format_pinned_idioms_section(&entries)?;
-        if count_bpe_tokens(&rendered) <= MAX_PINNED_IDIOMS_TABLE_TOKENS {
-            break;
+    let mut entries = Vec::new();
+    for def in pinned.into_iter().take(MAX_PINNED_IDIOMS_COUNT) {
+        let sig = def.signature();
+        let summary = def
+            .description
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| {
+                let legend = def.compact_legend_entry();
+                legend.strip_prefix(&format!("{sig} = ")).unwrap_or(&legend).to_string()
+            });
+        let full = PinnedIdiomEntry { signature: sig.clone(), summary: summary.clone() };
+        let mut cand = entries.clone();
+        cand.push(full.clone());
+        if pinned_section_fits(&cand) {
+            entries.push(full);
+            continue;
         }
-        entries.pop();
+        if let Some(trunc) = fit_truncated_pinned_entry(&entries, &sig, &summary) {
+            entries.push(trunc);
+        }
+        break;
     }
     if entries.is_empty() {
         return None;
@@ -93,16 +125,7 @@ pub fn format_pinned_idioms_for_mcp(project_root: &Path) -> Option<String> {
 fn should_skip_dir(name: &str) -> bool {
     matches!(
         name,
-        ".git"
-            | "node_modules"
-            | "target"
-            | ".aice-build"
-            | ".aice-cache"
-            | "vendor"
-            | "dist"
-            | "build"
-            | "__pycache__"
-            | ".venv"
+        ".git" | "node_modules" | "target" | ".aice-build" | ".aice-cache" | "vendor" | "dist" | "build" | "__pycache__" | ".venv"
     )
 }
 
@@ -116,80 +139,69 @@ fn is_scannable_source_file(path: &Path) -> bool {
     )
 }
 
-fn collect_scan_files(
-    root: &Path,
-    dir: &Path,
-    depth: usize,
-    visited: &mut BTreeSet<PathBuf>,
-    total_lines: &mut usize,
-    out: &mut Vec<(String, String)>,
-) {
-    if depth > MAX_SCAN_DEPTH || out.len() >= MAX_SCAN_FILES || *total_lines >= MAX_SCAN_TOTAL_LINES {
+#[derive(Default)]
+struct ScanState {
+    visited_dirs: BTreeSet<PathBuf>,
+    seen_files: BTreeSet<PathBuf>,
+    total_lines: usize,
+    out: Vec<(String, String)>,
+}
+
+fn collect_scan_files(canon_root: &Path, dir: &Path, depth: usize, state: &mut ScanState) {
+    if depth > MAX_SCAN_DEPTH || state.out.len() >= MAX_SCAN_FILES || state.total_lines >= MAX_SCAN_TOTAL_LINES {
         return;
     }
-    if let Ok(canon) = std::fs::canonicalize(dir)
-        && !visited.insert(canon)
-    {
+    let Ok(canon_dir) = std::fs::canonicalize(dir) else { return };
+    if !starts_with_contained(&canon_dir, canon_root) || !state.visited_dirs.insert(canon_dir) {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
     for p in paths {
-        if out.len() >= MAX_SCAN_FILES || *total_lines >= MAX_SCAN_TOTAL_LINES {
+        if state.out.len() >= MAX_SCAN_FILES || state.total_lines >= MAX_SCAN_TOTAL_LINES {
             break;
         }
+        let Ok(canon_p) = std::fs::canonicalize(&p) else { continue };
+        if !starts_with_contained(&canon_p, canon_root) {
+            continue;
+        }
         let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if p.is_dir() {
+        if canon_p.is_dir() {
             if !should_skip_dir(name) {
-                collect_scan_files(root, &p, depth + 1, visited, total_lines, out);
+                collect_scan_files(canon_root, &canon_p, depth + 1, state);
             }
             continue;
         }
-        if !p.is_file() || !is_scannable_source_file(&p) {
+        if !canon_p.is_file() || !is_scannable_source_file(&canon_p) || !state.seen_files.insert(canon_p.clone()) {
             continue;
         }
-        let Ok(meta) = p.metadata() else { continue };
-        if meta.len() == 0 || meta.len() > MAX_SCAN_FILE_BYTES {
+        let Ok(meta) = canon_p.metadata() else { continue };
+        if meta.len() == 0 || meta.len() > MAX_SCAN_FILE_BYTES || probe_file(&canon_p) != BinaryProbeResult::Text {
             continue;
         }
-        if probe_file(&p) != BinaryProbeResult::Text {
-            continue;
-        }
-        let Ok(content) = std::fs::read_to_string(&p) else {
-            continue;
-        };
+        let Ok(content) = std::fs::read_to_string(&canon_p) else { continue };
         let line_count = content.lines().count();
-        if line_count < 5 || *total_lines + line_count > MAX_SCAN_TOTAL_LINES {
+        if line_count < 5 || state.total_lines + line_count > MAX_SCAN_TOTAL_LINES {
             continue;
         }
-        *total_lines += line_count;
-        let rel = p
-            .strip_prefix(root)
-            .unwrap_or(&p)
-            .to_string_lossy()
-            .replace('\\', "/");
-        out.push((rel, content));
+        state.total_lines += line_count;
+        let rel = canon_p.strip_prefix(canon_root).unwrap_or(&canon_p).to_string_lossy().replace('\\', "/");
+        state.out.push((rel, content));
     }
 }
 
 pub(crate) fn scan_workspace_idiom_candidates(project_root: &Path) -> Vec<IdiomCandidate> {
-    if !project_root.is_dir() {
+    let Ok(canon_root) = std::fs::canonicalize(project_root) else { return Vec::new() };
+    if !canon_root.is_dir() {
         return Vec::new();
     }
-    let mut files = Vec::new();
-    let mut visited = BTreeSet::new();
-    let mut total_lines = 0usize;
-    collect_scan_files(project_root, project_root, 0, &mut visited, &mut total_lines, &mut files);
-    if files.is_empty() {
+    let mut state = ScanState::default();
+    collect_scan_files(&canon_root, &canon_root, 0, &mut state);
+    if state.out.is_empty() {
         return Vec::new();
     }
-    let refs: Vec<(&str, &str)> = files
-        .iter()
-        .map(|(p, c)| (p.as_str(), c.as_str()))
-        .collect();
+    let refs: Vec<(&str, &str)> = state.out.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
     scan_boilerplate_candidates(&refs, &ScanConfig::default())
 }
 
@@ -218,13 +230,7 @@ pub(crate) fn format_idiom_candidates_text(candidates: &[IdiomCandidate]) -> Str
         let _ = writeln!(
             out,
             "  - {} [tier={}, {}L, {}x, ~{}t/occ, +{}t net] ({})",
-            sig,
-            tier_label(c.suggested_tier),
-            c.line_count,
-            c.occurrences,
-            c.tokens_saved_per_occ,
-            c.total_net_tokens_saved,
-            locs.join(", ")
+            sig, tier_label(c.suggested_tier), c.line_count, c.occurrences, c.tokens_saved_per_occ, c.total_net_tokens_saved, locs.join(", ")
         );
     }
     out

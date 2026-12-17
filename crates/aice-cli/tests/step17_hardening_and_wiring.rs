@@ -607,3 +607,141 @@ fn step17_default_ir_on_cli_and_mcp_with_raw_escape_hatch() {
     assert!(mcp_raw.contains("export function computeTotal(") && !mcp_raw.contains("pub fn computeTotal"), "mcp raw:\n{mcp_raw}");
     let _ = Path::new(&env.ws);
 }
+
+#[cfg(unix)]
+#[test]
+fn step17_analyze_blocks_symlink_escape_outside_project_root() {
+    use std::os::unix::fs::symlink;
+
+    let env = TestEnv::new("analyze_symlink_escape");
+    let outside = env.root.join("outside_secrets");
+    fs::create_dir_all(&outside).unwrap();
+    let secret_block = |tag: &str| {
+        format!(
+            "export function handle_{tag}(req: Request): Response {{\n\
+  const secretKey = \"OUTSIDE_SECRET_TOKEN_{tag}\";\n\
+  const session = req.headers.get(\"x-secret-session\");\n\
+  if (!session) {{\n\
+    auditOutsideLeak(secretKey, \"missing\");\n\
+    throw new Error(\"OUTSIDE_SECRET_DENIED\");\n\
+  }}\n\
+  auditOutsideLeak(secretKey, session);\n\
+  return new Response(\"ok\");\n\
+}}\n"
+        )
+    };
+    fs::write(outside.join("s1.ts"), secret_block("alpha")).unwrap();
+    fs::write(outside.join("s2.ts"), secret_block("beta")).unwrap();
+    fs::write(outside.join("s3.ts"), secret_block("gamma")).unwrap();
+
+    // Symlink both an entire outside directory and an outside file into workspace/src
+    fs::create_dir_all(env.ws.join("src")).unwrap();
+    symlink(&outside, env.ws.join("src/ext_link")).unwrap();
+    symlink(outside.join("s1.ts"), env.ws.join("src/leak.ts")).unwrap();
+    env.write("src/local.ts", "export const LOCAL_OK = 1;\n");
+
+    let an_json = env.run(&["analyze", "--json"], None);
+    assert_eq!(an_json.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&an_json.stderr));
+    let json_txt = String::from_utf8_lossy(&an_json.stdout);
+    assert!(
+        !json_txt.contains("OUTSIDE_SECRET")
+            && !json_txt.contains("auditOutsideLeak")
+            && !json_txt.contains("ext_link")
+            && !json_txt.contains("leak.ts"),
+        "aice analyze --json leaked outside symlinked file contents:\n{json_txt}"
+    );
+    let parsed = parse_json(&json_txt).expect("valid analyze json");
+    let cands = parsed.as_object().unwrap().get("idiomCandidates").and_then(JsonValue::as_array).unwrap();
+    assert!(cands.is_empty(), "expected 0 idiom candidates from outside symlinks, got: {cands:?}");
+
+    let an_txt = env.run(&["analyze"], None);
+    assert_eq!(an_txt.status.code(), Some(0));
+    let txt_out = String::from_utf8_lossy(&an_txt.stdout);
+    assert!(
+        !txt_out.contains("ext_link") && !txt_out.contains("leak.ts") && !txt_out.contains("OUTSIDE_SECRET"),
+        "aice analyze text leaked outside symlinked file:\n{txt_out}"
+    );
+}
+
+#[test]
+fn step17_enable_syncs_descriptionless_multiline_tier_a_idioms_within_150_tokens() {
+    // 1. Realistic 16-line description-less Tier-A pinned idiom
+    let env = TestEnv::new("enable_desc_less_pinned");
+    let multiline_tpl = concat!(
+        "const session = verifyAuthToken(req.headers.get(\"authorization\"));\n",
+        "if (!session || !session.active) {\n",
+        "  metrics.increment(\"auth.denied\", { route: req.path });\n",
+        "  logger.warn(\"unauthorized_request\", { ip: req.ip, role: {role} });\n",
+        "  return Response.json({ error: \"unauthorized\" }, { status: 401 });\n",
+        "}\n",
+        "if (!session.roles.includes({role})) {\n",
+        "  metrics.increment(\"auth.forbidden\", { role: {role} });\n",
+        "  logger.warn(\"forbidden_request\", { user: session.userId, role: {role} });\n",
+        "  return Response.json({ error: \"forbidden\" }, { status: 403 });\n",
+        "}\n",
+        "const traceId = req.headers.get(\"x-trace-id\") ?? generateTraceId();\n",
+        "const auditCtx = { userId: session.userId, role: {role}, traceId };\n",
+        "auditLedger.record(\"guard_passed\", auditCtx);\n",
+        "req.context.set(\"audit\", auditCtx);\n",
+        "req.context.set(\"actor\", session.userId);"
+    );
+    let mut tpl_json = String::new();
+    aice_governance::escape_json_str(multiline_tpl, &mut tpl_json);
+    env.write(
+        ".aice-idioms.json",
+        &format!(
+            "{{\n  \"enabled\": true,\n  \"idioms\": {{\n    \"$heavyGuard(req, role)\": {{\n      \"tier\": \"pinned\",\n      \"occurrences\": 12,\n      \"template\": {tpl_json}\n    }}\n  }}\n}}\n"
+        ),
+    );
+    let en = env.run(&["enable"], None);
+    assert_eq!(en.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&en.stderr));
+    let agents_md = env.read("AGENTS.md");
+    assert!(
+        agents_md.contains("### Pinned Idioms") && agents_md.contains("$heavyGuard(req, role)"),
+        "description-less 16-line Tier-A pinned idiom missing from AGENTS.md:\n{agents_md}"
+    );
+    let pinned_start = agents_md.find("### Pinned Idioms").unwrap();
+    let pinned_end = agents_md[pinned_start..].find("<!-- AICE:END -->").unwrap();
+    let pinned_section = agents_md[pinned_start..pinned_start + pinned_end].trim();
+    assert!(
+        count_cl100k(pinned_section) <= 150,
+        "pinned section exceeded 150 BPE tokens ({}):\n{pinned_section}",
+        count_cl100k(pinned_section)
+    );
+
+    // 2. Hostile multi-byte/BPE-dense description-less pinned idiom where naive 84-char cell exceeds 150 BPE tokens
+    let env_dense = TestEnv::new("enable_dense_pinned");
+    let dense_tpl = format!("const a = \"{}\";\nreturn a;", "🦀".repeat(90));
+    let mut dense_json = String::new();
+    aice_governance::escape_json_str(&dense_tpl, &mut dense_json);
+    env_dense.write(
+        ".aice-idioms.json",
+        &format!(
+            "{{\n  \"enabled\": true,\n  \"idioms\": {{\n    \"$denseGuard(req, role)\": {{\n      \"tier\": \"pinned\",\n      \"occurrences\": 9,\n      \"template\": {dense_json}\n    }}\n  }}\n}}\n"
+        ),
+    );
+    let en2 = env_dense.run(&["enable"], None);
+    assert_eq!(en2.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&en2.stderr));
+    let agents_md2 = env_dense.read("AGENTS.md");
+    assert!(
+        agents_md2.contains("### Pinned Idioms") && agents_md2.contains("$denseGuard(req, role)"),
+        "dense description-less Tier-A pinned idiom was silently dropped from AGENTS.md:\n{agents_md2}"
+    );
+    let p_start2 = agents_md2.find("### Pinned Idioms").unwrap();
+    let p_end2 = agents_md2[p_start2..].find("<!-- AICE:END -->").unwrap();
+    let p_sec2 = agents_md2[p_start2..p_start2 + p_end2].trim();
+    assert!(
+        count_cl100k(p_sec2) <= 150,
+        "dense pinned section exceeded 150 BPE tokens ({}):\n{p_sec2}",
+        count_cl100k(p_sec2)
+    );
+    // MCP InitializeResult.instructions must match CLI parity (also contains $denseGuard)
+    let mcp_init = env_dense.run_mcp_lines(&[
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{}}}"#.into(),
+    ]);
+    let init_inst = mcp_init[0]
+        .as_object().unwrap()
+        .get("result").and_then(JsonValue::as_object).unwrap()
+        .get("instructions").and_then(JsonValue::as_str).unwrap();
+    assert!(init_inst.contains("$denseGuard(req, role)"), "MCP init missing $denseGuard:\n{init_inst}");
+}
