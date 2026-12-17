@@ -13,8 +13,8 @@ use crate::r5::dep_helpers::augment_r5_deps;
 use crate::r5::javascript::walk_js_requires;
 use crate::ts_pool::parse_tree_sitter;
 
-pub struct TypeScriptAdapter;
-pub struct TsxAdapter;
+pub(crate) struct TypeScriptAdapter;
+pub(crate) struct TsxAdapter;
 
 impl LanguageAdapter for TypeScriptAdapter {
     fn id(&self) -> LanguageId {
@@ -114,7 +114,7 @@ impl AstSlicer for TsxAdapter {
     }
 }
 
-pub fn extract_ts_symbols(tree: &ParsedTree, src: &str) -> Vec<SymbolNode> {
+pub(crate) fn extract_ts_symbols(tree: &ParsedTree, src: &str) -> Vec<SymbolNode> {
     with_ts_root(tree, Vec::new(), |root| {
         let mut out = Vec::new();
         let mut scope = Vec::new();
@@ -123,7 +123,7 @@ pub fn extract_ts_symbols(tree: &ParsedTree, src: &str) -> Vec<SymbolNode> {
     })
 }
 
-pub fn extract_ts_deps(tree: &ParsedTree, src: &str) -> Vec<DepEdge> {
+pub(crate) fn extract_ts_deps(tree: &ParsedTree, src: &str) -> Vec<DepEdge> {
     with_ts_root(tree, Vec::new(), |root| {
         let mut deps = Vec::new();
         walk_ts_deps(root, src, &mut deps);

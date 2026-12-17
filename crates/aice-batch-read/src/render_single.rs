@@ -19,7 +19,7 @@ use crate::transpile::{
 };
 use crate::transpile_helpers::extract_ts_reexport_outline;
 
-pub struct SingleRenderResult {
+pub(crate) struct SingleRenderResult {
     pub header: String,
     pub raw_baseline: String,
     pub realistic_native: Option<String>,
@@ -28,16 +28,6 @@ pub struct SingleRenderResult {
     pub lang: LanguageId,
     pub error: Option<String>,
     pub wasted_payload: Option<String>,
-}
-
-pub fn render_resolved_target(
-    target: &ResolvedTarget,
-    registry: &EngineRegistry,
-    transpiler: &DefaultAiceTranspiler,
-    op: &ReadOp,
-    surface: OutputSurface,
-) -> SingleRenderResult {
-    render_resolved_target_enriched(target, registry, transpiler, op, surface, true, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]

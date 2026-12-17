@@ -70,10 +70,6 @@ pub struct ParsedHunkPayload {
     pub trailing_append: Option<String>,
 }
 
-pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayload, String> {
-    extract_hunk_blocks_with_append_for_file(payload, None)
-}
-
 pub fn extract_hunk_blocks_with_append_for_file(
     payload: &str,
     display_path: Option<&Path>,

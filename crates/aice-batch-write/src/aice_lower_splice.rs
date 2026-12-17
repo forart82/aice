@@ -7,39 +7,10 @@ use aice_lang_registry::{FirewallVerdict, LanguageId, SyntaxFirewall};
 use crate::aice_lower::{expand_project_idioms, reject_aice_ir_if_detected};
 
 #[allow(clippy::too_many_arguments)]
-pub fn lower_for_splice<T>(
-    raw: &str,
-    lang: LanguageId,
-    force_aice_ir: bool,
-    inside_class: bool,
-    unwrap_enclosing_class: bool,
-    orig_disk: Option<&str>,
-    firewall: &DefaultSyntaxFirewall,
-    path: &Path,
-    build_cand: impl FnMut(&str) -> (String, T),
-) -> Result<(String, T), String> {
-    lower_for_splice_with_idioms(
-        raw,
-        lang,
-        force_aice_ir,
-        inside_class,
-        unwrap_enclosing_class,
-        orig_disk,
-        firewall,
-        path,
-        path,
-        None,
-        build_cand,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub fn lower_for_splice_with_idioms<T>(
     raw: &str,
     lang: LanguageId,
     force_aice_ir: bool,
-    _inside_class: bool,
-    _unwrap_enclosing_class: bool,
     orig_disk: Option<&str>,
     firewall: &DefaultSyntaxFirewall,
     display_path: &Path,

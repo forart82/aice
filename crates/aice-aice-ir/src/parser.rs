@@ -27,37 +27,37 @@ pub(crate) struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    pub fn new(src: &'a str, tokens: Vec<Token>) -> Self {
+    pub(crate) fn new(src: &'a str, tokens: Vec<Token>) -> Self {
         Self { src, tokens, pos: 0 }
     }
 
-    pub fn peek(&self) -> &Token {
+    pub(crate) fn peek(&self) -> &Token {
         self.tokens.get(self.pos).unwrap_or_else(|| self.tokens.last().expect("EOF"))
     }
 
-    pub fn peek_n(&self, n: usize) -> &Token {
+    pub(crate) fn peek_n(&self, n: usize) -> &Token {
         self.tokens.get(self.pos + n).unwrap_or_else(|| self.tokens.last().expect("EOF"))
     }
 
-    pub fn peek_kind(&self) -> TokenKind {
+    pub(crate) fn peek_kind(&self) -> TokenKind {
         self.peek().kind
     }
 
-    pub fn at_eof(&self) -> bool {
+    pub(crate) fn at_eof(&self) -> bool {
         self.peek_kind() == TokenKind::Eof
     }
 
-    pub fn advance(&mut self) -> Token {
+    pub(crate) fn advance(&mut self) -> Token {
         let tok = self.peek().clone();
         if !self.at_eof() { self.pos += 1; }
         tok
     }
 
-    pub fn eat(&mut self, kind: TokenKind) -> bool {
+    pub(crate) fn eat(&mut self, kind: TokenKind) -> bool {
         if self.peek_kind() == kind { self.advance(); true } else { false }
     }
 
-    pub fn expect(&mut self, kind: TokenKind, msg: &str) -> Result<Token, TranspileError> {
+    pub(crate) fn expect(&mut self, kind: TokenKind, msg: &str) -> Result<Token, TranspileError> {
         if self.peek_kind() == kind {
             Ok(self.advance())
         } else {
@@ -66,17 +66,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub fn skip_newlines(&mut self) {
+    pub(crate) fn skip_newlines(&mut self) {
         while matches!(self.peek_kind(), TokenKind::Newline | TokenKind::Semicolon) {
             self.advance();
         }
     }
 
-    pub fn eat_stmt_end(&mut self) {
+    pub(crate) fn eat_stmt_end(&mut self) {
         self.skip_newlines();
     }
 
-    pub fn collect_leading_trivia(&mut self) -> Trivia {
+    pub(crate) fn collect_leading_trivia(&mut self) -> Trivia {
         let mut trivia = Trivia::default();
         let mut blanks = 0u16;
         loop {
@@ -96,7 +96,7 @@ impl<'a> Parser<'a> {
         trivia
     }
 
-    pub fn collect_member_attrs(&mut self, tr: &mut Trivia) {
+    pub(crate) fn collect_member_attrs(&mut self, tr: &mut Trivia) {
         loop {
             if self.eat(TokenKind::At) {
                 let rest = self.line_rest_raw();
@@ -114,15 +114,15 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub fn take_trailing_comment(&mut self) -> Option<String> {
+    pub(crate) fn take_trailing_comment(&mut self) -> Option<String> {
         if self.peek_kind() == TokenKind::Comment { Some(self.advance().lexeme) } else { None }
     }
 
-    pub fn is_binding_tok(t: &Token) -> bool {
+    pub(crate) fn is_binding_tok(t: &Token) -> bool {
         t.kind == TokenKind::Ident || t.is_keyword() || t.kind == TokenKind::Nil
     }
 
-    pub fn expect_ident_or_kw(&mut self, msg: &str) -> Result<Token, TranspileError> {
+    pub(crate) fn expect_ident_or_kw(&mut self, msg: &str) -> Result<Token, TranspileError> {
         let t = self.peek().clone();
         if Self::is_binding_tok(&t) {
             self.advance();
@@ -132,7 +132,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub fn expect_field_name(&mut self, msg: &str) -> Result<Token, TranspileError> {
+    pub(crate) fn expect_field_name(&mut self, msg: &str) -> Result<Token, TranspileError> {
         let t = self.peek().clone();
         if Self::is_binding_tok(&t)
             || (t.kind == TokenKind::Number && t.lexeme.bytes().all(|b| b.is_ascii_digit()))
@@ -144,7 +144,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub fn line_rest_raw(&mut self) -> String {
+    pub(crate) fn line_rest_raw(&mut self) -> String {
         let (mut start, mut end) = (None, 0usize);
         while !matches!(self.peek_kind(), TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof | TokenKind::Comment) {
             let tok = self.advance();
@@ -156,7 +156,7 @@ impl<'a> Parser<'a> {
         start.map(|s| self.src[s..end].trim().to_string()).unwrap_or_default()
     }
 
-    pub fn line_rest_raw_until_colon(&mut self) -> String {
+    pub(crate) fn line_rest_raw_until_colon(&mut self) -> String {
         let (mut start, mut end) = (None, 0usize);
         while !matches!(
             self.peek_kind(),
@@ -171,7 +171,7 @@ impl<'a> Parser<'a> {
         start.map(|s| self.src[s..end].trim().to_string()).unwrap_or_default()
     }
 
-    pub fn parse_visibility(&mut self) -> Visibility {
+    pub(crate) fn parse_visibility(&mut self) -> Visibility {
         match self.peek_kind() {
             TokenKind::Pub => { self.advance(); Visibility::Public }
             TokenKind::Priv => { self.advance(); Visibility::Private }
@@ -181,7 +181,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub fn parse_module(&mut self) -> Result<AiceModule, TranspileError> {
+    pub(crate) fn parse_module(&mut self) -> Result<AiceModule, TranspileError> {
         let module_trivia = self.collect_leading_trivia();
         let mut module_name = "module".to_string();
         if self.peek_kind() == TokenKind::Module && !is_walrus_ahead(self) {
@@ -206,7 +206,7 @@ impl<'a> Parser<'a> {
         Ok(m)
     }
 
-    pub fn parse_item(&mut self, trivia: Trivia) -> Result<AiceItem, TranspileError> {
+    pub(crate) fn parse_item(&mut self, trivia: Trivia) -> Result<AiceItem, TranspileError> {
         if Self::is_binding_tok(self.peek()) && is_walrus_ahead(self) {
             return parse_const_or_var(self, Visibility::Default, trivia);
         }

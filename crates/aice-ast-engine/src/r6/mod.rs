@@ -1,11 +1,11 @@
-pub mod cypher;
+pub(crate) mod cypher;
 mod cypher_ddl;
 mod cypher_ddl_expr;
 mod cypher_rd;
-pub mod graphql;
+pub(crate) mod graphql;
 pub(crate) mod mig_detect;
-pub mod migrations;
-pub mod mysql;
+pub(crate) mod migrations;
+pub(crate) mod mysql;
 mod mysql_ctrl;
 mod mysql_dml;
 mod mysql_opt;
@@ -13,11 +13,11 @@ mod mysql_part;
 mod mysql_rd;
 mod mysql_stmt;
 mod mysql_ts_norm;
-pub mod plpgsql;
+pub(crate) mod plpgsql;
 mod plpgsql_rd;
 mod plpgsql_stmt;
-pub mod prisma;
-pub mod sql_ansi;
+pub(crate) mod prisma;
+pub(crate) mod sql_ansi;
 pub(crate) mod sql_dep_scan;
 mod sql_expr;
 pub(crate) mod sql_lex;
@@ -27,9 +27,9 @@ mod sql_pratt_ext;
 pub(crate) mod sql_symbols;
 mod sql_trim;
 mod sql_upsert;
-pub mod sqlite;
+pub(crate) mod sqlite;
 mod sqlite_rd;
-pub mod tsql;
+pub(crate) mod tsql;
 mod tsql_alter;
 mod tsql_ctbl;
 mod tsql_ddl;
@@ -54,7 +54,7 @@ use crate::r5::checks::{ErrorSpan, spans_to_diagnostics};
 use crate::ts_pool::ParserPool;
 use crate::{AdapterBundle, SyntaxIssue};
 
-pub fn all_adapters() -> Vec<Box<dyn AdapterBundle>> {
+pub(crate) fn all_adapters() -> Vec<Box<dyn AdapterBundle>> {
     vec![
         Box::new(sql_ansi::AnsiSqlAdapter),
         Box::new(plpgsql::PostgreSqlAdapter),

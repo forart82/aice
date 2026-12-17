@@ -17,7 +17,7 @@ enum DTask<'a> {
     FinishSeq { key: Option<String>, len: usize, trivia: Trivia },
 }
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     let lang = tree.language();
     with_ts_root(tree, |root| match lang {
         LanguageId::Xml => decompile_xml_root(root, src, opts),

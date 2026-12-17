@@ -13,7 +13,7 @@ use crate::aice_project_util::{
     contains_ident, item_line_range, parse_balanced_module, slice_lines_range, span_lines,
 };
 
-pub struct ProjectWindowArgs<'a> {
+pub(crate) struct ProjectWindowArgs<'a> {
     pub module: &'a AiceModule,
     pub full_src: &'a str,
     pub starts: &'a [usize],
@@ -26,7 +26,7 @@ pub struct ProjectWindowArgs<'a> {
     pub sym_hint: Option<&'a str>,
 }
 
-pub fn project_module_window(args: &ProjectWindowArgs<'_>) -> Option<AiceModule> {
+pub(crate) fn project_module_window(args: &ProjectWindowArgs<'_>) -> Option<AiceModule> {
     project_module_window_opts(args, true)
 }
 

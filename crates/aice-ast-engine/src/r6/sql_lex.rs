@@ -4,13 +4,13 @@ use crate::r6::sql_lex_scan::{
 };
 
 #[derive(Debug, Clone)]
-pub struct LineIndex {
+pub(crate) struct LineIndex {
     starts: Vec<usize>,
     len: usize,
 }
 
 impl LineIndex {
-    pub fn new(src: &str) -> Self {
+    pub(crate) fn new(src: &str) -> Self {
         let mut starts = vec![0];
         for (i, b) in src.bytes().enumerate() {
             if b == b'\n' {
@@ -20,7 +20,7 @@ impl LineIndex {
         Self { starts, len: src.len() }
     }
 
-    pub fn line_col(&self, byte: usize) -> (usize, usize) {
+    pub(crate) fn line_col(&self, byte: usize) -> (usize, usize) {
         let b = byte.min(self.len);
         let idx = self.starts.partition_point(|&s| s <= b);
         let line = idx.max(1);
@@ -28,7 +28,7 @@ impl LineIndex {
         (line, b.saturating_sub(start) + 1)
     }
 
-    pub fn end_line(&self, src: &str, start_byte: usize, end_byte: usize) -> usize {
+    pub(crate) fn end_line(&self, src: &str, start_byte: usize, end_byte: usize) -> usize {
         let b = src.as_bytes();
         let end = end_byte.min(b.len());
         if end > start_byte && b[end - 1] == b'\n' {
@@ -38,13 +38,13 @@ impl LineIndex {
         }
     }
 
-    pub fn line_count(&self, src: &str) -> usize {
+    pub(crate) fn line_count(&self, src: &str) -> usize {
         src.lines().count().max(1)
     }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct LexOpts {
+pub(crate) struct LexOpts {
     pub allow_brackets: bool,
     pub allow_backtick: bool,
     pub allow_dollar: bool,
@@ -55,7 +55,7 @@ pub struct LexOpts {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SqlTokKind {
+pub(crate) enum SqlTokKind {
     Word,
     QuotedIdent,
     BracketIdent,
@@ -80,7 +80,7 @@ pub enum SqlTokKind {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct SqlTok {
+pub(crate) struct SqlTok {
     pub kind: SqlTokKind,
     pub start: usize,
     pub end: usize,
@@ -89,19 +89,19 @@ pub struct SqlTok {
 }
 
 impl SqlTok {
-    pub fn slice<'a>(&self, src: &'a str) -> &'a str {
+    pub(crate) fn slice<'a>(&self, src: &'a str) -> &'a str {
         src.get(self.start..self.end).unwrap_or("")
     }
 
-    pub fn is_kw(&self, src: &str, kw: &str) -> bool {
+    pub(crate) fn is_kw(&self, src: &str, kw: &str) -> bool {
         self.kind == SqlTokKind::Word && self.slice(src).eq_ignore_ascii_case(kw)
     }
 
-    pub fn is_op(&self, src: &str, op: &str) -> bool {
+    pub(crate) fn is_op(&self, src: &str, op: &str) -> bool {
         self.kind == SqlTokKind::Op && self.slice(src) == op
     }
 
-    pub fn ident_name(&self, src: &str) -> String {
+    pub(crate) fn ident_name(&self, src: &str) -> String {
         let raw = self.slice(src);
         match self.kind {
             SqlTokKind::QuotedIdent if raw.len() >= 2 => {
@@ -118,11 +118,11 @@ impl SqlTok {
     }
 }
 
-pub fn sp(line: usize, col: usize, msg: impl Into<String>) -> ErrorSpan {
+pub(crate) fn sp(line: usize, col: usize, msg: impl Into<String>) -> ErrorSpan {
     ErrorSpan { line, column: col, end_line: line, message: msg.into() }
 }
 
-pub fn lex_sql(src: &str, opts: LexOpts) -> (Vec<SqlTok>, Vec<ErrorSpan>, LineIndex) {
+pub(crate) fn lex_sql(src: &str, opts: LexOpts) -> (Vec<SqlTok>, Vec<ErrorSpan>, LineIndex) {
     let li = LineIndex::new(src);
     let b = src.as_bytes();
     let mut toks = Vec::new();

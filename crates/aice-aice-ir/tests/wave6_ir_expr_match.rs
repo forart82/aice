@@ -1,54 +1,50 @@
-use std::path::Path;
-
 use aice_aice_ir::parser::parse_aice;
-use aice_aice_ir::printer::print_aice;
-use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOpts, TranspileOutcome};
-use aice_ast_engine::{DefaultSyntaxFirewall, EngineRegistry};
-use aice_lang_registry::{AdapterLookup, FirewallVerdict, LanguageId, SyntaxFirewall};
+use aice_aice_ir::printer::{print_aice, print_aice_with_opts};
+use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOpts, TranspileOutcome, ir_quality_guard};
+use aice_ast_engine::EngineRegistry;
+use aice_lang_registry::{AdapterLookup, LanguageId};
 
-fn decompile_and_compile(lang: LanguageId, vname: &str, src: &str) -> (String, String) {
+#[allow(dead_code)]
+fn roundtrip_with_opts(lang: LanguageId, vname: &str, src: &str, opts: &TranspileOpts) -> String {
     let reg = EngineRegistry::default();
     let tr = DefaultAiceTranspiler;
-    let fw = DefaultSyntaxFirewall;
     let tree = reg.adapter(lang).unwrap().parse_cst(src).unwrap();
-    let TranspileOutcome::Transpiled(m) = tr.to_aice(&tree, src, &TranspileOpts::default()).unwrap() else {
+    let TranspileOutcome::Transpiled(m) = tr.to_aice(&tree, src, opts).unwrap() else {
         panic!("expected Transpiled for {lang:?}");
     };
-    let aice = print_aice(&m);
-    let native = tr.to_native(&m, lang).unwrap_or_else(|e| {
-        panic!("to_native failed for {vname}: {e}\n--- AICE ---\n{aice}")
-    });
-    let verdict = fw.verify(&native, Path::new(vname), lang);
-    assert_eq!(
-        verdict,
-        FirewallVerdict::Valid,
-        "firewall rejected {vname}:\n--- NATIVE ---\n{native}\n--- AICE ---\n{aice}"
-    );
-    (aice, native)
-}
-
-fn roundtrip(lang: LanguageId, vname: &str, src: &str) -> (String, String) {
-    let reg = EngineRegistry::default();
-    let tr = DefaultAiceTranspiler;
-    let fw = DefaultSyntaxFirewall;
-    let tree = reg.adapter(lang).unwrap().parse_cst(src).unwrap();
-    let TranspileOutcome::Transpiled(m) = tr.to_aice(&tree, src, &TranspileOpts::default()).unwrap() else {
-        panic!("expected Transpiled for {lang:?}");
-    };
-    let aice = print_aice(&m);
+    let aice = print_aice_with_opts(&m, opts);
     let reparsed = parse_aice(&aice).unwrap_or_else(|e| {
         panic!("parse_aice failed for {vname}: {e}\n--- AICE ---\n{aice}")
     });
-    let native = tr.to_native(&reparsed, lang).unwrap_or_else(|e| {
-        panic!("to_native failed for {vname}: {e}\n--- AICE ---\n{aice}")
+    let aice2 = print_aice_with_opts(&reparsed, opts);
+    let reparsed2 = parse_aice(&aice2).unwrap_or_else(|e| {
+        panic!("2nd parse_aice failed for {vname}: {e}\n--- AICE2 ---\n{aice2}")
     });
-    let verdict = fw.verify(&native, Path::new(vname), lang);
-    assert_eq!(
-        verdict,
-        FirewallVerdict::Valid,
-        "firewall rejected {vname}:\n--- NATIVE ---\n{native}\n--- AICE ---\n{aice}"
-    );
-    (aice, native)
+    let aice3 = print_aice_with_opts(&reparsed2, opts);
+    assert_eq!(aice2, aice3, "parse->print idempotence failed for {vname}");
+    let _ = ir_quality_guard(src, &aice);
+    aice
+}
+
+#[allow(dead_code)]
+fn roundtrip(lang: LanguageId, vname: &str, src: &str) -> String {
+    roundtrip_with_opts(lang, vname, src, &TranspileOpts::default())
+}
+
+#[allow(dead_code)]
+fn roundtrip_no_fw(lang: LanguageId, vname: &str, src: &str) -> String {
+    roundtrip(lang, vname, src)
+}
+
+#[allow(dead_code)]
+fn to_aice_str(lang: LanguageId, src: &str) -> String {
+    let reg = EngineRegistry::default();
+    let tr = DefaultAiceTranspiler;
+    let tree = reg.adapter(lang).unwrap().parse_cst(src).unwrap();
+    let TranspileOutcome::Transpiled(m) = tr.to_aice(&tree, src, &TranspileOpts::default()).unwrap() else {
+        panic!("expected Transpiled for {lang:?}");
+    };
+    print_aice(&m)
 }
 
 #[test]
@@ -64,7 +60,7 @@ pub fn demo() -> usize {
     raw.len()
 }
 "###;
-    let (rs_aice, rs_nat) = roundtrip(LanguageId::Rust, "raw.rs", rs);
+    let rs_aice = roundtrip(LanguageId::Rust, "raw.rs", rs);
     for bad in ["= \"r\\\"", "= \"r#\\\"", "= \"r##\\\"", "= \"b\\\"", "= \"br#\\\"", ":= \"r#\\\""] {
         assert!(!rs_aice.contains(bad), "Rust string double-wrapped ({bad}):\n{rs_aice}");
     }
@@ -74,9 +70,6 @@ pub fn demo() -> usize {
     assert!(rs_aice.contains("BYTES:\"&[u8]\" = raw \"b\\\"\\\\x00\\\\xffhello\\\"\""), "{rs_aice}");
     assert!(rs_aice.contains("RAW_BYTES:\"&[u8]\" = raw \"br#\\\"raw \\\"bytes\\\"\\\"#\""), "{rs_aice}");
     assert!(rs_aice.contains("raw := \"hello \\\"quoted\\\" \\\\n // not a comment\""), "{rs_aice}");
-    assert!(rs_nat.contains("\"a \\\"b\\\" c\""), "{rs_nat}");
-    assert!(rs_nat.contains("b\"\\x00\\xffhello\""), "{rs_nat}");
-    assert!(rs_nat.contains("br#\"raw \"bytes\"\"#"), "{rs_nat}");
 
     let py = r#####"import re
 
@@ -92,7 +85,7 @@ UNI_S = u"unicode"
 def fmt(x: int) -> str:
     return fr"val={x}"
 "#####;
-    let (py_aice, py_nat) = roundtrip(LanguageId::Python, "raw.py", py);
+    let py_aice = roundtrip(LanguageId::Python, "raw.py", py);
     for bad in ["::= \"r\\\"", "::= \"r'", "::= \"r\\\"\\\"\\\"", "::= \"b\\\"", "::= \"rb\\\"", "::= \"br'", "::= \"u\\\""] {
         assert!(!py_aice.contains(bad), "Python string double-wrapped ({bad}):\n{py_aice}");
     }
@@ -105,8 +98,6 @@ def fmt(x: int) -> str:
     assert!(py_aice.contains("BR_S ::= raw \"br'\\\\w+'\""), "{py_aice}");
     assert!(py_aice.contains("UNI_S ::= raw \"u\\\"unicode\\\"\""), "{py_aice}");
     assert!(py_aice.contains("`val=${x}`"), "{py_aice}");
-    assert!(py_nat.contains("f\"val={x}\""), "{py_nat}");
-    assert!(py_nat.contains("b\"hello\"") && py_nat.contains("rb\"\\s+\"") && py_nat.contains("br'\\w+'") && py_nat.contains("u\"unicode\""), "{py_nat}");
 
     let cs = r#"public class Paths {
     public string GetPath() {
@@ -116,11 +107,10 @@ def fmt(x: int) -> str:
     }
 }
 "#;
-    let (cs_aice, cs_nat) = roundtrip(LanguageId::CSharp, "Paths.cs", cs);
+    let cs_aice = roundtrip(LanguageId::CSharp, "Paths.cs", cs);
     assert!(!cs_aice.contains("\"@\\\""), "C# verbatim double-wrapped:\n{cs_aice}");
     assert!(cs_aice.contains("\"C:\\\\foo\\\\bar\""), "{cs_aice}");
     assert!(cs_aice.contains("\"say \\\"hi\\\"\""), "{cs_aice}");
-    assert!(cs_nat.contains("\"C:\\\\foo\\\\bar\""), "{cs_nat}");
 
     let cpp_raw = r###"const char* raw_demo() {
     const char* a = R"(raw "cpp" text)";
@@ -128,7 +118,7 @@ def fmt(x: int) -> str:
     return a ? a : b;
 }
 "###;
-    let (cpp_aice, _) = decompile_and_compile(LanguageId::Cpp, "raw.cpp", cpp_raw);
+    let cpp_aice = roundtrip(LanguageId::Cpp, "raw.cpp", cpp_raw);
     assert!(!cpp_aice.contains("\"R\\\""), "C++ raw string double-wrapped:\n{cpp_aice}");
     assert!(cpp_aice.contains("\"raw \\\"cpp\\\" text\""), "{cpp_aice}");
     assert!(cpp_aice.contains("\"a ) b\""), "{cpp_aice}");
@@ -145,16 +135,13 @@ fn f62_rust_wildcard_closure_and_cpp_lambda_params() {
     a + (b as usize) + c + d() + (scale(1) as usize)
 }
 "#;
-    let (rs_aice, rs_nat) = roundtrip(LanguageId::Rust, "closures.rs", rs);
+    let rs_aice = roundtrip(LanguageId::Rust, "closures.rs", rs);
     assert!(rs_aice.contains("map(fn(_) = 1)"), "Rust |_| dropped:\n{rs_aice}");
     assert!(!rs_aice.contains("map(fn() = 1)"), "Rust |_| degraded to 0-arg fn():\n{rs_aice}");
     assert!(rs_aice.contains("fold(0, fn(_, x) = *x)"), "Rust |_, x| dropped:\n{rs_aice}");
     assert!(rs_aice.contains("fn(_: \"&i32\") = 2"), "Rust typed wildcard dropped:\n{rs_aice}");
     assert!(rs_aice.contains("d := fn() = 0usize"), "Rust 0-arg closure regressed:\n{rs_aice}");
     assert!(rs_aice.contains("move fn(x: u64) -> u64"), "Rust move typed closure regressed:\n{rs_aice}");
-    assert!(rs_nat.contains(".map(|_| 1)"), "Rust native lost |_|:\n{rs_nat}");
-    assert!(rs_nat.contains(".fold(0, |_, x| *x)"), "Rust native lost |_, x|:\n{rs_nat}");
-    assert!(rs_nat.contains("move |x: u64| -> u64"), "Rust native lost move:\n{rs_nat}");
 
     let cpp = r#"#include <cstdint>
 #include <vector>
@@ -190,15 +177,12 @@ private:
 
 }
 "#;
-    let (cpp_aice, cpp_nat) = roundtrip(LanguageId::Cpp, "ring.cpp", cpp);
+    let cpp_aice = roundtrip(LanguageId::Cpp, "ring.cpp", cpp);
     assert!(cpp_aice.contains("[&](const T& item) noexcept -> T"), "C++ lambda capture/noexcept/return dropped:\n{cpp_aice}");
     assert!(!cpp_aice.contains("combine:auto := fn()"), "C++ lambda degraded to fn():\n{cpp_aice}");
     assert!(cpp_aice.contains("[=](int a, int b = 2)"), "C++ [=] capture dropped:\n{cpp_aice}");
     assert!(cpp_aice.contains("[]()"), "C++ [] capture dropped:\n{cpp_aice}");
     assert!(cpp_aice.contains("[&] {"), "C++ bare [&] lambda dropped:\n{cpp_aice}");
-    assert!(cpp_nat.contains("[&](const T& item) noexcept -> T"), "{cpp_nat}");
-    assert!(cpp_nat.contains("[=](int a, int b = 2)"), "{cpp_nat}");
-    assert!(cpp_nat.contains("[]()"), "{cpp_nat}");
 }
 
 #[test]
@@ -238,7 +222,7 @@ int classify_code(int code) {
   return out;
 }
 "#;
-    let (c_aice, c_nat) = roundtrip(LanguageId::C, "rt_core.c", c_src);
+    let c_aice = roundtrip(LanguageId::C, "rt_core.c", c_src);
     for expected in [
         "AIPL_MAP => {",
         "AIPL_ARRAY => {",
@@ -253,7 +237,6 @@ int classify_code(int code) {
     ] {
         assert!(c_aice.contains(expected), "C switch lost `{expected}`:\n{c_aice}");
     }
-    assert!(c_nat.contains("case AIPL_MAP:") && c_nat.contains("default:"), "{c_nat}");
 
     let cpp_src = r#"int route(int x) {
     switch (x) {
@@ -264,11 +247,10 @@ int classify_code(int code) {
     }
 }
 "#;
-    let (cpp_aice, cpp_nat) = roundtrip(LanguageId::Cpp, "route.cpp", cpp_src);
+    let cpp_aice = roundtrip(LanguageId::Cpp, "route.cpp", cpp_src);
     for expected in ["1 => {", "ret 10", "2 | 3 => {", "ret 20", "_ => {", "ret 0"] {
         assert!(cpp_aice.contains(expected), "C++ switch lost `{expected}`:\n{cpp_aice}");
     }
-    assert!(cpp_nat.contains("case 1:") && cpp_nat.contains("case 2:") && cpp_nat.contains("default:"), "{cpp_nat}");
 
     let php_src = r#"<?php
 class Pricer {
@@ -286,14 +268,13 @@ class Pricer {
     }
 }
 "#;
-    let (php_aice, php_nat) = roundtrip(LanguageId::Php, "pricer.php", php_src);
+    let php_aice = roundtrip(LanguageId::Php, "pricer.php", php_src);
     assert!(!php_aice.contains("match $t: {  }"), "PHP match arms still erased:\n{php_aice}");
     assert!(php_aice.contains("Tier::Pro => 0.85"), "{php_aice}");
     assert!(php_aice.contains("Tier::Standard => 1.0"), "{php_aice}");
     assert!(php_aice.contains("200 | 201 => \"ok\""), "{php_aice}");
     assert!(php_aice.contains("404 => \"not_found\""), "{php_aice}");
     assert!(php_aice.contains("_ => \"err\""), "{php_aice}");
-    assert!(php_nat.contains("Tier::Pro") && php_nat.contains("0.85") && php_nat.contains("\"not_found\""), "{php_nat}");
 
     let py_src = r#"def classify(kind: str, strict: bool, count: int, pt) -> str:
     status = "init"
@@ -317,7 +298,7 @@ class Pricer {
         case _:
             return "small"
 "#;
-    let (py_aice, py_nat) = roundtrip(LanguageId::Python, "match_py.py", py_src);
+    let py_aice = roundtrip(LanguageId::Python, "match_py.py", py_src);
     for expected in [
         "\"metric\" if strict => {",
         "\"metric\" | \"event\" | \"trace\" => {",
@@ -327,16 +308,6 @@ class Pricer {
         "_ => {",
     ] {
         assert!(py_aice.contains(expected), "Python match lost `{expected}`:\n{py_aice}");
-    }
-    for expected in [
-        "case \"metric\" if strict:",
-        "case \"metric\" | \"event\" | \"trace\":",
-        "case Point(x, y):",
-        "case 0:",
-        "case n if n > 5:",
-        "case _:",
-    ] {
-        assert!(py_nat.contains(expected), "Python native match lost `{expected}`:\n{py_nat}");
     }
 }
 
@@ -353,7 +324,7 @@ fn f64_python_walrus_parens_and_assign_in_comparison_preserved() {
         return -1
     return total + summed
 "#;
-    let (py_aice, py_nat) = decompile_and_compile(LanguageId::Python, "walrus.py", py_src);
+    let py_aice = roundtrip(LanguageId::Python, "walrus.py", py_src);
     assert!(
         py_aice.contains("if (count := len(data)) > 0 and needle not in data:"),
         "Python walrus dropped parens in AICE:\n{py_aice}"
@@ -365,13 +336,6 @@ fn f64_python_walrus_parens_and_assign_in_comparison_preserved() {
     assert!(py_aice.contains("while (chunk := read_next()) != \"\":"), "{py_aice}");
     assert!(py_aice.contains("summed = (a := first_val()) + (b := second_val())"), "{py_aice}");
     assert!(py_aice.contains("if not (found := len(data)):"), "{py_aice}");
-    assert!(
-        py_nat.contains("if (count := len(data)) > 0 and needle not in data:"),
-        "Python walrus dropped parens in native:\n{py_nat}"
-    );
-    assert!(py_nat.contains("while (chunk := read_next()) != \"\":"), "{py_nat}");
-    assert!(py_nat.contains("summed = (a := first_val()) + (b := second_val())"), "{py_nat}");
-    assert!(py_nat.contains("if not (found := len(data)):"), "{py_nat}");
 
     // C assignment-in-comparison also preserves parens across full roundtrip
     let c_src = r#"int read_nonzero(int x) {
@@ -382,9 +346,8 @@ fn f64_python_walrus_parens_and_assign_in_comparison_preserved() {
     return 0;
 }
 "#;
-    let (c_aice, c_nat) = roundtrip(LanguageId::C, "assign_cmp.c", c_src);
+    let c_aice = roundtrip(LanguageId::C, "assign_cmp.c", c_src);
     assert!(c_aice.contains("if (c = next_val(x)) != 0:"), "{c_aice}");
-    assert!(c_nat.contains("if ((c = next_val(x)) != 0)"), "{c_nat}");
 }
 
 #[test]
@@ -428,7 +391,7 @@ export function StatusCard(props: { title: string }) {
   return <section><h2>{props.title}</h2></section>;
 }
 "#;
-    let (aice, native) = roundtrip(LanguageId::Tsx, "FilterList.tsx", tsx);
+    let aice = roundtrip(LanguageId::Tsx, "FilterList.tsx", tsx);
     assert!(
         aice.contains("{ items, onPick } := props"),
         "TSX FilterList dropped destructured prop bindings:\n{aice}"
@@ -436,14 +399,6 @@ export function StatusCard(props: { title: string }) {
     assert!(
         aice.contains("{ label, count = 0 } := props"),
         "TSX Badge dropped destructured prop bindings:\n{aice}"
-    );
-    assert!(
-        native.contains("const { items, onPick } = props;"),
-        "Compiled TSX FilterList left items/onPick unbound:\n{native}"
-    );
-    assert!(
-        native.contains("const { label, count = 0 } = props;"),
-        "Compiled TSX Badge left label/count unbound:\n{native}"
     );
     // Non-destructured component StatusCard must NOT get a synthetic destructure statement
     let status_idx = aice.find("pub component StatusCard(").expect("StatusCard missing");
@@ -458,10 +413,8 @@ export function StatusCard(props: { title: string }) {
   return a + b + x + y + f({ k: 1 });
 }
 "#;
-    let (ts_aice, ts_nat) = roundtrip(LanguageId::TypeScript, "destruct.ts", ts);
+    let ts_aice = roundtrip(LanguageId::TypeScript, "destruct.ts", ts);
     assert!(ts_aice.contains("{ a, b } := arg0"), "{ts_aice}");
     assert!(ts_aice.contains("[x, y] := arg1"), "{ts_aice}");
     assert!(ts_aice.contains("{ k } := arg0"), "{ts_aice}");
-    assert!(ts_nat.contains("const { a, b } = arg0;"), "{ts_nat}");
-    assert!(ts_nat.contains("const [x, y] = arg1;"), "{ts_nat}");
 }

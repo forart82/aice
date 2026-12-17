@@ -17,7 +17,7 @@ pub(crate) struct Scanner<'a> {
 }
 
 impl<'a> Scanner<'a> {
-    pub fn new(src: &'a str) -> Self {
+    pub(crate) fn new(src: &'a str) -> Self {
         Self {
             src,
             b: src.as_bytes(),
@@ -33,21 +33,21 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    pub fn col(&self, pos: usize) -> usize {
+    pub(crate) fn col(&self, pos: usize) -> usize {
         pos.saturating_sub(self.line_start) + 1
     }
 
-    pub fn peek(&self, offset: usize) -> Option<u8> {
+    pub(crate) fn peek(&self, offset: usize) -> Option<u8> {
         self.b.get(self.i + offset).copied()
     }
 
-    pub fn next_char(&mut self) -> char {
+    pub(crate) fn next_char(&mut self) -> char {
         let ch = self.src[self.i..].chars().next().unwrap_or('\0');
         self.i += ch.len_utf8();
         ch
     }
 
-    pub fn push_tok(&mut self, kind: TokenKind, lexeme: String, start: usize, end: usize) {
+    pub(crate) fn push_tok(&mut self, kind: TokenKind, lexeme: String, start: usize, end: usize) {
         self.at_stmt_start = false;
         self.prev_val_tok = matches!(
             kind,
@@ -64,7 +64,7 @@ impl<'a> Scanner<'a> {
         self.out.push(RawTok { kind: RawKind::Tok(kind, lexeme), span: sp });
     }
 
-    pub fn try_scan_escaped_nil(&mut self, start: usize) -> bool {
+    pub(crate) fn try_scan_escaped_nil(&mut self, start: usize) -> bool {
         let Some(rest) = self.src.get(start..).and_then(|r| r.strip_prefix("\\#nil")) else {
             return false;
         };
@@ -76,7 +76,7 @@ impl<'a> Scanner<'a> {
         true
     }
 
-    pub fn scan_hash(&mut self, start: usize) -> Result<(), TranspileError> {
+    pub(crate) fn scan_hash(&mut self, start: usize) -> Result<(), TranspileError> {
         let mut k = self.i + 1;
         while k < self.b.len() && self.b[k].is_ascii_hexdigit() {
             k += 1;
@@ -105,7 +105,7 @@ impl<'a> Scanner<'a> {
         Ok(())
     }
 
-    pub fn scan_block_comment(&mut self, start: usize) -> Result<(), TranspileError> {
+    pub(crate) fn scan_block_comment(&mut self, start: usize) -> Result<(), TranspileError> {
         let (sl, sc) = (self.line, self.col(start));
         self.i += 2;
         let t0 = self.i;
@@ -125,7 +125,7 @@ impl<'a> Scanner<'a> {
         Err(TranspileError::at("Unclosed block comment", Span::new(sl, sc, start, self.i)))
     }
 
-    pub fn looks_like_regex(&self) -> bool {
+    pub(crate) fn looks_like_regex(&self) -> bool {
         let mut k = self.i + 1;
         let mut in_cls = false;
         while k < self.b.len() {
@@ -142,7 +142,7 @@ impl<'a> Scanner<'a> {
         false
     }
 
-    pub fn scan_regex(&mut self, start: usize) -> Result<(), TranspileError> {
+    pub(crate) fn scan_regex(&mut self, start: usize) -> Result<(), TranspileError> {
         self.i += 1;
         let mut in_cls = false;
         while self.i < self.b.len() {
@@ -163,7 +163,7 @@ impl<'a> Scanner<'a> {
         Err(TranspileError::at("Unclosed regex literal", Span::new(self.line, self.col(start), start, self.i)))
     }
 
-    pub fn scan_quote(&mut self, start: usize, q: u8) -> Result<(), TranspileError> {
+    pub(crate) fn scan_quote(&mut self, start: usize, q: u8) -> Result<(), TranspileError> {
         if self.peek(1) == Some(q) && self.peek(2) == Some(q) {
             return self.scan_triple_quote(start, q);
         }
@@ -214,7 +214,7 @@ impl<'a> Scanner<'a> {
         Err(TranspileError::at("Unclosed triple-quoted string", Span::new(sl, sc, start, self.i)))
     }
 
-    pub fn scan_template(&mut self, start: usize, is_open: bool) -> Result<(), TranspileError> {
+    pub(crate) fn scan_template(&mut self, start: usize, is_open: bool) -> Result<(), TranspileError> {
         let (sl, sc) = (self.line, self.col(start));
         if is_open { self.i += 1; }
         let mut val = String::new();

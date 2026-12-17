@@ -4,7 +4,7 @@ use crate::decompile::sql_rd_scan::scan_rd_sql_items;
 use crate::decompile::sql_ts::decompile_ansi_sql;
 use crate::ir::{AiceModule, TranspileError, TranspileOpts};
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     let lang = tree.language();
     if lang == LanguageId::AnsiSql {
         return decompile_ansi_sql(tree, src, opts);

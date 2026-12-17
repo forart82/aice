@@ -84,7 +84,7 @@ pub(crate) struct CloneEnv<'a> {
 }
 
 impl<'a> CloneEnv<'a> {
-    pub fn run(&mut self) {
+    pub(crate) fn run(&mut self) {
         while let Some(task) = self.tasks.pop() {
             match task {
                 CloneTask::Stmt(s) => push_stmt(self, s),

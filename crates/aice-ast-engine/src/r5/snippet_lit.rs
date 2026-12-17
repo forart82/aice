@@ -1,7 +1,6 @@
 use aice_lang_registry::LanguageId;
 
 use crate::r5::snippet_blk::find_blk_comment_close;
-pub use crate::r5::snippet_blk::normalize_edit_slices_for_blk;
 pub(crate) use crate::r5::snippet_js_lex::{JsLexState, StepQuote, is_js_like};
 use crate::r5::snippet_lex::{has_hash_comments, has_slash_comments, is_hash_comment_at};
 

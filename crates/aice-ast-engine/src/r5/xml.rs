@@ -10,7 +10,7 @@ use crate::r5::cst_helpers::{
 use crate::r5::dep_helpers::collect_schema_comment_deps;
 use crate::ts_pool::{parse_dtd, parse_tree_sitter};
 
-pub struct XmlAdapter;
+pub(crate) struct XmlAdapter;
 
 impl LanguageAdapter for XmlAdapter {
     fn id(&self) -> LanguageId {

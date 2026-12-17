@@ -63,7 +63,7 @@ mod dep_resolve_rust;
 mod dep_resolve_rust_idx;
 mod dep_tarjan;
 pub mod element_index;
-pub mod firewall;
+mod firewall;
 mod firewall_aice;
 mod firewall_delim;
 mod firewall_span;
@@ -80,9 +80,8 @@ mod intra_ast_struct;
 mod intra_ast_ts;
 pub mod r5;
 pub mod r6;
-pub mod traits;
-pub mod ts_pool;
-pub mod ts_symbols;
+mod traits;
+mod ts_pool;
 
 use aice_lang_registry::{AdapterLookup, AstSlicer, LanguageAdapter, LanguageId};
 

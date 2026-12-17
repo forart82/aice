@@ -1,9 +1,9 @@
-pub mod ast_dto;
-pub mod cst;
-pub mod detect;
+mod ast_dto;
+mod cst;
+mod detect;
 mod detect_heuristics;
 mod detect_sql;
-pub mod lang_id;
+mod lang_id;
 pub mod traits;
 
 pub use ast_dto::{

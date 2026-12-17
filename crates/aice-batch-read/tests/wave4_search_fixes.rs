@@ -245,8 +245,8 @@ fn f40_search_and_find_reject_empty_pattern_invalid_regex_and_missing_dirs() {
     assert!(empty.stderr_output.ends_with('\n'), "stderr missing newline: {:?}", empty.stderr_output);
     assert!(empty.stderr_output.to_ascii_lowercase().contains("empty"), "{}", empty.stderr_output);
 
-    // 2. Invalid slash regex patterns rejected cleanly instead of silent literal fallback
-    for bad_rx in ["/[unclosed/", "/unclosed[", "/(abc/", "/unclosed(", "//"] {
+    // 2. Closed invalid slash regex patterns rejected cleanly; unclosed leading '/' safely falls back to literal
+    for bad_rx in ["/[unclosed/", "/(abc/", "//"] {
         let bad = ws.run_search(search_op(bad_rx, vec!["src/app.ts"], None));
         assert_eq!(bad.exit_code, 1, "expected rc=1 for {bad_rx}");
         assert!(bad.emitted_output.is_empty(), "expected empty stdout for {bad_rx}");
@@ -256,6 +256,11 @@ fn f40_search_and_find_reject_empty_pattern_invalid_regex_and_missing_dirs() {
             "unexpected stderr for {bad_rx}: {}",
             bad.stderr_output
         );
+    }
+    for unclosed_lit in ["/unclosed[", "/unclosed("] {
+        let lit = ws.run_search(search_op(unclosed_lit, vec!["src/app.ts"], None));
+        assert_eq!(lit.exit_code, 0, "expected literal fallback rc=0 for {unclosed_lit}: {}", lit.stderr_output);
+        assert!(lit.stderr_output.contains("literal"), "expected literal hint for {unclosed_lit}: {}", lit.stderr_output);
     }
 
     // Valid slash regex & literal URL path /api/v1 still succeed

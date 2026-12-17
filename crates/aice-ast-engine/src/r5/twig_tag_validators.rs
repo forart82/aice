@@ -1,4 +1,4 @@
-pub fn valid_for_header(rest: &str) -> bool {
+pub(crate) fn valid_for_header(rest: &str) -> bool {
     let b = rest.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -17,7 +17,7 @@ pub fn valid_for_header(rest: &str) -> bool {
     false
 }
 
-pub fn is_valid_twig_ident(s: &str) -> bool {
+pub(crate) fn is_valid_twig_ident(s: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -26,7 +26,7 @@ pub fn is_valid_twig_ident(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-pub fn find_top_level_assign(s: &str) -> Option<usize> {
+pub(crate) fn find_top_level_assign(s: &str) -> Option<usize> {
     let (mut quote, mut depth, b, mut i) = (None, 0usize, s.as_bytes(), 0);
     while i < b.len() {
         if let Some(q) = quote {
@@ -56,7 +56,7 @@ pub fn find_top_level_assign(s: &str) -> Option<usize> {
     None
 }
 
-pub fn validate_macro_signature(rest: &str) -> Result<String, String> {
+pub(crate) fn validate_macro_signature(rest: &str) -> Result<String, String> {
     let rest = rest.trim();
     let Some(open) = rest.find('(') else {
         return Err("Missing parameter list '(...)' in {% macro %}".to_string());

@@ -7,7 +7,7 @@ use crate::r5::snippet_cst::{cst_defect_profile, strip_trailing_comment};
 use crate::r5::snippet_lex::{is_code_lang, split_top_level_stmt_segments};
 use crate::r5::snippet_probe::has_inner_delim_error;
 use crate::ts_pool::ParserPool;
-pub fn is_valid_bash_compound_header(
+pub(crate) fn is_valid_bash_compound_header(
     lang: LanguageId,
     line: &str,
     path: &Path,
@@ -28,7 +28,7 @@ pub fn is_valid_bash_compound_header(
     false
 }
 
-pub fn is_valid_block_or_compound_header(
+pub(crate) fn is_valid_block_or_compound_header(
     lang: LanguageId,
     line: &str,
     path: &Path,
@@ -46,7 +46,7 @@ pub fn is_valid_block_or_compound_header(
     is_valid_bash_compound_header(lang, line, path, pool)
 }
 
-pub fn line_defect_units(
+pub(crate) fn line_defect_units(
     lang: LanguageId,
     line: &str,
     path: &Path,

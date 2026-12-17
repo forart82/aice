@@ -5,7 +5,7 @@ use crate::r6::sql_lex::{LexOpts, SqlTok, SqlTokKind, lex_sql, sp};
 use crate::r6::sql_pratt::validate_pratt_expr;
 use crate::ts_pool::ParserPool;
 
-pub fn verify_plpgsql_body(
+pub(super) fn verify_plpgsql_body(
     body: &str,
     base_line: usize,
     base_col: usize,

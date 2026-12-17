@@ -5,14 +5,9 @@ use aice_governance::{WriteOp, has_regex_selector_part, is_valid_selector_tail};
 
 use crate::json_manifest::{parse_batch_json_in_dir, parse_edits_json_in_dir};
 use crate::stream_parse::parse_heredoc_stream_in_dir;
-pub use crate::types::BatchSpliceItem;
+pub(crate) use crate::types::BatchSpliceItem;
 
-pub fn is_literal_divider(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed.len() >= 7 && trimmed.bytes().all(|b| b == b'=')
-}
-
-pub fn validate_selector(sel: &str) -> Result<(), String> {
+pub(crate) fn validate_selector(sel: &str) -> Result<(), String> {
     if sel.is_empty()
         || has_regex_selector_part(sel)
         || !is_valid_selector_tail(sel)
@@ -23,11 +18,7 @@ pub fn validate_selector(sel: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn parse_manifest(op: &WriteOp) -> Result<Vec<BatchSpliceItem>, String> {
-    parse_manifest_in_dir(op, Path::new("."))
-}
-
-pub fn parse_manifest_in_dir(op: &WriteOp, cwd: &Path) -> Result<Vec<BatchSpliceItem>, String> {
+pub(crate) fn parse_manifest_in_dir(op: &WriteOp, cwd: &Path) -> Result<Vec<BatchSpliceItem>, String> {
     if let Some(raw) = &op.batch {
         let trimmed = raw.trim_start_matches('\u{FEFF}').trim();
         if trimmed.is_empty() {
@@ -52,12 +43,7 @@ pub fn parse_manifest_in_dir(op: &WriteOp, cwd: &Path) -> Result<Vec<BatchSplice
         .path
         .as_ref()
         .ok_or_else(|| "splice requires a target file, --batch, --edits, or heredoc stream".to_string())?;
-    let payload = op
-        .code
-        .clone()
-        .or_else(|| op.body.clone())
-        .or_else(|| op.template.clone())
-        .unwrap_or_default();
+    let payload = op.code.clone().unwrap_or_default();
 
     if let (Some(sym), Some(del)) = (&op.symbol, &op.delete)
         && !del.is_empty()
@@ -88,6 +74,13 @@ fn make_single_item(
     let explicit_overwrite = symbol
         .as_deref()
         .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "overwrite" | ":overwrite" | "*"));
+    let explicit_create_sel = symbol
+        .as_deref()
+        .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "create" | ":create"));
+    let is_bare_file = symbol.is_none()
+        && !delete
+        && op.insert_after.is_none()
+        && op.insert_before.is_none();
     BatchSpliceItem {
         requested_display: path.display().to_string(),
         file_path: path.to_path_buf(),
@@ -98,7 +91,7 @@ fn make_single_item(
         insert_after: op.insert_after.clone(),
         insert_before: op.insert_before.clone(),
         clone_from: None,
-        create: op.create,
+        create: op.create || is_bare_file || explicit_overwrite || explicit_create_sel,
         explicit_create_flag: op.create,
         overwrite: op.overwrite || explicit_overwrite,
         force: op.force,

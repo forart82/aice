@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::types::split_lines_keep;
 
-pub fn short_file_label(path: &Path) -> String {
+pub(crate) fn short_file_label(path: &Path) -> String {
     let comps: Vec<String> = path
         .components()
         .filter_map(|c| match c {
@@ -20,7 +20,7 @@ pub fn short_file_label(path: &Path) -> String {
     }
 }
 
-pub fn format_ambiguous(
+pub(crate) fn format_ambiguous(
     matches: &[(usize, usize)],
     lines: &[String],
     offset: usize,
@@ -50,7 +50,7 @@ pub fn format_ambiguous(
     out
 }
 
-pub fn format_no_match(
+pub(crate) fn format_no_match(
     search: &[String],
     lines: &[String],
     offset: usize,
@@ -114,7 +114,7 @@ pub fn format_no_match(
 /// Safe, strictly-unique multi-line exact substring match (e.g. a 2-line hunk
 /// starting mid-line and/or ending mid-line). Ambiguous occurrences (>1) fail
 /// cleanly with `Ambiguous hunk matched N locations`.
-pub fn try_multiline_inline_match(
+pub(crate) fn try_multiline_inline_match(
     scope_lines: &[String],
     search_lines: &[String],
     repl_lines: &[String],
@@ -154,7 +154,7 @@ pub fn try_multiline_inline_match(
     Ok(Some(new_lines))
 }
 
-pub fn disambiguate_by_hint(
+pub(crate) fn disambiguate_by_hint(
     hits: &[(usize, usize)],
     hint_line: Option<usize>,
     orig_lines: &[Option<usize>],
@@ -171,12 +171,12 @@ pub fn disambiguate_by_hint(
     matched.next().is_none().then_some(first)
 }
 
-pub fn leading_ws(line: &str) -> &str {
+pub(crate) fn leading_ws(line: &str) -> &str {
     let idx = line.bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
     &line[..idx]
 }
 
-pub fn splice_inline_span(line: &str, start: usize, end: usize, repl: &[String], eol: &str) -> Vec<String> {
+pub(crate) fn splice_inline_span(line: &str, start: usize, end: usize, repl: &[String], eol: &str) -> Vec<String> {
     let indent = leading_ws(line);
     let mut joined = repl.join(eol);
     if repl.len() > 1 {
@@ -224,7 +224,7 @@ fn collapse_ws_with_spans(line: &str) -> (String, Vec<(usize, usize)>) {
     (norm, spans)
 }
 
-pub fn find_inline_collapse_ws_hits(
+pub(crate) fn find_inline_collapse_ws_hits(
     scope_lines: &[String],
     needle_col: &str,
 ) -> Vec<(usize, usize, usize)> {

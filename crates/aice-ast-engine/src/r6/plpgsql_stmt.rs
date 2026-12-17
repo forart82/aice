@@ -9,14 +9,14 @@ use crate::r6::sql_pratt_ext::check_pg_casts;
 use crate::r6::sql_upsert::{validate_and_collect_upsert_masks, validate_and_mask_upsert_clauses};
 use crate::ts_pool::{GrammarSlot, ParserPool};
 
-pub enum PgFrame {
+pub(super) enum PgFrame {
     Block { line: usize, col: usize, in_exc: bool },
     If { line: usize, col: usize, seen_else: bool },
     Loop { line: usize, col: usize },
     Case { line: usize, col: usize, seen_else: bool },
 }
 
-pub fn handle_end(
+pub(super) fn handle_end(
     toks: &[SqlTok], body: &str, i: usize, stack: &mut Vec<PgFrame>, errs: &mut Vec<ErrorSpan>,
 ) -> usize {
     let t = &toks[i];
@@ -45,7 +45,7 @@ pub fn handle_end(
     }
 }
 
-pub fn parse_simple_stmt(
+pub(super) fn parse_simple_stmt(
     toks: &[SqlTok], body: &str, start: usize, pool: &mut ParserPool, errs: &mut Vec<ErrorSpan>,
 ) -> usize {
     let mut i = start;
@@ -233,7 +233,7 @@ fn validate_inner_sql_impl(
     }
 }
 
-pub fn validate_sql_block(toks: &[SqlTok], body: &str, pool: &mut ParserPool, errs: &mut Vec<ErrorSpan>) {
+pub(super) fn validate_sql_block(toks: &[SqlTok], body: &str, pool: &mut ParserPool, errs: &mut Vec<ErrorSpan>) {
     let mut masked = body.as_bytes().to_vec();
     for stmt in split_statements_semi(toks) {
         errs.extend(check_sql_stmt_completeness(stmt, body));

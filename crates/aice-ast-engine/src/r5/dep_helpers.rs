@@ -6,7 +6,7 @@ use aice_lang_registry::{DepEdge, DepKind, LanguageId, SymbolNode};
 use crate::r5::cst_helpers::node_text;
 use crate::r5::dep_extract::{extract_call_target, extract_type_ref, is_builtin_type};
 
-pub fn collect_schema_comment_deps(src: &str, default_scope: &str, deps: &mut Vec<DepEdge>) {
+pub(crate) fn collect_schema_comment_deps(src: &str, default_scope: &str, deps: &mut Vec<DepEdge>) {
     let mut seen: HashSet<String> = deps
         .iter()
         .filter(|d| d.kind == DepKind::SchemaRef)
@@ -46,7 +46,7 @@ pub fn collect_schema_comment_deps(src: &str, default_scope: &str, deps: &mut Ve
     }
 }
 
-pub fn augment_r5_deps(
+pub(crate) fn augment_r5_deps(
     lang: LanguageId,
     root: tree_sitter::Node<'_>,
     src: &str,

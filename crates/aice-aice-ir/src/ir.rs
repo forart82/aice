@@ -114,21 +114,6 @@ impl Trivia {
     pub fn is_empty(&self) -> bool {
         self.leading.is_empty() && self.trailing.is_none()
     }
-
-    pub fn from_leading(lines: Vec<String>) -> Self {
-        let leading = lines
-            .into_iter()
-            .map(|text| TriviaComment {
-                kind: TriviaKind::Line,
-                text,
-            })
-            .collect();
-        Self {
-            leading,
-            trailing: None,
-            blank_lines_before: 0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,18 +158,6 @@ pub enum AiceItem {
         trivia: Trivia,
         span: Span,
     },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AiceStmt {
-    pub text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AiceDecl {
-    pub name: String,
-    pub signature: String,
-    pub body: Vec<AiceStmt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

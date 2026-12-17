@@ -1,4 +1,4 @@
-pub mod aice_project;
+pub(crate) mod aice_project;
 pub(crate) mod aice_project_domain;
 pub(crate) mod aice_project_mid;
 pub(crate) mod aice_project_slice;
@@ -7,7 +7,7 @@ pub mod aice_project_util;
 pub mod budget;
 pub mod budget_fill;
 pub(crate) mod budget_fill_cand;
-pub mod coalesce;
+pub(crate) mod coalesce;
 pub mod context_frame;
 pub mod discovery;
 pub mod discovery_format;
@@ -17,36 +17,37 @@ pub mod glob;
 pub(crate) mod glob_expand;
 pub(crate) mod idiom_fold;
 pub(crate) mod inline_cap;
-pub mod intra_transpile;
+pub(crate) mod intra_transpile;
 pub(crate) mod intra_wrap;
-pub mod matcher;
+pub(crate) mod matcher;
 pub(crate) mod outline_fmt;
 pub(crate) mod read_enrich;
 pub mod regex_compile;
-pub mod regex_mini;
-pub mod regex_parse;
-pub mod render_json;
+pub(crate) mod regex_mini;
+pub(crate) mod regex_parse;
+pub(crate) mod render_json;
 pub(crate) mod render_large;
 pub(crate) mod render_large_outline;
 pub(crate) mod render_large_stream;
-pub mod render_selector;
-pub mod render_single;
-pub mod renderer;
+pub(crate) mod render_selector;
+pub(crate) mod render_single;
+pub(crate) mod renderer;
 pub mod search;
-pub mod search_aice;
+pub(crate) mod search_adapt;
+pub(crate) mod search_aice;
 pub(crate) mod search_aice_check;
-pub mod search_enrich;
+pub(crate) mod search_enrich;
 pub(crate) mod search_glob;
-pub mod search_json;
+pub(crate) mod search_json;
 pub(crate) mod search_json_hits;
 pub(crate) mod search_large;
 pub mod search_rank;
 pub(crate) mod search_validate;
 pub mod selector;
 pub mod topo_cache;
-pub mod topo_order;
-pub mod transpile;
-pub mod transpile_helpers;
+pub(crate) mod topo_order;
+pub(crate) mod transpile;
+pub(crate) mod transpile_helpers;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -137,15 +138,6 @@ fn target_matches_authorized(
 /// Resolves all read targets strictly from `governed.authorized_paths()`.
 pub fn execute_batch_read(governed: &Governed, op: &ReadOp) -> Result<BatchReadPack, String> {
     execute_batch_read_with_session(governed, op, None)
-}
-
-/// Alias for `execute_batch_read_with_session` used by persistent MCP sessions.
-pub fn read_batch_with_session(
-    governed: &Governed,
-    op: &ReadOp,
-    seen_idioms: Option<&mut SeenIdiomsMap>,
-) -> Result<BatchReadPack, String> {
-    execute_batch_read_with_session(governed, op, seen_idioms)
 }
 
 /// Executes a governed batch read while threading optional persistent Tier-B idiom session state.

@@ -6,7 +6,7 @@ use crate::r6::sql_lex::{SqlTok, SqlTokKind, sp};
 use crate::r6::sql_pratt::validate_pratt_expr;
 use crate::ts_pool::{GrammarSlot, ParserPool};
 
-pub fn validate_mysql_dml(stmt: &[SqlTok], src: &str, pool: &mut ParserPool, errs: &mut Vec<ErrorSpan>) {
+pub(super) fn validate_mysql_dml(stmt: &[SqlTok], src: &str, pool: &mut ParserPool, errs: &mut Vec<ErrorSpan>) {
     if stmt.is_empty() { return; }
     errs.extend(check_sql_stmt_completeness(stmt, src));
     if validate_mysql_lock_tables(stmt, src, errs) { return; }

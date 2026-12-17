@@ -2,15 +2,15 @@ use crate::ir_code::{BinaryOp, Expr, LiteralVal, Pattern, UnaryOp};
 use crate::ir_types::AiceType;
 use crate::printer_expr_iter::{PTask, run_print_tasks};
 
-pub fn print_type(ty: &AiceType) -> String {
+pub(crate) fn print_type(ty: &AiceType) -> String {
     run_print_tasks(PTask::Ty(ty))
 }
 
-pub fn print_pattern(pat: &Pattern) -> String {
+pub(crate) fn print_pattern(pat: &Pattern) -> String {
     run_print_tasks(PTask::Pat(pat))
 }
 
-pub fn print_expr(expr: &Expr) -> String {
+pub(crate) fn print_expr(expr: &Expr) -> String {
     run_print_tasks(PTask::Expr(expr))
 }
 

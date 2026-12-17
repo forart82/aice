@@ -21,7 +21,7 @@ struct JavaBodyMembers {
     static_blocks: Vec<Vec<Stmt>>,
 }
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     with_ts_root(tree, |root| {
         let mut m = AiceModule::new(LanguageId::Java, "java");
         for ch in named_children(root) {

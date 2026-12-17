@@ -10,7 +10,7 @@ use crate::r5::cst_helpers::{
 use crate::r5::dep_helpers::augment_r5_deps;
 use crate::ts_pool::parse_tree_sitter;
 
-pub struct CAdapter;
+pub(crate) struct CAdapter;
 
 impl LanguageAdapter for CAdapter {
     fn id(&self) -> LanguageId {
@@ -119,7 +119,7 @@ fn walk_c(root: tree_sitter::Node<'_>, src: &str, out: &mut Vec<SymbolNode>) {
     }
 }
 
-pub fn unwrap_c_declarator(mut node: tree_sitter::Node<'_>, src: &str) -> Option<String> {
+pub(crate) fn unwrap_c_declarator(mut node: tree_sitter::Node<'_>, src: &str) -> Option<String> {
     loop {
         match node.kind() {
             "identifier" | "type_identifier" | "field_identifier" | "qualified_identifier"
@@ -148,7 +148,7 @@ pub fn unwrap_c_declarator(mut node: tree_sitter::Node<'_>, src: &str) -> Option
     }
 }
 
-pub fn walk_c_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge>) {
+pub(crate) fn walk_c_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge>) {
     visit_named_preorder(root, |node| {
         if node.kind() == "preproc_include"
             && let Some(path) = field_text(node, "path", src)

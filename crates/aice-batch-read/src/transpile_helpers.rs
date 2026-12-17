@@ -8,7 +8,7 @@ use crate::aice_project_util::{
     compute_line_starts, slice_lines_range, span_lines, strip_comment_prefix,
 };
 
-pub fn normalize_fragment_comments(src: &str) -> String {
+pub(crate) fn normalize_fragment_comments(src: &str) -> String {
     if src.is_empty() {
         return String::new();
     }
@@ -30,7 +30,7 @@ pub fn normalize_fragment_comments(src: &str) -> String {
     out
 }
 
-pub fn dedent_block(src: &str) -> String {
+pub(crate) fn dedent_block(src: &str) -> String {
     let min_indent = src
         .lines()
         .filter(|l| !l.trim().is_empty())

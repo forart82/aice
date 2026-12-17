@@ -62,10 +62,6 @@ fn clean_body(lines: &[&str]) -> String {
     out
 }
 
-pub fn parse_heredoc_stream(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceItem>, String> {
-    parse_heredoc_stream_in_dir(raw, op, Path::new("."))
-}
-
 pub fn parse_heredoc_stream_in_dir(
     raw: &str,
     op: &WriteOp,

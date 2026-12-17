@@ -44,11 +44,7 @@ fn is_hunk_sel(s: &str) -> bool {
     s.trim().trim_start_matches(':').eq_ignore_ascii_case("hunk")
 }
 
-pub fn apply_item_to_vfs(vf: &mut VirtualFile, item: &BatchSpliceItem) -> Result<EditSummary, String> {
-    apply_item_to_vfs_with_idioms(vf, item, None)
-}
-
-pub fn apply_item_to_vfs_with_idioms(
+pub(crate) fn apply_item_to_vfs_with_idioms(
     vf: &mut VirtualFile,
     item: &BatchSpliceItem,
     idioms: Option<&IdiomSet>,
@@ -111,8 +107,16 @@ pub fn apply_item_to_vfs_with_idioms(
         && (is_hunk_sel(sym_str) || ((sym_str.is_empty() || is_eof_sel(sym_str)) && has_hunk_markers(&item.payload)));
     if is_hunk {
         if !vf.existed_on_disk {
-            if item.create && let Some(body) = extract_new_file_hunk_create_body(&item.payload, lang) {
-                let lowered = lower_snippet_with_idioms(&body, lang, item.force_aice_ir, false, None, &fw, disp, &vf.canonical, idioms)?;
+            let create_body = extract_empty_search_hunk_create(&item.payload).or_else(|| {
+                item.create
+                    .then(|| extract_new_file_hunk_create_body(&item.payload, lang))
+                    .flatten()
+            });
+            if let Some(body) = create_body {
+                let mut lowered = lower_snippet_with_idioms(&body, lang, item.force_aice_ir, &fw, disp, &vf.canonical, idioms)?;
+                if !lowered.is_empty() && !lowered.ends_with('\n') {
+                    lowered.push('\n');
+                }
                 vf.current = lowered.clone();
                 vf.eol = crate::types::detect_eol(&vf.current);
                 vf.existed_on_disk = true;
@@ -147,7 +151,7 @@ pub fn apply_item_to_vfs_with_idioms(
             return Err(format!("Cannot append empty payload to {}:eof (provide non-empty lines directly after '=== <file>:eof ===' without empty <<< / === / >>> fences)", item.requested_display));
         }
         let (next_src, body) = lower_for_splice_with_idioms(
-            &cleaned_eof, lang, item.force_aice_ir, false, false, vf.original_disk.as_deref(), &fw, disp, &vf.canonical, idioms,
+            &cleaned_eof, lang, item.force_aice_ir, vf.original_disk.as_deref(), &fw, disp, &vf.canonical, idioms,
             |txt| {
                 let body = normalize_eol(txt.trim_end_matches(['\r', '\n']), eol);
                 let mut cand = vf.current.clone();
@@ -210,7 +214,7 @@ pub fn apply_item_to_vfs_with_idioms(
             return Err(format_existing_overwrite_rejected(disp, orig_ref.lines().count()));
         }
         let cleaned_payload = strip_stray_overwrite_hunk_fences(&item.payload, lang);
-        let lowered = lower_snippet_with_idioms(&cleaned_payload, lang, item.force_aice_ir, false, None, &fw, disp, &vf.canonical, idioms)?;
+        let lowered = lower_snippet_with_idioms(&cleaned_payload, lang, item.force_aice_ir, &fw, disp, &vf.canonical, idioms)?;
         let orig = vf.original_disk.clone().unwrap_or_default();
         let was_new = !vf.existed_on_disk;
         vf.current = lowered.clone();

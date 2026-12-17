@@ -12,7 +12,7 @@ use crate::r5::snippet_ops::line_pair_trailing_op_adds_error;
 use crate::r5::snippet_probe::{has_inner_delim_error, is_valid_arg_continuation_pair};
 use crate::ts_pool::ParserPool;
 
-pub fn lcs_hunks<'s, 'a>(
+pub(crate) fn lcs_hunks<'s, 'a>(
     base: &'s [&'a str],
     cand: &'s [&'a str],
 ) -> Vec<(&'s [&'a str], &'s [&'a str])> {
@@ -54,7 +54,7 @@ pub fn lcs_hunks<'s, 'a>(
     hunks
 }
 
-pub fn line_pair_adds_error(
+pub(crate) fn line_pair_adds_error(
     lang: LanguageId,
     path: &Path,
     pool: &mut ParserPool,
@@ -139,7 +139,7 @@ pub fn line_pair_adds_error(
         && has_inner_delim_error(lang, c_mid, path, pool)
 }
 
-pub fn trim_stmt_seps(mut s: &str) -> &str {
+pub(crate) fn trim_stmt_seps(mut s: &str) -> &str {
     loop {
         let trimmed = s.trim();
         let next = trimmed

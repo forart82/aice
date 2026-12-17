@@ -11,22 +11,22 @@ pub(crate) enum JsonVal {
 }
 
 impl JsonVal {
-    pub fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         match self { Self::Bool(b) => Some(*b), _ => None }
     }
-    pub fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self { Self::Str(s) => Some(s.as_str()), _ => None }
     }
-    pub fn as_usize(&self) -> Option<usize> {
+    pub(crate) fn as_usize(&self) -> Option<usize> {
         match self { Self::Num(n) if *n >= 0.0 && n.is_finite() => Some(n.trunc() as usize), _ => None }
     }
-    pub fn as_isize(&self) -> Option<isize> {
+    pub(crate) fn as_isize(&self) -> Option<isize> {
         match self { Self::Num(n) if n.is_finite() => Some(n.trunc() as isize), _ => None }
     }
-    pub fn as_arr(&self) -> Option<&[JsonVal]> {
+    pub(crate) fn as_arr(&self) -> Option<&[JsonVal]> {
         match self { Self::Arr(v) => Some(v.as_slice()), _ => None }
     }
-    pub fn as_obj(&self) -> Option<&BTreeMap<String, JsonVal>> {
+    pub(crate) fn as_obj(&self) -> Option<&BTreeMap<String, JsonVal>> {
         match self { Self::Obj(m) => Some(m), _ => None }
     }
 }

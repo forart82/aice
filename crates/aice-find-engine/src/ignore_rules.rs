@@ -6,31 +6,30 @@ use aice_governance::path_guard::resolve_contained_path;
 
 use crate::ignore_git::RootGitIgnore;
 use crate::ignore_paths::{
-    add_target_with_prefixes, build_allowed_pairs, collect_out_dir_names, collect_root_dirs,
-    collect_special_file_names, compute_out_dirs, has_dot_components, is_root_level_in_roots,
-    lexical_normalize,
+    add_target_with_prefixes, build_allowed_pairs, collect_root_dirs, collect_special_file_names,
+    has_dot_components, is_root_level_in_roots, lexical_normalize,
 };
-pub use crate::ignore_paths::has_leading_dot_token;
+pub(crate) use crate::ignore_paths::has_leading_dot_token;
 
 pub const DEFAULT_IGNORED_DIRS: &[&str] = &[
     ".git", "node_modules", "target", "dist", "build", "out", "coverage", "vendor",
     ".aice-cache", ".aice-build", "__pycache__", ".agents", ".next", ".turbo",
 ];
 
-pub const STANDARD_CONFIG_DOTDIRS: &[&str] = &[
+pub(crate) const STANDARD_CONFIG_DOTDIRS: &[&str] = &[
     ".github", ".gitlab", ".circleci", ".buildkite", ".devcontainer",
 ];
 
-pub const STANDARD_CONFIG_DOTFILES: &[&str] = &[
+pub(crate) const STANDARD_CONFIG_DOTFILES: &[&str] = &[
     ".gitlab-ci.yml", ".env.example", ".env.sample", ".env.template", ".editorconfig",
     ".dockerignore",
 ];
 
-pub fn is_standard_config_dotdir(name: &str) -> bool {
+pub(crate) fn is_standard_config_dotdir(name: &str) -> bool {
     STANDARD_CONFIG_DOTDIRS.contains(&name)
 }
 
-pub fn is_standard_config_dotfile(name: &str) -> bool {
+pub(crate) fn is_standard_config_dotfile(name: &str) -> bool {
     STANDARD_CONFIG_DOTFILES.contains(&name)
 }
 
@@ -66,11 +65,9 @@ pub struct IgnorePolicy {
     pub explicit_allowed_paths: BTreeSet<PathBuf>,
     pub explicit_lockfiles: BTreeSet<String>,
     pub explicit_target_paths: BTreeSet<PathBuf>,
-    pub configured_out_dirs: Vec<PathBuf>,
     pub(crate) root_gitignore: Option<RootGitIgnore>,
     pub(crate) root_dirs: Vec<PathBuf>,
     pub(crate) has_explicit_ignored_or_hidden_dir: bool,
-    pub(crate) configured_out_dir_names: Vec<String>,
     pub(crate) explicit_special_file_names: Vec<String>,
 }
 
@@ -138,13 +135,11 @@ impl IgnorePolicy {
             || query.is_some_and(has_leading_dot_token)
             || explicit_targets.iter().any(|t| has_leading_dot_token(t));
         let skip_lockfiles = skip_lockfiles_flag && explicit_lockfiles.is_empty();
-        let configured_out_dirs = compute_out_dirs(governed, project_root, &root_canon);
         let root_gitignore = RootGitIgnore::load(project_root, &root_canon);
         let root_dirs = collect_root_dirs(&root_norm, &root_canon, &allowed_pairs);
         let has_explicit_ignored_or_hidden_dir = explicit_allowed_dirs
             .iter()
             .any(|d| DEFAULT_IGNORED_DIRS.contains(&d.as_str()) || d.starts_with('.'));
-        let configured_out_dir_names = collect_out_dir_names(&configured_out_dirs);
         let explicit_special_file_names =
             collect_special_file_names(&explicit_target_paths, is_lockfile_name);
 
@@ -155,11 +150,9 @@ impl IgnorePolicy {
             explicit_allowed_paths,
             explicit_lockfiles,
             explicit_target_paths,
-            configured_out_dirs,
             root_gitignore,
             root_dirs,
             has_explicit_ignored_or_hidden_dir,
-            configured_out_dir_names,
             explicit_special_file_names,
         }
     }
@@ -185,9 +178,6 @@ impl IgnorePolicy {
             } else {
                 EntryCheck::Skip
             };
-        }
-        if self.configured_out_dir_names.iter().any(|n| n == dir_name) {
-            return EntryCheck::NeedPath;
         }
         EntryCheck::Allow
     }
@@ -265,15 +255,7 @@ impl IgnorePolicy {
                 return true;
             }
         }
-        if self.configured_out_dirs.is_empty() {
-            return false;
-        }
-        let matches_out = self.configured_out_dirs.iter().any(|out| out == dir_path)
-            || (has_dot_components(dir_path) && {
-                let dir_norm = lexical_normalize(dir_path);
-                self.configured_out_dirs.iter().any(|out| out == &dir_norm)
-            });
-        matches_out && !self.is_explicit_path(dir_path)
+        false
     }
 
     pub fn should_skip_file(&self, file_name: &str, file_path: &Path) -> bool {

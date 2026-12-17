@@ -7,7 +7,7 @@ use crate::ir::{AiceItem, AiceModule, ImportDecl, Span, TranspileError, Transpil
 use crate::ir_code::{Expr, LiteralVal};
 use crate::ir_domain::{ComponentDecl, LayoutAttr, LayoutNode, StyleDecl, StyleProp};
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     let lang = tree.language();
     with_ts_root(tree, |root| match lang {
         LanguageId::Html => decompile_html(root, src, opts),

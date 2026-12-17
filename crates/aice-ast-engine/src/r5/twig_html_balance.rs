@@ -55,7 +55,7 @@ pub(crate) struct ScopeCtx<'a> {
     pub errs: Vec<ErrorSpan>,
 }
 
-pub fn check_control_html_balance(slice: &str, tokens: &[TwigTok], base_line: usize) -> Vec<ErrorSpan> {
+pub(crate) fn check_control_html_balance(slice: &str, tokens: &[TwigTok], base_line: usize) -> Vec<ErrorSpan> {
     if !slice.contains('<') {
         return Vec::new();
     }

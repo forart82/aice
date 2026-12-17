@@ -18,7 +18,7 @@ use crate::transpile_helpers::{
     try_clean_aice,
 };
 
-pub fn transpile_intra_block_aice(req: &SliceTranspileReq<'_>) -> String {
+pub(crate) fn transpile_intra_block_aice(req: &SliceTranspileReq<'_>) -> String {
     if req.lang == LanguageId::PlainText {
         return req.slice.content.clone();
     }

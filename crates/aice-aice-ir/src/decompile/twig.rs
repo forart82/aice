@@ -4,7 +4,7 @@ use crate::decompile::twig_scan::{ElemBuilder, GapToken, flush_elem_to_parent, s
 use crate::ir::{AiceItem, AiceModule, Span, TranspileError, TranspileOpts, Trivia, Visibility};
 use crate::ir_domain::{ComponentDecl, LayoutNode, TemplateCtrlKind};
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     let ParsedTree::Rd(rd) = tree else {
         return Err(TranspileError::new("Expected Rd ParsedTree for Twig"));
     };

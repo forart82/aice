@@ -20,7 +20,7 @@ struct RsImpl {
     tps: Vec<TypeParam>, attrs: Vec<String>, assoc_props: Vec<crate::ir_code::PropDecl>, methods: Vec<MethodDecl>,
 }
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     with_ts_root(tree, |root| {
         let mut m = AiceModule::new(LanguageId::Rust, "rust");
         let mut impls: Vec<RsImpl> = Vec::new();

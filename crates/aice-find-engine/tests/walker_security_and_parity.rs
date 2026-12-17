@@ -244,7 +244,7 @@ fn ignore_rules_dotfiles_lockfiles_outdir_and_explicit_overrides() {
 
     write_p(
         "aice.config.json",
-        b"{\"enabled\": true, \"outDir\": \"custom_out\"}\n",
+        b"{\"enabled\": true}\n",
     );
     write_p("src/main.rs", b"fn main() {}\n");
     write_p("src/main.trivia.json", b"{}\n");
@@ -261,7 +261,7 @@ fn ignore_rules_dotfiles_lockfiles_outdir_and_explicit_overrides() {
     write_p(".agents/rule.md", b"# r\n");
     write_p(".next/cache.txt", b"c\n");
     write_p(".turbo/log.txt", b"t\n");
-    write_p("custom_out/gen.ts", b"export {};\n");
+    write_p(".aice-build/gen.ts", b"export {};\n");
     write_p("Cargo.lock", b"# lock\n");
     write_p("package-lock.json", b"{}\n");
 
@@ -647,13 +647,15 @@ fn absolute_and_cross_branch_explicit_targets_do_not_leak_ignored_dirs() {
 }
 
 #[test]
-fn source_dir_and_out_dir_normalized_equality_and_untargeted_read_guard() {
+fn legacy_source_dir_and_out_dir_keys_tolerated_and_untargeted_read_guard() {
     let td = TempDir::new("outdir_norm");
     td.write(
         "aice.config.json",
-        b"{\"enabled\": true, \"sourceDir\": \"./src\", \"outDir\": \"src\"}\n",
+        b"{\"enabled\": true, \"sourceDir\": \"./src\", \"outDir\": \"custom_out\"}\n",
     );
     td.write("src/lib.rs", b"pub fn ok() {}\n");
+    td.write("custom_out/keep.rs", b"pub fn keep() {}\n");
+    td.write(".aice-build/skip.rs", b"pub fn skip() {}\n");
 
     let find_req = authorize(PipelineRequest::new(
         make_find_op(vec![]),
@@ -664,7 +666,7 @@ fn source_dir_and_out_dir_normalized_equality_and_untargeted_read_guard() {
     let out = walk_governed_with_opts(find_req.state(), &FindWalkOpts::default()).unwrap();
     assert_eq!(
         rels(&td.path, &out.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>()),
-        vec!["src/lib.rs"]
+        vec!["custom_out/keep.rs", "src/lib.rs"]
     );
 
     let read_req = authorize(PipelineRequest::new(

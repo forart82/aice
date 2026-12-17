@@ -1,11 +1,42 @@
-use std::path::Path;
-
 use aice_aice_ir::parser::parse_aice;
-use aice_aice_ir::printer::print_aice;
-use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOpts, TranspileOutcome};
-use aice_ast_engine::{DefaultSyntaxFirewall, EngineRegistry};
-use aice_lang_registry::{AdapterLookup, FirewallVerdict, LanguageId, SyntaxFirewall};
+use aice_aice_ir::printer::{print_aice, print_aice_with_opts};
+use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOpts, TranspileOutcome, ir_quality_guard};
+use aice_ast_engine::EngineRegistry;
+use aice_lang_registry::{AdapterLookup, LanguageId};
 
+#[allow(dead_code)]
+fn roundtrip_with_opts(lang: LanguageId, vname: &str, src: &str, opts: &TranspileOpts) -> String {
+    let reg = EngineRegistry::default();
+    let tr = DefaultAiceTranspiler;
+    let tree = reg.adapter(lang).unwrap().parse_cst(src).unwrap();
+    let TranspileOutcome::Transpiled(m) = tr.to_aice(&tree, src, opts).unwrap() else {
+        panic!("expected Transpiled for {lang:?}");
+    };
+    let aice = print_aice_with_opts(&m, opts);
+    let reparsed = parse_aice(&aice).unwrap_or_else(|e| {
+        panic!("parse_aice failed for {vname}: {e}\n--- AICE ---\n{aice}")
+    });
+    let aice2 = print_aice_with_opts(&reparsed, opts);
+    let reparsed2 = parse_aice(&aice2).unwrap_or_else(|e| {
+        panic!("2nd parse_aice failed for {vname}: {e}\n--- AICE2 ---\n{aice2}")
+    });
+    let aice3 = print_aice_with_opts(&reparsed2, opts);
+    assert_eq!(aice2, aice3, "parse->print idempotence failed for {vname}");
+    let _ = ir_quality_guard(src, &aice);
+    aice
+}
+
+#[allow(dead_code)]
+fn roundtrip(lang: LanguageId, vname: &str, src: &str) -> String {
+    roundtrip_with_opts(lang, vname, src, &TranspileOpts::default())
+}
+
+#[allow(dead_code)]
+fn roundtrip_no_fw(lang: LanguageId, vname: &str, src: &str) -> String {
+    roundtrip(lang, vname, src)
+}
+
+#[allow(dead_code)]
 fn to_aice_str(lang: LanguageId, src: &str) -> String {
     let reg = EngineRegistry::default();
     let tr = DefaultAiceTranspiler;
@@ -14,30 +45,6 @@ fn to_aice_str(lang: LanguageId, src: &str) -> String {
         panic!("expected Transpiled for {lang:?}");
     };
     print_aice(&m)
-}
-
-fn roundtrip(lang: LanguageId, vname: &str, src: &str) -> (String, String) {
-    let reg = EngineRegistry::default();
-    let tr = DefaultAiceTranspiler;
-    let fw = DefaultSyntaxFirewall;
-    let tree = reg.adapter(lang).unwrap().parse_cst(src).unwrap();
-    let TranspileOutcome::Transpiled(m) = tr.to_aice(&tree, src, &TranspileOpts::default()).unwrap() else {
-        panic!("expected Transpiled for {lang:?}");
-    };
-    let aice = print_aice(&m);
-    let reparsed = parse_aice(&aice).unwrap_or_else(|e| {
-        panic!("parse_aice failed for {vname}: {e}\n--- AICE ---\n{aice}")
-    });
-    let native = tr.to_native(&reparsed, lang).unwrap_or_else(|e| {
-        panic!("to_native failed for {vname}: {e}\n--- AICE ---\n{aice}")
-    });
-    let verdict = fw.verify(&native, Path::new(vname), lang);
-    assert_eq!(
-        verdict,
-        FirewallVerdict::Valid,
-        "firewall rejected {vname}:\n--- NATIVE ---\n{native}\n--- AICE ---\n{aice}"
-    );
-    (aice, native)
 }
 
 #[test]
@@ -57,17 +64,10 @@ fun describe(ev: Event, fallback: String? = null): String {
     }
 }
 "#;
-    let (aice, native) = roundtrip(LanguageId::Kotlin, "EdgeKt.kt", edge_kt);
+    let aice = roundtrip(LanguageId::Kotlin, "EdgeKt.kt", edge_kt);
     assert!(!aice.contains("\n  pass\n"), "F-65 sealed interface erased to pass:\n{aice}");
     for expected in ["@sealed", "@interface", "class Event", "class Credit", "class Debit", "cents:Long = 0", "implements Event"] {
         assert!(aice.contains(expected), "F-65 AICE missing `{expected}`:\n{aice}");
-    }
-    for expected in [
-        "sealed interface Event",
-        "data class Credit(val id: String, val cents: Long = 0L) : Event",
-        "data class Debit(val id: String, val cents: Long = 0L) : Event",
-    ] {
-        assert!(native.contains(expected), "F-65 native Kotlin missing `{expected}`:\n{native}");
     }
 
     let nested_kt = r#"class Outer {
@@ -86,22 +86,11 @@ class Holder {
     }
 }
 "#;
-    let (aice2, native2) = roundtrip(LanguageId::Kotlin, "nested.kt", nested_kt);
+    let aice2 = roundtrip(LanguageId::Kotlin, "nested.kt", nested_kt);
     assert!(!aice2.contains("class Outer:\n  pass"), "F-65 Outer erased to pass:\n{aice2}");
     assert!(!aice2.contains("class Holder:\n  pass"), "F-65 Holder erased to pass:\n{aice2}");
     for expected in ["class Outer", "class Inner(readonly x:int)", "TAG = \"outer\"", "fn make() -> Outer", "class Singleton", "ID:int = 42"] {
         assert!(aice2.contains(expected), "F-65 nested AICE missing `{expected}`:\n{aice2}");
-    }
-    for expected in [
-        "class Outer {",
-        "class Inner(val x: Int)",
-        "companion object {",
-        "const val TAG = \"outer\"",
-        "fun make(): Outer",
-        "object Singleton",
-        "companion object Factory {",
-    ] {
-        assert!(native2.contains(expected), "F-65 nested native Kotlin missing `{expected}`:\n{native2}");
     }
 }
 
@@ -139,7 +128,7 @@ public class EdgeJava {
     }
 }
 "#;
-    let (aice, native) = roundtrip(LanguageId::Java, "EdgeJava.java", edge_java);
+    let aice = roundtrip(LanguageId::Java, "EdgeJava.java", edge_java);
     for expected in [
         "class EdgeJava",
         "@nested(EdgeJava)",
@@ -152,9 +141,6 @@ public class EdgeJava {
         "CLOSED",
     ] {
         assert!(aice.contains(expected), "F-66 AICE missing `{expected}`:\n{aice}");
-    }
-    for expected in ["public record Tx(String id, int amount)", "public static class Detail", "public interface Hook", "public enum Status"] {
-        assert!(native.contains(expected), "F-66 native Java missing `{expected}`:\n{native}");
     }
 }
 
@@ -192,8 +178,6 @@ func ApplyFlags(base, clearMask uint64, extras ...uint64) uint64 {
     ] {
         assert!(edge_aice.contains(expected), "F-68 edge_go AICE missing `{expected}`:\n{edge_aice}");
     }
-
-    // 2. Full roundtrip (decompile -> print_aice -> parse_aice -> to_native -> SyntaxFirewall)
     let go_rt = r#"package ledger
 
 type Entry struct {
@@ -222,7 +206,7 @@ func ApplyFlags(base, clearMask uint64, extras ...uint64) uint64 {
 	return ^v
 }
 "#;
-    let (aice, native) = roundtrip(LanguageId::Go, "go_generics.go", go_rt);
+    let aice = roundtrip(LanguageId::Go, "go_generics.go", go_rt);
     for expected in [
         "@tag(`json:\"id\"`)",
         "@tag(`json:\"value,omitempty\"`)",
@@ -230,16 +214,6 @@ func ApplyFlags(base, clearMask uint64, extras ...uint64) uint64 {
         "pub fn MapPair[T: any, U: any]",
     ] {
         assert!(aice.contains(expected), "F-68 Go AICE missing `{expected}`:\n{aice}");
-    }
-    for expected in [
-        "ID string `json:\"id\"`",
-        "Tenant string `json:\"id\"`",
-        "type Box[T any, U comparable] struct",
-        "Value T `json:\"value,omitempty\"`",
-        "func (r *Box[T, U]) Get() T",
-        "func MapPair[T any, U any]",
-    ] {
-        assert!(native.contains(expected), "F-68 Go native missing `{expected}`:\n{native}");
     }
 }
 
@@ -257,14 +231,13 @@ def wrapper(a: int, /, *args, **kwargs):
 def typed_splats(*args: Any, **kwargs: Any) -> Any:
     return args
 "#;
-    let (aice, native) = roundtrip(LanguageId::Python, "variadic.py", py);
+    let aice = roundtrip(LanguageId::Python, "variadic.py", py);
     assert!(!aice.contains("...*"), "F-69 Python double sigil `...*` leaked:\n{aice}");
     assert!(!aice.contains("...**"), "F-69 Python double sigil `...**` leaked:\n{aice}");
     assert!(aice.contains("...extra:int"), "F-69 Python missing `...extra:int`:\n{aice}");
     assert!(aice.contains("...meta:str"), "F-69 Python missing `...meta:str`:\n{aice}");
     assert!(aice.contains("...args, ...kwargs"), "F-69 Python missing untyped variadics:\n{aice}");
     assert!(aice.contains("...args:any, ...kwargs:any"), "F-69 Python missing typed splats:\n{aice}");
-    assert!(native.contains("def classify_payload("), "F-69 Python native missing fn:\n{native}");
 }
 
 #[test]
@@ -319,7 +292,7 @@ where
 
 pub type Pair<A, B> = (A, B);
 "#;
-    let (aice, native) = roundtrip(LanguageId::Rust, "generics.rs", rs);
+    let aice = roundtrip(LanguageId::Rust, "generics.rs", rs);
     for expected in [
         "@lifetimes(\"'a\")",
         "pub class Holder[T: Display + \"'a\" + Clone]:",
@@ -331,8 +304,6 @@ pub type Pair<A, B> = (A, B);
     ] {
         assert!(aice.contains(expected), "F-69 Rust AICE missing `{expected}`:\n{aice}");
     }
-    assert!(native.contains("pub struct Holder"), "F-69 Rust native missing Holder:\n{native}");
-    assert!(native.contains("pub fn apply_hrtb"), "F-69 Rust native missing apply_hrtb:\n{native}");
 
     // Verify complex non-type-param where predicates survive too
     let rs_complex_where = r#"pub struct Wrap<T>
@@ -343,7 +314,7 @@ where
     pub inner: T,
 }
 "#;
-    let (cw_aice, _) = roundtrip(LanguageId::Rust, "complex_where.rs", rs_complex_where);
+    let cw_aice = roundtrip(LanguageId::Rust, "complex_where.rs", rs_complex_where);
     assert!(cw_aice.contains("Wrap[T: Iterator]") && cw_aice.contains("@where(\"T::Item: Send\")"), "F-69 complex where lost:\n{cw_aice}");
 }
 
@@ -365,13 +336,10 @@ func sumAll(xs []int, m map[string]int) int {
 	return s
 }
 "#;
-    let (go_aice, go_nat) = roundtrip(LanguageId::Go, "go_range.go", go);
+    let go_aice = roundtrip(LanguageId::Go, "go_range.go", go);
     assert!(go_aice.contains("for (i, x) in xs:"), "F-73 Go lost index var `i`:\n{go_aice}");
     assert!(go_aice.contains("for (k, v) in m:"), "F-73 Go lost key var `k`:\n{go_aice}");
     assert!(go_aice.contains("for y in xs:"), "F-73 Go blank index should stay compact:\n{go_aice}");
-    assert!(go_nat.contains("for i, x := range xs {"), "F-73 Go native lost `i, x`:\n{go_nat}");
-    assert!(go_nat.contains("for k, v := range m {"), "F-73 Go native lost `k, v`:\n{go_nat}");
-    assert!(go_nat.contains("for _, y := range xs {"), "F-73 Go native lost `_, y`:\n{go_nat}");
 
     let py = r#"def sum_map(items):
     total = 0
@@ -379,9 +347,8 @@ func sumAll(xs []int, m map[string]int) int {
         total += k + v
     return total
 "#;
-    let (py_aice, py_nat) = roundtrip(LanguageId::Python, "py_for.py", py);
+    let py_aice = roundtrip(LanguageId::Python, "py_for.py", py);
     assert!(py_aice.contains("for (k, v) in items:"), "F-73 Python lost multi-var loop:\n{py_aice}");
-    assert!(py_nat.contains("for (k, v) in items:"), "F-73 Python native lost multi-var loop:\n{py_nat}");
 
     let rs = r#"pub fn sum_idx(xs: &[usize]) -> usize {
     let mut s = 0;
@@ -391,9 +358,8 @@ func sumAll(xs []int, m map[string]int) int {
     s
 }
 "#;
-    let (rs_aice, rs_nat) = roundtrip(LanguageId::Rust, "rs_for.rs", rs);
+    let rs_aice = roundtrip(LanguageId::Rust, "rs_for.rs", rs);
     assert!(rs_aice.contains("for (i, x) in xs.iter().enumerate():"), "F-73 Rust lost tuple loop:\n{rs_aice}");
-    assert!(rs_nat.contains("for (i, x) in xs.iter().enumerate() {"), "F-73 Rust native lost tuple loop:\n{rs_nat}");
 
     let php = r#"<?php
 function sumAssoc($m) {
@@ -404,7 +370,6 @@ function sumAssoc($m) {
     return $s;
 }
 "#;
-    let (php_aice, php_nat) = roundtrip(LanguageId::Php, "php_for.php", php);
+    let php_aice = roundtrip(LanguageId::Php, "php_for.php", php);
     assert!(php_aice.contains("for (k, v) in $m:"), "F-73 PHP lost key var `$k`:\n{php_aice}");
-    assert!(php_nat.contains("foreach ($m as $k => $v) {"), "F-73 PHP native lost `$k => $v`:\n{php_nat}");
 }

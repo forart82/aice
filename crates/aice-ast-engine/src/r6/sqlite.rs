@@ -24,7 +24,7 @@ const SQLITE_LEX: LexOpts = LexOpts {
     allow_at_var: false,
 };
 
-pub struct SqliteAdapter;
+pub(crate) struct SqliteAdapter;
 
 impl LanguageAdapter for SqliteAdapter {
     fn id(&self) -> LanguageId {
@@ -61,7 +61,7 @@ impl AstSlicer for SqliteAdapter {
     }
 }
 
-pub fn parse_sqlite(src: &str, pool: &mut ParserPool) -> Result<ParsedTree, ParseError> {
+pub(crate) fn parse_sqlite(src: &str, pool: &mut ParserPool) -> Result<ParsedTree, ParseError> {
     let li = LineIndex::new(src);
     let mut nodes = Vec::new();
     let errs = verify_sqlite_inner(src, &li, pool, &mut nodes);
@@ -78,7 +78,7 @@ pub fn parse_sqlite(src: &str, pool: &mut ParserPool) -> Result<ParsedTree, Pars
     Ok(ParsedTree::Rd(RdTree { lang: LanguageId::Sqlite, root, errors: err_msgs }))
 }
 
-pub fn verify_sqlite_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
+pub(crate) fn verify_sqlite_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
     let li = LineIndex::new(src);
     let mut nodes = Vec::new();
     verify_sqlite_inner(src, &li, pool, &mut nodes)

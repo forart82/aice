@@ -3,7 +3,7 @@ use std::path::Path;
 use aice_ast_engine::intra_ast::find_intra_block_in_span;
 use aice_ast_engine::{DefaultSyntaxFirewall, EngineRegistry};
 use aice_idioms::IdiomSet;
-use aice_lang_registry::{AdapterLookup, LanguageId, SymbolKind, SymbolNode};
+use aice_lang_registry::{AdapterLookup, LanguageId, SymbolNode};
 
 use crate::aice_lower::{lower_for_splice_with_idioms, prepare_hunk_blocks_native};
 pub use crate::ast_select::{
@@ -85,25 +85,6 @@ fn reindent_for_inline_replace(snippet: &str, target_indent: &str, eol: &str, in
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn apply_ast_splice(
-    src: &str,
-    orig_disk: Option<&str>,
-    canonical_path: &Path,
-    lang: LanguageId,
-    eol: &str,
-    selector: &str,
-    payload: &str,
-    delete: bool,
-    preserve_docs: bool,
-    force_aice_ir: bool,
-) -> Result<AstSpliceOutcome, String> {
-    apply_ast_splice_with_ctx(
-        src, orig_disk, canonical_path, canonical_path, lang, eol, selector, payload, delete,
-        preserve_docs, force_aice_ir, None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub fn apply_ast_splice_with_ctx(
     src: &str,
     orig_disk: Option<&str>,
@@ -126,7 +107,7 @@ pub fn apply_ast_splice_with_ctx(
     let syms = adapter.extract_symbols(&tree, src);
     let parsed = parse_ast_selector(selector);
     let fallback_sym: Option<SymbolNode>;
-    let (sym, span_start, span_end, span_sl, span_el) = match &parsed {
+    let (span_start, span_end, span_sl, span_el) = match &parsed {
         ParsedSel::Symbol { name, ordinal } => {
             let s = match resolve_symbol_node_in_file(&syms, name, *ordinal, Some(display_path), Some(src)) {
                 Ok(s) => s,
@@ -135,7 +116,7 @@ pub fn apply_ast_splice_with_ctx(
                     fallback_sym.as_ref().ok_or(err)?
                 }
             };
-            (s, s.start_byte, s.end_byte, s.start_line, s.end_line)
+            (s.start_byte, s.end_byte, s.start_line, s.end_line)
         }
         ParsedSel::IntraBlock { symbol, pattern } => {
             let s = resolve_symbol_node_in_file(&syms, symbol, None, Some(display_path), Some(src))?;
@@ -146,7 +127,7 @@ pub fn apply_ast_splice_with_ctx(
                     display_path.display(), s.start_line, s.end_line
                 )
             })?;
-            (s, blk.start_byte, blk.end_byte, blk.start_line, blk.end_line)
+            (blk.start_byte, blk.end_byte, blk.start_line, blk.end_line)
         }
     };
     let orig_snippet = src.get(span_start..span_end).unwrap_or("").to_string();
@@ -179,12 +160,9 @@ pub fn apply_ast_splice_with_ctx(
     }
 
     let fw = DefaultSyntaxFirewall;
-    let inside_class = sym.kind == SymbolKind::Method || sym.qualified_name.contains('.') || sym.qualified_name.contains("::");
-    let unwrap_cls = matches!(sym.kind, SymbolKind::Method)
-        || (matches!(sym.kind, SymbolKind::Function) && (sym.qualified_name.contains('.') || sym.qualified_name.contains("::")));
     let sym_indent = line_indent_at(src, span_start);
     let (new_src, (formatted, preserved)) = lower_for_splice_with_idioms(
-        payload, lang, force_aice_ir, inside_class, unwrap_cls, orig_disk, &fw, display_path, canonical_path, idioms,
+        payload, lang, force_aice_ir, orig_disk, &fw, display_path, canonical_path, idioms,
         |txt| {
             let replace_doc = doc_span.is_some() && (!preserve_docs || snippet_has_doc(txt));
             let (rep_start, formatted, preserved) = if replace_doc {
@@ -202,24 +180,6 @@ pub fn apply_ast_splice_with_ctx(
         },
     )?;
     Ok(AstSpliceOutcome { new_src, original_snippet: orig_snippet, new_snippet: formatted, preserved_trivia: preserved, start_line: span_sl, end_line: span_el })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn apply_insert_relative(
-    src: &str,
-    orig_disk: Option<&str>,
-    canonical_path: &Path,
-    lang: LanguageId,
-    eol: &str,
-    anchor: &str,
-    insert_after: bool,
-    payload: &str,
-    force_aice_ir: bool,
-) -> Result<AstSpliceOutcome, String> {
-    apply_insert_relative_with_ctx(
-        src, orig_disk, canonical_path, canonical_path, lang, eol, anchor, insert_after, payload,
-        force_aice_ir, None,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -251,9 +211,6 @@ pub fn apply_insert_relative_with_ctx(
         }
     };
     let fw = DefaultSyntaxFirewall;
-    let inside_class = sym.kind == SymbolKind::Method || sym.qualified_name.contains('.') || sym.qualified_name.contains("::");
-    let unwrap_cls = matches!(sym.kind, SymbolKind::Method)
-        || (matches!(sym.kind, SymbolKind::Function) && (sym.qualified_name.contains('.') || sym.qualified_name.contains("::")));
     let indent = line_indent_at(src, sym.start_byte);
     let ins_pos = if insert_after {
         sym.end_byte
@@ -262,7 +219,7 @@ pub fn apply_insert_relative_with_ctx(
         if src.starts_with('\u{FEFF}') && raw_pos < '\u{FEFF}'.len_utf8() { '\u{FEFF}'.len_utf8() } else { raw_pos }
     };
     let (new_src, formatted) = lower_for_splice_with_idioms(
-        payload, lang, force_aice_ir, inside_class, unwrap_cls, orig_disk, &fw, display_path, canonical_path, idioms,
+        payload, lang, force_aice_ir, orig_disk, &fw, display_path, canonical_path, idioms,
         |txt| {
             let formatted = reindent_for_inline_replace(txt, indent, eol, true);
             let cand = if insert_after {

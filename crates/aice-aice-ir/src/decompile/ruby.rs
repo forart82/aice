@@ -9,7 +9,7 @@ use crate::ir::{AiceItem, AiceModule, ImportDecl, TranspileError, TranspileOpts,
 use crate::ir_code::{AccessorKind, ClassDecl, FnBody, FnDecl, MethodDecl, PropDecl, Stmt};
 use crate::ir_types::ParamDecl;
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     with_ts_root(tree, |root| {
         let mut m = AiceModule::new(LanguageId::Ruby, "ruby");
         for ch in named_children(root) {

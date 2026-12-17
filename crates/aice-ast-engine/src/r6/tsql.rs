@@ -12,7 +12,7 @@ use crate::r6::sql_lex::{LineIndex, SqlTokKind, lex_sql};
 use crate::r6::sql_symbols::extract_rd_symbols;
 use crate::r6::tsql_rd::{TSQL_LEX, parse_tsql_batch, split_tsql_batches};
 
-pub struct TSqlAdapter;
+pub(crate) struct TSqlAdapter;
 
 impl LanguageAdapter for TSqlAdapter {
     fn id(&self) -> LanguageId {
@@ -49,7 +49,7 @@ impl AstSlicer for TSqlAdapter {
     }
 }
 
-pub fn parse_tsql(src: &str) -> Result<ParsedTree, ParseError> {
+pub(crate) fn parse_tsql(src: &str) -> Result<ParsedTree, ParseError> {
     let li = LineIndex::new(src);
     let mut errs = Vec::new();
     let mut nodes = Vec::new();
@@ -69,7 +69,7 @@ pub fn parse_tsql(src: &str) -> Result<ParsedTree, ParseError> {
     Ok(ParsedTree::Rd(RdTree { lang: LanguageId::TSql, root, errors: err_msgs }))
 }
 
-pub fn verify_tsql_spans(src: &str) -> Vec<ErrorSpan> {
+pub(crate) fn verify_tsql_spans(src: &str) -> Vec<ErrorSpan> {
     let li = LineIndex::new(src);
     let mut errs = Vec::new();
     let mut nodes = Vec::new();

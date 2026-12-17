@@ -9,14 +9,7 @@ use crate::matcher::{ResolvedTarget, resolve_symbol_fuzzy};
 use crate::selector::TargetSelector;
 use crate::transpile::parse_for_read;
 
-pub fn coalesce_targets(
-    targets: Vec<ResolvedTarget>,
-    registry: &EngineRegistry,
-) -> Vec<ResolvedTarget> {
-    coalesce_targets_with_opts(targets, registry, false)
-}
-
-pub fn coalesce_targets_with_opts(
+pub(crate) fn coalesce_targets_with_opts(
     targets: Vec<ResolvedTarget>,
     registry: &EngineRegistry,
     explicit_full: bool,

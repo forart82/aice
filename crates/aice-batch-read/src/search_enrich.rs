@@ -21,7 +21,7 @@ use crate::search_rank::{SearchHit, is_identifier_query};
 const TOP_BLAME_HITS: usize = 5;
 
 #[derive(Debug, Clone)]
-pub struct EnrichedSearchHit {
+pub(crate) struct EnrichedSearchHit {
     pub hit_idx: usize,
     pub rank: usize,
     pub score: usize,
@@ -202,7 +202,7 @@ fn render_hit_code_with_idioms(
     idioms: &IdiomSet,
     session_seen: Option<&mut SeenIdiomsMap>,
 ) -> (String, Option<String>, Vec<String>) {
-    if params.raw || !idioms.enabled || idioms.idioms.is_empty() {
+    if !idioms.enabled || idioms.idioms.is_empty() {
         let code = src.render_body(hit, registry, transpiler, params.line_numbers, params.full, compiled);
         return (code, None, Vec::new());
     }

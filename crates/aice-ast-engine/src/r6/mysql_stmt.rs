@@ -19,7 +19,7 @@ fn find_routine_body_start(clean: &[SqlTok], src: &str) -> Option<usize> {
     (0..clean.len()).find(|&i| is_labeled_compound(clean, i, src) || clean[i].is_kw(src, "BEGIN"))
 }
 
-pub fn validate_mysql_routine(
+pub(super) fn validate_mysql_routine(
     clean: &[SqlTok], src: &str, li: &LineIndex, pool: &mut ParserPool,
     errs: &mut Vec<ErrorSpan>, nodes: &mut Vec<RdNode>,
 ) {

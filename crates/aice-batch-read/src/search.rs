@@ -9,6 +9,9 @@ use aice_lang_registry::detect_language;
 use crate::budget::{DEFAULT_MCP_MULTI_BYTE_BUDGET, effective_token_budget};
 use crate::gitignore::to_rel_posix;
 use crate::render_json::{append_stats_footer_within_budget, resolve_stats_fill_budget};
+use crate::search_adapt::{
+    SearchDensityTier, choose_density_tier, render_adaptive_file_list, render_compact_hits,
+};
 use crate::search_enrich::{EnrichedSearchHit, enrich_top_hits};
 use crate::search_glob::walk_search_targets;
 use crate::search_json::{budget_files_with_matches, build_budgeted_bundle, format_search_json};
@@ -66,10 +69,6 @@ pub fn execute_search_with_session(
         from_read_flag: false,
     };
     Ok(run_search_core(governed, &params, seen_idioms))
-}
-
-pub fn execute_read_search(governed: &Governed, op: &ReadOp) -> Result<BatchReadPack, String> {
-    execute_read_search_with_session(governed, op, None)
 }
 
 pub fn execute_read_search_with_session(
@@ -217,10 +216,18 @@ fn run_search_core(
             .map(|(_, s)| s.char_count())
             .sum();
         (out, kept, baseline, inc_chars, 0usize, 0usize)
+    } else if choose_density_tier(hits.len(), params) == SearchDensityTier::FileListSummary {
+        let (out, kept, baseline, inc_chars) =
+            render_adaptive_file_list(&hits, &sources, params.pattern, fill_budget);
+        (out, kept, baseline, inc_chars, 0usize, 0usize)
     } else {
-        let enriched = enrich_top_hits(
-            governed, &hits, &sources, &registry, &transpiler, params, Some(&compiled), seen_idioms,
-        );
+        let tier = choose_density_tier(hits.len(), params);
+        let enriched = match tier {
+            SearchDensityTier::Compact => render_compact_hits(&hits, &sources),
+            SearchDensityTier::Rich | SearchDensityTier::FileListSummary => enrich_top_hits(
+                governed, &hits, &sources, &registry, &transpiler, params, Some(&compiled), seen_idioms,
+            ),
+        };
         let mut bo = build_budgeted_bundle(&hits, &enriched, params, fill_budget);
         if reserved_stats && bo.included_indices.is_empty() {
             bo = build_budgeted_bundle(&hits, &enriched, params, max_tokens);

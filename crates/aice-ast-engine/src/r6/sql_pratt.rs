@@ -13,7 +13,7 @@ enum PrattFrame<'a> {
 
 enum Phase { Prefix, Infix }
 
-pub fn validate_pratt_expr(
+pub(super) fn validate_pratt_expr(
     toks: &[SqlTok], src: &str, idx: &mut usize, min_bp: u8, stop_kws: &[&str],
 ) -> Result<(), ErrorSpan> {
     validate_pratt_expr_rp(toks, src, idx, min_bp, stop_kws, None)

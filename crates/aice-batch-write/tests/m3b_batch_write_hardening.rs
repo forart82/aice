@@ -486,8 +486,8 @@ fn d6_small_file_no_silent_wipe_and_delete_advertising() {
     assert_eq!(ws_ow.exit_code, 2, "whitespace-only :overwrite without --force must fail");
     assert_eq!(ws.read("src/small.rs"), small_orig);
 
-    // 4. Symbolless --delete advertises --delete / :delete usage cleanly
-    let sym_del = ws.splice_stream("=== src/small.rs --delete ===\n");
+    // 4. Symbolless :delete advertises --delete / :delete usage cleanly
+    let sym_del = ws.splice_stream("=== src/small.rs :delete ===\n");
     assert_eq!(sym_del.exit_code, 2);
     assert!(
         sym_del.emitted_output.contains("--delete") && sym_del.emitted_output.contains(":delete"),

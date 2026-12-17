@@ -7,7 +7,7 @@ use crate::decompile::cst_util::{field_text, map_type_str, named_children, node_
 use crate::ir::{AiceModule, TranspileError, TranspileOpts};
 use crate::ir_types::AiceType;
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     match tree.language() {
         LanguageId::C => c_lang::decompile(tree, src, opts),
         _ => cpp_lang::decompile(tree, src, opts),

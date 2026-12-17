@@ -10,7 +10,7 @@ use crate::r5::snippet_lex::{
 use crate::ts_pool::{GrammarSlot, ParserPool, slot_for_language};
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct CstDefectProfile {
+pub(crate) struct CstDefectProfile {
     pub min_errs: usize,
     pub cst_errors: usize,
     pub cst_missing: usize,
@@ -26,7 +26,7 @@ pub(crate) fn resolve_slot(lang: LanguageId, src: &str, path: &Path) -> Option<G
     }
 }
 
-pub fn cst_defect_profile(
+pub(crate) fn cst_defect_profile(
     lang: LanguageId,
     src: &str,
     path: &Path,
@@ -193,7 +193,7 @@ pub(crate) fn walk_cst_defects_cursor(
     }
 }
 
-pub fn comment_or_string_boundary(
+pub(crate) fn comment_or_string_boundary(
     lang: LanguageId,
     line: &str,
     mut p: usize,
@@ -259,7 +259,7 @@ fn enclosing_masked_range(root: tree_sitter::Node<'_>, pos: usize) -> Option<(us
     found
 }
 
-pub fn strip_trailing_comment<'a>(lang: LanguageId, line: &'a str, pool: &mut ParserPool) -> &'a str {
+pub(crate) fn strip_trailing_comment<'a>(lang: LanguageId, line: &'a str, pool: &mut ParserPool) -> &'a str {
     let mut cut = line.len();
     if !is_code_lang(lang)
         && let Some(slot) = resolve_slot(lang, line, Path::new(""))

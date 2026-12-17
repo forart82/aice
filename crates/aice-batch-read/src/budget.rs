@@ -1,19 +1,17 @@
 use aice_governance::OutputSurface;
-use aice_telemetry::{BpeCounts, count_both, count_cl100k, count_lines};
+use aice_telemetry::{count_cl100k, count_lines};
 
-pub const DEFAULT_API_BYTE_BUDGET: usize = 28_672;
-pub const DEFAULT_CLI_BYTE_BUDGET: usize = 9_216;
 pub const DEFAULT_MCP_MULTI_BYTE_BUDGET: usize = 8_800;
-pub const DEFAULT_CLI_MULTI_BYTE_BUDGET: usize = 8_800;
-pub const DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET: usize = 9_600;
-pub const DEFAULT_CLI_TOKEN_BUDGET: usize = 5_000;
-pub const DEFAULT_EXPLICIT_SLICE_TOKEN_BUDGET: usize = 24_000;
+pub(crate) const DEFAULT_CLI_MULTI_BYTE_BUDGET: usize = 8_800;
+pub(crate) const DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET: usize = 9_600;
+pub(crate) const DEFAULT_CLI_TOKEN_BUDGET: usize = 5_000;
+pub(crate) const DEFAULT_EXPLICIT_SLICE_TOKEN_BUDGET: usize = 24_000;
 
-pub fn effective_token_budget(_surface: OutputSurface, explicit_tokens: Option<usize>) -> usize {
+pub(crate) fn effective_token_budget(_surface: OutputSurface, explicit_tokens: Option<usize>) -> usize {
     explicit_tokens.unwrap_or(DEFAULT_CLI_TOKEN_BUDGET)
 }
 
-pub fn effective_read_token_budget(
+pub(crate) fn effective_read_token_budget(
     surface: OutputSurface,
     explicit_tokens: Option<usize>,
     is_full: bool,
@@ -31,24 +29,11 @@ pub fn effective_read_token_budget(
     effective_token_budget(surface, None)
 }
 
-pub fn effective_byte_budget(surface: OutputSurface, explicit_tokens: Option<usize>) -> usize {
-    if let Some(tokens) = explicit_tokens {
-        return tokens.saturating_mul(4);
-    }
-    match surface {
-        OutputSurface::Cli | OutputSurface::Mcp => DEFAULT_CLI_BYTE_BUDGET,
-    }
-}
-
 pub fn count_cl100k_exact(text: &str) -> usize {
     count_cl100k(text)
 }
 
-pub fn count_both_exact(text: &str) -> BpeCounts {
-    count_both(text)
-}
-
-pub fn count_lines_exact(text: &str) -> usize {
+pub(crate) fn count_lines_exact(text: &str) -> usize {
     count_lines(text)
 }
 

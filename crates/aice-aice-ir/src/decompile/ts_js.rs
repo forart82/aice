@@ -20,7 +20,7 @@ use crate::ir::{
 use crate::ir_code::{AccessorKind, ClassDecl, ConstDecl, FnBody, FnDecl, MethodDecl, PropDecl, VarDecl};
 use crate::ir_types::{EnumDecl, EnumVariant, FieldDecl, FieldSigil, TypeDecl, TypeKind, VariantPayload};
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     let lang = tree.language();
     with_ts_root(tree, |root| {
         let mut m = AiceModule::new(lang, lang.canonical_name());

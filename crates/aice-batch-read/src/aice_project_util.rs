@@ -34,10 +34,6 @@ pub fn slice_lines_range<'a>(src: &'a str, starts: &[usize], s: usize, e: usize)
     &src[b0..b1.min(src.len())]
 }
 
-pub fn balance_closers(snippet: &str) -> String {
-    balance_closers_for_lang(LanguageId::PlainText, snippet)
-}
-
 pub fn balance_closers_for_lang(lang: LanguageId, snippet: &str) -> String {
     let mut stack: Vec<char> = Vec::new();
     let bytes = snippet.as_bytes();

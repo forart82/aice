@@ -6,7 +6,7 @@ use crate::decompile::trivia::{collect_trivia, is_comment_kind};
 use crate::ir::{AiceItem, AiceModule, TranspileError, TranspileOpts, Trivia};
 use crate::ir_domain::{DocBlock, DocSection, ShellDecl};
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     let lang = tree.language();
     with_ts_root(tree, |root| match lang {
         LanguageId::Markdown => decompile_md(root, src),

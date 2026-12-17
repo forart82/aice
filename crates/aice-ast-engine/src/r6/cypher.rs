@@ -14,7 +14,7 @@ use crate::r6::cypher_rd::verify_cypher_rd_and_mask;
 use crate::r6::sql_lex::sp;
 use crate::ts_pool::{GrammarSlot, ParserPool, with_parser_pool};
 
-pub struct CypherAdapter;
+pub(crate) struct CypherAdapter;
 
 impl LanguageAdapter for CypherAdapter {
     fn id(&self) -> LanguageId {
@@ -120,7 +120,7 @@ fn first_cypher_label(stmt: tree_sitter::Node<'_>, src: &str) -> Option<String> 
     None
 }
 
-pub fn verify_cypher_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
+pub(crate) fn verify_cypher_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
     verify_cypher_spans_with_tree(src, pool).0
 }
 

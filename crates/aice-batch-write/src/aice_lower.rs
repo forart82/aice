@@ -9,7 +9,7 @@ use aice_lang_registry::{AdapterLookup, FirewallVerdict, LanguageId, SyntaxFirew
 
 use crate::aice_unwrap::detect_aice_ir_marker;
 
-pub use crate::aice_lower_splice::{lower_for_splice, lower_for_splice_with_idioms};
+pub use crate::aice_lower_splice::lower_for_splice_with_idioms;
 
 pub(crate) fn idiom_lang_tag(lang: LanguageId) -> Option<&'static str> {
     match lang {
@@ -120,25 +120,11 @@ pub(crate) fn reject_aice_ir_if_detected(
     Ok(())
 }
 
-pub fn lower_snippet(
-    raw: &str,
-    lang: LanguageId,
-    force_aice_ir: bool,
-    inside_class: bool,
-    go_receiver: Option<String>,
-    firewall: &DefaultSyntaxFirewall,
-    path: &Path,
-) -> Result<String, String> {
-    lower_snippet_with_idioms(raw, lang, force_aice_ir, inside_class, go_receiver, firewall, path, path, None)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn lower_snippet_with_idioms(
     raw: &str,
     lang: LanguageId,
     force_aice_ir: bool,
-    _inside_class: bool,
-    _go_receiver: Option<String>,
     firewall: &DefaultSyntaxFirewall,
     display_path: &Path,
     canonical_path: &Path,

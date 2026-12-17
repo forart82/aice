@@ -14,10 +14,6 @@ pub fn lex_with_trivia(src: &str) -> Result<Vec<Token>, TranspileError> {
     filter_indentation(raw, true)
 }
 
-pub fn tokenize(src: &str) -> Vec<Token> {
-    lex(src).unwrap_or_default()
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BracketKind {
     Expr,

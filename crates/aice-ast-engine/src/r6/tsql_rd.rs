@@ -7,7 +7,7 @@ use crate::r6::sql_symbols::make_rd_node;
 use crate::r6::tsql_ddl_hdr::validate_tsql_routine_hdr;
 use crate::r6::tsql_stmt::{consume_simple, is_tsql_cond_stop, validate_tsql_cond};
 
-pub const TSQL_LEX: LexOpts = LexOpts {
+pub(crate) const TSQL_LEX: LexOpts = LexOpts {
     allow_brackets: true,
     allow_backtick: false,
     allow_dollar: false,
@@ -23,7 +23,7 @@ enum TsqlFrame {
     Catch(usize, usize),
 }
 
-pub fn split_tsql_batches(src: &str, li: &LineIndex, errs: &mut Vec<ErrorSpan>) -> Vec<(usize, usize)> {
+pub(crate) fn split_tsql_batches(src: &str, li: &LineIndex, errs: &mut Vec<ErrorSpan>) -> Vec<(usize, usize)> {
     let mut batches = Vec::new();
     let b = src.as_bytes();
     let (mut batch_start, mut i) = (0usize, 0usize);
@@ -87,7 +87,7 @@ fn is_go_line(trimmed: &str, line_byte: usize, li: &LineIndex, errs: &mut Vec<Er
     true
 }
 
-pub fn parse_tsql_batch(
+pub(crate) fn parse_tsql_batch(
     src: &str, base_byte: usize, end_byte: usize, li: &LineIndex,
     errs: &mut Vec<ErrorSpan>, nodes: &mut Vec<RdNode>,
 ) {

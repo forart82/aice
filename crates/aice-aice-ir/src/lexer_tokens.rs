@@ -111,7 +111,7 @@ impl Token {
     }
 }
 
-pub fn keyword_kind(word: &str) -> Option<TokenKind> {
+pub(crate) fn keyword_kind(word: &str) -> Option<TokenKind> {
     match word {
         "module" => Some(TokenKind::Module),
         "from" => Some(TokenKind::From),

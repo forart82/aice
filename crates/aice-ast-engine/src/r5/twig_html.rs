@@ -6,7 +6,7 @@ use crate::r5::twig_lexer::{TwigTok, TwigTokKind};
 use crate::ts_pool::{GrammarSlot, ParserPool};
 
 #[derive(Debug, Clone, Copy)]
-pub struct TwigSpan {
+pub(crate) struct TwigSpan {
     pub start: usize,
     pub end: usize,
     pub is_output: bool,
@@ -21,7 +21,7 @@ fn rawtext_tag_name(s: &str, ts: usize, gt: usize) -> Option<String> {
     matches!(name.as_str(), "script" | "style" | "textarea" | "title").then_some(name)
 }
 
-pub fn mask_twig_for_html(src: &str, spans: &[TwigSpan]) -> String {
+pub(crate) fn mask_twig_for_html(src: &str, spans: &[TwigSpan]) -> String {
     let mut out = src.as_bytes().to_vec();
     let b = src.as_bytes();
     let mut in_tag_unquoted = vec![false; b.len()];
@@ -104,7 +104,7 @@ pub fn mask_twig_for_html(src: &str, spans: &[TwigSpan]) -> String {
     String::from_utf8(out).unwrap_or_else(|_| src.to_string())
 }
 
-pub fn verify_masked_html(
+pub(crate) fn verify_masked_html(
     masked: &str,
     _spans: &[TwigSpan],
     tokens: &[TwigTok],
@@ -171,7 +171,7 @@ fn filter_variant_spans(spans: &[TwigSpan], masks: &[(usize, usize)], resolved_t
         .collect()
 }
 
-pub fn verify_twig_html(
+pub(crate) fn verify_twig_html(
     src: &str,
     tokens: &[TwigTok],
     spans: &[TwigSpan],

@@ -15,7 +15,7 @@ use crate::gitignore::to_rel_posix;
 use crate::selector::{ParsedTargetSpec, TargetSelector};
 
 #[derive(Debug, Clone)]
-pub struct ResolvedTarget {
+pub(crate) struct ResolvedTarget {
     pub spec: ParsedTargetSpec,
     pub canonical: PathBuf,
     pub rel_path: String,
@@ -25,11 +25,7 @@ pub struct ResolvedTarget {
     pub is_expanded: bool,
 }
 
-pub fn resolve_targets(specs: &[ParsedTargetSpec]) -> Vec<ParsedTargetSpec> {
-    specs.to_vec()
-}
-
-pub fn resolve_targets_with_governance(
+pub(crate) fn resolve_targets_with_governance(
     governed: &Governed,
     specs: &[ParsedTargetSpec],
 ) -> (Vec<ResolvedTarget>, Vec<String>) {
@@ -183,7 +179,7 @@ fn collect_candidates(governed: &Governed) -> Vec<String> {
     out
 }
 
-pub fn resolve_symbol_fuzzy(
+pub(crate) fn resolve_symbol_fuzzy(
     lookup: &dyn AdapterLookup,
     lang: LanguageId,
     src: &str,
@@ -192,7 +188,7 @@ pub fn resolve_symbol_fuzzy(
     resolve_symbol_via_lookup(lookup, lang, src, sym_name)
 }
 
-pub fn apply_cli_symbol_flag(specs: &mut [ParsedTargetSpec], sym_flag: Option<&str>) {
+pub(crate) fn apply_cli_symbol_flag(specs: &mut [ParsedTargetSpec], sym_flag: Option<&str>) {
     let Some(sym) = sym_flag.map(str::trim).filter(|s| !s.is_empty()) else {
         return;
     };

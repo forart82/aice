@@ -10,7 +10,7 @@ use crate::r5::cst_helpers::{
 use crate::r5::dep_helpers::augment_r5_deps;
 use crate::ts_pool::parse_tree_sitter;
 
-pub struct KotlinAdapter;
+pub(crate) struct KotlinAdapter;
 
 impl LanguageAdapter for KotlinAdapter {
     fn id(&self) -> LanguageId {

@@ -2,7 +2,7 @@ use crate::r5::checks::ErrorSpan;
 use crate::r6::sql_expr::strip_comments;
 use crate::r6::sql_lex::{LexOpts, LineIndex, SqlTok, SqlTokKind, lex_sql, sp};
 
-pub const MYSQL_LEX: LexOpts = LexOpts {
+pub(super) const MYSQL_LEX: LexOpts = LexOpts {
     allow_brackets: false,
     allow_backtick: true,
     allow_dollar: false,
@@ -12,12 +12,12 @@ pub const MYSQL_LEX: LexOpts = LexOpts {
     allow_at_var: true,
 };
 
-pub struct StmtChunk {
+pub(super) struct StmtChunk {
     pub start: usize,
     pub end: usize,
 }
 
-pub fn split_mysql_batches(src: &str, li: &LineIndex, errs: &mut Vec<ErrorSpan>) -> Vec<StmtChunk> {
+pub(super) fn split_mysql_batches(src: &str, li: &LineIndex, errs: &mut Vec<ErrorSpan>) -> Vec<StmtChunk> {
     let mut chunks = Vec::new();
     let mut delim = ";".to_string();
     let mut stmt_start = 0usize;

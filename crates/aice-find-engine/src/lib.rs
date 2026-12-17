@@ -1,12 +1,12 @@
-pub mod fuzzy_rank;
+mod fuzzy_rank;
 mod fuzzy_score;
 mod ignore_git;
 mod ignore_paths;
-pub mod ignore_rules;
-pub mod symbol_rank;
+mod ignore_rules;
+mod symbol_rank;
 pub mod trigram;
 mod utf8_stream;
-pub mod walker;
+mod walker;
 mod walker_classify;
 mod walker_pool;
 mod walker_probe;

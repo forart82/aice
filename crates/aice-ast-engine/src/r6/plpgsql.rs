@@ -19,7 +19,7 @@ use crate::r6::sql_symbols::{
 use crate::r6::sql_upsert::validate_and_mask_upsert_clauses;
 use crate::ts_pool::{GrammarSlot, ParserPool, with_parser_pool};
 
-pub struct PostgreSqlAdapter;
+pub(crate) struct PostgreSqlAdapter;
 
 impl LanguageAdapter for PostgreSqlAdapter {
     fn id(&self) -> LanguageId {
@@ -77,7 +77,7 @@ impl AstSlicer for PostgreSqlAdapter {
     }
 }
 
-pub fn parse_pg(src: &str, pool: &mut ParserPool) -> Result<ParsedTree, ParseError> {
+pub(crate) fn parse_pg(src: &str, pool: &mut ParserPool) -> Result<ParsedTree, ParseError> {
     let opts = LexOpts { allow_dollar: true, nested_block_comments: true, ..LexOpts::default() };
     let (toks, _, li) = lex_sql(src, opts);
     let clean = strip_comments(&toks);
@@ -133,7 +133,7 @@ pub fn parse_pg(src: &str, pool: &mut ParserPool) -> Result<ParsedTree, ParseErr
     Ok(ParsedTree::Rd(RdTree { lang: LanguageId::PostgreSql, root, errors: errs }))
 }
 
-pub fn verify_pg_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
+pub(crate) fn verify_pg_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
     let opts = LexOpts { allow_dollar: true, nested_block_comments: true, ..LexOpts::default() };
     let (toks, mut errs, li) = lex_sql(src, opts);
     let clean = strip_comments(&toks);

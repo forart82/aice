@@ -1,16 +1,13 @@
-use std::path::Path;
-
 use aice_aice_ir::parser::parse_aice;
 use aice_aice_ir::printer::print_aice;
 use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOpts, TranspileOutcome};
-use aice_ast_engine::{DefaultSyntaxFirewall, EngineRegistry};
-use aice_lang_registry::{AdapterLookup, FirewallVerdict, LanguageId, SyntaxFirewall};
+use aice_ast_engine::EngineRegistry;
+use aice_lang_registry::{AdapterLookup, LanguageId};
 
-fn roundtrip_dart(name: &str, src: &str) -> (String, String) {
+fn roundtrip_dart(name: &str, src: &str) -> String {
     let reg = EngineRegistry::default();
     let adp = reg.adapter(LanguageId::Dart).unwrap();
     let tr = DefaultAiceTranspiler;
-    let fw = DefaultSyntaxFirewall;
 
     let tree = adp.parse_cst(src).unwrap();
     let TranspileOutcome::Transpiled(module) = tr
@@ -25,13 +22,9 @@ fn roundtrip_dart(name: &str, src: &str) -> (String, String) {
 
     let reparsed = parse_aice(&aice)
         .unwrap_or_else(|e| panic!("{name} parse_aice failed: {e}\n--- AICE ---\n{aice}"));
-    let native = tr.to_native(&reparsed, LanguageId::Dart).unwrap();
-    assert_eq!(
-        fw.verify(&native, Path::new(name), LanguageId::Dart),
-        FirewallVerdict::Valid,
-        "{name} native failed syntax firewall:\n{native}"
-    );
-    (aice, native)
+    let reprinted = print_aice(&reparsed);
+    assert_eq!(aice, reprinted, "{name} print->parse->print mismatch:\n{reprinted}");
+    aice
 }
 
 #[test]
@@ -60,7 +53,7 @@ fn dart_all_try_on_catch_finally_rethrow_forms_roundtrip() {
   return 0;
 }
 "#;
-    let (aice, native) = roundtrip_dart("all_forms.dart", src);
+    let aice = roundtrip_dart("all_forms.dart", src);
     for needle in [
         "try: # try hdr",
         "throw FormatException(\"bad\")",
@@ -77,18 +70,6 @@ fn dart_all_try_on_catch_finally_rethrow_forms_roundtrip() {
         "cleanup()",
     ] {
         assert!(aice.contains(needle), "missing {needle:?} in AICE:\n{aice}");
-    }
-    for needle in [
-        "throw FormatException(\"bad\");",
-        "on FormatException catch (e, st) {",
-        "rethrow;",
-        "on io.HttpException catch (e) {",
-        "on StateError {",
-        "catch (e, st) {",
-        "catch (e) {",
-        "finally {",
-    ] {
-        assert!(native.contains(needle), "missing {needle:?} in native:\n{native}");
     }
 }
 
@@ -124,9 +105,9 @@ fn dart_4500_deep_try_on_catch_finally_roundtrips_on_2mib_stack() {
             assert!(aice.contains("rethrow"));
             assert!(!aice.contains("catch err:"));
             let reparsed = parse_aice(&aice).expect("parse_aice 4500");
-            let native = tr.to_native(&reparsed, LanguageId::Dart).expect("to_native 4500");
-            assert!(native.contains("on FormatException catch (e, st)"));
-            assert!(native.contains("rethrow;"));
+            let reprinted = print_aice(&reparsed);
+            assert!(reprinted.contains("catch (e, st): FormatException:"));
+            assert!(reprinted.contains("rethrow"));
             drop(reparsed);
             drop(module);
         })

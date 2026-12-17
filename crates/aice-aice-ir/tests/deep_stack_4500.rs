@@ -10,14 +10,14 @@ fn run_aice_roundtrip_on_2mib(lang: LanguageId, aice_src: String) {
     let builder = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
     let handle = builder
         .spawn(move || {
-            let transpiler = DefaultAiceTranspiler;
             let module = parse_aice(&aice_src).expect("parse_aice");
             let printed = print_aice(&module);
             assert!(!printed.is_empty(), "empty printed aice for {lang:?}");
-            let native = transpiler.to_native(&module, lang).expect("to_native");
-            assert!(!native.is_empty(), "empty native output for {lang:?}");
+            let reparsed = parse_aice(&printed).expect("reparse printed aice");
+            assert!(!reparsed.items.is_empty(), "empty reparsed items for {lang:?}");
             let cloned = module.clone();
             drop(cloned);
+            drop(reparsed);
             drop(module);
         })
         .expect("spawn 2MiB stack thread");
@@ -47,10 +47,10 @@ fn run_pipeline_on_2mib(lang: LanguageId, src: String) {
             let aice = print_aice(&module);
             assert!(!aice.is_empty(), "empty aice output for {lang:?}");
             let reparsed = parse_aice(&aice).expect("parse_aice");
-            let native = transpiler.to_native(&reparsed, lang).expect("to_native");
+            let reprinted = print_aice(&reparsed);
             assert!(
-                !native.is_empty(),
-                "empty native output for {lang:?} (cst_err={has_err}, items={}, reparsed_items={}, aice_head={:?})",
+                !reprinted.is_empty(),
+                "empty reprinted output for {lang:?} (cst_err={has_err}, items={}, reparsed_items={}, aice_head={:?})",
                 module.items.len(),
                 reparsed.items.len(),
                 aice.lines().take(5).collect::<Vec<_>>()
@@ -269,8 +269,7 @@ fn deep_4500_c_style_for_and_continue_on_2mib_stack() {
             assert!(aice.matches("i++").count() >= 2);
             assert!(!aice.contains("for item in"));
             let reparsed = parse_aice(&aice).expect("parse_aice");
-            let native = transpiler.to_native(&reparsed, LanguageId::TypeScript).expect("to_native");
-            assert!(!native.is_empty());
+            assert!(!print_aice(&reparsed).is_empty());
         })
         .expect("spawn")
         .join()

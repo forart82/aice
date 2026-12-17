@@ -41,71 +41,85 @@ fn strip_flag_arg(s: &str, flag: &str) -> Option<(String, String)> {
 
 fn strip_clone(s: &str) -> Option<(String, String)> {
     let lower = s.to_ascii_lowercase();
-    for marker in ["(clone", "@clone"] {
-        if let Some(idx) = lower.rfind(marker)
-            && s[..idx].ends_with(|c: char| c.is_ascii_whitespace())
-        {
-            let after = s[idx + marker.len()..].trim();
-            let sym = if marker == "(clone" && after.ends_with(')') {
-                after[..after.len() - 1]
-                    .trim()
-                    .trim_matches(|c| c == '(' || c == ')')
-            } else if after.starts_with('(') && after.ends_with(')') {
-                after[1..after.len() - 1].trim()
-            } else if !after.is_empty() && !after.contains(char::is_whitespace) {
-                after
-            } else {
-                continue;
-            };
-            if !sym.is_empty() {
-                return Some((s[..idx].trim_end().to_string(), sym.to_string()));
+    let idx = lower.rfind("@clone")?;
+    if !s[..idx].ends_with(|c: char| c.is_ascii_whitespace()) {
+        return None;
+    }
+    let after = s[idx + "@clone".len()..].trim();
+    if after.starts_with('(') && after.ends_with(')') {
+        let sym = after[1..after.len() - 1].trim();
+        if !sym.is_empty() {
+            return Some((s[..idx].trim_end().to_string(), sym.to_string()));
+        }
+    }
+    None
+}
+
+fn strip_legacy_mod(s: &str) -> Option<(String, &'static str, &'static str)> {
+    let lower = s.to_ascii_lowercase();
+    if let Some(idx) = lower.rfind("(clone")
+        && s[..idx].ends_with(|c: char| c.is_ascii_whitespace())
+    {
+        let after = s[idx + "(clone".len()..].trim();
+        if after.ends_with(')') && !after[..after.len() - 1].trim().is_empty() {
+            return Some((s[..idx].trim_end().to_string(), "(clone ...)", "@clone(...)"));
+        }
+    }
+    for (suf, canon) in [
+        ("--delete", ":delete"),
+        ("(delete)", ":delete"),
+        ("-d", ":delete"),
+        ("--overwrite", ":overwrite"),
+        ("(overwrite)", ":overwrite"),
+        ("--create", ":create"),
+        ("(create)", ":create"),
+        ("(force)", "--force"),
+        ("@strip-docs", "@replace-docs"),
+        ("@drop-docs", "@replace-docs"),
+    ] {
+        if lower.ends_with(suf) && s.len() > suf.len() {
+            let prefix = &s[..s.len() - suf.len()];
+            let ok_sep = suf.starts_with('(')
+                || prefix.ends_with(|c: char| c.is_ascii_whitespace())
+                || (s.starts_with("===") && prefix.ends_with("==="));
+            if ok_sep {
+                return Some((prefix.trim_end().to_string(), suf, canon));
             }
         }
     }
     None
 }
 
-fn strip_mods(raw: &str, mods: &mut HeaderMods) -> String {
+fn strip_mods(
+    raw: &str,
+    mods: &mut HeaderMods,
+    legacy: &mut Option<(&'static str, &'static str)>,
+) -> String {
     let mut cur = raw.trim().to_string();
     loop {
         let prev = cur.clone();
         let lower = cur.to_ascii_lowercase();
         for suf in [
-            "--delete",
-            "(delete)",
             ":delete",
-            "-d",
             "--force",
-            "(force)",
-            "--overwrite",
-            "(overwrite)",
             ":overwrite",
-            "--create",
-            "(create)",
             ":create",
             ":eof",
             "@replace-docs",
-            "@strip-docs",
-            "@drop-docs",
         ] {
             if lower.ends_with(suf) && cur.len() > suf.len() {
                 let prefix = &cur[..cur.len() - suf.len()];
-                if matches!(suf, "(delete)" | ":delete" | "(force)" | "(overwrite)" | "(create)" | ":eof")
+                if matches!(suf, ":delete" | ":overwrite" | ":create" | ":eof")
                     || prefix.ends_with(|c: char| c.is_ascii_whitespace())
                     || (cur.starts_with("===") && prefix.ends_with("==="))
                 {
-                    if matches!(suf, "--delete" | "(delete)" | ":delete" | "-d") {
-                        mods.delete = true;
-                    } else if matches!(suf, "--force" | "(force)") {
-                        mods.force = true;
-                    } else if matches!(suf, "--overwrite" | "(overwrite)" | ":overwrite") {
-                        mods.overwrite = true;
-                    } else if matches!(suf, "--create" | "(create)" | ":create") {
-                        mods.create = true;
-                    } else if suf == ":eof" {
-                        mods.eof = true;
-                    } else {
-                        mods.preserve_docs = false;
+                    match suf {
+                        ":delete" => mods.delete = true,
+                        "--force" => mods.force = true,
+                        ":overwrite" => mods.overwrite = true,
+                        ":create" => mods.create = true,
+                        ":eof" => mods.eof = true,
+                        _ => mods.preserve_docs = false,
                     }
                     cur = prefix.trim_end().to_string();
                     break;
@@ -130,6 +144,14 @@ fn strip_mods(raw: &str, mods: &mut HeaderMods) -> String {
                     break;
                 }
             }
+        }
+        if cur == prev
+            && let Some((rest, old, canon)) = strip_legacy_mod(&cur)
+        {
+            if legacy.is_none() {
+                *legacy = Some((old, canon));
+            }
+            cur = rest;
         }
         if cur == prev {
             break;
@@ -160,7 +182,8 @@ pub(crate) fn parse_header_with_ctx(
         preserve_docs: default_preserve_docs,
         ..Default::default()
     };
-    let header = strip_mods(trimmed, &mut mods);
+    let mut legacy = None;
+    let header = strip_mods(trimmed, &mut mods, &mut legacy);
     let eq_l = header.bytes().take_while(|&b| b == b'=').count();
     let eq_r = header.bytes().rev().take_while(|&b| b == b'=').count();
     if eq_l >= 3
@@ -170,13 +193,18 @@ pub(crate) fn parse_header_with_ctx(
     {
         let inner = header[eq_l..header.len() - eq_r]
             .trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
-        let target = strip_mods(inner, &mut mods);
+        let target = strip_mods(inner, &mut mods, &mut legacy);
         let unquoted = target.trim_matches('"').trim_matches('\'').trim();
         if is_text_or_md_ext(active_ext)
             && (!in_preamble || has_default_path)
             && !is_md_or_txt_section_target(&target)
         {
             return Ok(None);
+        }
+        if let Some((old, canon)) = legacy {
+            return Err(format!(
+                "Removed legacy heredoc modifier '{old}' in header; use canonical '{canon}'"
+            ));
         }
         if unquoted.is_empty() || unquoted.bytes().all(|b| b == b'=') {
             return Err("Malformed heredoc header: empty target inside === ... ===".into());

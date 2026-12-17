@@ -9,7 +9,7 @@ use crate::r5::cst_helpers::{
 use crate::r5::dep_helpers::collect_schema_comment_deps;
 use crate::ts_pool::parse_tree_sitter;
 
-pub struct YamlAdapter;
+pub(crate) struct YamlAdapter;
 
 impl LanguageAdapter for YamlAdapter {
     fn id(&self) -> LanguageId {

@@ -21,7 +21,7 @@ use crate::transpile::{
     sibling_hints, transpile_full_aice, transpile_intra_block_aice, transpile_slice_aice,
 };
 
-pub struct SelectorCtx<'a> {
+pub(crate) struct SelectorCtx<'a> {
     pub target: &'a ResolvedTarget,
     pub src: &'a str,
     pub total_lines: usize,
@@ -91,7 +91,7 @@ fn emit_slice(
     }
 }
 
-pub fn render_selector_part(
+pub(crate) fn render_selector_part(
     sel: &TargetSelector,
     ctx: &SelectorCtx<'_>,
     emitted: &mut String,

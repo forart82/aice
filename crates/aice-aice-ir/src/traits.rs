@@ -1,6 +1,5 @@
 use aice_lang_registry::{LanguageId, ParsedTree};
 
-use crate::compile;
 use crate::decompile;
 use crate::ir::{AiceModule, TranspileError, TranspileOpts};
 
@@ -11,7 +10,7 @@ pub enum TranspileOutcome {
     UnsupportedPassthrough { lang: LanguageId, raw_text: String },
 }
 
-/// 3. Bidirectional Native <-> AICE IR transformation.
+/// 3. Native -> AICE IR read-projection transformation.
 pub trait AiceTranspiler: Send + Sync {
     fn to_aice(
         &self,
@@ -19,12 +18,6 @@ pub trait AiceTranspiler: Send + Sync {
         src: &str,
         opts: &TranspileOpts,
     ) -> Result<TranspileOutcome, TranspileError>;
-
-    fn to_native(
-        &self,
-        aice: &AiceModule,
-        target: LanguageId,
-    ) -> Result<String, TranspileError>;
 }
 
 #[derive(Debug, Default)]
@@ -46,9 +39,5 @@ impl AiceTranspiler for DefaultAiceTranspiler {
         }
         let module = decompile::decompile_tree(tree, src, opts)?;
         Ok(TranspileOutcome::Transpiled(module))
-    }
-
-    fn to_native(&self, aice: &AiceModule, target: LanguageId) -> Result<String, TranspileError> {
-        compile::compile_module(aice, target)
     }
 }

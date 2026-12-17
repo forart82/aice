@@ -13,14 +13,14 @@ use crate::aice_project_mid::{ends_with_unfilled_call, preserves_call_args_text}
 use crate::aice_project_util::{
     balance_closers_for_lang, compute_line_starts, wrap_method_for_lang,
 };
-pub use crate::intra_transpile::transpile_intra_block_aice;
+pub(crate) use crate::intra_transpile::transpile_intra_block_aice;
 use crate::outline_fmt::format_outline_entries;
 use crate::transpile_helpers::{
     dedent_block, extract_raw_imports_for_rn, extract_ts_reexport_outline,
     normalize_fragment_comments, try_clean_aice,
 };
 
-pub fn parse_for_read(
+pub(crate) fn parse_for_read(
     registry: &EngineRegistry,
     path: &Path,
     src: &str,
@@ -33,7 +33,7 @@ pub fn parse_for_read(
     (lang, tree)
 }
 
-pub fn transpile_full_aice(
+pub(crate) fn transpile_full_aice(
     transpiler: &DefaultAiceTranspiler,
     tree: Option<&ParsedTree>,
     lang: LanguageId,
@@ -62,7 +62,7 @@ pub fn transpile_full_aice(
     normalize_fragment_comments(src)
 }
 
-pub struct SliceTranspileReq<'a> {
+pub(crate) struct SliceTranspileReq<'a> {
     pub registry: &'a EngineRegistry,
     pub transpiler: &'a DefaultAiceTranspiler,
     pub tree: Option<&'a ParsedTree>,
@@ -73,7 +73,7 @@ pub struct SliceTranspileReq<'a> {
     pub opts: &'a TranspileOpts,
 }
 
-pub fn transpile_slice_aice(req: &SliceTranspileReq<'_>) -> String {
+pub(crate) fn transpile_slice_aice(req: &SliceTranspileReq<'_>) -> String {
     if req.lang == LanguageId::PlainText {
         return req.slice.content.clone();
     }
@@ -156,11 +156,7 @@ pub fn transpile_slice_aice(req: &SliceTranspileReq<'_>) -> String {
     )
 }
 
-pub fn render_outline_aice(outline: &OutlineView, rel_path: &str, is_auto: bool) -> String {
-    render_outline_aice_with_src(outline, LanguageId::PlainText, "", rel_path, is_auto)
-}
-
-pub fn render_outline_aice_with_src(
+pub(crate) fn render_outline_aice_with_src(
     outline: &OutlineView,
     lang: LanguageId,
     src: &str,
@@ -170,7 +166,7 @@ pub fn render_outline_aice_with_src(
     render_outline_aice_for_surface(outline, lang, src, rel_path, is_auto, false)
 }
 
-pub fn render_outline_aice_for_surface(
+pub(crate) fn render_outline_aice_for_surface(
     outline: &OutlineView,
     lang: LanguageId,
     src: &str,
@@ -210,16 +206,6 @@ pub fn render_outline_aice_for_surface(
 
 const MAX_SIBLING_HINTS: usize = 8;
 
-pub fn render_imports_aice(
-    transpiler: &DefaultAiceTranspiler,
-    tree: Option<&ParsedTree>,
-    lang: LanguageId,
-    src: &str,
-    opts: &TranspileOpts,
-) -> String {
-    render_imports_aice_with_raw(transpiler, tree, lang, src, opts).0
-}
-
 pub(crate) fn render_imports_aice_with_raw(
     transpiler: &DefaultAiceTranspiler,
     tree: Option<&ParsedTree>,
@@ -245,7 +231,7 @@ pub(crate) fn render_imports_aice_with_raw(
     ("// (no imports)\n".to_string(), None)
 }
 
-pub fn sibling_hints(syms: &[SymbolNode], matched_name: &str) -> Option<String> {
+pub(crate) fn sibling_hints(syms: &[SymbolNode], matched_name: &str) -> Option<String> {
     let norm = matched_name.replace('.', "::");
     let container = norm.rsplit_once("::").map(|(c, _)| c)?;
     let short = norm.rsplit("::").next().unwrap_or(&norm);

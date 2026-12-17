@@ -5,12 +5,12 @@ use crate::r5::twig_html_tree::{TagEvent, normalize_cond, scan_html_events};
 use crate::r5::twig_lexer::{TwigTok, TwigTokKind};
 
 #[derive(Clone, Default)]
-pub struct VariantPlan {
+pub(crate) struct VariantPlan {
     pub masks: Vec<(usize, usize)>,
     pub resolved_tags: Vec<usize>,
 }
 
-pub struct InTagIfPlan {
+pub(crate) struct InTagIfPlan {
     pub variants: Vec<VariantPlan>,
     pub has_unexpanded_ctrl: bool,
 }
@@ -52,7 +52,7 @@ enum StackEntry {
     For,
 }
 
-pub fn build_twig_if_plan(
+pub(crate) fn build_twig_if_plan(
     masked: &str,
     tokens: &[TwigTok],
     is_in_tag: fn(&str, usize) -> bool,

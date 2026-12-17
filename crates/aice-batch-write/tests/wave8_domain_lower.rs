@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use aice_ast_engine::DefaultSyntaxFirewall;
-use aice_batch_write::aice_lower::{decompile_to_aice, lower_snippet};
+use aice_batch_write::aice_lower::{decompile_to_aice, lower_snippet_with_idioms};
 use aice_batch_write::execute_batch_write;
 use aice_governance::{OutputSurface, PipelineRequest, WriteOp, authorize};
 use aice_lang_registry::{FirewallVerdict, LanguageId, SyntaxFirewall};
@@ -185,7 +185,7 @@ fn wave8_v8_2c_05_all_domain_languages_ir_roundtrip_and_native_splices() {
         // 1. Decompile to AICE IR -> native-only writes reject full AICE IR with clear guidance
         let ir = decompile_to_aice(native_src, lang);
         assert!(ir.contains("module "), "expected AICE IR module header for {file}: {ir}");
-        let ir_err = lower_snippet(&ir, lang, false, false, None, &fw, &p)
+        let ir_err = lower_snippet_with_idioms(&ir, lang, false, &fw, &p, &p, None)
             .expect_err(&format!("expected native-only rejection for {file} ({lang:?})"));
         assert!(ir_err.contains("Native-only"), "{file}: {ir_err}");
 

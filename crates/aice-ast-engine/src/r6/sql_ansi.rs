@@ -14,7 +14,7 @@ use crate::r6::sql_symbols::{extract_sequel_deps, extract_sequel_symbols};
 use crate::r6::sql_upsert::validate_and_mask_upsert_clauses;
 use crate::ts_pool::{GrammarSlot, ParserPool, with_parser_pool};
 
-pub struct AnsiSqlAdapter;
+pub(crate) struct AnsiSqlAdapter;
 
 impl LanguageAdapter for AnsiSqlAdapter {
     fn id(&self) -> LanguageId {
@@ -95,7 +95,7 @@ pub(crate) fn parse_ansi(src: &str, pool: &mut ParserPool) -> Result<ParsedTree,
     pool.parse_lang(LanguageId::AnsiSql, &norm)
 }
 
-pub fn verify_ansi_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
+pub(crate) fn verify_ansi_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
     let mut errs = Vec::new();
     let norm = prepare_ansi_masked(src, &mut errs, true);
     let mut spans = match pool.parse_slot(GrammarSlot::Sql, &norm) {

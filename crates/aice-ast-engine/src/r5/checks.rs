@@ -12,14 +12,14 @@ use crate::r5::checks_markup_helpers::{is_jsonc_path, sanitize_jsonc_trailing_co
 use crate::r5::twig_parser;
 use crate::ts_pool::{GrammarSlot, ParserPool};
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ErrorSpan {
+pub(crate) struct ErrorSpan {
     pub line: usize,
     pub column: usize,
     pub end_line: usize,
     pub message: String,
 }
 
-pub fn collect_ts_error_spans(tree: &tree_sitter::Tree, _src: &str) -> Vec<ErrorSpan> {
+pub(crate) fn collect_ts_error_spans(tree: &tree_sitter::Tree, _src: &str) -> Vec<ErrorSpan> {
     let mut out = Vec::new();
     collect_node_errors(tree.root_node(), &mut out);
     out
@@ -74,7 +74,7 @@ fn collect_node_errors(root: tree_sitter::Node<'_>, out: &mut Vec<ErrorSpan>) {
     }
 }
 
-pub fn format_context(src: &str, center_line: usize) -> String {
+pub(crate) fn format_context(src: &str, center_line: usize) -> String {
     let lines: Vec<&str> = src.lines().collect();
     if lines.is_empty() {
         return String::new();
@@ -88,7 +88,7 @@ pub fn format_context(src: &str, center_line: usize) -> String {
         .join("\n")
 }
 
-pub fn spans_to_diagnostics(src: &str, spans: Vec<ErrorSpan>) -> Vec<FirewallDiagnostic> {
+pub(crate) fn spans_to_diagnostics(src: &str, spans: Vec<ErrorSpan>) -> Vec<FirewallDiagnostic> {
     let mut seen = HashSet::new();
     let mut diags = Vec::new();
     for sp in spans {
@@ -104,14 +104,14 @@ pub fn spans_to_diagnostics(src: &str, spans: Vec<ErrorSpan>) -> Vec<FirewallDia
     diags
 }
 
-pub fn is_dtd_path(path: &Path) -> bool {
+pub(crate) fn is_dtd_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|s| s.eq_ignore_ascii_case("dtd"))
         .unwrap_or(false)
 }
 
-pub fn collect_r5_error_spans(
+pub(crate) fn collect_r5_error_spans(
     lang: LanguageId,
     src: &str,
     path: &Path,
@@ -226,20 +226,4 @@ pub(crate) fn collect_r5_error_spans_with_old(
     }
     Ok((spans, Some(tree)))
 }
-pub fn verify_r5_firewall(
-    lang: LanguageId,
-    src: &str,
-    path: &Path,
-    pool: &mut ParserPool,
-) -> Result<(), Vec<FirewallDiagnostic>> {
-    match collect_r5_error_spans_with_tree(lang, src, path, pool) {
-        Ok((spans, _)) if spans.is_empty() => Ok(()),
-        Ok((spans, tree)) => Err(spans_to_diagnostics(
-            src,
-            crate::firewall_span::refine_error_spans(lang, src, path, None, tree.as_ref(), spans, pool),
-        )),
-        Err(span) => Err(spans_to_diagnostics(src, vec![span])),
-    }
-}
 
-pub use crate::r5::snippet_probe::{has_merged_edit_error, min_snippet_errors};

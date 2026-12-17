@@ -9,7 +9,7 @@ use crate::r6::sql_upsert::validate_and_collect_upsert_masks;
 use crate::r6::sqlite::{is_pragma_kw_val, is_sqlite_ident};
 use crate::ts_pool::{GrammarSlot, ParserPool};
 
-pub fn validate_pragma(stmt: &[SqlTok], src: &str, errs: &mut Vec<ErrorSpan>) {
+pub(super) fn validate_pragma(stmt: &[SqlTok], src: &str, errs: &mut Vec<ErrorSpan>) {
     if stmt.len() < 2 { errs.push(sp(stmt[0].line, stmt[0].col, "Incomplete PRAGMA statement")); return; }
     let mut i = 1usize;
     if !is_sqlite_ident(&stmt[i]) { errs.push(sp(stmt[i].line, stmt[i].col, "Expected PRAGMA name")); return; }
@@ -49,7 +49,7 @@ pub fn validate_pragma(stmt: &[SqlTok], src: &str, errs: &mut Vec<ErrorSpan>) {
     }
 }
 
-pub fn validate_sqlite_table(
+pub(super) fn validate_sqlite_table(
     stmt: &[SqlTok], src: &str, li: &LineIndex, pool: &mut ParserPool,
     errs: &mut Vec<ErrorSpan>, nodes: &mut Vec<RdNode>,
 ) {
@@ -96,7 +96,7 @@ fn validate_sqlite_table_options(tail: &[SqlTok], src: &str, errs: &mut Vec<Erro
     }
 }
 
-pub fn validate_sqlite_trigger(
+pub(super) fn validate_sqlite_trigger(
     stmt: &[SqlTok], src: &str, li: &LineIndex, pool: &mut ParserPool,
     errs: &mut Vec<ErrorSpan>, nodes: &mut Vec<RdNode>,
 ) {
@@ -173,7 +173,7 @@ fn validate_trigger_header(hdr: &[SqlTok], src: &str, errs: &mut Vec<ErrorSpan>)
     }
 }
 
-pub fn collect_sqlite_node(stmt: &[SqlTok], src: &str, li: &LineIndex, nodes: &mut Vec<RdNode>) {
+pub(super) fn collect_sqlite_node(stmt: &[SqlTok], src: &str, li: &LineIndex, nodes: &mut Vec<RdNode>) {
     let (Some(f), Some(l)) = (stmt.first(), stmt.last()) else { return; };
     if f.is_kw(src, "CREATE") {
         let mut i = 1usize;
@@ -200,7 +200,7 @@ pub fn collect_sqlite_node(stmt: &[SqlTok], src: &str, li: &LineIndex, nodes: &m
     }
 }
 
-pub fn run_ts_on_tokens(stmt: &[SqlTok], src: &str, pool: &mut ParserPool, errs: &mut Vec<ErrorSpan>) {
+pub(super) fn run_ts_on_tokens(stmt: &[SqlTok], src: &str, pool: &mut ParserPool, errs: &mut Vec<ErrorSpan>) {
     let trim_masks = validate_and_collect_trim_masks(stmt, src, errs);
     let is_ddl = stmt.first().is_some_and(|t| t.is_kw(src, "CREATE"));
     let upsert_masks = if is_ddl { Vec::new() } else { validate_and_collect_upsert_masks(stmt, src, errs) };

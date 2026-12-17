@@ -191,19 +191,6 @@ pub(crate) fn compress_sql_constraint(s: &str) -> String {
     r
 }
 
-pub(crate) fn expand_sql_constraint(s: &str) -> String {
-    let mut r = s.to_string();
-    for (short, long) in [
-        ("CUR_TS", "CURRENT_TIMESTAMP"),
-        ("AI", "AUTO_INCREMENT"),
-        ("NN", "NOT NULL"),
-        ("PK", "PRIMARY KEY"),
-    ] {
-        r = replace_sql_phrase(&r, short, long);
-    }
-    r
-}
-
 fn replace_sql_phrase(s: &str, pat: &str, rep: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let b = s.as_bytes();

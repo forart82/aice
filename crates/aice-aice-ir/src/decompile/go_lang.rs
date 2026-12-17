@@ -13,7 +13,7 @@ use crate::ir_code::{ClassDecl, ConstDecl, Expr, FnBody, FnDecl, MethodDecl, Pat
 use crate::ir_expr::LiteralVal;
 use crate::ir_types::{FieldDecl, FieldSigil, ParamDecl, TypeDecl, TypeKind, TypeParam};
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     with_ts_root(tree, |root| {
         let mut m = AiceModule::new(LanguageId::Go, "main");
         let mut methods: Vec<(String, MethodDecl)> = Vec::new();

@@ -14,7 +14,7 @@ use crate::r6::sql_lex::{LineIndex, SqlTok, SqlTokKind, lex_sql, sp};
 use crate::r6::sql_symbols::{extract_rd_symbols, extract_sql_token_schema_deps, make_rd_node};
 use crate::ts_pool::{GrammarSlot, ParserPool, with_parser_pool};
 
-pub struct MySqlAdapter;
+pub(crate) struct MySqlAdapter;
 
 impl LanguageAdapter for MySqlAdapter {
     fn id(&self) -> LanguageId {
@@ -51,7 +51,7 @@ impl AstSlicer for MySqlAdapter {
     }
 }
 
-pub fn parse_mysql(src: &str, pool: &mut ParserPool) -> Result<ParsedTree, ParseError> {
+pub(crate) fn parse_mysql(src: &str, pool: &mut ParserPool) -> Result<ParsedTree, ParseError> {
     let li = LineIndex::new(src);
     let mut nodes = Vec::new();
     let errs = verify_mysql_inner(src, &li, pool, &mut nodes);
@@ -68,7 +68,7 @@ pub fn parse_mysql(src: &str, pool: &mut ParserPool) -> Result<ParsedTree, Parse
     Ok(ParsedTree::Rd(RdTree { lang: LanguageId::MySql, root, errors: err_msgs }))
 }
 
-pub fn verify_mysql_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
+pub(crate) fn verify_mysql_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
     let li = LineIndex::new(src);
     let mut nodes = Vec::new();
     verify_mysql_inner(src, &li, pool, &mut nodes)

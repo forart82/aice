@@ -10,7 +10,7 @@ use crate::r5::cst_helpers::{
 use crate::r5::dep_helpers::augment_r5_deps;
 use crate::ts_pool::parse_tree_sitter;
 
-pub struct CppAdapter;
+pub(crate) struct CppAdapter;
 
 impl LanguageAdapter for CppAdapter {
     fn id(&self) -> LanguageId {

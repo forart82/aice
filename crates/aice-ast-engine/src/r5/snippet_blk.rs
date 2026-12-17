@@ -215,15 +215,3 @@ pub(crate) fn normalize_edit_slices_with_depth<'a>(
     }
     Some((b_norm, c_norm))
 }
-
-pub fn normalize_edit_slices_for_blk<'a>(
-    lang: LanguageId,
-    prefix_lines: &[&str],
-    base_lines: &[&'a str],
-    cand_lines: &[&'a str],
-    path: &Path,
-    pool: &mut ParserPool,
-) -> Option<(Vec<&'a str>, Vec<&'a str>)> {
-    let depth = ends_in_block_comment(lang, prefix_lines, path, pool);
-    normalize_edit_slices_with_depth(lang, base_lines, cand_lines, &[], depth)
-}

@@ -1,17 +1,14 @@
-use std::path::Path;
-
 use aice_aice_ir::parser::parse_aice;
 use aice_aice_ir::printer::print_aice_with_opts;
 use aice_aice_ir::{
     AiceTranspiler, DefaultAiceTranspiler, TranspileOpts, TranspileOutcome, ir_quality_guard,
 };
-use aice_ast_engine::{DefaultSyntaxFirewall, EngineRegistry};
-use aice_lang_registry::{AdapterLookup, FirewallVerdict, LanguageId, SyntaxFirewall};
+use aice_ast_engine::EngineRegistry;
+use aice_lang_registry::{AdapterLookup, LanguageId};
 
-fn transpile_and_roundtrip(lang: LanguageId, vname: &str, src: &str) -> (String, String) {
+fn transpile_and_roundtrip(lang: LanguageId, vname: &str, src: &str) -> String {
     let reg = EngineRegistry::default();
     let tr = DefaultAiceTranspiler;
-    let fw = DefaultSyntaxFirewall;
     let opts = TranspileOpts::default();
     let tree = reg.adapter(lang).unwrap().parse_cst(src).unwrap();
     let TranspileOutcome::Transpiled(m) = tr.to_aice(&tree, src, &opts).unwrap() else {
@@ -21,23 +18,13 @@ fn transpile_and_roundtrip(lang: LanguageId, vname: &str, src: &str) -> (String,
     let reparsed = parse_aice(&aice).unwrap_or_else(|e| {
         panic!("parse_aice failed for {vname}: {e}\n--- AICE ---\n{aice}")
     });
-    let native = tr.to_native(&reparsed, lang).unwrap_or_else(|e| {
-        panic!("to_native failed for {vname}: {e}\n--- AICE ---\n{aice}")
+    let aice2 = print_aice_with_opts(&reparsed, &opts);
+    let reparsed2 = parse_aice(&aice2).unwrap_or_else(|e| {
+        panic!("2nd parse_aice failed for {vname}: {e}\n--- AICE2 ---\n{aice2}")
     });
-    let verdict = fw.verify(&native, Path::new(vname), lang);
-    assert_eq!(
-        verdict,
-        FirewallVerdict::Valid,
-        "firewall rejected {vname}:\n--- NATIVE ---\n{native}\n--- AICE ---\n{aice}"
-    );
-    // 2x idempotence check
-    let tree2 = reg.adapter(lang).unwrap().parse_cst(&native).unwrap();
-    let TranspileOutcome::Transpiled(m2) = tr.to_aice(&tree2, &native, &opts).unwrap() else {
-        panic!("expected 2nd Transpiled for {lang:?}");
-    };
-    let aice2 = print_aice_with_opts(&m2, &opts);
-    assert_eq!(aice, aice2, "2x AICE mismatch for {vname}:\n--- A1 ---\n{aice}\n--- A2 ---\n{aice2}");
-    (aice, native)
+    let aice3 = print_aice_with_opts(&reparsed2, &opts);
+    assert_eq!(aice2, aice3, "parse->print idempotence mismatch for {vname}:\n--- A2 ---\n{aice2}\n--- A3 ---\n{aice3}");
+    aice
 }
 
 #[test]
@@ -117,7 +104,7 @@ fn rust_ranges_let_else_async_and_chars_have_zero_raw_bloat() {
     }
 }
 "#;
-    let (aice, native) = transpile_and_roundtrip(LanguageId::Rust, "hygiene.rs", src);
+    let aice = transpile_and_roundtrip(LanguageId::Rust, "hygiene.rs", src);
     assert!(!aice.contains("raw \""), "Rust IR emitted raw wrapper:\n{aice}");
     assert!(aice.contains("let Some(n) = opt else { return 0; };"), "{aice}");
     assert!(aice.contains("for i in 0..n:"), "{aice}");
@@ -128,8 +115,6 @@ fn rust_ranges_let_else_async_and_chars_have_zero_raw_bloat() {
     assert!(aice.contains("async move { sum + 1 }"), "{aice}");
     assert!(aice.contains("'a'") && aice.contains("'\\n'") && aice.contains("b'z'"), "{aice}");
     assert!(ir_quality_guard(src, &aice), "Rust IR failed quality guard:\n{aice}");
-    assert!(native.contains("let Some(n) = opt else { return 0; };"), "{native}");
-    assert!(native.contains("0..=n") && native.contains("(0..n).sum()"), "{native}");
 
     // Multi-line let...else and multi-line async block also avoid raw wrappers and roundtrip 2x.
     let multi_rs = r#"pub async fn multi(opt: Option<i32>) -> i32 {
@@ -144,9 +129,9 @@ fn rust_ranges_let_else_async_and_chars_have_zero_raw_bloat() {
     task.await
 }
 "#;
-    let (maice, mnat) = transpile_and_roundtrip(LanguageId::Rust, "multi.rs", multi_rs);
+    let maice = transpile_and_roundtrip(LanguageId::Rust, "multi.rs", multi_rs);
     assert!(!maice.contains("raw \""), "multi-line Rust emitted raw wrapper:\n{maice}");
-    assert!(mnat.contains("let Some(v) = opt else") && mnat.contains("task.await"), "{mnat}");
+    assert!(maice.contains("ret await task"), "{maice}");
 }
 
 #[test]
@@ -160,14 +145,12 @@ function transform(array $items, int $scale): array {
     return array_map(fn($v) => $double($v) + $zeroArg() + $typed($v) + $nullable($v), $items);
 }
 "#;
-    let (aice, native) = transpile_and_roundtrip(LanguageId::Php, "arrow.php", src);
+    let aice = transpile_and_roundtrip(LanguageId::Php, "arrow.php", src);
     assert!(!aice.contains("raw \""), "PHP IR emitted raw wrapper:\n{aice}");
     assert!(aice.contains("fn($x) => $x * 2"), "{aice}");
     assert!(aice.contains("fn(int $x): int => $x + $scale"), "{aice}");
     assert!(aice.contains("static fn(?int $x = null): int => $x ?? 0"), "{aice}");
     assert!(ir_quality_guard(src, &aice), "PHP IR failed quality guard:\n{aice}");
-    assert!(native.contains("fn($x) => $x * 2"), "{native}");
-    assert!(native.contains("static fn(?int $x = null): int => $x ?? 0"), "{native}");
 }
 
 #[test]
@@ -187,14 +170,13 @@ func build() (Order, []int, map[string]int, rune) {
 	return o, nums, scores, r
 }
 "#;
-    let (aice, native) = transpile_and_roundtrip(LanguageId::Go, "comp.go", src);
+    let aice = transpile_and_roundtrip(LanguageId::Go, "comp.go", src);
     assert!(!aice.contains("raw \""), "Go IR emitted raw wrapper:\n{aice}");
     assert!(aice.contains("Order{ID: 7, Name: \"alpha\"}"), "{aice}");
     assert!(aice.contains("[]int{1, 2, 3}"), "{aice}");
     assert!(aice.contains("map[string]int{\"alice\": 10, \"bob\": 20}"), "{aice}");
     assert!(aice.contains("'k'"), "{aice}");
     assert!(ir_quality_guard(src, &aice), "Go IR failed quality guard:\n{aice}");
-    assert!(native.contains("map[string]int{\"alice\": 10, \"bob\": 20}"), "{native}");
 }
 
 #[test]
@@ -212,28 +194,25 @@ async def run_session(ctx):
     async with ctx as session:
         return session
 "#;
-    let (aice, native) = transpile_and_roundtrip(LanguageId::Python, "cfg.py", src);
+    let aice = transpile_and_roundtrip(LanguageId::Python, "cfg.py", src);
     assert!(!aice.contains("raw \""), "Python IR emitted raw wrapper:\n{aice}");
     assert!(aice.contains("assert path, \"path required\""), "{aice}");
     assert!(aice.contains("with open(path) as handle:"), "{aice}");
     assert!(aice.contains("async with ctx as session:"), "{aice}");
     assert!(ir_quality_guard(src, &aice), "Python IR failed quality guard:\n{aice}");
-    assert!(native.contains("assert path, \"path required\""), "{native}");
-    assert!(native.contains("with open(path) as handle:"), "{native}");
-    assert!(native.contains("async with ctx as session:"), "{native}");
 }
 
 #[test]
 fn adversarial_assert_call_and_non_php_closures_remain_intact() {
     // JS `assert(x)` is a function call, NOT a Python `assert` statement.
     let js = "export function check(x) {\n  assert(x > 0);\n  return x;\n}\n";
-    let (js_aice, js_nat) = transpile_and_roundtrip(LanguageId::JavaScript, "chk.js", js);
+    let js_aice = transpile_and_roundtrip(LanguageId::JavaScript, "chk.js", js);
     assert!(!js_aice.contains("raw \""), "{js_aice}");
-    assert!(js_nat.contains("assert(x > 0);"), "{js_nat}");
+    assert!(js_aice.contains("assert(x > 0)"), "{js_aice}");
 
-    // Manual AICE non-PHP arrow closure `fn(x) => x + 1` must still parse and compile for TS.
+    // Manual AICE non-PHP arrow closure `fn(x) => x + 1` must parse & print cleanly.
     let manual = "module typescript\npub fn demo():\n  f := fn(x) => x + 1\n  ret f(2)\n";
     let parsed = parse_aice(manual).expect("parse non-php arrow closure");
-    let ts_nat = DefaultAiceTranspiler.to_native(&parsed, LanguageId::TypeScript).unwrap();
-    assert!(ts_nat.contains("(x) => x + 1"), "{ts_nat}");
+    let reprinted = print_aice_with_opts(&parsed, &TranspileOpts::default());
+    assert!(reprinted.contains("fn(x) = x + 1"), "{reprinted}");
 }

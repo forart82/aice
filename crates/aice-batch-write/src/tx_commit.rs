@@ -199,7 +199,7 @@ fn load_and_group_vfs(governed: &Governed, items: &[BatchSpliceItem]) -> Grouped
     GroupedVfs { vfs, file_order, file_items, initial_failures }
 }
 
-pub fn run_transaction(
+pub(crate) fn run_transaction(
     governed: &Governed,
     op: &WriteOp,
     items: &[BatchSpliceItem],

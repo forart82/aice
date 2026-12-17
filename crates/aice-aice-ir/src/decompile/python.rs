@@ -10,7 +10,7 @@ use crate::ir::{AiceItem, AiceModule, ImportDecl, ImportSpec, TranspileError, Tr
 use crate::ir_code::{ClassDecl, FnBody, FnDecl, MethodDecl, PropDecl, VarDecl};
 use crate::ir_types::ParamDecl;
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     with_ts_root(tree, |root| {
         let mut m = AiceModule::new(LanguageId::Python, "python");
         for ch in named_children(root) {

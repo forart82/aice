@@ -13,15 +13,6 @@ use crate::search_validate::{
     error_pack_with_mode, format_missing_targets_note, partition_explicit_targets,
 };
 
-pub fn walk_to_entries(
-    governed: &Governed,
-    walk: WalkOutput,
-    query: Option<&str>,
-    explicit_targets: &[String],
-) -> (Vec<DiscoveryEntry>, Vec<String>) {
-    walk_to_entries_with_dirs(governed, walk, query, explicit_targets, false)
-}
-
 fn walk_to_entries_with_dirs(
     governed: &Governed,
     mut walk: WalkOutput,

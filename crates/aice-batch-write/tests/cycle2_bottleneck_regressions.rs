@@ -376,20 +376,24 @@ fn c31_heredoc_force_overwrite_create_modifiers_never_create_literal_flag_files(
         "=== pkg/service/profile.go --force ===\n",
         "package service\n\n",
         "const Updated = 42\n",
-        "=== pkg/service/profile_test.go --overwrite --force ===\n",
+        "=== pkg/service/profile_test.go :overwrite --force ===\n",
         "package service\n\n",
         "const UpdatedTest = 99\n",
     ));
     assert_eq!(with_force.exit_code, 0, "err: {}", with_force.emitted_output);
     assert!(!ws.0.join("pkg/service/profile.go --force").exists(), "bogus literal --force file created!");
-    assert!(!ws.0.join("pkg/service/profile_test.go --overwrite --force").exists(), "bogus literal --overwrite --force file created!");
+    assert!(!ws.0.join("pkg/service/profile_test.go :overwrite --force").exists(), "bogus literal :overwrite --force file created!");
     assert!(ws.read("pkg/service/profile.go").contains("const Updated = 42"));
     assert!(ws.read("pkg/service/profile_test.go").contains("const UpdatedTest = 99"));
 
-    // === file --create === rejects existing file cleanly
-    let bad_create = ws.run_stream("=== pkg/service/profile.go --create ===\npackage service\n");
+    // === file :create === rejects existing file cleanly
+    let bad_create = ws.run_stream("=== pkg/service/profile.go :create ===\npackage service\n");
     assert_eq!(bad_create.exit_code, 2);
     assert!(bad_create.emitted_output.contains("already exists"), "{}", bad_create.emitted_output);
+    // Removed legacy --overwrite/--create also rejected cleanly without creating bogus files
+    let legacy_ow = ws.run_stream("=== pkg/service/profile_test.go --overwrite --force ===\npackage service\n");
+    assert_eq!(legacy_ow.exit_code, 2);
+    assert!(!ws.0.join("pkg/service/profile_test.go --overwrite --force").exists());
 
     // Governance still blocks traversal even with --force modifier
     let mut esc_op = empty_op();

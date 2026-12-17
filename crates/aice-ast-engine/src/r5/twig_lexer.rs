@@ -2,14 +2,14 @@ use crate::r5::checks::ErrorSpan;
 use crate::r5::twig_html::TwigSpan;
 
 #[derive(Debug, Clone)]
-pub enum TwigTokKind {
+pub(crate) enum TwigTokKind {
     Comment,
     Output,
     Tag { keyword: String, rest: String },
 }
 
 #[derive(Debug, Clone)]
-pub struct TwigTok {
+pub(crate) struct TwigTok {
     pub kind: TwigTokKind,
     pub start_byte: usize,
     pub end_byte: usize,
@@ -17,7 +17,7 @@ pub struct TwigTok {
     pub col: usize,
 }
 
-pub fn scan_twig_tokens(src: &str) -> (Vec<TwigTok>, Vec<TwigSpan>, Vec<ErrorSpan>) {
+pub(crate) fn scan_twig_tokens(src: &str) -> (Vec<TwigTok>, Vec<TwigSpan>, Vec<ErrorSpan>) {
     let b = src.as_bytes();
     let mut tokens = Vec::new();
     let mut spans = Vec::new();
@@ -289,6 +289,6 @@ fn advance_bytes(bytes: &[u8], i: &mut usize, line: &mut usize, col: &mut usize)
     }
 }
 
-pub fn err_sp(line: usize, column: usize, message: impl Into<String>) -> ErrorSpan {
+pub(crate) fn err_sp(line: usize, column: usize, message: impl Into<String>) -> ErrorSpan {
     ErrorSpan { line, column, end_line: line, message: message.into() }
 }

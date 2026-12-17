@@ -1,7 +1,7 @@
 use crate::r5::checks::ErrorSpan;
 use crate::r6::sql_lex::{SqlTok, SqlTokKind, sp};
 
-pub fn scan_block_comment(
+pub(super) fn scan_block_comment(
     b: &[u8], start: usize, line: usize, col: usize, nested: bool,
     toks: &mut Vec<SqlTok>, errs: &mut Vec<ErrorSpan>,
 ) -> usize {
@@ -27,7 +27,7 @@ pub fn scan_block_comment(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn scan_quoted(
+pub(super) fn scan_quoted(
     src: &str, start: usize, quote: u8, kind: SqlTokKind, err_msg: &str, esc: bool,
     line: usize, col: usize, toks: &mut Vec<SqlTok>, errs: &mut Vec<ErrorSpan>,
 ) -> usize {
@@ -59,7 +59,7 @@ pub fn scan_quoted(
     b.len()
 }
 
-pub fn scan_bracket(
+pub(super) fn scan_bracket(
     src: &str, start: usize, line: usize, col: usize,
     toks: &mut Vec<SqlTok>, errs: &mut Vec<ErrorSpan>,
 ) -> usize {
@@ -84,7 +84,7 @@ pub fn scan_bracket(
     b.len()
 }
 
-pub fn scan_dollar(
+pub(super) fn scan_dollar(
     src: &str, start: usize, line: usize, col: usize,
     toks: &mut Vec<SqlTok>, errs: &mut Vec<ErrorSpan>,
 ) -> Option<usize> {
@@ -114,14 +114,14 @@ pub fn scan_dollar(
     }
 }
 
-pub fn scan_param(b: &[u8], start: usize, line: usize, col: usize, toks: &mut Vec<SqlTok>) -> usize {
+pub(super) fn scan_param(b: &[u8], start: usize, line: usize, col: usize, toks: &mut Vec<SqlTok>) -> usize {
     let mut i = start + 1;
     while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
     toks.push(SqlTok { kind: SqlTokKind::Param, start, end: i, line, col });
     i
 }
 
-pub fn scan_punct(src: &str, start: usize, line: usize, col: usize, toks: &mut Vec<SqlTok>) -> usize {
+pub(super) fn scan_punct(src: &str, start: usize, line: usize, col: usize, toks: &mut Vec<SqlTok>) -> usize {
     let b = src.as_bytes();
     let ch = b[start];
     let two = src.get(start..start + 2).unwrap_or("");

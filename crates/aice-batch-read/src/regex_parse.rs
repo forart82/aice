@@ -1,9 +1,5 @@
 use crate::regex_compile::{CharClassItem, RegexAtom, RegexNode};
 
-pub(crate) fn parse_regex(pat: &str) -> Result<RegexNode, ()> {
-    parse_regex_detailed(pat).map_err(|_| ())
-}
-
 pub(crate) fn parse_regex_detailed(pat: &str) -> Result<RegexNode, &'static str> {
     let chars: Vec<char> = pat.chars().collect();
     let mut pos = 0usize;

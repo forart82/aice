@@ -9,17 +9,36 @@ use crate::glob_expand::is_glob_pattern;
 use crate::regex_compile::{
     CompiledPattern, compile_search_pattern_with_warning, compile_slash_regex,
 };
-use crate::regex_parse::parse_regex;
 
 pub(crate) struct ValidatedQuery {
     pub compiled: CompiledPattern,
     pub hint: String,
 }
 
+pub(crate) fn smart_case_insensitive(raw: &str) -> bool {
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if escaped {
+            escaped = false;
+            if matches!(ch, 'D' | 'W' | 'S' | 'B') {
+                continue;
+            }
+        } else if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch.is_uppercase() {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn compile_search_query(raw: &str) -> Result<ValidatedQuery, String> {
     if raw.is_empty() {
         return Err("Search pattern cannot be empty".to_string());
     }
+    let smart_ci = smart_case_insensitive(raw);
     if let Some(after_lead) = raw.strip_prefix('/') {
         if looks_like_closed_slash_regex(raw) {
             let compiled = compile_slash_regex(raw)
@@ -30,25 +49,20 @@ pub(crate) fn compile_search_query(raw: &str) -> Result<ValidatedQuery, String> 
             });
         }
         if !after_lead.contains('/') {
-            if !after_lead.is_empty() && parse_regex(after_lead).is_err() {
-                return Err(format!(
-                    "Invalid regex '{raw}': unclosed delimiter or malformed pattern"
-                ));
-            }
             return Ok(ValidatedQuery {
-                compiled: CompiledPattern::literal(raw, false, false),
+                compiled: CompiledPattern::literal(raw, smart_ci, false),
                 hint: format!(
                     "Hint: unclosed '/' in search pattern '{raw}'; treated as literal.\n"
                 ),
             });
         }
-        let (compiled, warn) = compile_search_pattern_with_warning(raw, false);
+        let (compiled, warn) = compile_search_pattern_with_warning(raw, smart_ci);
         return Ok(ValidatedQuery {
             compiled,
             hint: warn.unwrap_or_default(),
         });
     }
-    let (compiled, warn) = compile_search_pattern_with_warning(raw, false);
+    let (compiled, warn) = compile_search_pattern_with_warning(raw, smart_ci);
     Ok(ValidatedQuery {
         compiled,
         hint: warn.unwrap_or_default(),

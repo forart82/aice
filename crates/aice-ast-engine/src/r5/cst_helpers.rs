@@ -1,13 +1,13 @@
 use aice_lang_registry::{
-    AstSlice, IntraBlockSelector, OutlineEntry, OutlineView, ParsedTree, SliceError, SymbolKind,
+    AstSlice, OutlineEntry, OutlineView, ParsedTree, SliceError, SymbolKind,
     SymbolNode, SymbolSelector,
 };
 
-pub fn node_text<'a>(node: tree_sitter::Node<'_>, src: &'a str) -> &'a str {
+pub(crate) fn node_text<'a>(node: tree_sitter::Node<'_>, src: &'a str) -> &'a str {
     src.get(node.byte_range()).unwrap_or("")
 }
 
-pub fn first_line_sig(node: tree_sitter::Node<'_>, src: &str) -> Option<String> {
+pub(crate) fn first_line_sig(node: tree_sitter::Node<'_>, src: &str) -> Option<String> {
     let text = node_text(node, src);
     let line = text.lines().next()?.trim();
     if line.is_empty() {
@@ -19,7 +19,7 @@ pub fn first_line_sig(node: tree_sitter::Node<'_>, src: &str) -> Option<String> 
     }
 }
 
-pub fn push_sym(
+pub(crate) fn push_sym(
     out: &mut Vec<SymbolNode>,
     name: impl Into<String>,
     qname: impl Into<String>,
@@ -50,7 +50,7 @@ pub fn push_sym(
     });
 }
 
-pub fn qualified(scope: &[String], name: &str, sep: &str) -> String {
+pub(crate) fn qualified(scope: &[String], name: &str, sep: &str) -> String {
     if scope.is_empty() {
         name.to_string()
     } else {
@@ -58,13 +58,13 @@ pub fn qualified(scope: &[String], name: &str, sep: &str) -> String {
     }
 }
 
-pub fn field_text<'a>(node: tree_sitter::Node<'_>, field: &str, src: &'a str) -> Option<&'a str> {
+pub(crate) fn field_text<'a>(node: tree_sitter::Node<'_>, field: &str, src: &'a str) -> Option<&'a str> {
     node.child_by_field_name(field)
         .map(|n| node_text(n, src).trim())
         .filter(|s| !s.is_empty())
 }
 
-pub fn child_kind_text<'a>(
+pub(crate) fn child_kind_text<'a>(
     node: tree_sitter::Node<'_>,
     kind: &str,
     src: &'a str,
@@ -82,7 +82,7 @@ pub fn child_kind_text<'a>(
     None
 }
 
-pub fn with_ts_root<T, F>(tree: &ParsedTree, default: T, f: F) -> T
+pub(crate) fn with_ts_root<T, F>(tree: &ParsedTree, default: T, f: F) -> T
 where
     F: FnOnce(tree_sitter::Node<'_>) -> T,
 {
@@ -95,7 +95,7 @@ where
     f(guard.root_node())
 }
 
-pub fn slice_symbol_from_list(
+pub(crate) fn slice_symbol_from_list(
     syms: &[SymbolNode],
     src: &str,
     sel: &SymbolSelector,
@@ -158,34 +158,7 @@ pub fn slice_symbol_from_list(
     })
 }
 
-pub fn slice_intra_from_list(
-    syms: &[SymbolNode],
-    src: &str,
-    sel: &IntraBlockSelector,
-) -> Result<AstSlice, SliceError> {
-    if sel.symbol.is_empty() || sel.pattern.is_empty() {
-        return Err(SliceError {
-            message: "Empty intra-block selector".to_string(),
-        });
-    }
-    let base = slice_symbol_from_list(
-        syms,
-        src,
-        &SymbolSelector {
-            name: sel.symbol.clone(),
-            ordinal: None,
-        },
-    )?;
-    if base.content.contains(&sel.pattern) {
-        Ok(base)
-    } else {
-        Err(SliceError {
-            message: format!("Pattern '{}' not found in '{}'", sel.pattern, sel.symbol),
-        })
-    }
-}
-
-pub fn outline_from_symbols(
+pub(crate) fn outline_from_symbols(
     syms: &[SymbolNode],
     src: &str,
     depth: usize,
@@ -245,7 +218,7 @@ fn normalize_qname(s: &str) -> String {
     s.replace('.', "::")
 }
 
-pub fn visit_named_preorder<'a>(
+pub(crate) fn visit_named_preorder<'a>(
     root: tree_sitter::Node<'a>,
     mut visit: impl FnMut(tree_sitter::Node<'a>),
 ) {

@@ -6,7 +6,7 @@ use crate::r5::twig_tag_validators::{
     find_top_level_assign, is_valid_twig_ident, valid_for_header, validate_macro_signature,
 };
 
-pub struct BlockFrame {
+pub(crate) struct BlockFrame {
     pub kind: &'static str,
     pub label: Option<String>,
     pub line: usize,
@@ -15,7 +15,7 @@ pub struct BlockFrame {
     pub children: Vec<RdNode>,
 }
 
-pub fn handle_tag(
+pub(crate) fn handle_tag(
     kw: &str,
     rest: &str,
     tok: &TwigTok,
@@ -154,7 +154,7 @@ pub fn handle_tag(
     }
 }
 
-pub fn push_leaf(stack: &mut [BlockFrame], kind: &str, label: Option<String>, tok: &TwigTok) {
+pub(crate) fn push_leaf(stack: &mut [BlockFrame], kind: &str, label: Option<String>, tok: &TwigTok) {
     stack.last_mut().expect("root").children.push(RdNode {
         kind: kind.to_string(),
         label,

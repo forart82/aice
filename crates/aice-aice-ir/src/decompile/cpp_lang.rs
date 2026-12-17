@@ -16,7 +16,7 @@ use crate::ir::{AiceItem, AiceModule, ImportDecl, Span, TranspileError, Transpil
 use crate::ir_code::{AccessorKind, ClassDecl, FnBody, FnDecl, MethodDecl, PropDecl};
 use crate::ir_types::{ParamDecl, TypeParam};
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     with_ts_root(tree, |root| {
         let mut m = AiceModule::new(LanguageId::Cpp, "cpp");
         let top: Vec<Node<'_>> = named_children(root).into_iter().filter(|c| !is_comment_kind(c.kind())).collect();

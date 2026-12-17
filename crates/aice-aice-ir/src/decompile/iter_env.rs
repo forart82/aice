@@ -46,7 +46,7 @@ pub(crate) struct DecompEnv<'a> {
 }
 
 impl<'a> DecompEnv<'a> {
-    pub fn new(src: &'a str, lang: LanguageId, opts: &'a TranspileOpts) -> Self {
+    pub(crate) fn new(src: &'a str, lang: LanguageId, opts: &'a TranspileOpts) -> Self {
         Self {
             src,
             lang,
@@ -63,7 +63,7 @@ impl<'a> DecompEnv<'a> {
         }
     }
 
-    pub fn run(&mut self) {
+    pub(crate) fn run(&mut self) {
         while let Some(task) = self.tasks.pop() {
             match task {
                 DTask::Block(n) => push_block_task(self, n),

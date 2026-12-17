@@ -230,7 +230,7 @@ fn scan_import_stmt(lines: &[String], start: usize, lang: LanguageId) -> Option<
     Some(i)
 }
 
-pub fn apply_imports_splice(src: &str, lang: LanguageId, eol: &str, payload: &str) -> (String, String, usize, usize) {
+pub(crate) fn apply_imports_splice(src: &str, lang: LanguageId, eol: &str, payload: &str) -> (String, String, usize, usize) {
     let has_bom = src.starts_with('\u{FEFF}');
     let (lines, trailing_nl) = split_lines_keep(src.strip_prefix('\u{FEFF}').unwrap_or(src));
     let preamble_end = skip_preamble(&lines);

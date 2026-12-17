@@ -12,7 +12,7 @@ use crate::ir::{AiceModule, TranspileError, TranspileOpts};
 use crate::ir_code::{FnBody, Pattern};
 use crate::ir_types::TypeParam;
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     match tree.language() {
         LanguageId::CSharp => csharp::decompile(tree, src, opts),
         _ => java_lang::decompile(tree, src, opts),

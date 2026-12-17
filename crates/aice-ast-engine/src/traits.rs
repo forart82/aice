@@ -1,5 +1,5 @@
-pub use aice_lang_registry::{
-    AdapterLookup, AstSlicer, FirewallDiagnostic, LanguageAdapter, SyntaxFirewall,
+pub(crate) use aice_lang_registry::{
+    AstSlicer, FirewallDiagnostic, LanguageAdapter,
 };
 
 pub type SyntaxIssue = FirewallDiagnostic;

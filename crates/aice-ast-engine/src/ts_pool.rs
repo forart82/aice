@@ -10,7 +10,6 @@ pub enum GrammarSlot {
     Yaml,
     Toml,
     Markdown,
-    MarkdownInline,
     Html,
     Css,
     Xml,
@@ -37,12 +36,11 @@ pub enum GrammarSlot {
     Cypher,
 }
 
-pub const ALL_GRAMMAR_SLOTS: [GrammarSlot; 29] = [
+pub const ALL_GRAMMAR_SLOTS: [GrammarSlot; 28] = [
     GrammarSlot::Json,
     GrammarSlot::Yaml,
     GrammarSlot::Toml,
     GrammarSlot::Markdown,
-    GrammarSlot::MarkdownInline,
     GrammarSlot::Html,
     GrammarSlot::Css,
     GrammarSlot::Xml,
@@ -83,7 +81,6 @@ impl GrammarSlot {
             Self::Yaml => "yaml",
             Self::Toml => "toml",
             Self::Markdown => "markdown",
-            Self::MarkdownInline => "markdown_inline",
             Self::Html => "html",
             Self::Css => "css",
             Self::Xml => "xml",
@@ -117,7 +114,6 @@ impl GrammarSlot {
             Self::Yaml => tree_sitter_yaml::LANGUAGE,
             Self::Toml => tree_sitter_toml_ng::LANGUAGE,
             Self::Markdown => tree_sitter_md::LANGUAGE,
-            Self::MarkdownInline => tree_sitter_md::INLINE_LANGUAGE,
             Self::Html => tree_sitter_html::LANGUAGE,
             Self::Css => tree_sitter_css::LANGUAGE,
             Self::Xml => tree_sitter_xml::LANGUAGE_XML,
@@ -146,7 +142,7 @@ impl GrammarSlot {
     }
 }
 
-pub fn slot_for_language(lang: LanguageId) -> Option<GrammarSlot> {
+pub(crate) fn slot_for_language(lang: LanguageId) -> Option<GrammarSlot> {
     match lang {
         LanguageId::Json => Some(GrammarSlot::Json),
         LanguageId::Yaml => Some(GrammarSlot::Yaml),
@@ -259,7 +255,7 @@ thread_local! {
     static THREAD_POOL: RefCell<ParserPool> = RefCell::new(ParserPool::new());
 }
 
-pub fn with_parser_pool<F, R>(f: F) -> R
+pub(crate) fn with_parser_pool<F, R>(f: F) -> R
 where
     F: FnOnce(&mut ParserPool) -> R,
 {
@@ -274,10 +270,10 @@ pub fn parse_tree_sitter(lang: LanguageId, src: &str) -> Result<ParsedTree, Pars
     with_parser_pool(|pool| pool.parse_lang(lang, src))
 }
 
-pub fn parse_dtd(src: &str) -> Result<ParsedTree, ParseError> {
+pub(crate) fn parse_dtd(src: &str) -> Result<ParsedTree, ParseError> {
     with_parser_pool(|pool| pool.parse_dtd(src))
 }
 
-pub fn parse_php_only(src: &str) -> Result<ParsedTree, ParseError> {
+pub(crate) fn parse_php_only(src: &str) -> Result<ParsedTree, ParseError> {
     with_parser_pool(|pool| pool.parse_php_only(src))
 }

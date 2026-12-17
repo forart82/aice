@@ -118,10 +118,6 @@ fn parse_edit_obj(
     })
 }
 
-pub fn parse_edits_json(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceItem>, String> {
-    parse_edits_json_in_dir(raw, op, Path::new("."))
-}
-
 pub fn parse_edits_json_in_dir(
     raw: &str,
     op: &WriteOp,
@@ -165,10 +161,6 @@ pub fn parse_edits_json_in_dir(
         return Err("--edits JSON array must not be empty".into());
     }
     Ok(out)
-}
-
-pub fn parse_batch_json(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceItem>, String> {
-    parse_batch_json_in_dir(raw, op, Path::new("."))
 }
 
 pub fn parse_batch_json_in_dir(

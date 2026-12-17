@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-use aice_governance::Governed;
 use aice_governance::path_guard::resolve_contained_path;
 
 pub(crate) fn build_allowed_pairs(
@@ -120,60 +119,6 @@ pub(crate) fn record_rel_prefixes(
     }
 }
 
-pub(crate) fn compute_out_dirs(
-    governed: &Governed,
-    project_root: &Path,
-    root_canon: &Path,
-) -> Vec<PathBuf> {
-    let cfg = governed.config();
-    let out_trimmed = cfg.out_dir.trim();
-    if out_trimmed.is_empty() || out_trimmed == "." {
-        return Vec::new();
-    }
-    let root_norm = lexical_normalize(project_root);
-    let out_norm = lexical_normalize(&project_root.join(out_trimmed));
-    let out_contained = resolve_contained_path(Path::new(out_trimmed), project_root);
-    let out_canon = std::fs::canonicalize(&out_norm).ok();
-    let src_trimmed = cfg.source_dir.trim();
-    if !src_trimmed.is_empty() {
-        let src_norm = lexical_normalize(&project_root.join(src_trimmed));
-        if out_norm == src_norm {
-            return Vec::new();
-        }
-        if let (Some(oc), Some(sc)) = (
-            out_contained.as_ref(),
-            resolve_contained_path(Path::new(src_trimmed), project_root).as_ref(),
-        ) && oc == sc
-        {
-            return Vec::new();
-        }
-        if let (Some(oc), Ok(sc)) = (out_canon.as_ref(), std::fs::canonicalize(&src_norm))
-            && oc == &sc
-        {
-            return Vec::new();
-        }
-    }
-    let mut out_dirs = Vec::new();
-    for candidate in [
-        Some(project_root.join(out_trimmed)),
-        Some(out_norm),
-        out_contained,
-        out_canon,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if candidate != project_root
-            && candidate != root_norm
-            && candidate != *root_canon
-            && !out_dirs.contains(&candidate)
-        {
-            out_dirs.push(candidate);
-        }
-    }
-    out_dirs
-}
-
 pub(crate) fn has_git_component(path: &Path) -> bool {
     path.components()
         .any(|c| matches!(c, Component::Normal(s) if s == ".git"))
@@ -197,7 +142,7 @@ pub(crate) fn push_unique(out: &mut Vec<String>, val: &str) {
     }
 }
 
-pub fn has_leading_dot_token(input: &str) -> bool {
+pub(crate) fn has_leading_dot_token(input: &str) -> bool {
     let bytes = input.as_bytes();
     bytes.iter().enumerate().any(|(i, &b)| {
         b == b'.'
@@ -206,16 +151,6 @@ pub fn has_leading_dot_token(input: &str) -> bool {
                 .get(i + 1)
                 .is_some_and(|&next| !matches!(next, b'/' | b'\\' | b'.' | b',' | b'}'))
     })
-}
-
-pub(crate) fn collect_out_dir_names(out_dirs: &[PathBuf]) -> Vec<String> {
-    let mut names = Vec::new();
-    for out in out_dirs {
-        if let Some(name) = out.file_name().and_then(|n| n.to_str()) {
-            push_unique(&mut names, name);
-        }
-    }
-    names
 }
 
 pub(crate) fn collect_special_file_names(

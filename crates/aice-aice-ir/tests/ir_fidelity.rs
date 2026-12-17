@@ -27,8 +27,8 @@ fn read_02_preserves_private_visibility_and_number_type() {
     assert!(!aice.contains("value:int"), "must not collapse TS number to int:\n{aice}");
 
     let reparsed = parse_aice(&aice).expect("reparse math.ts AICE");
-    let native = transpiler.to_native(&reparsed, LanguageId::TypeScript).unwrap();
-    assert!(native.contains("private offset: number"), "lost private in native:\n{native}");
+    let reprinted = print_aice(&reparsed);
+    assert!(reprinted.contains("priv offset:num"), "lost priv offset after reparse:\n{reprinted}");
 }
 
 #[test]
@@ -113,13 +113,9 @@ fn lexer_reports_precise_error_spans() {
 
 #[test]
 fn dart_try_on_catch_finally_roundtrip() {
-    use aice_ast_engine::DefaultSyntaxFirewall;
-    use aice_lang_registry::{FirewallVerdict, SyntaxFirewall};
-
     let reg = EngineRegistry::default();
     let adp = reg.adapter(LanguageId::Dart).unwrap();
     let tr = DefaultAiceTranspiler;
-    let fw = DefaultSyntaxFirewall;
 
     let cases = [
         (
@@ -127,25 +123,22 @@ fn dart_try_on_catch_finally_roundtrip() {
             "int f() {\n  try {\n    work();\n  } catch (e) {\n    log(e);\n    return -1;\n  } finally {\n    y = 1;\n  }\n  return 0;\n}\n",
             &["try:", "catch e:", "log(e)", "ret -1", "finally:", "y = 1", "ret 0"][..],
             &["catch err:", "pass"][..],
-            &["log(e)", "y = 1"][..],
         ),
         (
             "dart_try.dart",
             "int f() {\n  try {\n    work();\n  } on FormatException catch (e, st) {\n    log(e, st);\n    return -1;\n  } catch (e) {\n    fallback(e);\n    return -2;\n  } finally {\n    cleanup();\n  }\n  return 0;\n}\n",
             &["try:", "catch (e, st): FormatException:", "log(e, st)", "ret -1", "catch e:", "fallback(e)", "ret -2", "finally:", "cleanup()", "ret 0"][..],
             &["catch err:", "pass"][..],
-            &["on FormatException catch (e, st)", "fallback(e)", "cleanup()"][..],
         ),
         (
             "dart_on_only.dart",
             "int f() {\n  try {\n    work();\n  } on FormatException {\n    log(\"fmt\");\n    return -1;\n  } finally {\n    cleanup();\n  }\n  return 0;\n}\n",
             &["try:", "catch (): FormatException:", "log(\"fmt\")", "ret -1", "finally:", "cleanup()", "ret 0"][..],
             &["catch err:", "pass"][..],
-            &["on FormatException {", "log(\"fmt\")", "cleanup()"][..],
         ),
     ];
 
-    for (name, src, must_aice, forbid_aice, must_native) in cases {
+    for (name, src, must_aice, forbid_aice) in cases {
         let tree = adp.parse_cst(src).unwrap();
         let TranspileOutcome::Transpiled(m) = tr.to_aice(&tree, src, &TranspileOpts::default()).unwrap() else {
             panic!("expected Transpiled for {name}");
@@ -158,10 +151,9 @@ fn dart_try_on_catch_finally_roundtrip() {
             assert!(!aice.contains(bad), "{name} unexpected {bad:?} in AICE:\n{aice}");
         }
         let reparsed = parse_aice(&aice).unwrap_or_else(|e| panic!("{name} parse_aice failed: {e}\n{aice}"));
-        let native = tr.to_native(&reparsed, LanguageId::Dart).unwrap();
-        assert_eq!(fw.verify(&native, Path::new(name), LanguageId::Dart), FirewallVerdict::Valid, "{name} invalid native:\n{native}");
-        for needle in must_native {
-            assert!(native.contains(needle), "{name} missing {needle:?} in native:\n{native}");
+        let reprinted = print_aice(&reparsed);
+        for needle in must_aice {
+            assert!(reprinted.contains(needle), "{name} lost {needle:?} after reparse:\n{reprinted}");
         }
     }
 }

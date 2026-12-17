@@ -10,7 +10,7 @@ use crate::r5::cst_helpers::{
 use crate::r5::dep_helpers::augment_r5_deps;
 use crate::ts_pool::{parse_php_only, parse_tree_sitter};
 
-pub struct PhpAdapter;
+pub(crate) struct PhpAdapter;
 
 impl LanguageAdapter for PhpAdapter {
     fn id(&self) -> LanguageId {

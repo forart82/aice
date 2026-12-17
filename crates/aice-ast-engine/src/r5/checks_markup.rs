@@ -3,10 +3,10 @@ use std::path::Path;
 use crate::r5::checks::{ErrorSpan, collect_ts_error_spans};
 use crate::r5::checks_css_colons::css_decl_has_missing_semi;
 use crate::r5::checks_markup_helpers::is_jsonc_path;
-pub use crate::r5::checks_tags::{check_html, check_xml};
+pub(crate) use crate::r5::checks_tags::{check_html, check_xml};
 use crate::ts_pool::{GrammarSlot, ParserPool};
 
-pub fn check_json(tree: &tree_sitter::Tree, path: &Path) -> Vec<ErrorSpan> {
+pub(crate) fn check_json(tree: &tree_sitter::Tree, path: &Path) -> Vec<ErrorSpan> {
     let allow_comments = is_jsonc_path(path);
     let mut errors = Vec::new();
     let root = tree.root_node();
@@ -63,7 +63,7 @@ fn collect_json_comments(root: tree_sitter::Node<'_>, errors: &mut Vec<ErrorSpan
     }
 }
 
-pub fn check_markdown(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
+pub(crate) fn check_markdown(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
     let mut errors = Vec::new();
     let clean = src.strip_prefix('\u{FEFF}').unwrap_or(src);
     let lines: Vec<&str> = clean.lines().collect();
@@ -146,7 +146,7 @@ pub fn check_markdown(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
     errors
 }
 
-pub fn check_css(tree: &tree_sitter::Tree, src: &str) -> Vec<ErrorSpan> {
+pub(crate) fn check_css(tree: &tree_sitter::Tree, src: &str) -> Vec<ErrorSpan> {
     let mut errors = Vec::new();
     check_css_blocks(tree.root_node(), src, &mut errors);
     if has_unclosed_css_comment(src) {

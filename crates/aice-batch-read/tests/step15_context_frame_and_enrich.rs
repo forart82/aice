@@ -10,7 +10,6 @@ use aice_batch_read::context_frame::{
 use aice_batch_read::search::{execute_search, execute_search_with_session};
 use aice_batch_read::{
     BatchReadPack, SeenIdiomsMap, execute_batch_read, execute_batch_read_with_session,
-    read_batch_with_session,
 };
 use aice_governance::{
     JsonValue, OutputSurface, PipelineRequest, ReadOp, SearchOp, authorize, parse_json,
@@ -763,7 +762,8 @@ fn adversarial_idioms_tier_a_pinned_tier_b_compaction_hash_and_rule2_reject() {
         OutputSurface::Mcp,
     ))
     .expect("auth");
-    let pinned_res = read_batch_with_session(gov.state(), gov.op(), Some(&mut seen)).expect("read");
+    let pinned_res =
+        execute_batch_read_with_session(gov.state(), gov.op(), Some(&mut seen)).expect("read");
     assert_eq!(pinned_res.exit_code, 0);
     assert!(
         pinned_res.emitted_output.contains("$authGuard($req, 'API_READ')"),

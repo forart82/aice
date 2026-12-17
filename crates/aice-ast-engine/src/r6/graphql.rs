@@ -15,7 +15,7 @@ use crate::ts_pool::{GrammarSlot, ParserPool, with_parser_pool};
 
 const GQL_BUILTINS: [&str; 5] = ["ID", "String", "Int", "Float", "Boolean"];
 
-pub struct GraphQlAdapter;
+pub(crate) struct GraphQlAdapter;
 
 impl LanguageAdapter for GraphQlAdapter {
     fn id(&self) -> LanguageId {
@@ -115,7 +115,7 @@ fn gql_sym_info(node: tree_sitter::Node<'_>, src: &str) -> Option<(SymbolKind, S
     }
 }
 
-pub fn verify_graphql_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
+pub(crate) fn verify_graphql_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
     let mut spans = match pool.parse_slot(GrammarSlot::GraphQl, src) {
         Ok(tree) => {
             let mut s = collect_ts_error_spans(&tree, src);

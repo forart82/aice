@@ -12,7 +12,7 @@ use crate::r5::dep_helpers::augment_r5_deps;
 use crate::r5::typescript::{extract_ts_deps, extract_ts_symbols};
 use crate::ts_pool::parse_tree_sitter;
 
-pub struct JavaScriptAdapter;
+pub(crate) struct JavaScriptAdapter;
 
 impl LanguageAdapter for JavaScriptAdapter {
     fn id(&self) -> LanguageId {

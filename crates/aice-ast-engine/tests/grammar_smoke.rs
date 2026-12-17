@@ -6,7 +6,6 @@ fn snippet_for_slot(slot: GrammarSlot) -> &'static str {
         GrammarSlot::Yaml => "enabled: true\ncount: 42\ntags:\n  - a\n  - b\n",
         GrammarSlot::Toml => "[package]\nname = \"aice\"\nversion = \"0.9.53\"\n",
         GrammarSlot::Markdown => "# Title\n\nHello *world*.\n",
-        GrammarSlot::MarkdownInline => "Hello *world* and `code`",
         GrammarSlot::Html => "<!doctype html><html><body><p>Hello</p></body></html>\n",
         GrammarSlot::Css => "body { color: #fff; margin: 0; }\n",
         GrammarSlot::Xml => "<?xml version=\"1.0\"?><root><item id=\"1\">ok</item></root>\n",
@@ -35,8 +34,8 @@ fn snippet_for_slot(slot: GrammarSlot) -> &'static str {
 }
 
 #[test]
-fn all_29_tree_sitter_language_fns_load_and_parse_without_errors() {
-    assert_eq!(ALL_GRAMMAR_SLOTS.len(), 29);
+fn all_28_tree_sitter_language_fns_load_and_parse_without_errors() {
+    assert_eq!(ALL_GRAMMAR_SLOTS.len(), 28);
     for slot in ALL_GRAMMAR_SLOTS {
         let src = snippet_for_slot(slot);
         let tree = parse_slot(slot, src)

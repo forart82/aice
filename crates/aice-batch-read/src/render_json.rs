@@ -3,7 +3,7 @@ use aice_lang_registry::LanguageId;
 
 use crate::budget::count_cl100k_exact;
 
-pub struct ReadJsonInput<'a> {
+pub(crate) struct ReadJsonInput<'a> {
     pub target_path: &'a str,
     pub target_content: &'a str,
     pub target_outline: &'a str,
@@ -12,7 +12,7 @@ pub struct ReadJsonInput<'a> {
     pub formatted_bundle: &'a str,
 }
 
-pub fn format_read_json(input: &ReadJsonInput<'_>) -> String {
+pub(crate) fn format_read_json(input: &ReadJsonInput<'_>) -> String {
     let token_count = count_cl100k_exact(input.formatted_bundle);
     let mut out = String::from("{\n  \"targetPath\": ");
     escape_json_str(input.target_path, &mut out);
@@ -30,7 +30,7 @@ pub fn format_read_json(input: &ReadJsonInput<'_>) -> String {
     out
 }
 
-pub fn format_context_stats_footer(
+pub(crate) fn format_context_stats_footer(
     bundle: &str,
     dep_count: usize,
     caller_count: usize,
@@ -42,7 +42,7 @@ pub fn format_context_stats_footer(
     )
 }
 
-pub fn estimate_stats_footer_tokens(
+pub(crate) fn estimate_stats_footer_tokens(
     max_tokens: usize,
     dep_count: usize,
     caller_count: usize,
@@ -56,7 +56,7 @@ pub fn estimate_stats_footer_tokens(
     count_cl100k_exact(&sample) + 2
 }
 
-pub fn resolve_stats_fill_budget(
+pub(crate) fn resolve_stats_fill_budget(
     raw_budget: usize,
     stats: bool,
     json: bool,
@@ -76,7 +76,7 @@ pub fn resolve_stats_fill_budget(
     }
 }
 
-pub fn append_stats_footer_within_budget(
+pub(crate) fn append_stats_footer_within_budget(
     emitted_output: &mut String,
     dep_count: usize,
     caller_count: usize,
@@ -109,7 +109,7 @@ fn push_str_array(items: &[String], out: &mut String) {
     out.push(']');
 }
 
-pub fn resolve_pack_language(langs: &[LanguageId]) -> Option<String> {
+pub(crate) fn resolve_pack_language(langs: &[LanguageId]) -> Option<String> {
     if langs.is_empty() {
         return Some("PlainText".to_string());
     }

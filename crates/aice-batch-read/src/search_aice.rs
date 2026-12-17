@@ -26,20 +26,6 @@ struct FullAiceCtx {
     multiline_literals: Vec<(usize, usize)>,
 }
 
-pub fn render_search_hit_aice(
-    hit: &SearchHit,
-    src: &str,
-    registry: &EngineRegistry,
-    transpiler: &DefaultAiceTranspiler,
-    line_numbers: bool,
-    full_mode: bool,
-) -> String {
-    let body = render_search_hit_body(
-        hit, src, registry, transpiler, line_numbers, full_mode, None,
-    );
-    format!("{}:\n{body}", hit.rel_path)
-}
-
 pub(crate) fn render_search_hit_body(
     hit: &SearchHit,
     src: &str,

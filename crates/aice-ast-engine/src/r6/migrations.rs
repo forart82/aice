@@ -19,7 +19,7 @@ use crate::r6::sqlite::verify_sqlite_spans;
 use crate::r6::tsql::verify_tsql_spans;
 use crate::ts_pool::{ParserPool, with_parser_pool};
 
-pub struct DbMigrationAdapter;
+pub(crate) struct DbMigrationAdapter;
 
 impl LanguageAdapter for DbMigrationAdapter {
     fn id(&self) -> LanguageId {
@@ -66,7 +66,7 @@ impl AstSlicer for DbMigrationAdapter {
     }
 }
 
-pub fn parse_migration(src: &str, pool: &mut ParserPool) -> Result<ParsedTree, ParseError> {
+pub(crate) fn parse_migration(src: &str, pool: &mut ParserPool) -> Result<ParsedTree, ParseError> {
     let li = LineIndex::new(src);
     let mut children = Vec::new();
     let errs = verify_migration_inner(src, &li, pool, &mut children);
@@ -83,7 +83,7 @@ pub fn parse_migration(src: &str, pool: &mut ParserPool) -> Result<ParsedTree, P
     Ok(ParsedTree::Rd(RdTree { lang: LanguageId::DbMigration, root, errors: err_msgs }))
 }
 
-pub fn verify_migration_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
+pub(crate) fn verify_migration_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
     let li = LineIndex::new(src);
     let mut children = Vec::new();
     verify_migration_inner(src, &li, pool, &mut children)

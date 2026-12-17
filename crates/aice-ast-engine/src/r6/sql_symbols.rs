@@ -6,7 +6,7 @@ use crate::r5::cst_helpers::{node_text, push_sym, with_ts_root};
 use crate::r6::sql_lex::LineIndex;
 pub(crate) use crate::r6::sql_dep_scan::extract_sql_token_schema_deps;
 
-pub fn extract_sequel_symbols(tree: &ParsedTree, src: &str) -> Vec<SymbolNode> {
+pub(crate) fn extract_sequel_symbols(tree: &ParsedTree, src: &str) -> Vec<SymbolNode> {
     with_ts_root(tree, Vec::new(), |root| {
         let mut out = Vec::new();
         let mut stack = vec![root];
@@ -45,7 +45,7 @@ pub fn extract_sequel_symbols(tree: &ParsedTree, src: &str) -> Vec<SymbolNode> {
     })
 }
 
-pub fn extract_sequel_deps(tree: &ParsedTree, src: &str) -> Vec<DepEdge> {
+pub(crate) fn extract_sequel_deps(tree: &ParsedTree, src: &str) -> Vec<DepEdge> {
     with_ts_root(tree, Vec::new(), |root| {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
@@ -132,7 +132,7 @@ fn has_child_kind(node: tree_sitter::Node<'_>, kind: &str) -> bool {
     (0..node.named_child_count()).any(|i| node.named_child(i as u32).is_some_and(|c| c.kind() == kind))
 }
 
-pub fn find_sql_name(node: tree_sitter::Node<'_>, src: &str) -> Option<(String, String)> {
+pub(crate) fn find_sql_name(node: tree_sitter::Node<'_>, src: &str) -> Option<(String, String)> {
     for i in 0..node.named_child_count() {
         let c = node.named_child(i as u32)?;
         if c.kind() == "object_reference" {
@@ -166,7 +166,7 @@ fn clean_ident(raw: &str) -> String {
         .join(".")
 }
 
-pub fn extract_rd_symbols(root: &RdNode, src: &str) -> Vec<SymbolNode> {
+pub(crate) fn extract_rd_symbols(root: &RdNode, src: &str) -> Vec<SymbolNode> {
     let mut out = Vec::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
@@ -193,7 +193,7 @@ pub fn extract_rd_symbols(root: &RdNode, src: &str) -> Vec<SymbolNode> {
     out
 }
 
-pub fn extract_rd_deps(root: &RdNode) -> Vec<DepEdge> {
+pub(crate) fn extract_rd_deps(root: &RdNode) -> Vec<DepEdge> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut stack = vec![root];
@@ -240,7 +240,7 @@ fn slice_safe_sig(src: &str, start: usize, end: usize) -> Option<String> {
     }
 }
 
-pub fn make_rd_node(
+pub(crate) fn make_rd_node(
     kind: &str,
     label: Option<String>,
     start_byte: usize,

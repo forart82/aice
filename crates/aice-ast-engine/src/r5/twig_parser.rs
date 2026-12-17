@@ -11,7 +11,7 @@ use crate::r5::twig_rd::{collect_rd_deps, collect_rd_symbols};
 use crate::r5::twig_tags::{BlockFrame, handle_tag, push_leaf};
 use crate::ts_pool::ParserPool;
 
-pub struct TwigAdapter;
+pub(crate) struct TwigAdapter;
 
 impl LanguageAdapter for TwigAdapter {
     fn id(&self) -> LanguageId {
@@ -82,7 +82,7 @@ impl AstSlicer for TwigAdapter {
     }
 }
 
-pub fn verify_twig_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
+pub(crate) fn verify_twig_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
     let (tokens, spans, mut errors) = scan_twig_tokens(src);
     let _root = parse_twig_tree(src, &tokens, &mut errors);
     let has_branches = tokens.iter().any(|t| {

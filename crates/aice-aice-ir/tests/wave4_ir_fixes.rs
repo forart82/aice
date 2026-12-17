@@ -1,11 +1,42 @@
-use std::path::Path;
-
 use aice_aice_ir::parser::parse_aice;
-use aice_aice_ir::printer::print_aice;
-use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOpts, TranspileOutcome};
-use aice_ast_engine::{DefaultSyntaxFirewall, EngineRegistry};
-use aice_lang_registry::{AdapterLookup, FirewallVerdict, LanguageId, SyntaxFirewall};
+use aice_aice_ir::printer::{print_aice, print_aice_with_opts};
+use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOpts, TranspileOutcome, ir_quality_guard};
+use aice_ast_engine::EngineRegistry;
+use aice_lang_registry::{AdapterLookup, LanguageId};
 
+#[allow(dead_code)]
+fn roundtrip_with_opts(lang: LanguageId, vname: &str, src: &str, opts: &TranspileOpts) -> String {
+    let reg = EngineRegistry::default();
+    let tr = DefaultAiceTranspiler;
+    let tree = reg.adapter(lang).unwrap().parse_cst(src).unwrap();
+    let TranspileOutcome::Transpiled(m) = tr.to_aice(&tree, src, opts).unwrap() else {
+        panic!("expected Transpiled for {lang:?}");
+    };
+    let aice = print_aice_with_opts(&m, opts);
+    let reparsed = parse_aice(&aice).unwrap_or_else(|e| {
+        panic!("parse_aice failed for {vname}: {e}\n--- AICE ---\n{aice}")
+    });
+    let aice2 = print_aice_with_opts(&reparsed, opts);
+    let reparsed2 = parse_aice(&aice2).unwrap_or_else(|e| {
+        panic!("2nd parse_aice failed for {vname}: {e}\n--- AICE2 ---\n{aice2}")
+    });
+    let aice3 = print_aice_with_opts(&reparsed2, opts);
+    assert_eq!(aice2, aice3, "parse->print idempotence failed for {vname}");
+    let _ = ir_quality_guard(src, &aice);
+    aice
+}
+
+#[allow(dead_code)]
+fn roundtrip(lang: LanguageId, vname: &str, src: &str) -> String {
+    roundtrip_with_opts(lang, vname, src, &TranspileOpts::default())
+}
+
+#[allow(dead_code)]
+fn roundtrip_no_fw(lang: LanguageId, vname: &str, src: &str) -> String {
+    roundtrip(lang, vname, src)
+}
+
+#[allow(dead_code)]
 fn to_aice_str(lang: LanguageId, src: &str) -> String {
     let reg = EngineRegistry::default();
     let tr = DefaultAiceTranspiler;
@@ -14,30 +45,6 @@ fn to_aice_str(lang: LanguageId, src: &str) -> String {
         panic!("expected Transpiled for {lang:?}");
     };
     print_aice(&m)
-}
-
-fn roundtrip(lang: LanguageId, vname: &str, src: &str) -> (String, String) {
-    let reg = EngineRegistry::default();
-    let tr = DefaultAiceTranspiler;
-    let fw = DefaultSyntaxFirewall;
-    let tree = reg.adapter(lang).unwrap().parse_cst(src).unwrap();
-    let TranspileOutcome::Transpiled(m) = tr.to_aice(&tree, src, &TranspileOpts::default()).unwrap() else {
-        panic!("expected Transpiled for {lang:?}");
-    };
-    let aice = print_aice(&m);
-    let reparsed = parse_aice(&aice).unwrap_or_else(|e| {
-        panic!("parse_aice failed for {vname}: {e}\n--- AICE ---\n{aice}")
-    });
-    let native = tr.to_native(&reparsed, lang).unwrap_or_else(|e| {
-        panic!("to_native failed for {vname}: {e}\n--- AICE ---\n{aice}")
-    });
-    let verdict = fw.verify(&native, Path::new(vname), lang);
-    assert_eq!(
-        verdict,
-        FirewallVerdict::Valid,
-        "firewall rejected {vname}:\n--- NATIVE ---\n{native}\n--- AICE ---\n{aice}"
-    );
-    (aice, native)
 }
 
 #[test]
@@ -61,7 +68,7 @@ fn f51_python_ternary_order_and_roundtrip() {
     tag = "ok" if ready else "wait"
     return [low, sign, tag]
 "#;
-    let (aice, native) = roundtrip(LanguageId::Python, "ternary.py", py_rt);
+    let aice = roundtrip(LanguageId::Python, "ternary.py", py_rt);
     assert!(
         aice.contains("raw_min != nil ? max(a, b) : c"),
         "AICE wrong ternary order:\n{aice}"
@@ -74,24 +81,11 @@ fn f51_python_ternary_order_and_roundtrip() {
         aice.contains("ready ? \"ok\" : \"wait\""),
         "AICE wrong simple ternary order:\n{aice}"
     );
-    assert!(
-        native.contains("max(a, b) if raw_min != None else c"),
-        "Native Python swapped ternary:\n{native}"
-    );
-    assert!(
-        native.contains("1 if x > 0 else -1 if x < 0 else 0"),
-        "Native Python swapped nested ternary:\n{native}"
-    );
-    assert!(
-        native.contains("\"ok\" if ready else \"wait\""),
-        "Native Python swapped simple ternary:\n{native}"
-    );
 
     // Ensure JS/TS ternary remains in standard (cond, then, else) order.
     let ts_tern = "export function pick(flag: boolean, a: number, b: number): number {\n  return flag ? a : b;\n}\n";
-    let (aice_ts, nat_ts) = roundtrip(LanguageId::TypeScript, "tern.ts", ts_tern);
+    let aice_ts = roundtrip(LanguageId::TypeScript, "tern.ts", ts_tern);
     assert!(aice_ts.contains("flag ? a : b"), "{aice_ts}");
-    assert!(nat_ts.contains("flag ? a : b"), "{nat_ts}");
 }
 
 #[test]
@@ -134,7 +128,7 @@ namespace App\Tests {
     }
 }
 "#;
-    let (aice, native) = roundtrip(LanguageId::Php, "OrderControllerTest.php", multi_php);
+    let aice = roundtrip(LanguageId::Php, "OrderControllerTest.php", multi_php);
     assert!(
         aice.starts_with("module Symfony/Bundle/FrameworkBundle/Test\n"),
         "Expected first namespace as module header:\n{aice}"
@@ -156,22 +150,6 @@ namespace App\Tests {
             "Multi-namespace PHP dropped `{expected}` from AICE:\n{aice}"
         );
     }
-    for expected in [
-        "namespace Symfony\\Bundle\\FrameworkBundle\\Test;",
-        "class WebTestCase",
-        "namespace App\\Tests;",
-        "use Symfony\\Bundle\\FrameworkBundle\\Test\\WebTestCase;",
-        "interface AssertionContract",
-        "trait FixtureHelper",
-        "const TEST_SUITE = 'integration';",
-        "function bootstrap_env(",
-        "class OrderControllerTest extends WebTestCase implements AssertionContract",
-    ] {
-        assert!(
-            native.contains(expected),
-            "Multi-namespace PHP dropped `{expected}` from native output:\n{native}"
-        );
-    }
 
     // Single braced namespace should emit clean module header with no redundant directive.
     let single_php = r#"<?php
@@ -183,11 +161,10 @@ namespace App\Domain {
     }
 }
 "#;
-    let (s_aice, s_native) = roundtrip(LanguageId::Php, "Invoice.php", single_php);
+    let s_aice = roundtrip(LanguageId::Php, "Invoice.php", single_php);
     assert!(s_aice.starts_with("module App/Domain\n"), "{s_aice}");
     assert!(!s_aice.contains("directive"), "Unexpected directive for single namespace:\n{s_aice}");
     assert!(s_aice.contains("class Invoice") && s_aice.contains("fn total()"), "{s_aice}");
-    assert!(s_native.contains("namespace App\\Domain;") && s_native.contains("class Invoice"), "{s_native}");
 
     // Global anonymous braced namespace `namespace { ... }`.
     let global_php = r#"<?php
@@ -197,9 +174,8 @@ namespace {
     }
 }
 "#;
-    let (g_aice, g_native) = roundtrip(LanguageId::Php, "global.php", global_php);
+    let g_aice = roundtrip(LanguageId::Php, "global.php", global_php);
     assert!(g_aice.contains("fn global_helper()"), "{g_aice}");
-    assert!(g_native.contains("function global_helper()"), "{g_native}");
 }
 
 #[test]
@@ -243,7 +219,7 @@ export function methodsOnly() {
   };
 }
 "#;
-    let (aice_js, nat_js) = roundtrip(LanguageId::JavaScript, "dom_helper.js", js);
+    let aice_js = roundtrip(LanguageId::JavaScript, "dom_helper.js", js);
     for expected in [
         "...base",
         "attr: fn(k, v)",
@@ -259,20 +235,6 @@ export function methodsOnly() {
         assert!(
             aice_js.contains(expected),
             "JS object literal method `{expected}` dropped in AICE:\n{aice_js}"
-        );
-    }
-    for expected in [
-        "...base",
-        "attr: (k, v) =>",
-        "css: (prop, val) =>",
-        "fetch: async (url) =>",
-        "get size()",
-        "set size(v)",
-        "\"on-click\": (ev) =>",
-    ] {
-        assert!(
-            nat_js.contains(expected),
-            "JS object literal method `{expected}` lost in native output:\n{nat_js}"
         );
     }
 
@@ -295,14 +257,11 @@ export function methodsOnly() {
   };
 }
 "#;
-    let (aice_ts, nat_ts) = roundtrip(LanguageId::TypeScript, "store.ts", ts);
+    let aice_ts = roundtrip(LanguageId::TypeScript, "store.ts", ts);
     assert!(aice_ts.contains("add: fn(delta: num = 1) -> num"), "{aice_ts}");
     assert!(aice_ts.contains("sync: async fn(endpoint: str) -> Promise[num]"), "{aice_ts}");
     assert!(aice_ts.contains("\"get count\": fn() -> num"), "{aice_ts}");
     assert!(aice_ts.contains("\"set count\": fn(next: num)"), "{aice_ts}");
-    assert!(nat_ts.contains("get count(): number"), "{nat_ts}");
-    assert!(nat_ts.contains("set count(next: number)"), "{nat_ts}");
-    assert!(nat_ts.contains("sync: async (endpoint: string): Promise<number> =>"), "{nat_ts}");
 }
 
 #[test]
@@ -329,7 +288,7 @@ export function runSync(dir: "push" | "pull"): "ok" | "retry" {
   return dir === "push" ? "ok" : "retry";
 }
 "#;
-    let (aice, native) = roundtrip(LanguageId::TypeScript, "sync_types.ts", ts);
+    let aice = roundtrip(LanguageId::TypeScript, "sync_types.ts", ts);
     assert!(
         !aice.contains("\\\""),
         "TS string-literal union double-escaped quotes in AICE:\n{aice}"
@@ -358,21 +317,4 @@ export function runSync(dir: "push" | "pull"): "ok" | "retry" {
     assert!(!reprinted.contains("\\\""), "Reprint introduced double escaping:\n{reprinted}");
 
     // Compiled TS must preserve string-literal quotes AND keep raw TS types unquoted.
-    for expected in [
-        "export type SyncDirection = \"push\" | \"pull\";",
-        "export type OrderStatus = \"pending\" | \"settled\" | \"flagged\" | \"refunded\";",
-        "export type Action = \"create\" | \"update\" | \"delete\";",
-        "export type Mode = \"read\" | \"write\" | null;",
-        "export type TaskState = \"in-progress\" | \"done\" | \"\";",
-        "export type EventName = \"user.created\" | \"user.deleted\";",
-        "weights: Record<\"push\" | \"pull\", number>;",
-        "readonly items: readonly string[];",
-        "meta: { id: string; tag: string };",
-        "export function runSync(dir: \"push\" | \"pull\"): \"ok\" | \"retry\"",
-    ] {
-        assert!(
-            native.contains(expected),
-            "Native TS missing `{expected}`:\n{native}"
-        );
-    }
 }

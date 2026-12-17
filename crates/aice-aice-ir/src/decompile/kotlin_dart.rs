@@ -11,7 +11,7 @@ use crate::ir::{AiceItem, AiceModule, TranspileError, TranspileOpts, Trivia, Vis
 use crate::ir_code::{ConstDecl, Expr, PropDecl, VarDecl};
 use crate::ir_types::{AiceType, PrimitiveType, TypeParam};
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     match tree.language() {
         LanguageId::Kotlin => kotlin::decompile(tree, src, opts),
         _ => dart::decompile(tree, src, opts),

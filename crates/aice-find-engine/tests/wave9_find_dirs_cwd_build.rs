@@ -66,13 +66,13 @@ fn rels(root: &Path, paths: &[PathBuf]) -> Vec<String> {
 #[test]
 fn dirs_only_emits_directories_respecting_ignores_depth_overlap_and_prescan() {
     let td = TempDir::new("dirs_only");
-    td.write("aice.config.json", b"{\"enabled\": true, \"outDir\": \"gen\"}\n");
+    td.write("aice.config.json", b"{\"enabled\": true}\n");
     td.write("src/a.rs", b"pub fn a() {}\n");
     td.write("src/sub/b.rs", b"pub fn b() {}\n");
     td.write("src/sub/deep/c.rs", b"pub fn c() {}\n");
     td.write(".hidden_dir/h.rs", b"pub fn h() {}\n");
     td.write("node_modules/pkg/index.js", b"export {};\n");
-    td.write("gen/g.rs", b"pub fn g() {}\n");
+    td.write(".aice-build/g.rs", b"pub fn g() {}\n");
     fs::create_dir_all(td.path.join("empty_dir")).unwrap();
 
     let req = authorize(PipelineRequest::new(find_op(vec![], true), td.path.clone(), OutputSurface::Cli)).unwrap();

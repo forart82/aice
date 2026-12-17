@@ -60,19 +60,19 @@ impl<'a> PrintCtx<'a> {
         Self { opts, lang, out: String::new() }
     }
 
-    pub fn indent(&mut self, depth: usize) {
+    pub(crate) fn indent(&mut self, depth: usize) {
         for _ in 0..depth {
             self.out.push_str("  ");
         }
     }
 
-    pub fn line(&mut self, depth: usize, s: &str) {
+    pub(crate) fn line(&mut self, depth: usize, s: &str) {
         self.indent(depth);
         self.out.push_str(s);
         self.out.push('\n');
     }
 
-    pub fn line_tr(&mut self, depth: usize, s: &str, tr: &Trivia) {
+    pub(crate) fn line_tr(&mut self, depth: usize, s: &str, tr: &Trivia) {
         self.indent(depth);
         self.out.push_str(s);
         if self.opts.preserve_docs
@@ -87,7 +87,7 @@ impl<'a> PrintCtx<'a> {
         self.out.push('\n');
     }
 
-    pub fn emit_comment_lines(&mut self, depth: usize, text: &str) {
+    pub(crate) fn emit_comment_lines(&mut self, depth: usize, text: &str) {
         let norm = text.replace("\r\n", "\n").replace('\r', "\n");
         for line in norm.split('\n') {
             let trimmed = line.trim();
@@ -102,7 +102,7 @@ impl<'a> PrintCtx<'a> {
         }
     }
 
-    pub fn emit_trivia(&mut self, tr: &Trivia, depth: usize) {
+    pub(crate) fn emit_trivia(&mut self, tr: &Trivia, depth: usize) {
         if self.opts.preserve_docs && !self.opts.compact && tr.blank_lines_before > 0 {
             self.out.push('\n');
         }
@@ -119,7 +119,7 @@ impl<'a> PrintCtx<'a> {
         }
     }
 
-    pub fn colon_sep(&self) -> &'static str {
+    pub(crate) fn colon_sep(&self) -> &'static str {
         if self.opts.compact { ":" } else { ": " }
     }
 }

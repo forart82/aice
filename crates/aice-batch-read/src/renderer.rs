@@ -21,16 +21,7 @@ use crate::{BatchReadPack, SeenIdiomsMap};
 const MCP_INLINE_SIZE_THRESHOLD_BYTES: usize = 9_216;
 const MCP_INLINE_SIZE_TIP: &str = "// [aice-tip] >9KB output may spill to output.txt in CLI hosts; split 5+ targets across parallel 2-4 target aice_read calls in 1 turn.";
 
-pub fn render_pack(
-    governed: &Governed,
-    specs: &[ParsedTargetSpec],
-    op: &ReadOp,
-    file_label: String,
-) -> BatchReadPack {
-    render_pack_with_session(governed, specs, op, file_label, None)
-}
-
-pub fn render_pack_with_session(
+pub(crate) fn render_pack_with_session(
     governed: &Governed,
     specs: &[ParsedTargetSpec],
     op: &ReadOp,

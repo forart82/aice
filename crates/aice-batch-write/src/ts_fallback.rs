@@ -148,7 +148,7 @@ fn scan_top_decls(src: &str, target: &str) -> Vec<SymbolNode> {
     hits
 }
 
-pub fn find_prebroken_ts_symbol(
+pub(crate) fn find_prebroken_ts_symbol(
     src: &str,
     path: &Path,
     lang: LanguageId,

@@ -2,11 +2,11 @@ use crate::r5::checks::ErrorSpan;
 use crate::r6::sql_lex::{SqlTok, SqlTokKind, sp};
 pub(crate) use crate::r6::sql_trim::{validate_and_collect_trim_masks, validate_and_mask_trim_calls};
 
-pub fn strip_comments(toks: &[SqlTok]) -> Vec<SqlTok> {
+pub(super) fn strip_comments(toks: &[SqlTok]) -> Vec<SqlTok> {
     toks.iter().copied().filter(|t| t.kind != SqlTokKind::Comment).collect()
 }
 
-pub fn check_delimiters(toks: &[SqlTok]) -> Vec<ErrorSpan> {
+pub(super) fn check_delimiters(toks: &[SqlTok]) -> Vec<ErrorSpan> {
     let mut errs = Vec::new();
     let mut stack: Vec<(SqlTokKind, usize, usize)> = Vec::new();
     for t in toks {
@@ -37,7 +37,7 @@ pub fn check_delimiters(toks: &[SqlTok]) -> Vec<ErrorSpan> {
     errs
 }
 
-pub fn split_statements_semi(toks: &[SqlTok]) -> Vec<&[SqlTok]> {
+pub(super) fn split_statements_semi(toks: &[SqlTok]) -> Vec<&[SqlTok]> {
     let mut out = Vec::new();
     let mut start = 0usize;
     let mut depth = 0usize;
@@ -58,7 +58,7 @@ pub fn split_statements_semi(toks: &[SqlTok]) -> Vec<&[SqlTok]> {
     out
 }
 
-pub fn check_sql_stmt_completeness(stmt: &[SqlTok], src: &str) -> Vec<ErrorSpan> {
+pub(super) fn check_sql_stmt_completeness(stmt: &[SqlTok], src: &str) -> Vec<ErrorSpan> {
     let mut errs = Vec::new();
     if stmt.is_empty() { return errs; }
 

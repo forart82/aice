@@ -1,18 +1,132 @@
 use std::path::{Path, PathBuf};
 
 use aice_ast_engine::DefaultSyntaxFirewall;
-use aice_batch_write::aice_lower::lower_snippet;
-use aice_batch_write::ast_splice::{apply_ast_splice, apply_insert_relative};
+use aice_batch_write::aice_lower::lower_snippet_with_idioms;
+use aice_batch_write::ast_splice::{
+    AstSpliceOutcome, apply_ast_splice_with_ctx, apply_insert_relative_with_ctx,
+};
 use aice_batch_write::diff::format_splice_json;
 use aice_batch_write::execute_batch_write;
 use aice_batch_write::hunk::{extract_hunk_blocks, strip_numbered_gutter_prefixes};
 use aice_batch_write::hunk_match::{EnclosingContext, apply_hunk_blocks};
-use aice_batch_write::json_manifest::{parse_batch_json, parse_edits_json};
-use aice_batch_write::line_splice::{apply_line_range, parse_line_range_selector};
-use aice_batch_write::stream_parse::parse_heredoc_stream;
-use aice_batch_write::types::{JsonBatchEdit, JsonSpliceInfo};
+use aice_batch_write::json_manifest::{parse_batch_json_in_dir, parse_edits_json_in_dir};
+use aice_batch_write::line_splice::{
+    LineSpliceOutcome, apply_line_range_with_idioms, parse_line_range_selector,
+};
+use aice_batch_write::stream_parse::parse_heredoc_stream_in_dir;
+use aice_batch_write::types::{BatchSpliceItem, JsonBatchEdit, JsonSpliceInfo};
 use aice_governance::{JsonValue, OutputSurface, PipelineRequest, WriteOp, authorize, parse_json};
 use aice_lang_registry::{FirewallVerdict, LanguageId, SyntaxFirewall};
+
+fn lower_snippet(
+    raw: &str,
+    lang: LanguageId,
+    force_aice_ir: bool,
+    _inside_class: bool,
+    _go_receiver: Option<&str>,
+    fw: &DefaultSyntaxFirewall,
+    path: &Path,
+) -> Result<String, String> {
+    lower_snippet_with_idioms(raw, lang, force_aice_ir, fw, path, path, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_ast_splice(
+    src: &str,
+    orig_disk: Option<&str>,
+    canonical_path: &Path,
+    lang: LanguageId,
+    eol: &str,
+    selector: &str,
+    payload: &str,
+    delete: bool,
+    preserve_docs: bool,
+    force_aice_ir: bool,
+) -> Result<AstSpliceOutcome, String> {
+    apply_ast_splice_with_ctx(
+        src,
+        orig_disk,
+        canonical_path,
+        canonical_path,
+        lang,
+        eol,
+        selector,
+        payload,
+        delete,
+        preserve_docs,
+        force_aice_ir,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_insert_relative(
+    src: &str,
+    orig_disk: Option<&str>,
+    canonical_path: &Path,
+    lang: LanguageId,
+    eol: &str,
+    anchor: &str,
+    insert_after: bool,
+    payload: &str,
+    force_aice_ir: bool,
+) -> Result<AstSpliceOutcome, String> {
+    apply_insert_relative_with_ctx(
+        src,
+        orig_disk,
+        canonical_path,
+        canonical_path,
+        lang,
+        eol,
+        anchor,
+        insert_after,
+        payload,
+        force_aice_ir,
+        None,
+    )
+}
+
+fn parse_edits_json(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceItem>, String> {
+    parse_edits_json_in_dir(raw, op, Path::new("."))
+}
+
+fn parse_batch_json(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceItem>, String> {
+    parse_batch_json_in_dir(raw, op, Path::new("."))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_line_range(
+    src: &str,
+    orig_disk: Option<&str>,
+    display_path: &Path,
+    canonical_path: &Path,
+    lang: LanguageId,
+    eol: &str,
+    start: usize,
+    req_end: usize,
+    payload: &str,
+    delete: bool,
+    force_aice_ir: bool,
+) -> Result<LineSpliceOutcome, String> {
+    apply_line_range_with_idioms(
+        src,
+        orig_disk,
+        display_path,
+        canonical_path,
+        lang,
+        eol,
+        start,
+        req_end,
+        payload,
+        delete,
+        force_aice_ir,
+        None,
+    )
+}
+
+fn parse_heredoc_stream(raw: &str, op: &WriteOp) -> Result<Vec<BatchSpliceItem>, String> {
+    parse_heredoc_stream_in_dir(raw, op, Path::new("."))
+}
 
 fn empty_op() -> WriteOp {
     WriteOp {
@@ -114,7 +228,7 @@ fn heredoc_stream_parses_modifiers_inheritance_and_rejects_malformed_headers() {
     let stream = concat!(
         "=== src/a.ts:App.inc @replace-docs ===\n",
         "inc() { return 1; }\n",
-        "=== :App.reset --delete ===\n",
+        "=== :App.reset :delete ===\n",
         "=== src/b.ts:newFn --insert-after oldFn ===\n",
         "export function newFn() {}\n",
     );
@@ -1436,21 +1550,17 @@ fn wave1_f14_force_overwrite_truncation_and_single_file_create_guards() {
     assert_eq!(run_op(ow_forced).exit_code, 0);
     assert_eq!(std::fs::read_to_string(dir.join("big.ts")).unwrap(), "export const REPLACED = true;\n");
 
-    // 3. Single-file CLI writes to nonexistent file reject without --create (even with --overwrite)
-    let no_create = empty_op_clone_fix("missing.ts", None, Some("export const M = 1;\n"), None);
-    assert_eq!(run_op(no_create).exit_code, 2);
-    assert!(!dir.join("missing.ts").exists());
+    // 3. Unified intent-first auto-create: bare single-file write creates brand-new file cleanly
+    //    while explicit --create on an existing file still rejects cleanly
+    let auto_new = empty_op_clone_fix("missing.ts", None, Some("export const M = 1;\n"), None);
+    assert_eq!(run_op(auto_new).exit_code, 0);
+    assert_eq!(std::fs::read_to_string(dir.join("missing.ts")).unwrap(), "export const M = 1;\n");
 
-    let mut ow_missing = empty_op_clone_fix("missing.ts", None, Some("export const M = 1;\n"), None);
-    ow_missing.overwrite = true;
-    let rep_owm = run_op(ow_missing);
-    assert_eq!(rep_owm.exit_code, 2);
-    assert!(rep_owm.emitted_output.contains("--create"), "msg={}", rep_owm.emitted_output);
-    assert!(!dir.join("missing.ts").exists());
-
-    let mut with_create = empty_op_clone_fix("missing.ts", None, Some("export const M = 1;\n"), None);
-    with_create.create = true;
-    assert_eq!(run_op(with_create).exit_code, 0);
+    let mut dup_create = empty_op_clone_fix("missing.ts", None, Some("export const M = 2;\n"), None);
+    dup_create.create = true;
+    let rep_dup = run_op(dup_create);
+    assert_eq!(rep_dup.exit_code, 2);
+    assert!(rep_dup.emitted_output.contains("already exists"), "msg={}", rep_dup.emitted_output);
     assert_eq!(std::fs::read_to_string(dir.join("missing.ts")).unwrap(), "export const M = 1;\n");
 
     // 4. Bare heredoc === newfile === in --stdin stream STILL creates without --create (T1-F12-01)

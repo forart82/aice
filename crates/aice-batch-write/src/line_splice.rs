@@ -202,18 +202,6 @@ fn try_apply_line_repl(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn apply_line_range(
-    src: &str, orig_disk: Option<&str>, display_path: &Path, canonical_path: &Path,
-    lang: LanguageId, eol: &str, start: usize, req_end: usize, payload: &str,
-    delete: bool, force_aice_ir: bool,
-) -> Result<LineSpliceOutcome, String> {
-    apply_line_range_with_idioms(
-        src, orig_disk, display_path, canonical_path, lang, eol, start, req_end, payload, delete,
-        force_aice_ir, None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub fn apply_line_range_with_idioms(
     src: &str, orig_disk: Option<&str>, display_path: &Path, canonical_path: &Path,
     lang: LanguageId, eol: &str, start: usize, req_end: usize, payload: &str,

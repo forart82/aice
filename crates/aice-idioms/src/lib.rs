@@ -1,9 +1,9 @@
-pub mod expand;
-pub mod fold;
+mod expand;
+mod fold;
 mod json_mini;
 mod lexer_util;
-pub mod scan;
-pub mod schema;
+mod scan;
+mod schema;
 mod schema_parse;
 mod template;
 

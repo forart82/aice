@@ -1,14 +1,14 @@
 use crate::r5::checks::ErrorSpan;
 
-pub fn check_html(src: &str) -> Vec<ErrorSpan> {
+pub(crate) fn check_html(src: &str) -> Vec<ErrorSpan> {
     scan_markup_tags(src, false, true)
 }
 
-pub fn check_xml(src: &str) -> Vec<ErrorSpan> {
+pub(crate) fn check_xml(src: &str) -> Vec<ErrorSpan> {
     scan_markup_tags(src, true, true)
 }
 
-pub fn check_unclosed_rawtext_tags(src: &str) -> Vec<ErrorSpan> {
+pub(crate) fn check_unclosed_rawtext_tags(src: &str) -> Vec<ErrorSpan> {
     scan_markup_tags(src, false, false)
 }
 

@@ -158,14 +158,14 @@ pub fn format_range_rejected(
 pub fn format_delete_target_required(display_path: &Path) -> String {
     let p = display_path.display();
     format!(
-        "Cannot delete without a target symbol or line range on '{p}'. Use --delete <symbol|Lstart-Lend> or === {p}:<symbol> --delete === (or :delete) to remove symbols/lines, or pass :overwrite --force with empty content to truncate the file."
+        "Cannot delete without a target symbol or line range on '{p}'. Use --delete <symbol|Lstart-Lend> or === {p}:<symbol>:delete === to remove symbols/lines, or pass :overwrite --force with empty content to truncate the file."
     )
 }
 
 pub fn format_empty_wipe_rejected(display_path: &Path) -> String {
     let p = display_path.display();
     format!(
-        "Refusing to wipe non-empty file '{p}' with empty content without --overwrite --force. Use --delete <symbol|Lstart-Lend> or === {p}:<symbol> --delete === (or :delete) to remove symbols/lines, or pass --overwrite --force to truncate."
+        "Refusing to wipe non-empty file '{p}' with empty content without :overwrite --force. Use --delete <symbol|Lstart-Lend> or === {p}:<symbol>:delete === to remove symbols/lines, or pass :overwrite --force to truncate."
     )
 }
 

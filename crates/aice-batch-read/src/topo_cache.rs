@@ -33,8 +33,6 @@ struct ParsedDepData {
 #[derive(Default)]
 struct DepCacheState {
     entries: HashMap<PathBuf, CachedDepEntry>,
-    hits: usize,
-    misses: usize,
     per_path: HashMap<PathBuf, (usize, usize)>,
 }
 
@@ -80,7 +78,6 @@ pub fn get_or_parse_dep_input(
             && entry.stamp == stamp
         {
             let parsed = entry.parsed.clone();
-            guard.hits += 1;
             guard.per_path.entry(key).or_default().0 += 1;
             return parsed.map(|d| FileDepInput {
                 path: rel.to_string(),
@@ -89,7 +86,6 @@ pub fn get_or_parse_dep_input(
                 edges: d.edges,
             });
         }
-        guard.misses += 1;
         guard.per_path.entry(key.clone()).or_default().1 += 1;
     }
 
@@ -126,11 +122,6 @@ fn parse_dep_data(abs: &Path, registry: &EngineRegistry) -> Option<ParsedDepData
     Some(ParsedDepData { lang, symbols, edges })
 }
 
-pub fn dep_cache_stats() -> (usize, usize) {
-    let guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-    (guard.hits, guard.misses)
-}
-
 pub fn dep_cache_stats_for_root(root: &Path) -> (usize, usize) {
     let canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -143,12 +134,4 @@ pub fn dep_cache_stats_for_root(root: &Path) -> (usize, usize) {
         }
     }
     (hits, misses)
-}
-
-pub fn clear_dep_cache() {
-    let mut guard = cache_lock().lock().unwrap_or_else(|e| e.into_inner());
-    guard.entries.clear();
-    guard.per_path.clear();
-    guard.hits = 0;
-    guard.misses = 0;
 }

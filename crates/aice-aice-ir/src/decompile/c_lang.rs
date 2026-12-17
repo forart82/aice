@@ -14,7 +14,7 @@ use crate::ir::{AiceItem, AiceModule, ImportDecl, TranspileError, TranspileOpts,
 use crate::ir_code::{FnBody, FnDecl};
 use crate::ir_types::{EnumDecl, EnumVariant, FieldDecl, FieldSigil, ParamDecl, TypeDecl, TypeKind, TypeParam, VariantPayload};
 
-pub fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
+pub(crate) fn decompile(tree: &ParsedTree, src: &str, opts: &TranspileOpts) -> Result<AiceModule, TranspileError> {
     with_ts_root(tree, |root| {
         let mut m = AiceModule::new(LanguageId::C, "c");
         for ch in named_children(root) {

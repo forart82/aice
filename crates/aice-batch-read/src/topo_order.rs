@@ -17,14 +17,14 @@ use crate::selector::{ParsedTargetSpec, TargetSelector};
 use crate::topo_cache::get_or_parse_dep_input;
 
 #[derive(Debug, Default)]
-pub struct TopoPack {
+pub(crate) struct TopoPack {
     pub ordered_targets: Vec<ResolvedTarget>,
     pub dep_paths: Vec<String>,
     pub caller_hits: Vec<CallerHit>,
     pub ws_inputs: Option<Vec<FileDepInput>>,
 }
 
-pub fn build_topo_pack(
+pub(crate) fn build_topo_pack(
     governed: &Governed,
     targets: Vec<ResolvedTarget>,
     registry: &EngineRegistry,

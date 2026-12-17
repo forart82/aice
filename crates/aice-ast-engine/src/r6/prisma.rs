@@ -16,7 +16,7 @@ const PRISMA_SCALARS: [&str; 10] = [
     "Int", "String", "Boolean", "Float", "Decimal", "DateTime", "Json", "Bytes", "BigInt", "Unsupported",
 ];
 
-pub struct PrismaAdapter;
+pub(crate) struct PrismaAdapter;
 
 impl LanguageAdapter for PrismaAdapter {
     fn id(&self) -> LanguageId {
@@ -107,7 +107,7 @@ fn find_descendant<'a>(node: tree_sitter::Node<'a>, kind: &str) -> Option<tree_s
     None
 }
 
-pub fn verify_prisma_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
+pub(crate) fn verify_prisma_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan> {
     let mut spans = match pool.parse_slot(GrammarSlot::Prisma, src) {
         Ok(tree) => {
             let mut s = collect_ts_error_spans(&tree, src);

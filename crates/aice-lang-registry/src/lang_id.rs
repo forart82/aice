@@ -111,8 +111,4 @@ impl LanguageId {
             Self::PlainText => LanguageFamily::PlainText,
         }
     }
-
-    pub fn supports_aice_transpile(self) -> bool {
-        self != Self::PlainText
-    }
 }
