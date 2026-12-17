@@ -5,8 +5,11 @@ use crate::config_discovery::AiceSurfaceMode;
 pub use crate::rules_markdown::{
     AICE_VERSION_STR, ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_CLI_MARKDOWN,
     MANDATORY_AGENT_RULES_MARKDOWN, MANDATORY_AGENT_RULES_MCP_MARKDOWN, MAX_AGENTS_MD_BYTES,
-    extract_version_from_markdown, find_all_directive_spans_outside_fences,
-    has_agents_md_include, mandatory_rules_for_mode, strip_all_markdown_directives,
+    MAX_BASE_RULES_TOKENS, MAX_PINNED_IDIOMS_COUNT, MAX_PINNED_IDIOMS_TABLE_TOKENS,
+    PinnedIdiomEntry, estimate_markdown_tokens, extract_version_from_markdown,
+    find_all_directive_spans_outside_fences, format_pinned_idioms_section,
+    has_agents_md_include, mandatory_rules_for_mode, mandatory_rules_for_mode_with_idioms,
+    render_rules_with_pinned_idioms, strip_all_markdown_directives,
     strip_orphan_markers_outside_fences,
 };
 
@@ -178,6 +181,17 @@ pub fn sync_project_workspace_rules_with_opts(
     force: bool,
     create_claude_md: bool,
 ) -> RulesSyncStatus {
+    sync_project_workspace_rules_with_idioms(project_root, enabled, mode, force, create_claude_md, &[])
+}
+
+pub fn sync_project_workspace_rules_with_idioms(
+    project_root: &Path,
+    enabled: bool,
+    mode: AiceSurfaceMode,
+    force: bool,
+    create_claude_md: bool,
+    pinned_idioms: &[PinnedIdiomEntry],
+) -> RulesSyncStatus {
     for rel in [
         "GEMINI.md", ".GEMINI.md", "CODEX.md", ".CODEX.md",
         ".codex/AGENTS.md", ".codex/CODEX.md", ".codex/instructions.md",
@@ -201,12 +215,12 @@ pub fn sync_project_workspace_rules_with_opts(
         return RulesSyncStatus { updated: true, skipped_reason: None };
     }
 
-    let block = mandatory_rules_for_mode(mode);
-    let res = upsert_markdown_directive(&agents_md, Some(block), true, force)
+    let block = mandatory_rules_for_mode_with_idioms(mode, pinned_idioms);
+    let res = upsert_markdown_directive(&agents_md, Some(&block), true, force)
         .unwrap_or(RulesSyncStatus { updated: false, skipped_reason: Some("write error".into()) });
     if !claude_md.exists() && !dot_claude_md.exists() {
         if create_claude_md {
-            let _ = upsert_markdown_directive(&claude_md, Some(block), false, force);
+            let _ = upsert_markdown_directive(&claude_md, Some(&block), false, force);
         }
     } else {
         for candidate in [&claude_md, &dot_claude_md] {
@@ -214,7 +228,7 @@ pub fn sync_project_workspace_rules_with_opts(
                 if std::fs::read_to_string(candidate).is_ok_and(|c| has_agents_md_include(&c)) {
                     let _ = remove_markdown_directive(candidate, true);
                 } else {
-                    let _ = upsert_markdown_directive(candidate, Some(block), false, force);
+                    let _ = upsert_markdown_directive(candidate, Some(&block), false, force);
                 }
             }
         }

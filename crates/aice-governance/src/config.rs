@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub use crate::config_discovery::{
-    AiceConfig, AiceMode, AiceSurfaceMode, find_project_root, strip_jsonc_comments,
+    AiceConfig, AiceMode, AiceSurfaceMode, IDIOMS_CONFIG_FILE, find_idioms_config_path,
+    find_project_root, load_idioms_config_raw, strip_jsonc_comments,
     strip_jsonc_comments_checked,
 };
 use crate::config_discovery::{discover_config_checked, parse_jsonc_object_file};

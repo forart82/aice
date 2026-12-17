@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub use crate::config_idioms::{
+    IDIOMS_CONFIG_FILE, find_idioms_config_path, load_idioms_config_raw,
+};
+use crate::config_idioms::merge_companion_idioms;
 pub use crate::config_jsonc::{strip_jsonc_comments, strip_jsonc_comments_checked};
 pub(crate) use crate::config_jsonc::parse_jsonc_object_file;
 use crate::json::JsonValue;
@@ -49,6 +53,8 @@ pub struct AiceConfig {
     pub target_language: String,
     pub isolated: bool,
     pub watermark: bool,
+    pub idioms_enabled: bool,
+    pub idioms_config_path: Option<PathBuf>,
     pub allowed_read_roots: Vec<PathBuf>,
     pub extra_fields: BTreeMap<String, JsonValue>,
 }
@@ -64,6 +70,8 @@ impl Default for AiceConfig {
             target_language: "typescript".to_string(),
             isolated: false,
             watermark: true,
+            idioms_enabled: false,
+            idioms_config_path: None,
             allowed_read_roots: Vec::new(),
             extra_fields: BTreeMap::new(),
         }
@@ -71,7 +79,7 @@ impl Default for AiceConfig {
 }
 
 fn has_explicit_aice_marker(dir: &Path) -> bool {
-    if ["aice.config.json", ".aicerc", ".aice-build"]
+    if ["aice.config.json", ".aicerc", ".aice-build", IDIOMS_CONFIG_FILE]
         .iter()
         .any(|m| dir.join(m).exists())
     {
@@ -157,12 +165,16 @@ fn is_wsl_mount_boundary(dir: &Path) -> bool {
 pub fn discover_config_checked(project_root: &Path) -> Result<AiceConfig, String> {
     let raw_map = load_primary_map(project_root)?;
     let mut cfg = AiceConfig::default();
-    if let Some(map) = raw_map {
-        apply_config_map(&mut cfg, &map)?;
-    } else if project_root.join(".aice-build").exists() {
-        cfg.mode = AiceMode::Isolated;
-        cfg.isolated = true;
-    }
+    let explicit_idioms_enabled = if let Some(map) = raw_map {
+        apply_config_map(&mut cfg, &map)?
+    } else {
+        if project_root.join(".aice-build").exists() {
+            cfg.mode = AiceMode::Isolated;
+            cfg.isolated = true;
+        }
+        None
+    };
+    merge_companion_idioms(project_root, &mut cfg, explicit_idioms_enabled)?;
     Ok(cfg)
 }
 
@@ -186,7 +198,10 @@ fn load_primary_map(project_root: &Path) -> Result<Option<BTreeMap<String, JsonV
     Ok(None)
 }
 
-fn apply_config_map(cfg: &mut AiceConfig, map: &BTreeMap<String, JsonValue>) -> Result<(), String> {
+fn apply_config_map(
+    cfg: &mut AiceConfig,
+    map: &BTreeMap<String, JsonValue>,
+) -> Result<Option<bool>, String> {
     if let Some(v) = map.get("enabled") {
         cfg.enabled = v.as_bool().ok_or("Invalid enabled: expected boolean")?;
     }
@@ -231,6 +246,11 @@ fn apply_config_map(cfg: &mut AiceConfig, map: &BTreeMap<String, JsonValue>) -> 
             .map(PathBuf::from)
             .collect();
     }
+    let explicit_idioms_enabled = if let Some(v) = map.get("idiomsEnabled") {
+        Some(v.as_bool().ok_or("Invalid idiomsEnabled: expected boolean")?)
+    } else {
+        None
+    };
     for (k, v) in map {
         if !matches!(
             k.as_str(),
@@ -240,5 +260,5 @@ fn apply_config_map(cfg: &mut AiceConfig, map: &BTreeMap<String, JsonValue>) -> 
             cfg.extra_fields.insert(k.clone(), v.clone());
         }
     }
-    Ok(())
+    Ok(explicit_idioms_enabled)
 }

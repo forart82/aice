@@ -1,5 +1,11 @@
 use crate::config_discovery::AiceSurfaceMode;
 
+pub use crate::rules_idioms::{
+    MAX_BASE_RULES_TOKENS, MAX_PINNED_IDIOMS_COUNT, MAX_PINNED_IDIOMS_TABLE_TOKENS,
+    PinnedIdiomEntry, estimate_markdown_tokens, format_pinned_idioms_section,
+    mandatory_rules_for_mode_with_idioms, render_rules_with_pinned_idioms,
+};
+
 pub const MAX_AGENTS_MD_BYTES: usize = 22_000;
 pub const AICE_VERSION_STR: &str = env!("CARGO_PKG_VERSION");
 

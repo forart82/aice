@@ -1,110 +1,5 @@
 pub(crate) const PRE_TOOL_USE_PY_REWRITE: &str = r#"
 
-def format_env_prefix(env_assigns):
-    parts = []
-    for e in env_assigns:
-        k, v = e.split("=", 1)
-        parts.append(f"{k}={shlex.quote(v)}")
-    return (" ".join(parts) + " ") if parts else ""
-
-
-def format_write_redirs(w_pairs):
-    return "".join(f" {op} {shlex.quote(t)}" for op, t in (w_pairs or []))
-
-
-def translate_single_cmd(cmd, args, read_redirs, env_assigns, ext_w_pairs=None):
-    base = f"{format_env_prefix(env_assigns)}AICE_HOOK_ROUTED=1 aice"
-    wsfx = format_write_redirs(ext_w_pairs)
-    ops, _ = extract_operands(cmd, args, read_redirs, [], False)
-    if not ops:
-        return None
-    q_ops = [shlex.quote(o) for o in ops]
-    if cmd in ("cat", "nl"):
-        return f"{base} read --full " + " ".join(q_ops) + wsfx
-    if cmd in ("head", "tail"):
-        lines = 10
-        for i, a in enumerate(args):
-            if a in ("-n", "--lines") and i + 1 < len(args) and args[i + 1].isdigit():
-                lines = int(args[i + 1]); break
-            if a.startswith("-n") and a[2:].isdigit():
-                lines = int(a[2:]); break
-            if a.startswith("-") and a[1:].isdigit():
-                lines = int(a[1:]); break
-        if cmd == "head" and len(ops) == 1:
-            return f"{base} read {shlex.quote(ops[0] + ':L1-L' + str(lines))}{wsfx}"
-        return f"{base} read --full " + " ".join(q_ops) + f" | {cmd} -n {lines}{wsfx}"
-    if cmd == "sed":
-        if len(ops) == 1 and "-n" in args:
-            for a in args:
-                m = re.match(r"^(\d+),(\d+)p$", a)
-                if m:
-                    return f"{base} read {shlex.quote(ops[0] + ':L' + m.group(1) + '-L' + m.group(2))}{wsfx}"
-                m1 = re.match(r"^(\d+)p$", a)
-                if m1:
-                    return f"{base} read {shlex.quote(ops[0] + ':L' + m1.group(1) + '-L' + m1.group(1))}{wsfx}"
-        return None
-    if cmd in ("grep", "rg"):
-        flags, pat, skip, has_e = [], None, False, False
-        skip_flags = ("-f", "-m", "-g", "-t", "--file", "--glob", "--type", "--max-count", "--exclude", "--include", "--exclude-dir", "--include-dir")
-        for i, a in enumerate(args):
-            if skip: skip = False; continue
-            if a in ("-v", "-c", "-o", "-w", "-x", "-q", "-f", "--invert-match", "--count", "--only-matching", "--word-regexp", "--line-regexp", "--quiet", "--silent", "--file") or a.startswith(("-f", "--file=")):
-                return None
-            if a in ("-e", "--regexp") and i + 1 < len(args):
-                pat = args[i + 1]; has_e = True; skip = True; continue
-            if a.startswith("--regexp="):
-                pat = a.split("=", 1)[1]; has_e = True; continue
-            if a.startswith("-e") and len(a) > 2:
-                pat = a[2:].lstrip("="); has_e = True; continue
-            if a in skip_flags:
-                skip = True; continue
-            if a in ("-C", "-A", "-B") and i + 1 < len(args) and args[i + 1].isdigit():
-                flags.extend([a, args[i + 1]]); skip = True; continue
-            if a in ("-n", "--line-number"):
-                flags.append("-n"); continue
-            if a in ("-l", "--files-with-matches"):
-                flags.append("-l"); continue
-            if a in ("-i", "--ignore-case"):
-                flags.append("-i"); continue
-            if a in ("-F", "--fixed-strings"):
-                flags.append("-F"); continue
-            if a.startswith("-") and a != "-":
-                continue
-            if pat is None and not has_e:
-                pat = a
-        if not pat:
-            return None
-        pat_args = ["--", shlex.quote(pat)] if pat.startswith("-") else [shlex.quote(pat)]
-        return f"{base} search " + " ".join(flags + pat_args + q_ops) + wsfx
-    if cmd == "find":
-        depth, name_pat, dirs_only, i = None, None, False, 0
-        while i < len(args):
-            a = args[i]
-            if a == "-maxdepth" and i + 1 < len(args) and args[i + 1].isdigit():
-                depth = args[i + 1]; i += 2; continue
-            if a == "-name" and i + 1 < len(args):
-                name_pat = args[i + 1]; i += 2; continue
-            if a == "-type" and i + 1 < len(args):
-                if args[i + 1] == "d":
-                    dirs_only = True
-                elif args[i + 1] != "f":
-                    return None
-                i += 2; continue
-            if a.startswith("-") and a not in ("-H", "-L", "-P"):
-                return None
-            i += 1
-        parts = [f"{base} find"]
-        if depth:
-            parts.extend(["-d", depth])
-        if dirs_only:
-            parts.extend(["-type", "d"])
-        if name_pat:
-            parts.append(shlex.quote(name_pat))
-        parts.extend(q_ops)
-        return " ".join(parts) + wsfx
-    return None
-
-
 def classify_path(abs_p, cwd_root, cwd_enabled, is_read):
     if is_exempt_path(abs_p):
         return "exempt", None, None
@@ -148,29 +43,38 @@ def analyze_shell_text(tool, command, cur_dir, cwd_root, cwd_enabled, payload):
         if len(pipe_segs) == 2:
             e0, c0, a0, rr0, wr0, wp0 = parse_redirs_and_tokens(unwrap_group(pipe_segs[0][1]))
             e1, c1, a1, rr1, wr1, wp1 = parse_redirs_and_tokens(unwrap_group(pipe_segs[1][1]))
-            if c0 == "cat" and not wr0 and not e1 and all(classify_path(os.path.normpath(os.path.join(cur_dir, expand_path_str(w))), cwd_root, cwd_enabled, False)[0] != "governed" for w in wr1):
+            if c0 == "cat" and not wr0 and not e1 and not any(a.startswith("-") and a != "--" for a in a0) and not has_stdout_write_redir(wp1) and all(classify_path(os.path.normpath(os.path.join(cur_dir, expand_path_str(w))), cwd_root, cwd_enabled, False)[0] != "governed" for w in wr1):
                 rops0, _ = extract_operands(c0, a0, rr0, wr0, False)
                 if rops0 and all(classify_path(os.path.normpath(os.path.join(cur_dir, expand_path_str(r))), cwd_root, cwd_enabled, True)[0] == "governed" for r in rops0):
                     ap0 = os.path.normpath(os.path.join(cur_dir, expand_path_str(rops0[0])))
                     _, tr0, tm0 = classify_path(ap0, cwd_root, cwd_enabled, True)
                     extra = a1 + ([rops0[0]] if c1 in ("head", "tail") and len(rops0) == 1 else (rops0 if c1 in ("grep", "rg") else []))
                     if extra and not extract_operands(c1, a1, rr1, [], True)[0]:
-                        rew = translate_single_cmd(c1, extra, [], e0, wp1)
+                        rew = translate_single_cmd(c1, extra, [], e0, wp1, [])
                         if rew and tm0 in ("cli", "both"):
-                            gov_hits.append((tr0, tm0, ap0, c0, True))
+                            gov_hits.append((tr0, tm0, ap0, c0, "rewrite"))
                             rebuilt_parts.append((rew, sep)); any_rewritten = True; continue
 
         pipe_out = []
-        for is_piped, raw_seg in pipe_segs:
+        for idx, (is_piped, raw_seg) in enumerate(pipe_segs):
+            downstream = [s for _, s in pipe_segs[idx + 1:]]
             inner = unwrap_group(raw_seg)
             if inner != raw_seg.strip() and any(op in inner for op in (";", "\n", "&&", "||", "|")):
                 act, tr, ap, reason, extra = analyze_shell_text(tool, inner, cur_dir, cwd_root, cwd_enabled, payload)
-                if act in ("deny", "fallback"):
+                if act == "deny" or (act == "fallback" and reason == "subagent_no_aice"):
                     return act, tr, ap, reason, extra
-                if act == "rewrite":
+                if act == "fallback":
+                    if reason == "shell_read_passthrough":
+                        gov_hits.append((tr, "cli", ap, "group", "passthrough"))
+                    else:
+                        fb_info = fb_info or (tr, ap, reason)
+                    pipe_out.append(raw_seg.strip()); continue
+                if act == "rewrite" and has_safe_downstream(downstream):
                     wrapped = f"({extra})" if ("cd " in extra or len(chains) > 1) else extra
-                    pipe_out.append(wrapped); any_rewritten = True; gov_hits.append((tr, "cli", ap, "group", True))
+                    pipe_out.append(wrapped); any_rewritten = True; gov_hits.append((tr, "cli", ap, "group", "rewrite"))
                 else:
+                    if act == "rewrite":
+                        gov_hits.append((tr, "cli", ap, "group", "passthrough"))
                     pipe_out.append(raw_seg.strip())
                 continue
             env_a, cmd, args, r_redirs, w_redirs, w_pairs = parse_redirs_and_tokens(inner)
@@ -182,9 +86,15 @@ def analyze_shell_text(tool, command, cur_dir, cwd_root, cwd_enabled, payload):
                     if st == "governed":
                         return ("fallback", tr, ap, "subagent_no_aice", None) if is_subagent_no_aice(payload, tm, IS_AGY_PROTOCOL) else ("deny", tr, ap, "shell_write_bypass", (tm, cmd))
                 act, tr, ap, reason, extra = analyze_shell_text(tool, sub_c, cur_dir, cwd_root, cwd_enabled, payload)
-                if act in ("deny", "fallback"):
+                if act == "deny" or (act == "fallback" and reason == "subagent_no_aice"):
                     return act, tr, ap, reason, extra
-                if act == "rewrite":
+                if act == "fallback":
+                    if reason == "shell_read_passthrough":
+                        gov_hits.append((tr, "cli", ap, cmd, "passthrough"))
+                    else:
+                        fb_info = fb_info or (tr, ap, reason)
+                    pipe_out.append(raw_seg.strip()); continue
+                if act == "rewrite" and not has_stdout_write_redir(w_pairs) and has_safe_downstream(downstream):
                     epfx = format_env_prefix(env_a)
                     wsfx = format_write_redirs(w_pairs)
                     has_chain = any(op in extra for op in ("&&", "||", ";"))
@@ -197,8 +107,10 @@ def analyze_shell_text(tool, command, cur_dir, cwd_root, cwd_enabled, payload):
                         rew_sub = f"({epfx}{extra}){wsfx}"
                     else:
                         rew_sub = f"{epfx}{extra}{wsfx}"
-                    pipe_out.append(rew_sub); any_rewritten = True; gov_hits.append((tr, "cli", ap, cmd, True))
+                    pipe_out.append(rew_sub); any_rewritten = True; gov_hits.append((tr, "cli", ap, cmd, "rewrite"))
                 else:
+                    if act == "rewrite":
+                        gov_hits.append((tr, "cli", ap, cmd, "passthrough"))
                     pipe_out.append(raw_seg.strip())
                 continue
             if cmd == "cd":
@@ -234,25 +146,32 @@ def analyze_shell_text(tool, command, cur_dir, cwd_root, cwd_enabled, payload):
             tr, tm, ap = seg_gov[0]
             if is_subagent_no_aice(payload, tm, IS_AGY_PROTOCOL):
                 return "fallback", tr, ap, "subagent_no_aice", None
-            rew = None if (seg_non_gov or tm == "mcp") else translate_single_cmd(cmd, args, r_redirs, env_a, w_pairs)
-            if rew:
-                gov_hits.append((tr, tm, ap, cmd, True))
-                pipe_out.append(rew); any_rewritten = True
+            cand = None if seg_non_gov else translate_single_cmd(cmd, args, r_redirs, env_a, w_pairs, downstream)
+            if cand and tm in ("cli", "both"):
+                gov_hits.append((tr, tm, ap, cmd, "rewrite"))
+                pipe_out.append(cand); any_rewritten = True
+            elif cand and tm == "mcp":
+                gov_hits.append((tr, tm, ap, cmd, "mcp_block"))
+                pipe_out.append(raw_seg.strip())
             else:
-                gov_hits.append((tr, tm, ap, cmd, False))
+                gov_hits.append((tr, tm, ap, cmd, "passthrough"))
                 pipe_out.append(raw_seg.strip())
         rebuilt_parts.append((" | ".join(pipe_out), sep))
 
-    blocked = [g for g in gov_hits if not g[4]]
+    blocked = [g for g in gov_hits if g[4] == "mcp_block"]
     if blocked:
         tr, tm, ap, cmd, _ = blocked[0]
-        return "deny", tr, ap, ("mcp_mode_shell_io" if tm == "mcp" else "shell_read_untranslatable"), (tm, cmd)
+        return "deny", tr, ap, "mcp_mode_shell_io", (tm, cmd)
     if any_rewritten and gov_hits:
-        tr, _, ap, _, _ = gov_hits[0]
+        tr, _, ap, _, _ = next((g for g in gov_hits if g[4] == "rewrite"), gov_hits[0])
         rewritten = "".join(f"{txt} {sep} ".rstrip() + (" " if sep else "") for txt, sep in rebuilt_parts).strip()
         if was_paren and ("cd " in rewritten or any(op in rewritten for op in ("&&", "||", ";"))):
             rewritten = f"({rewritten})"
         return "rewrite", tr, ap, "shell_read_rewrite", rewritten
+    passthrough = [g for g in gov_hits if g[4] == "passthrough"]
+    if passthrough:
+        tr, _, ap, _, _ = passthrough[0]
+        return "fallback", tr, ap, "shell_read_passthrough", None
     if fb_info:
         return "fallback", fb_info[0], fb_info[1], fb_info[2], None
     return "allow", None, "", "", None

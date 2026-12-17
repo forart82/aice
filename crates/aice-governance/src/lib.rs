@@ -6,12 +6,14 @@ mod agents_hooks_fallback;
 mod agents_hooks_rewrite;
 pub mod agents_hooks_script;
 mod agents_hooks_shell;
+mod agents_hooks_translate;
 pub mod agents_inspect;
 pub mod agents_render;
 pub mod agents_yaml;
 pub mod binary_probe;
 pub mod config;
 pub mod config_discovery;
+mod config_idioms;
 mod config_jsonc;
 pub mod config_report;
 pub mod heredoc_targets;
@@ -20,6 +22,7 @@ pub mod json;
 mod json_parser;
 pub mod ops;
 pub mod path_guard;
+mod rules_idioms;
 pub mod rules_markdown;
 pub mod rules_sync;
 pub mod target_spec;
@@ -41,7 +44,8 @@ pub use config::{
     set_project_enabled_with_opts, write_mcp_schema_files,
 };
 pub use config_discovery::{
-    AiceConfig, AiceMode, AiceSurfaceMode, find_project_root, strip_jsonc_comments,
+    AiceConfig, AiceMode, AiceSurfaceMode, IDIOMS_CONFIG_FILE, find_idioms_config_path,
+    find_project_root, load_idioms_config_raw, strip_jsonc_comments,
     strip_jsonc_comments_checked,
 };
 pub use json::{JsonError, JsonValue, escape_json_str, parse_json};
@@ -52,9 +56,12 @@ pub use ops::{
 pub use path_guard::{AuthorizedPath, OutputSurface};
 pub use rules_sync::{
     ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN,
-    MANDATORY_AGENT_RULES_MCP_MARKDOWN, MAX_AGENTS_MD_BYTES, RulesSyncStatus,
-    mandatory_rules_for_mode, sync_agents_rules, sync_project_workspace_rules,
-    sync_project_workspace_rules_for_mode, sync_project_workspace_rules_with_opts,
+    MANDATORY_AGENT_RULES_MCP_MARKDOWN, MAX_AGENTS_MD_BYTES, MAX_BASE_RULES_TOKENS,
+    MAX_PINNED_IDIOMS_COUNT, MAX_PINNED_IDIOMS_TABLE_TOKENS, PinnedIdiomEntry, RulesSyncStatus,
+    estimate_markdown_tokens, format_pinned_idioms_section, mandatory_rules_for_mode,
+    mandatory_rules_for_mode_with_idioms, render_rules_with_pinned_idioms, sync_agents_rules,
+    sync_project_workspace_rules, sync_project_workspace_rules_for_mode,
+    sync_project_workspace_rules_with_idioms, sync_project_workspace_rules_with_opts,
 };
 pub use target_spec::{
     has_non_drive_colon_slash, has_non_drive_colon_slash_str, has_regex_selector_part,

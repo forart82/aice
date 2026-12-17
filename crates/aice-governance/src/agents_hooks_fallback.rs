@@ -92,10 +92,10 @@ def is_subagent_no_aice(payload, mode, is_agy):
             ev = (os.environ.get(ek) or "").strip().lower()
             if ev in READONLY_SUBAGENT_ROLES:
                 return True
-        last_in = str(payload.get("lastUserInput") or payload.get("last_user_input") or "").lower()
+        last_in = str(payload.get("lastUserInput") or payload.get("last_user_input") or "").strip().lower()
         if last_in and (
-            re.search(r"\b(teamwork_interviewer|interviewer|fast-scout|scout-repo|explorer_readonly)\b", last_in)
-            or re.search(r"(?:^|\s)(?:/|role\s*[:=]\s*|subagent\s*[:=]\s*)(?:qa|research|researcher)\b", last_in)
+            re.match(r"^/(?:qa|research)(?:\s|$)", last_in)
+            or re.match(r"^(?:role|subagent)\s*[:=]\s*(?:teamwork_interviewer|interviewer|fast-scout|scout-repo|explorer_readonly|qa|research|researcher)(?:\s|$)", last_in)
         ):
             return True
         conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()

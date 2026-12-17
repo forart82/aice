@@ -743,19 +743,28 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
         ("AICE_CONVERSATION_DB", db_path.to_str().unwrap()),
     ];
 
-    // Unspaced redir writes into workspace + python3 -c source read / binary write -> deny
+    // Unspaced redir writes into workspace + python3 -c write (source or binary) -> deny
     for bad in [
         "echo hi>src/app.ts".to_string(),
         format!("cat {}>src/app.ts", ext.join("a.txt").display()),
         "python3 -c \"open('Makefile','w').write('x')\"".to_string(),
-        "python3 -c \"print(open('src/app.ts').read())\"".to_string(),
-        "python3 -c \"open('src/main.rs').read()\"".to_string(),
         "python3 -c \"open('assets/receipt_sample.png','wb').write(b'x')\"".to_string(),
-        "python3 -c \"open('assets/receipt_sample.png','rb').read(); open('src/main.rs').read()\"".to_string(),
-        "grep -w export src/app.ts".to_string(),
     ] {
         let p = format!("{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"{}\"}}}}}}", bad.replace('"', "\\\""));
         assert_eq!(run_hook_py(&script, &[], &repo, &envs, &p).as_object().unwrap().get("decision").and_then(JsonValue::as_str), Some("deny"), "expected deny for {bad}");
+    }
+    // Untranslatable read-only shell commands (python3 -c reads, grep -w) -> safe pass-through allow (fallback)
+    for ok_ro in [
+        "python3 -c \"print(open('src/app.ts').read())\"",
+        "python3 -c \"open('src/main.rs').read()\"",
+        "python3 -c \"open('assets/receipt_sample.png','rb').read(); open('src/main.rs').read()\"",
+        "grep -w export src/app.ts",
+    ] {
+        let p = format!("{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"{}\"}}}}}}", ok_ro.replace('"', "\\\""));
+        let res = run_hook_py(&script, &[], &repo, &envs, &p);
+        let obj = res.as_object().unwrap();
+        assert_eq!(obj.get("decision").and_then(JsonValue::as_str), Some("allow"), "expected passthrough allow for {ok_ro}");
+        assert!(obj.get("overwrite").is_none(), "read-only passthrough must not rewrite: {ok_ro}");
     }
     let log_before_bin = fs::read_to_string(&rlog).unwrap_or_default().lines().count();
     for ok_bin in [
@@ -785,10 +794,18 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
     let rmf_ok = format!("{{\"tool_name\":\"read_many_files\",\"tool_input\":{{\"paths\":\"[\\\"docs/arch.png\\\"]\"}},\"cwd\":\"{}\"}}", repo.display());
     assert!(run_hook_py(&script, &[], &repo, &envs, &rmf_ok).as_object().unwrap().is_empty());
 
-    // Preserved external redir, FOO=1 sh -c, || chain, (cd sub && cat) isolation, grep -i / --regexp=
+    // Redirected `cat src/app.ts > ext_out` passes through cleanly (no // file: header corruption);
+    // FOO=1 sh -c, || chain, (cd sub && cat) isolation, grep -i / --regexp= rewrite cleanly
     let ext_out = ext.join("out.txt");
+    let redir_p = format!(
+        "{{\"toolCall\":{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"cat src/app.ts > {}\"}}}}}}",
+        ext_out.display()
+    );
+    let redir_res = run_hook_py(&script, &[], &repo, &envs, &redir_p);
+    let redir_obj = redir_res.as_object().unwrap();
+    assert_eq!(redir_obj.get("decision").and_then(JsonValue::as_str), Some("allow"));
+    assert!(redir_obj.get("overwrite").is_none(), "redirected cat must pass through without injecting // file: headers");
     let cases = [
-        (format!("cat src/app.ts > {}", ext_out.display()), format!("AICE_HOOK_ROUTED=1 aice read --full src/app.ts > {}", ext_out.display())),
         ("FOO=1 sh -c 'cat src/app.ts'".to_string(), "FOO=1 AICE_HOOK_ROUTED=1 aice read --full src/app.ts".to_string()),
         ("cat src/app.ts || echo fallback".to_string(), "AICE_HOOK_ROUTED=1 aice read --full src/app.ts || echo fallback".to_string()),
         ("(cd src/sub && cat a.rs) && cat src/app.ts".to_string(), "(cd src/sub && AICE_HOOK_ROUTED=1 aice read --full a.rs) && AICE_HOOK_ROUTED=1 aice read --full src/app.ts".to_string()),

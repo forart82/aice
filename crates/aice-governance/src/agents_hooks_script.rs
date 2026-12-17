@@ -3,6 +3,7 @@ use crate::agents_hooks_cfg::PRE_TOOL_USE_PY_CFG;
 use crate::agents_hooks_fallback::PRE_TOOL_USE_PY_FALLBACK;
 use crate::agents_hooks_rewrite::PRE_TOOL_USE_PY_REWRITE;
 use crate::agents_hooks_shell::PRE_TOOL_USE_PY_SHELL;
+use crate::agents_hooks_translate::PRE_TOOL_USE_PY_TRANSLATE;
 use crate::rules_markdown::AICE_VERSION_STR;
 
 pub fn render_pre_tool_use_script(default_mode: HookMode) -> String {
@@ -15,6 +16,7 @@ pub fn render_pre_tool_use_script(default_mode: HookMode) -> String {
             + PRE_TOOL_USE_PY_CFG.len()
             + PRE_TOOL_USE_PY_FALLBACK.len()
             + PRE_TOOL_USE_PY_SHELL.len()
+            + PRE_TOOL_USE_PY_TRANSLATE.len()
             + PRE_TOOL_USE_PY_REWRITE.len()
             + PRE_TOOL_USE_PY_MAIN.len()
             + 32,
@@ -23,6 +25,7 @@ pub fn render_pre_tool_use_script(default_mode: HookMode) -> String {
     full.push_str(PRE_TOOL_USE_PY_CFG);
     full.push_str(PRE_TOOL_USE_PY_FALLBACK);
     full.push_str(PRE_TOOL_USE_PY_SHELL);
+    full.push_str(PRE_TOOL_USE_PY_TRANSLATE);
     full.push_str(PRE_TOOL_USE_PY_REWRITE);
     full.push_str(PRE_TOOL_USE_PY_MAIN);
     full.replace("__AICE_VERSION__", AICE_VERSION_STR)
@@ -32,6 +35,10 @@ pub fn render_pre_tool_use_script(default_mode: HookMode) -> String {
 const PRE_TOOL_USE_PY_HEAD: &str = r#"#!/usr/bin/env python3
 # aice-pre-tool-use-hook v__AICE_VERSION__ default=__DEFAULT_LEVEL__
 import json, os, re, shlex, sqlite3, sys, time
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 DEFAULT_LEVEL = "__DEFAULT_LEVEL__"
 FILE_TOOLS = {
@@ -197,10 +204,19 @@ def log_routing_event(project_root, tool, target, routing, reason):
             "voluntary": False,
             "surface": "hook",
         }
+        line = json.dumps(evt, separators=(",", ":")) + "\n"
         out_path = routing_log_path()
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         with open(out_path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(evt, separators=(",", ":")) + "\n")
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                fh.seek(0, os.SEEK_END)
+                fh.write(line)
+                fh.flush()
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     except Exception:
         pass
 "#;
