@@ -1,8 +1,9 @@
 # AICE Language & IR Specification (BPE-Tuned Pure-Rust Standard)
 
-> **Status**: Official Normative Specification  
+> **Status**: Official Normative Specification (`v0.9.60`, verified 1:1 on `ddb53a1`)  
 > **Implementation**: 100% Pure Rust (`crates/aice-aice-ir`, `crates/aice-ast-engine`, `crates/aice-idioms`, `crates/aice-batch-read`, `crates/aice-batch-write`)  
-> **Supported Languages**: 32 AST-Parsed Languages & Database Dialects (23 R5 + 9 R6) + `.aice` Structural Firewall + Universal UTF-8 `PlainText` Passthrough  
+> **Supported Languages**: 32 AST-Parsed Languages & Database Dialects (23 R5 + 9 R6) + `.aice` Structural Firewall + Zero-Dep `.vue`/`.svelte`/`.astro` SFC `SyntaxFirewall` + Universal UTF-8 `PlainText` Passthrough (`[PlainText: binary/size checked; no AST grammar]`)  
+> **1:1 KISS Alignment**: See [`SPEC.md`](../SPEC.md) §2.1 and [`README.md`](../README.md) for the verified **12 Rules (KISS Edition)** & **5 Main Pillars**, including all **5 Locked Decisions** and **3 Honest Physical Boundaries**.  
 
 ---
 
@@ -166,8 +167,8 @@ AICE IR normalizes verbose target syntax into single-token BPE primitives (`docs
 ## 3. Asymmetric Codec & Doc-Preserving AST Splice Lens
 
 AICE operates strictly as an **Asymmetric Codec** — **100% on-the-fly in memory with zero `.aice` files or sidecars on disk**:
-- **Read path (`Native -> AICE IR`)**: `crates/aice-aice-ir` decompiles native CSTs to compact AICE IR by default, guarded by `ir_quality_guard`: whenever decompiled output would inflate token count (`> 1.10x` raw BPE) or emit excessive `raw "`/`directive "` fallbacks, AICE automatically falls back to native source. `--raw` provides an explicit verbatim native (zero-IR, zero-git) escape hatch.
-- **Write path (`Native -> Native`, 100% Native-Only)**: `crates/aice-batch-write` accepts **native target syntax only** (rejecting full AICE IR payloads with native-only guidance while expanding active `$idiom(...)` macros before `SyntaxFirewall`).
+- **Read path (`Native -> AICE IR`)**: `crates/aice-aice-ir` decompiles native CSTs to compact AICE IR by default, guarded universally per top-level `AiceItem` block (and on final assembled output) by dep-free `ir_quality_guard_with` + `printer_guard.rs` (`print_aice_guarded_items`, `print_aice_guarded_detailed`) supplied with exact `cl100k_base` BPE token counting from `crates/aice-batch-read/src/transpile_guard.rs` (**Locked Decision #1**, keeping `aice-aice-ir` dep-free). Any block or assembled output exceeding `1.10x` native `cl100k_base` tokens (zero `has_wrapper` bypass) automatically falls back to verbatim native code with `// [Lstart-Lend]` line anchors while compact sibling blocks stay in AICE IR; files with CST parse errors (such as JSONC trailing commas/comments) fall back losslessly to native source. The `// file:` header emits `[ir:read-only]` ONLY when IR was actually emitted, and `--raw` provides an explicit verbatim native (zero-IR, zero-git) escape hatch.
+- **Write path (`Native -> Native`, 100% Native-Only)**: `crates/aice-batch-write` accepts **native target syntax only** (rejecting full AICE IR payloads with native-only guidance while expanding opt-in `$idiom(...)` macros before `SyntaxFirewall`). All pre-tx & tx splice errors (CLI & MCP) emit uniformly as `ERR <file>:<line>:<col> - <reason>`.
 - **Doc-Preserving Surgical AST Lens**: Rather than regenerating entire files from an abstract tree (which risks wiping comments, SPDX license banners, or local indentation), `aice splice` performs **byte-span surgical replacement** on only the targeted AST declaration, line range, or contextual hunk (`<<< === >>>`), preserving 100% of surrounding comments, blank lines, and formatting byte-for-byte. When an agent splices a declaration and omits its leading doc comment (JSDoc `/** ... */`, Rust `///` / `//!`, C# XML docs, or Python docstrings), `ast_splice.rs` automatically extracts and re-attaches the original doc comment with matching indentation; if the replacement supplies updated documentation or specifies `@replace-docs`, the old doc block is replaced cleanly without duplication.
 
 ---
@@ -177,9 +178,11 @@ AICE operates strictly as an **Asymmetric Codec** — **100% on-the-fly in memor
 - **32 AST-Parsed Targets (`crates/aice-lang-registry`, `crates/aice-ast-engine`)**:
   - **23 R5 languages, markup, data & shell**: TypeScript (`.ts`, `.tsx`, `.d.ts`), JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), Rust, Go, Python, C, C++, C#, Java, Kotlin, Dart, PHP, Ruby, HTML, CSS, XML/SVG, Twig, Markdown, JSON/JSONC, YAML, TOML, Shell/Bash.
   - **9 R6 database & query dialects**: ANSI SQL, PostgreSQL/PL/pgSQL, MySQL/MariaDB, SQLite, T-SQL/SQL Server, DB Migrations (Flyway, Goose, dbmate, Alembic), Prisma, GraphQL, Cypher.
-- **Universal UTF-8 `PlainText` Passthrough**: Any valid UTF-8 text file outside the 32 grammars (`.ini`, `.csv`, `.log`, `.tf`, `.rst`, `.mdx`, `.aipl`, `Makefile`, dotfiles) traverses full governance, line/range/search slicing, batch framing, and honest BPE metering.
+- **Zero-Dep SFC `SyntaxFirewall` (`.vue`, `.svelte`, `.astro`) & Universal UTF-8 `PlainText` Disclosure *(Honest Physical Boundary #2)*:**
+  - `crates/aice-ast-engine/src/{firewall_sfc,firewall_sfc_scan}.rs` validates `.vue`, `.svelte`, and `.astro` Single-File Components with zero new Cargo dependencies using bundled `ParserPool` grammars: `<script>` (`ts`/`tsx`/`js`), plain `<style>` (`css`), Vue `<template>` (`html`, with nested template tracking & length-preserving `{{ ... }}` masking), and Astro `--- ... ---` frontmatter (`ts`), remapping `(line, col)` accurately back to the original file while failing closed on unclosed tags/frontmatter/NUL bytes. Preprocessor dialects (`lang="scss"`/`"sass"`/`"less"`/`"pug"`) and Svelte/Astro template control flow (`{#each}`, `{#if}`, JSX template expressions) are skipped safely to avoid false positives.
+  - Any valid UTF-8 text file outside the 32 AST grammars and SFCs (`.txt`, `.env`, `.ini`, `.csv`, `.log`, `.tf`, `.rst`, `.mdx`, `.aipl`, `Makefile`, dotfiles) traverses full governance, line/range/search slicing, batch framing, and honest BPE metering, and emits explicit `[PlainText: binary/size checked; no AST grammar]` disclosure on commit (`tx_report.rs`).
 - **Fail-Closed Binary Guard (`crates/aice-governance/src/binary_probe.rs`)**: Binary extensions plus an `8,192 B` NUL-byte / UTF-8 boundary probe and `2 MiB` max text cap skip binaries safely on read (`// [binary file skipped: ...]`) and reject binary mutations before touching disk.
-- **Unbypassable `SyntaxFirewall`**: Every write target is parsed in memory against native `tree-sitter` grammars, strict Rust RD parsers (Twig, T-SQL, PL/pgSQL, Cypher, DB Migrations), or the `.aice` structural validator (`firewall_aice.rs`) prior to commit. `--force` authorizes overwriting `> 25L` files or empty truncation only and **never** bypasses `SyntaxFirewall` or binary guards.
+- **Unbypassable `SyntaxFirewall`**: Every write target is parsed in memory against native `tree-sitter` grammars, strict Rust RD parsers (Twig, T-SQL, PL/pgSQL, Cypher, DB Migrations), the zero-dep SFC block validator (`.vue`/`.svelte`/`.astro`), or the `.aice` structural validator (`firewall_aice.rs`) prior to commit. `--force` authorizes overwriting `> 25L` files or empty truncation only and **never** bypasses `SyntaxFirewall` or binary guards.
 
 ---
 
@@ -189,20 +192,20 @@ AICE operates strictly as an **Asymmetric Codec** — **100% on-the-fly in memor
 Every `aice search` and `aice read` answers all four Turn-First questions in one call:
 - **Q1 (Location & History)**: Ranked match/symbol location, enclosing AST symbol, and (inside git repos) automatic read-only Hybrid Git metadata (`// git:` 1-line blame+churn on search; 3–5 line history on high-churn single-symbol read; omitted on `--raw` and zero spawns outside git repos).
 - **Q2 (Cross-Language Bridges)**: `// uses:` / `used-by:` edges including Symfony PHP<->Twig (`[symfony-twig:$var]`, `[symfony-render]`, `[twig-extends]`), Prisma (`[prisma-client]`), inline SQL (`[sql-query]`), and GraphQL (`[graphql]`).
-- **Q3 (Compact Context)**: Default AICE IR with `ir_quality_guard`, `> 120L` auto-outline with unconditional `file:Lstart-Lend` & `file:Symbol` exact-source escape hatch, and greedy `8.8 KB` inline budgeting.
-- **Q4 (Workspace Siblings)**: `// also-in (N):` sibling index (`ElementIndex`, capped top-5 + `(+N more)`).
+- **Q3 (Compact Context)**: Default AICE IR guarded per block at `<= 1.10x` exact `cl100k_base` BPE tokens (`ir_quality_guard_with`), `> 120L` auto-outline (bypassed on focused 1–2 entry files `<= 250L` or `< 1,000 B` savings) with unconditional `file:Lstart-Lend` & `file:Symbol` exact-source escape hatch, and greedy `8.8 KB` inline budgeting.
+- **Q4 (Workspace Siblings & Compact Search Parity)**: `// also-in (N):` sibling index (`ElementIndex`, capped top-5 + `(+N more)`). In `Compact` (`6–20` files) search (`search_adapt.rs`), top `5` ranked hits also receive compact 1-line `// git:`, `// uses:`/`used-by:`, and `// also-in:` metadata inside `8,800 B` / `5,000` tokens with 5-stage metadata-first shedding (zero git spawns outside git repos).
 
-### 5.2 Cost-Reducing Project Idioms (`.aice-idioms.json`, `crates/aice-idioms`)
-Pure-Rust (`std` + `bpe-openai`) project idioms enforce 4 invariants:
-1. Active matched/sliced targets are never folded; surrounding repeated boilerplate folds with `# [Lstart-Lend]` anchors.
+### 5.2 Opt-In Cost-Reducing Project Idioms (`.aice-idioms.json`, `crates/aice-idioms`) *(Locked Decision #2)*
+Project idioms are **opt-in by default** (`idiomsEnabled: false` unless `.aice-idioms.json` or config enables them). Pure-Rust (`std` + `bpe-openai`) project idioms enforce 4 invariants:
+1. Exact & fuzzy `file:Symbol` target lines (`&[(slice.start_line, slice.end_line)]` in `render_selector.rs`) and matched search targets are **never** folded; surrounding repeated boilerplate folds with `# [Lstart-Lend]` anchors.
 2. Real `cl100k_base` BPE break-even rejects non-saving folds ($k \cdot (R - c) \le D$).
 3. Tier-A `pinned` idioms sync into `AGENTS.md` (`aice enable`) and MCP `InitializeResult.instructions` (`<= 150` BPE tokens); Tier-B `local` idioms track `McpSessionState.seen_idioms` (emit legend once, re-emit on hash change or compaction).
 4. `$idiom(...)` calls inside `aice splice` auto-expand to exact native code before `SyntaxFirewall`. Discover candidates via `aice analyze --json` (`"idiomCandidates"`).
 
-### 5.3 Per-File Atomic Partial-Commit (`0`/`1`/`2`)
-Multi-file `aice splice` batches commit valid files independently via mode-preserving `.tmp -> rename` under per-UID `0700` locks and leave invalid files untouched on disk:
-- Exit `0`: All files written.
-- Exit `1`: Partial commit (`PARTIAL K/N written`, `OK` / `ERR <file>:<line>:<col>`, JSON `writtenFiles`/`failedFiles`, MCP `isError: true`).
+### 5.3 Per-File Atomic Partial-Commit (`0`/`1`/`2`) & Universal `ERR` Format
+Multi-file `aice splice` batches commit valid files independently via mode-preserving `.tmp -> rename` under per-UID `0700` locks and leave invalid files untouched on disk. ALL pre-tx & tx splice errors (CLI & MCP) emit `ERR <file>:<line>:<col> - <reason>`:
+- Exit `0`: All files written (`[PlainText: binary/size checked; no AST grammar]` appended on unparsed PlainText commits).
+- Exit `1`: Partial commit (`PARTIAL K/N written`, `OK` / `ERR <file>:<line>:<col> - <reason>`, JSON `writtenFiles`/`failedFiles`, MCP `isError: true`).
 - Exit `2`: Zero files written.
 
 ---
@@ -216,16 +219,16 @@ aice find [pattern] [targets...]                # Parallel ignore-aware file & s
 aice search <pattern> [targets...]              # Density-adaptive smart-case 4-tier search (alias: grep)
 aice read <targets...> [--raw]                  # Turn-First 4Q AICE IR read (file:Sym, file:L1-L80, dir/)
 aice splice << 'EOF'                            # Auto-stdin native-only AST/hunk/line batch splicer (alias: write)
-aice verify [--raw] [--timeout <S>] [--] <cmd>  # Bounded 2 MiB lossless-on-failure build/test runner
+aice verify [--raw] [--timeout <S>] [--] <cmd>  # 3-tier priority errors (<=8KB, 2 MiB RAM cap, 60s idle kill) + $TMPDIR spill
 
 # Lifecycle, Diagnostics, Telemetry & MCP
 aice enable [dir] [--mode cli|mcp|both]         # Enable project & sync <=300-token AGENTS.md
 aice disable [dir] / aice config [dir] [--json] # Disable project or read-only status inspection
-aice agents <status|setup|remove> [--hook=active|off]
+aice agents <status|setup|remove|hook> [--hook=active|off]
 aice doctor [--json]                            # <50ms read-only 6-check health diagnostics
 aice gain [project] / aice analyze [project]    # Honest bpe-openai ledger & transcript reconciliation
 aice mcp [--generate-schemas [DIR]]             # Strict slim 2-tool MCP server (aice_read, aice_splice)
-aice benchmark [--markdown | --json]            # In-process multi-language IR & BPE benchmark
+aice benchmark [--markdown | --json]            # In-process multi-language guarded IR & BPE benchmark
 ```
 
 ### 6.2 Quality Gates & Benchmark Verification
