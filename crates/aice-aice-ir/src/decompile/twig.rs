@@ -106,6 +106,10 @@ fn walk_twig_iter(root: &RdNode, src: &str, opts: &TranspileOpts) -> Vec<LayoutN
                         &mut f.html_stack, &mut f.active_branch, &mut f.cur_nodes,
                     );
                 }
+                "twig_elseif" => {
+                    let cond = ch.label.as_deref().unwrap_or("").trim().to_string();
+                    switch_branch(cond, &mut f.html_stack, &mut f.active_branch, &mut f.branches, &mut f.cur_nodes);
+                }
                 "twig_verbatim" => {
                     let vs = find_tag_close(src, ch.start_byte);
                     let ve = find_last_tag_open(src, vs, ch.end_byte);
@@ -169,6 +173,23 @@ fn push_layout_node(
     else { cur_nodes.push(nd); }
 }
 
+fn switch_branch(
+    cond: String,
+    html_stack: &mut Vec<ElemBuilder>,
+    active_branch: &mut Option<(String, Vec<LayoutNode>)>,
+    branches: &mut Vec<(String, Vec<LayoutNode>)>,
+    cur_nodes: &mut Vec<LayoutNode>,
+) {
+    while let Some(elem) = html_stack.pop() {
+        let tgt = active_branch.as_mut().map(|(_, v)| v).unwrap_or(cur_nodes);
+        flush_elem_to_parent(elem, html_stack, tgt);
+    }
+    if let Some(prev) = active_branch.take() {
+        branches.push(prev);
+    }
+    *active_branch = Some((cond, Vec::new()));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_gap(
     src: &str, s: usize, e: usize, limit: usize, html_stack: &mut Vec<ElemBuilder>,
@@ -178,22 +199,8 @@ fn process_gap(
     let (toks, consumed) = scan_gap(src, s, e, limit);
     for tok in toks {
         match tok {
-            GapToken::ElseIf(cond) => {
-                while let Some(elem) = html_stack.pop() {
-                    let tgt = active_branch.as_mut().map(|(_, v)| v).unwrap_or(cur_nodes);
-                    flush_elem_to_parent(elem, html_stack, tgt);
-                }
-                if let Some(prev) = active_branch.take() { branches.push(prev); }
-                *active_branch = Some((cond, Vec::new()));
-            }
-            GapToken::Else => {
-                while let Some(elem) = html_stack.pop() {
-                    let tgt = active_branch.as_mut().map(|(_, v)| v).unwrap_or(cur_nodes);
-                    flush_elem_to_parent(elem, html_stack, tgt);
-                }
-                if let Some(prev) = active_branch.take() { branches.push(prev); }
-                *active_branch = Some(("else".into(), Vec::new()));
-            }
+            GapToken::ElseIf(cond) => switch_branch(cond, html_stack, active_branch, branches, cur_nodes),
+            GapToken::Else => switch_branch("else".into(), html_stack, active_branch, branches, cur_nodes),
             GapToken::Comment(txt) => {
                 if opts.preserve_docs {
                     push_layout_node(LayoutNode::Comment(txt), html_stack, active_branch, cur_nodes);
