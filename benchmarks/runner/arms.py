@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -900,9 +901,17 @@ def provision_arm_workspace(
 
 def _atomic_write_bytes_with_mode(path: Path, data: bytes, mode: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.aice_guard_tmp.{os.getpid()}")
+    tmp = path.with_name(f".{path.name}.aice_guard_tmp.{os.getpid()}.{time.time_ns()}")
+    create_mode = mode if mode is not None else 0o600
     try:
-        tmp.write_bytes(data)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, create_mode)
+        try:
+            fh = os.fdopen(fd, "wb")
+        except Exception:
+            os.close(fd)
+            raise
+        with fh:
+            fh.write(data)
         if mode is not None:
             os.chmod(tmp, mode)
         os.replace(tmp, path)
