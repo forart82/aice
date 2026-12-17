@@ -242,7 +242,7 @@ class TestTier4RealWorldScenarios(unittest.TestCase):
             )
             assert_exit_code(rd, 0, "polyglot 4-target batch read")
 
-            before = sb.snapshot_tree()
+            cypher_before = sb.read_bytes("queries/graph.cypher")
             bad_stream = (
                 "=== prisma/schema.prisma ===\n"
                 "<<<\n  balance   Int      @default(0)\n===\n  balance   Int      @default(100)\n>>>\n"
@@ -251,8 +251,10 @@ class TestTier4RealWorldScenarios(unittest.TestCase):
                 "=== queries/graph.cypher ===\n"
                 f"{bad_cypher}"
             )
-            assert_exit_code(self.adapter.splice_heredoc(sb, bad_stream), 1, "broken cypher rollback")
-            assert_disk_unchanged(sb, before)
+            assert_exit_code(self.adapter.splice_heredoc(sb, bad_stream), 1, "broken cypher partial commit")
+            self.assertIn("@default(100)", sb.read_text("prisma/schema.prisma"))
+            self.assertIn("active: Boolean!", sb.read_text("graphql/api.graphql"))
+            self.assertEqual(sb.read_bytes("queries/graph.cypher"), cypher_before)
 
             good_stream = (
                 "=== go/ledger.go:SumAmounts ===\n"
@@ -263,14 +265,10 @@ class TestTier4RealWorldScenarios(unittest.TestCase):
                 "\t}\n"
                 "\treturn total\n"
                 "}\n"
-                "=== prisma/schema.prisma ===\n"
-                "<<<\n  balance   Int      @default(0)\n===\n  balance   Int      @default(100)\n>>>\n"
-                "=== graphql/api.graphql ===\n"
-                "<<<\n  owner: String!\n===\n  owner: String!\n  active: Boolean!\n>>>\n"
                 "=== queries/graph.cypher ===\n"
                 "<<<\nLIMIT 25;\n===\nLIMIT 40;\n>>>\n"
             )
-            assert_exit_code(self.adapter.splice_heredoc(sb, good_stream), 0, "valid 4-file commit")
+            assert_exit_code(self.adapter.splice_heredoc(sb, good_stream), 0, "valid follow-up commit")
             self.assertIn("total := 10", sb.read_text("go/ledger.go"))
             self.assertIn("@default(100)", sb.read_text("prisma/schema.prisma"))
             self.assertIn("active: Boolean!", sb.read_text("graphql/api.graphql"))
@@ -368,7 +366,7 @@ class TestTier4RealWorldScenarios(unittest.TestCase):
             ):
                 bad_sql = (FIXTURES_DIR / inv_rel).read_text(encoding="utf-8")
                 bad_res = self.adapter.splice_single(sb, dest_rel, code=bad_sql, overwrite=True)
-                assert_exit_code(bad_res, 1, f"invalid dialect {inv_rel}")
+                assert_exit_code(bad_res, 2, f"invalid dialect {inv_rel}")
             assert_disk_unchanged(sb, before)
 
             good_stream = (

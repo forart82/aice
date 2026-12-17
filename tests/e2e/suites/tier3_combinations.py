@@ -181,13 +181,29 @@ class TestTier3PairwiseCombinations(unittest.TestCase):
                 "    return this.calc.add(this.count, step);\n"
                 "  }\n"
             )
-            before_disk = sb.snapshot_tree()
+            app_before = sb.read_bytes("src/app.ts")
             bad_res = self.adapter.splice_heredoc(sb, bad_stream)
-            assert_exit_code(bad_res, 1, "failed batch rollback")
-            assert_disk_unchanged(sb, before_disk)
-            rows_after = sb.read_telemetry_rows()
-            # Rolled-back write must not append synthetic positive savings rows
-            self.assertEqual(len(rows_after), rows_before)
+            assert_exit_code(bad_res, 1, "partial batch commit")
+            self.assertIn("value: a + b + 3", sb.read_text("src/math.ts"))
+            self.assertEqual(sb.read_bytes("src/app.ts"), app_before)
+            rows_after_partial = sb.read_telemetry_rows()
+            # Partial commit honestly meters the valid file written
+            self.assertGreaterEqual(len(rows_after_partial), rows_before + 1)
+
+            # All-broken batch (exit 2) writes zero files and logs no fake positive savings
+            before_all_bad = sb.snapshot_tree()
+            all_bad_stream = (
+                "=== src/app.ts:App.inc ===\n"
+                "  public inc(step: number): CalcResult {\n"
+                "    const broken = ;\n"
+                "    return this.calc.add(this.count, step);\n"
+                "  }\n"
+            )
+            all_bad_res = self.adapter.splice_heredoc(sb, all_bad_stream)
+            assert_exit_code(all_bad_res, 2, "all-broken zero-written batch")
+            assert_disk_unchanged(sb, before_all_bad)
+            rows_after_zero = sb.read_telemetry_rows()
+            self.assertEqual(len(rows_after_zero), len(rows_after_partial))
 
     @e2e_case(
         case_id="T3-06",
@@ -415,7 +431,7 @@ class TestTier3PairwiseCombinations(unittest.TestCase):
                 code="pub fn reset_stats(stats: &mut LedgerStats) {\n    let x = ;\n}",
                 force=True,
             )
-            assert_exit_code(bad_rs, 1, "Rust balanced-brace firewall")
+            assert_exit_code(bad_rs, 2, "Rust balanced-brace firewall")
             assert_disk_unchanged(sb, before)
 
     @e2e_case(
@@ -453,7 +469,7 @@ class TestTier3PairwiseCombinations(unittest.TestCase):
                 code="summarize_logs() {\n  if then\n    echo broken\n  fi\n}",
                 env_overrides={"PATH": ""},
             )
-            assert_exit_code(bad_sh, 1, "Bash firewall PATH=''")
+            assert_exit_code(bad_sh, 2, "Bash firewall PATH=''")
             assert_disk_unchanged(sb, before)
 
     @e2e_case(
@@ -471,7 +487,7 @@ class TestTier3PairwiseCombinations(unittest.TestCase):
             sb.seed_fixture("r6/valid/graph.cypher", "queries/graph.cypher")
             bad_cypher = (FIXTURES_DIR / "r6/invalid/graph.cypher").read_text(encoding="utf-8")
 
-            before = sb.snapshot_tree()
+            cypher_before = sb.read_bytes("queries/graph.cypher")
             bad_stream = (
                 "=== migrations/V002__add_col.sql ===\n"
                 "ALTER TABLE ledger_audit ADD COLUMN tag TEXT;\n"
@@ -481,20 +497,17 @@ class TestTier3PairwiseCombinations(unittest.TestCase):
                 f"{bad_cypher}"
             )
             bad_res = self.adapter.splice_heredoc(sb, bad_stream)
-            assert_exit_code(bad_res, 1, "broken Cypher rollback")
-            assert_disk_file_absent(sb, "migrations/V002__add_col.sql")
-            assert_disk_unchanged(sb, before)
+            assert_exit_code(bad_res, 1, "broken Cypher partial commit")
+            self.assertIn("ADD COLUMN tag TEXT", sb.read_text("migrations/V002__add_col.sql"))
+            self.assertIn("tag       String?", sb.read_text("prisma/schema.prisma"))
+            self.assertEqual(sb.read_bytes("queries/graph.cypher"), cypher_before)
 
             good_stream = (
-                "=== migrations/V002__add_col.sql ===\n"
-                "ALTER TABLE ledger_audit ADD COLUMN tag TEXT;\n"
-                "=== prisma/schema.prisma ===\n"
-                "<<<\n  amount    Int\n===\n  amount    Int\n  tag       String?\n>>>\n"
                 "=== graphql/api.graphql ===\n"
                 "<<<\ntype Query {\n  account(id: ID!): Account\n}\n===\ntype Query {\n  account(id: ID!): Account\n  accounts: [Account!]!\n}\n>>>\n"
             )
             good_res = self.adapter.splice_heredoc(sb, good_stream)
-            assert_exit_code(good_res, 0, "valid DB batch commit")
+            assert_exit_code(good_res, 0, "valid DB follow-up commit")
             self.assertIn("ADD COLUMN tag TEXT", sb.read_text("migrations/V002__add_col.sql"))
             self.assertIn("tag       String?", sb.read_text("prisma/schema.prisma"))
             self.assertIn("accounts: [Account!]!", sb.read_text("graphql/api.graphql"))
@@ -591,7 +604,7 @@ class TestTier3PairwiseCombinations(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("graph/math.ts", "src/math.ts")
             sb.seed_fixture("graph/app.ts", "src/app.ts")
-            before = sb.snapshot_tree()
+            app_before = sb.read_bytes("src/app.ts")
 
             stream = (
                 "=== src/mcp_new.ts ===\n"
@@ -609,5 +622,6 @@ class TestTier3PairwiseCombinations(unittest.TestCase):
             resp, sess = self.adapter.mcp_call(sb, "aice_splice", {"code": stream})
             self.assertEqual(sess.exit_code, 0, sess.stderr)
             assert_mcp_tool_error(resp, "Line")
-            assert_disk_file_absent(sb, "src/mcp_new.ts")
-            assert_disk_unchanged(sb, before)
+            self.assertIn("export const MCP_NEW = true;", sb.read_text("src/mcp_new.ts"))
+            self.assertIn("value: a + b + 12", sb.read_text("src/math.ts"))
+            self.assertEqual(sb.read_bytes("src/app.ts"), app_before)

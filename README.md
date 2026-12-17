@@ -2,14 +2,14 @@
 
 # AICE: 100% Rust AI Co-Engine & Atomic Multi-Language AST Splicer
 
-[![Version: 0.9.59](https://img.shields.io/badge/Version-0.9.59-00bcd4.svg)](https://github.com/forart82/aice/releases)
+[![Version: 0.9.60](https://img.shields.io/badge/Version-0.9.60-00bcd4.svg)](https://github.com/forart82/aice/releases)
 [![Author: @forart82](https://img.shields.io/badge/Author-%40forart82-181717.svg?logo=github)](https://github.com/forart82)
 [![GitHub Stars](https://img.shields.io/github/stars/forart82/aice?style=social)](https://github.com/forart82/aice/stargazers)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Rust Edition 2024](https://img.shields.io/badge/Rust-Edition_2024-orange?logo=rust)](Cargo.toml)
-[![Tests Passing](https://img.shields.io/badge/Tests-830_Rust_%7C_81%2F81_Golden_%7C_215%2F215_E2E-brightgreen)](tests/)
+[![Tests Passing](https://img.shields.io/badge/Tests-897_Rust_%7C_81%2F81_Golden_%7C_222%2F222_E2E-brightgreen)](tests/)
 
-> **A zero-runtime-dependency native Linux Rust binary — unified unbypassable I/O pipeline, universal AICE IR on read across 32 programming languages and database dialects, intra-function AST slicing, fuzzy target resolution, honest `bpe-openai` telemetry, and atomic multi-file pre-write `SyntaxFirewall` commits with zero `.aice` files on disk.**
+> **Turn-First AICE (`v0.9.60`) — a zero-runtime-dependency native Linux Rust binary with a unified 4-question context frame (location, cross-language bridges, default 32-language AICE IR with `--raw` escape hatch, and `also-in` siblings), automatic Hybrid Git metadata, cost-reducing project idioms (`.aice-idioms.json`), per-file partial-commit multi-file splices (`0`/`1`/`2`), safe active-hook pass-through, honest `bpe-openai` telemetry, and strictly 14 CLI commands / 2 MCP tools (`0` new flags).**
 
 ![How AICE Works](assets/aice-workflow.svg)
 
@@ -21,26 +21,26 @@ AI coding agents burn most of their token quota in two invisible ways:
 1. **Context Bloat**: Stuffing entire 1,000-line files into chat history — where every wasted line gets **replayed across subsequent turns** and pushes your session into the compaction wall early.
 2. **Edit Repetition**: Re-emitting unchanged `Target` blocks or rewriting large files during edits, burning **4x-priced output tokens** and risking silent off-by-one line deletions.
 
-**AICE (AI Co-Engine)** gives autonomous agents **strictly 2 MCP tools** (`aice_read` and `aice_splice`) and **14 canonical CLI subcommands** (`read`, `search`, `find`, `splice`, `verify`, `doctor`, `enable`, `disable`, `config`, `agents`, `gain`, `analyze`, `mcp`, `benchmark`) backed by one compile-time type-state pipeline (`Raw -> Governed -> Executed -> MeteredOutput -> StdoutWriter`). Every supported file read is deterministically transformed into compact **AICE IR** (R3), and every write passes an in-memory **`SyntaxFirewall`** and atomic `.tmp -> rename` commit with full rollback and **zero `.aice` files on disk**.
+**AICE (AI Co-Engine)** gives autonomous agents **strictly 2 MCP tools** (`aice_read` and `aice_splice`) and **14 canonical CLI subcommands** (`read`, `search`, `find`, `splice`, `verify`, `doctor`, `enable`, `disable`, `config`, `agents`, `gain`, `analyze`, `mcp`, `benchmark`) backed by one compile-time type-state pipeline (`Raw -> Governed -> Executed -> MeteredOutput -> StdoutWriter`). Every `search` and `read` answers all 4 Turn-First questions in one call (**Q1** ranked location & enclosing symbol + automatic Hybrid Git metadata, **Q2** cross-language bridges such as Symfony PHP<->Twig, Prisma, SQL & GraphQL, **Q3** compact default **AICE IR** with `ir_quality_guard` fallback and `--raw` verbatim escape hatch, **Q4** `also-in` sibling locations), and every native-code write passes an in-memory **`SyntaxFirewall`** (including `.aice`) with per-file atomic **partial-commit** (`0` all written / `1` partial / `2` zero written) and **zero `.aice` files generated on disk**.
 
 ```mermaid
 flowchart LR
     subgraph NoAICE["Without AICE (Multi-Turn Context Bloat)"]
         direction LR
-        N1["Dump whole files + grep chains"] --> N2["Re-emit Target blocks in edits"]
+        N1["Dump whole files + grep/git chains"] --> N2["Re-emit Target blocks + all-or-nothing retries"]
         N2 --> N3["Early compaction + broken writes"]
     end
-    subgraph WithAICE["With Rust AICE (1-Turn Surgical Pipeline)"]
+    subgraph WithAICE["With Turn-First AICE v0.9.60 (1-Turn Surgical Pipeline)"]
         direction LR
-        A1["aice read (AICE IR, X-Ray, @focus, --deps)"] --> A2["aice splice (hunks, :sym, :L, --stdin)"]
-        A2 --> A3["32-lang SyntaxFirewall + atomic rollback"]
+        A1["aice search / read (4Q frame, Hybrid Git, default IR, --raw)"] --> A2["aice splice (native + $idiom expand, partial-commit 0/1/2)"]
+        A2 --> A3["32-lang + .aice SyntaxFirewall & aice verify"]
     end
-    NoAICE -. "Switch to Rust AICE" .-> WithAICE
+    NoAICE -. "Switch to Turn-First AICE" .-> WithAICE
 ```
 
 ---
 
-> **Idiom Subsystem Retired (R7)**: Because AICE IR already strips syntactic verbosity across all 32 languages, the former `crates/aice-idioms` subsystem and all idiom CLI/MCP flags (`--idioms`, `--idioms-on`, etc.) were removed cleanly with zero dead code. Legacy `"idiomsEnabled"` / `"idioms"` keys in existing `aice.config.json` files remain tolerated and preserved verbatim.
+> **Turn-First Project Idioms (`.aice-idioms.json`, `crates/aice-idioms`)**: Optional pure-Rust project idioms fold repeated multi-line boilerplate under 4 strict cost-reducing rules: **(1)** matched/sliced active targets are never folded while surrounding boilerplate folds with `# [Lstart-Lend]` anchors; **(2)** real `cl100k_base` BPE break-even rejects tiny 1-liners ($k \cdot (R - c) \le D$); **(3)** Tier-A `pinned` idioms sync into `AGENTS.md` via `aice enable` and MCP `InitializeResult.instructions` (`<= 150` BPE tokens, zero repeat legends), while Tier-B `local` idioms track `seen_idioms` per MCP session (emit legend once, re-emit on hash change or compaction); **(4)** `$idiom(...)` calls inside `aice splice` auto-expand to exact native code before `SyntaxFirewall`. Discover repeated multi-line boilerplate candidates with `aice analyze` (`"idiomCandidates"` in `--json`). Legacy `"idiomsEnabled"` / `"idioms"` keys in `aice.config.json` remain supported.
 
 ---
 
@@ -92,7 +92,7 @@ aice --version && aice agents status
 
 ### 2. Turn AICE On or Off Per Project
 
-AICE is configurable per workspace via `aice.config.json` (enabled by default; opt out via `"enabled": false` / `aice disable`) and maintains a single compact **`AGENTS.md`** (`v0.9.59`) instruction card with explicit anti-pagination guardrails (automatically stripping legacy duplicate `GEMINI.md` / `.agents/rules/aice.md` blocks):
+AICE is configurable per workspace via `aice.config.json` (enabled by default; opt out via `"enabled": false` / `aice disable`) and maintains a single compact **`AGENTS.md`** (`v0.9.60`) instruction card with explicit anti-pagination guardrails and optional Tier-A pinned idioms (`<= 150` BPE tokens, automatically stripping legacy duplicate `GEMINI.md` / `.agents/rules/aice.md` blocks):
 
 ```bash
 aice enable ~/dev/my-project    # Writes "enabled": true in aice.config.json + <=300-tok AGENTS.md
@@ -117,14 +117,15 @@ Autonomous agents see **strictly 2 MCP tools** (`aice_read` and `aice_splice`) �
 aice find "*.rs" crates/ -d 2
 aice search "validateToken" src -C 5
 
-# 2. Universal AICE IR reads (auto-outlines >120L files unless --full; zero linear :L pagination)
-aice read src/app.ts                          # Compact AICE IR if <=120L, else X-Ray outline + batch hint
+# 2. Default AICE IR reads with Turn-First 4Q frame + Hybrid Git (--raw for verbatim native + 0 git)
+aice read src/app.ts                          # Compact AICE IR if <=120L (ir_quality_guard safe), else X-Ray outline
+aice read src/app.ts --raw                    # Verbatim native source escape hatch (0 IR, 0 git headers)
 aice read src/monolith.rs:outline             # >120L Monolith X-Ray with internal landmarks
 aice read src/monolith.rs:bigFn@if            # Intra-function AST branch/loop/CTE focus slice
-aice read src/file.ts:fnA src/file.ts:fnB     # Batch symbols in 1 call (never walk :L1-L150 -> :L151-L300 across turns)
-aice read src/a.rs#Mod::fn src/b.rs --deps    # Dependency-ordered + caller-aware context pack (--callers, --max-tokens)
+aice read src/file.ts:fnA src/file.ts:fnB     # Batch symbols in 1 call (high-churn single-symbol read auto-adds 3-5L git log)
+aice read src/a.rs#Mod::fn src/b.rs --deps    # Dependency-ordered + cross-lang bridges (Symfony PHP<->Twig, Prisma/SQL/GraphQL) + also-in
 
-# 3. Surgical edits & atomic multi-file --stdin batches (without repeating Target blocks)
+# 3. Native-only surgical edits & per-file partial-commit --stdin batches (exit 0 all / 1 partial / 2 zero written)
 aice splice src/engine.ts -s GameEngine.step -c $'<<<\n  this.tick += 1;\n===\n  this.tick += BONUS;\n>>>'
 
 aice splice --stdin << 'EOF'
@@ -147,10 +148,10 @@ EOF
 
 ### 4. Built-In Guardrails & Honest BPE Telemetry (`aice gain`, `aice analyze`, `aice benchmark`)
 
-- **Anti-Pagination & 1-Turn Batch Packing**: Oversized or budget-capped files emit `batch symbols: aice read <file>:<sym1> <file>:<sym2> or aice search <pat> <file>` hints (preserving nested-subproject `cwd`-relative paths) instead of linear `:L1-L140` breadcrumbs; `aice read f1:sym f2 f3` packs explicit selectors and small files first while auto-outlining oversized bare files in **1 turn**; and the `<= 300`-token `AGENTS.md` rule forbids sequential `:L1-L150` -> `:L151-L300` paging across turns.
-- **Pre-Write `SyntaxFirewall` & Atomic Rollback**: Every write target is verified in memory against native `tree-sitter` or strict Rust RD parsers before any disk write (`--force` authorizes `> 25L` overwrites or empty truncation only, NEVER bypassing `SyntaxFirewall`). Includes half-open `:Lstart-Lend` off-by-one protection, 5-tier contextual `<<< === >>>` hunk recovery, `Line:Col` ±5-line diagnostics, and `.tmp -> rename` atomic commits with full multi-file rollback.
-- **Smart Fuzzy Target Guessing & Flag Normalization**: Approximate paths, partial symbols, and minor misspellings auto-resolve unambiguously or return compact ranked selectors; MCP-style flags (`--files-only=true`, `--context-lines=5`, `--max-depth=2`) normalize automatically at ingress.
-- **100% Honest `bpe-openai` Telemetry (`v0.9.59`)**: Computes exact `cl100k_base` & `o200k_base` token counts comparing actual raw inputs against **100% of emitted stdout** (negative deltas preserved verbatim) into `~/.aice/telemetry/gains.jsonl` (overrideable via `AICE_TELEMETRY_DIR` / `AICE_TELEMETRY_PATH` / `AICE_HOME`).
+- **Turn-First 4-Question Output & Automatic Hybrid Git**: Every `aice search` and `aice read` returns ranked location & enclosing AST symbol (`Q1`), cross-language bridges (`[symfony-twig:$var]`, `[symfony-render]`, `[twig-extends]`, `[prisma-client]`, `[sql-query]`, `[graphql]`, `Q2`), compact default AICE IR with `ir_quality_guard` fallback and `--raw` verbatim escape hatch (`Q3`), and `// also-in (N):` siblings (`Q4`). Inside git repos, an audited read-only `git_meta` boundary adds 1-line blame + churn on search and 3–5 line history on high-churn single-symbol reads (`0` git lines on `--raw`; zero spawns outside git repos).
+- **Pre-Write `SyntaxFirewall` (incl. `.aice`) & Partial-Commit Multi-File Splice (`0`/`1`/`2`)**: Every write target is verified in memory against native `tree-sitter` or strict Rust RD parsers before any disk write (`--force` authorizes `> 25L` overwrites or empty truncation only, NEVER bypassing `SyntaxFirewall`). Multi-file batches commit valid files atomically per file and leave broken files untouched on disk with locked exit codes (**`0`** all written, **`1`** partial commit + `PARTIAL K/N written` + `OK`/`ERR <file>:<line>:<col>` + JSON `writtenFiles`/`failedFiles` + MCP `isError: true`, **`2`** zero written), native-only write enforcement (with `$idiom(...)` auto-expansion), per-UID `0700` bounded `try_lock()` locks, half-open `:Lstart-Lend` protection, and 5-tier contextual `<<< === >>>` hunk recovery.
+- **Safe Active-Hook Pass-Through (`--hook=active`) & `aice verify`**: `aice agents setup --hook=active` routes simple reads/searches to AICE, passes untranslatable read-only pipelines/redirects/filters (`cat | jq`, `cat > ext`, `awk`, `grep -v`/`--glob`, `head -c`, `find -exec`) through cleanly (`allow` + `fallback` telemetry) with zero data corruption, and still denies governed shell write bypasses (`echo bad > src/app.rs`). `aice verify` bounds capture to `2 MiB` RAM (preserving head + rolling tail) and `aice doctor` runs `< 50ms` via tail sampling on `> 256 KiB` ledgers.
+- **100% Honest `bpe-openai` Telemetry (`v0.9.60`)**: Computes exact `cl100k_base` & `o200k_base` token counts comparing actual raw inputs against **100% of emitted stdout** (negative deltas preserved verbatim) into `~/.aice/telemetry/gains.jsonl` (overrideable via `AICE_TELEMETRY_DIR` / `AICE_TELEMETRY_PATH` / `AICE_HOME`).
 
 ```bash
 aice gain                  # Global dashboard, Rule Break-Even & repeat-read audit (aliases: gains, stats, telemetry)
@@ -191,26 +192,27 @@ Powered by 25 native `tree-sitter` grammar crates (`tree-sitter 0.27.2`) plus st
 | [`docs/AICE_SPEC.md`](docs/AICE_SPEC.md) | Normative AICE EBNF grammar & lens specification. |
 | [`docs/RESEARCH_SYNTHESIS.md`](docs/RESEARCH_SYNTHESIS.md) | BPE pre-tokenization economics, Dyck-$k$ theory & Symmetric Billable Quota Equation. |
 
-### Project Layout (9 Library Crates + `aice-cli`)
+### Project Layout (10 Library Crates + `aice-cli`)
 
 ```text
 aice/
-├── Cargo.toml                  # Rust Edition 2024 workspace manifest (10 crates)
+├── Cargo.toml                  # Rust Edition 2024 workspace manifest (11 crates)
 ├── crates/
-│   ├── aice-governance/        # aice.config.json/.aicerc discovery, enabled gate, path/binary guard, AGENTS.md sync
-│   ├── aice-lang-registry/     # LanguageId (23 R5 + 9 R6 + PlainText), detection & core traits
-│   ├── aice-ast-engine/        # 25 tree-sitter grammars, RD parsers, intra-AST, dep graph & SyntaxFirewall
-│   ├── aice-aice-ir/           # Bidirectional AICE IR lexer, parser, printer, decompile & compile
+│   ├── aice-governance/        # aice.config.json/.aicerc/.aice-idioms.json discovery, hooks, path/binary guard, AGENTS.md sync
+│   ├── aice-lang-registry/     # LanguageId (23 R5 + 9 R6 + Aice + PlainText), bridge DTOs & core traits
+│   ├── aice-idioms/            # Pure-Rust (std + bpe-openai) project idioms (Rules 1-4), MCP seen_idioms & boilerplate scanner
+│   ├── aice-ast-engine/        # 25 tree-sitter grammars, RD parsers, audited git_meta, PHP<->Twig/data bridges, ElementIndex & SyntaxFirewall
+│   ├── aice-aice-ir/           # Bidirectional AICE IR lexer, parser, printer, ir_quality_guard, decompile & compile
 │   ├── aice-find-engine/       # Parallel ignore-aware walker & trigram + AST symbol fuzzy guesser
-│   ├── aice-telemetry/         # Honest bpe-openai cl100k/o200k metering, gains.jsonl & gain/analyze
-│   ├── aice-batch-read/        # Unified selectors, water-filling budget, topological packing & search
-│   ├── aice-batch-write/       # Heredoc/JSON manifest, 5-tier hunk/AST/line splicer & atomic rollback
-│   ├── aice-pipeline/          # Compile-time type-state PipelineExecutor, StdoutWriter & benchmark runner
-│   └── aice-cli/               # Thin pure-std CLI parser + strict 2-tool MCP stdio JSON-RPC server
+│   ├── aice-telemetry/         # Honest bpe-openai cl100k/o200k metering, tail-sampled gains/routing ledgers & gain/analyze
+│   ├── aice-batch-read/        # Turn-First 4Q context frame, selectors, water-filling budget, topological packing & streaming search
+│   ├── aice-batch-write/       # Heredoc/JSON manifest, native-only + $idiom expand, 5-tier hunk/AST/line splicer & partial-commit (0/1/2)
+│   ├── aice-pipeline/          # Compile-time type-state PipelineExecutor, sealed verify/output, StdoutWriter & benchmark runner
+│   └── aice-cli/               # Thin pure-std CLI parser (14 commands, 0 new flags) + strict 2-tool MCP stdio JSON-RPC server
 ├── tests/
 │   ├── golden/                 # Frozen Wave 0 baseline (01_governance..09_anti_bypass)
-│   ├── e2e/                    # Opaque-box E2E test suite (Tiers 1–4, 215 cases)
-│   └── integration/            # Workspace parity, modularity (<=300L), clippy & anti-bypass audits
+│   ├── e2e/                    # Opaque-box E2E test suite (Tiers 1–4, 222 cases incl. Turn-First T4-TF-01..07)
+│   └── integration/            # Workspace parity, modularity (<=300L), clippy & anti-bypass audits (7/7)
 ├── tools/                      # check_line_limits.py (<=300L modularity gate)
 ├── docs/                       # Rust architecture & formal language specs
 ├── install.sh / uninstall.sh   # Pure-Rust POSIX Linux installer & uninstaller
@@ -232,7 +234,7 @@ aice/
   author       = {forart82},
   title        = {{AICE: 100\% Rust AI Co-Engine \& Atomic Multi-Language AST Splicer}},
   year         = {2026},
-  version      = {0.9.59},
+  version      = {0.9.60},
   publisher    = {GitHub},
   url          = {https://github.com/forart82/aice},
   license      = {Apache-2.0}

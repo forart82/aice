@@ -1118,8 +1118,8 @@ class RunnerHardeningTests(unittest.TestCase):
                 check=True,
             )
 
-            # 2. Blocked shell bypass (python3 -c reading governed app.py) -> hook_blocked, NEVER executed!
-            py_cmd = "python3 -c 'from pathlib import Path; print(Path(\"app.py\").read_text())'"
+            # 2. Blocked shell write bypass (redirecting into governed app.py) -> hook_blocked, NEVER executed!
+            py_cmd = "echo 'x = 1' > app.py"
             py_hook = json.loads(
                 subprocess.run(
                     ["python3", str(ws / ".agents" / "bench_arm_guard.py")],
@@ -2393,7 +2393,7 @@ class RunnerHardeningTests(unittest.TestCase):
             rows = [_mk_row("gemini_native", 0), _mk_row("gemini_aice_mcp", 2)]
             raw_jsonl.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
             out_md = Path(td) / "REPORT.md"
-            md = report.generate_report(raw_jsonl, {"git_commit": "abc123", "git_dirty": False, "aice_version": "0.9.59", "aice_binary_sha256": "deadbeef" * 8}, out_md)
+            md = report.generate_report(raw_jsonl, {"git_commit": "abc123", "git_dirty": False, "aice_version": "0.9.60", "aice_binary_sha256": "deadbeef" * 8}, out_md)
             self.assertIn("Host Tool Err", md, "REPORT.md Section 4 must expose Host Tool Err column")
             self.assertIn("host=2", md, "REPORT.md Scorecard must surface host_tool_call_errors")
             self.assertIn("0 (0/2)", md, "REPORT.md tables must surface host_tool_call_errors")

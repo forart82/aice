@@ -116,7 +116,7 @@ def _run_firewall_rejection_check(
                 env_overrides=env_overrides,
             )
             _assert_no_panic(res, dest_rel)
-            assert_exit_code(res, 1, f"firewall reject {dest_rel}")
+            assert_exit_code(res, 2, f"firewall reject {dest_rel}")
             _assert_has_diagnostic(res, f"firewall reject {dest_rel}")
             assert_disk_unchanged(sb, before, context=f"firewall reject {dest_rel}")
 
@@ -494,7 +494,7 @@ class TestTier2F02PipelineAndBinaryBoundaries(unittest.TestCase):
                 sb, "src/does_not_exist.ts", code="export const x = 1;\n"
             )
             _assert_no_panic(r_splice, "splice missing without --create")
-            assert_exit_code(r_splice, 1, "splice missing without --create")
+            assert_exit_code(r_splice, 2, "splice missing without --create")
             _assert_has_diagnostic(r_splice, "splice missing without --create")
             assert_disk_file_absent(sb, "src/does_not_exist.ts")
             assert_disk_unchanged(sb, before)
@@ -807,7 +807,7 @@ class TestTier2F05R5WebScriptDataFirewalls(unittest.TestCase):
                 code="export function ok(): number {\n  const b = ;\n  return b;\n}",
             )
             _assert_no_panic(res, "pre-broken TS error delta")
-            assert_exit_code(res, 1, "pre-broken TS error delta")
+            assert_exit_code(res, 2, "pre-broken TS error delta")
             assert_disk_unchanged(sb, before, context="pre-broken TS error delta")
 
     @e2e_case(
@@ -1182,7 +1182,7 @@ class TestTier2F07AstSlicingBoundaries(unittest.TestCase):
                 sb, "src/math.ts", symbol="L50-L10", code="// invalid\n"
             )
             _assert_no_panic(r_splice_inv, "inverted splice :L50-L10")
-            assert_exit_code(r_splice_inv, 1, "inverted splice :L50-L10")
+            assert_exit_code(r_splice_inv, 2, "inverted splice :L50-L10")
             assert_disk_unchanged(sb, before)
 
     @e2e_case(
@@ -1269,9 +1269,14 @@ class TestTier2F08DependencyGraphBoundaries(unittest.TestCase):
             assert_stdout_contains(res, "pingA")
             assert_stdout_contains(res, "pingB")
             self.assertEqual(
-                res.stdout.count("src/cycle_a.ts"),
+                res.stdout.count("// file: src/cycle_a.ts"),
                 1,
-                f"Expected cycle_a.ts emitted once, got stdout={res.stdout!r}",
+                f"Expected cycle_a.ts file section emitted once, got stdout={res.stdout!r}",
+            )
+            self.assertEqual(
+                res.stdout.count("// file: src/cycle_b.ts"),
+                1,
+                f"Expected cycle_b.ts file section emitted once, got stdout={res.stdout!r}",
             )
 
     @e2e_case(
@@ -1343,7 +1348,7 @@ class TestTier2F08DependencyGraphBoundaries(unittest.TestCase):
                 deps=True,
             )
             assert_exit_code(res, 0, "diamond graph")
-            self.assertEqual(res.stdout.count("src/a_base.ts"), 1)
+            self.assertEqual(res.stdout.count("// file: src/a_base.ts"), 1)
             pos_a = res.stdout.index("DiamondRoot")
             pos_b = res.stdout.index("leftTag")
             pos_c = res.stdout.index("rightTag")
@@ -1382,19 +1387,19 @@ class TestTier2F08DependencyGraphBoundaries(unittest.TestCase):
             )
             assert_exit_code(r_d0, 0, "-d 0")
             assert_stdout_contains(r_d0, "invokeEntry")
-            assert_stdout_not_contains(r_d0, "src/handler.ts", "-d 0 excludes hop-1")
-            assert_stdout_not_contains(r_d0, "src/service.ts", "-d 0 excludes hop-2")
-            assert_stdout_not_contains(r_d0, "src/types.ts", "-d 0 excludes hop-2")
+            assert_stdout_not_contains(r_d0, "// file: src/handler.ts", "-d 0 excludes hop-1 body")
+            assert_stdout_not_contains(r_d0, "// file: src/service.ts", "-d 0 excludes hop-2 body")
+            assert_stdout_not_contains(r_d0, "// file: src/types.ts", "-d 0 excludes hop-2 body")
             assert_stdout_not_contains(r_d0, "LedgerService", "-d 0 excludes hop-1/hop-2")
 
             r_d1 = adapter.read_file(
                 sb, "src/entry.ts", deps=True, extra_flags=["-d", "1"]
             )
             assert_exit_code(r_d1, 0, "-d 1")
-            assert_stdout_contains(r_d1, "src/handler.ts", "-d 1 includes hop-1")
+            assert_stdout_contains(r_d1, "// file: src/handler.ts", "-d 1 includes hop-1")
             assert_stdout_contains(r_d1, "handleTransfer", "-d 1 includes hop-1")
-            assert_stdout_not_contains(r_d1, "src/service.ts", "-d 1 excludes hop-2")
-            assert_stdout_not_contains(r_d1, "src/types.ts", "-d 1 excludes hop-2")
+            assert_stdout_not_contains(r_d1, "// file: src/service.ts", "-d 1 excludes hop-2 body")
+            assert_stdout_not_contains(r_d1, "// file: src/types.ts", "-d 1 excludes hop-2 body")
             assert_stdout_not_contains(
                 r_d1, "class LedgerService", "-d 1 excludes hop-2 definition"
             )
@@ -1693,7 +1698,7 @@ class TestTier2F11SingleSpliceBoundaries(unittest.TestCase):
                 sb, "src/app.ts", symbol="L12-L15", code=truncated
             )
             _assert_no_panic(res, "half-open :L12-L15")
-            assert_exit_code(res, 1, "half-open :L12-L15")
+            assert_exit_code(res, 2, "half-open :L12-L15")
             assert_disk_unchanged(sb, before)
 
     @e2e_case(
@@ -1738,7 +1743,7 @@ class TestTier2F11SingleSpliceBoundaries(unittest.TestCase):
             )
             res = adapter.splice_single(sb, "src/dup.ts", code=hunk)
             _assert_no_panic(res, "ambiguous hunk")
-            assert_exit_code(res, 1, "ambiguous hunk")
+            assert_exit_code(res, 2, "ambiguous hunk")
             assert_disk_unchanged(sb, before)
 
     @e2e_case(
@@ -1766,7 +1771,7 @@ class TestTier2F11SingleSpliceBoundaries(unittest.TestCase):
             )
             res = adapter.splice_single(sb, "src/math.ts", code=hunk)
             _assert_no_panic(res, "non-matching hunk")
-            assert_exit_code(res, 1, "non-matching hunk")
+            assert_exit_code(res, 2, "non-matching hunk")
             assert_disk_unchanged(sb, before)
 
     @e2e_case(
@@ -1790,7 +1795,7 @@ class TestTier2F11SingleSpliceBoundaries(unittest.TestCase):
                 code="export const clobbered = true;\n",
             )
             _assert_no_panic(res, "--create existing")
-            assert_exit_code(res, 1, "--create existing")
+            assert_exit_code(res, 2, "--create existing")
             assert_disk_unchanged(sb, before)
 
     @e2e_case(
@@ -1872,8 +1877,8 @@ class TestTier2F12BatchWriteRollbackBoundaries(unittest.TestCase):
         case_id="T2-F12-01",
         tier=2,
         feature="F12",
-        title="Multi-file --stdin failure on final target rolls back --create and prior splice",
-        tags=("batch-write", "rollback", "FW-05"),
+        title="Multi-file --stdin partial commit writes valid targets and keeps syntax-broken target untouched",
+        tags=("batch-write", "partial-commit", "FW-05"),
     )
     def test_multifile_stdin_rollback_create_and_prior_splice(self) -> None:
         adapter = AiceAdapter()
@@ -1881,10 +1886,10 @@ class TestTier2F12BatchWriteRollbackBoundaries(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("graph/math.ts", "src/math.ts")
             sb.seed_fixture("r5/valid/sample.rs", "src/sample.rs")
-            before = sb.snapshot_tree()
+            rs_before = sb.read_bytes("src/sample.rs")
 
             stream = (
-                "=== src/created_should_rollback.ts ===\n"
+                "=== src/created_valid.ts ===\n"
                 "export const created = true;\n"
                 "=== src/math.ts:Calculator.add ===\n"
                 "  public add(a: number, b: number): CalcResult {\n"
@@ -1897,10 +1902,14 @@ class TestTier2F12BatchWriteRollbackBoundaries(unittest.TestCase):
                 "}\n"
             )
             res = adapter.splice_heredoc(sb, stream)
-            _assert_no_panic(res, "multi-file rollback")
-            assert_exit_code(res, 1, "multi-file rollback")
-            assert_disk_file_absent(sb, "src/created_should_rollback.ts")
-            assert_disk_unchanged(sb, before)
+            _assert_no_panic(res, "multi-file partial commit")
+            assert_exit_code(res, 1, "multi-file partial commit")
+            self.assertIn("export const created = true;", sb.read_text("src/created_valid.ts"))
+            self.assertIn("value: a + b + 99", sb.read_text("src/math.ts"))
+            self.assertEqual(sb.read_bytes("src/sample.rs"), rs_before)
+            combined = res.stdout + res.stderr
+            self.assertIn("PARTIAL 2/3 written", combined)
+            self.assertIn("ERR src/sample.rs:", combined)
 
     @e2e_case(
         case_id="T2-F12-02",
@@ -2051,7 +2060,7 @@ class TestTier2F12BatchWriteRollbackBoundaries(unittest.TestCase):
                 sb, "src/sample.rs", symbol="accumulate_delta", code=bad_rs
             )
             _assert_no_panic(res, "Line:Col diagnostic")
-            assert_exit_code(res, 1, "Line:Col diagnostic")
+            assert_exit_code(res, 2, "Line:Col diagnostic")
             assert_disk_unchanged(sb, before)
 
             diag = _assert_has_diagnostic(res, "Line:Col diagnostic")
@@ -2171,8 +2180,8 @@ class TestTier2F13McpServerBoundaries(unittest.TestCase):
         case_id="T2-F13-04",
         tier=2,
         feature="F13",
-        title="MCP aice_splice multi-file stream failure returns isError:true and rolls back all targets",
-        tags=("mcp", "rollback", "batch-write"),
+        title="MCP aice_splice multi-file partial failure returns isError:true, writes valid files, keeps broken untouched",
+        tags=("mcp", "partial-commit", "batch-write"),
     )
     def test_mcp_multifile_rollback_returns_is_error(self) -> None:
         adapter = AiceAdapter()
@@ -2180,10 +2189,10 @@ class TestTier2F13McpServerBoundaries(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_fixture("graph/math.ts", "src/math.ts")
             sb.seed_fixture("r5/valid/sample.rs", "src/sample.rs")
-            before = sb.snapshot_tree()
+            rs_before = sb.read_bytes("src/sample.rs")
 
             stream = (
-                "=== src/mcp_created_rollback.ts ===\n"
+                "=== src/mcp_created_valid.ts ===\n"
                 "export const created = 1;\n"
                 "=== src/math.ts:Calculator.add ===\n"
                 "  public add(a: number, b: number): CalcResult {\n"
@@ -2197,9 +2206,10 @@ class TestTier2F13McpServerBoundaries(unittest.TestCase):
             )
             resp, sess = adapter.mcp_call(sb, "aice_splice", {"code": stream})
             self.assertEqual(sess.exit_code, 0, sess.stderr)
-            assert_mcp_tool_error(resp)
-            assert_disk_file_absent(sb, "src/mcp_created_rollback.ts")
-            assert_disk_unchanged(sb, before)
+            assert_mcp_tool_error(resp, "PARTIAL 2/3 written")
+            self.assertIn("export const created = 1;", sb.read_text("src/mcp_created_valid.ts"))
+            self.assertIn("value: a + b + 5", sb.read_text("src/math.ts"))
+            self.assertEqual(sb.read_bytes("src/sample.rs"), rs_before)
 
     @e2e_case(
         case_id="T2-F13-05",
