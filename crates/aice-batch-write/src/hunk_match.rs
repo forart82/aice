@@ -3,6 +3,7 @@ use std::path::Path;
 use aice_ast_engine::DefaultSyntaxFirewall;
 use aice_lang_registry::{FirewallVerdict, LanguageId, SyntaxFirewall};
 
+use crate::diagnostics::format_firewall_diagnostics;
 use crate::hunk::HunkBlock;
 pub use crate::hunk_adapt::slice_enclosing;
 use crate::hunk_adapt::{
@@ -10,9 +11,10 @@ use crate::hunk_adapt::{
     split_hunk_lines, trim_symmetric_blank_edges,
 };
 use crate::hunk_diag::{
-    disambiguate_by_hint, find_inline_collapse_ws_hits, format_ambiguous, format_no_match,
-    leading_ws, splice_inline_span, try_multiline_inline_match,
+    disambiguate_by_hint, find_inline_collapse_ws_hits, format_ambiguous, leading_ws,
+    splice_inline_span, try_multiline_inline_match,
 };
+use crate::hunk_mismatch::format_no_match;
 use crate::hunk_structural::find_structural_match;
 use crate::types::{join_lines_keep, split_lines_keep};
 
@@ -38,14 +40,22 @@ struct HunkEnv<'a> {
     has_bom: bool,
 }
 
-fn passes_firewall(next_lines: &[String], trailing_nl: bool, env: &HunkEnv<'_>) -> bool {
+fn check_firewall(
+    next_lines: &[String],
+    trailing_nl: bool,
+    env: &HunkEnv<'_>,
+) -> Result<(), (String, Vec<aice_lang_registry::FirewallDiagnostic>)> {
     let candidate = join_lines_keep(next_lines, trailing_nl, env.eol);
     let bom = if env.has_bom && env.ctx.full_before.is_empty() { "\u{FEFF}" } else { "" };
     let full_candidate = format!("{bom}{}{}{}", env.ctx.full_before, candidate, env.ctx.full_after);
-    matches!(
-        DefaultSyntaxFirewall.verify_incremental(env.ctx.orig_disk, &full_candidate, env.path, env.lang),
-        FirewallVerdict::Valid
-    )
+    match DefaultSyntaxFirewall.verify_incremental(env.ctx.orig_disk, &full_candidate, env.path, env.lang) {
+        FirewallVerdict::Valid => Ok(()),
+        FirewallVerdict::Invalid { diagnostics } => Err((full_candidate, diagnostics)),
+    }
+}
+
+fn passes_firewall(next_lines: &[String], trailing_nl: bool, env: &HunkEnv<'_>) -> bool {
+    check_firewall(next_lines, trailing_nl, env).is_ok()
 }
 
 fn resolve_span_hits(
@@ -177,8 +187,7 @@ fn try_apply_search(
             .filter(|&i| (0..m).all(|k| collapse_ws(&scope_lines[i + k]) == s_col[k]))
             .map(|i| (i, i + m))
             .collect();
-        if t6.len() > 1 { return Err(format_ambiguous(&t6, scope_lines, offset, path)); }
-        if let Some(&(s, e)) = t6.first() {
+        if let Some((s, e)) = resolve_span_hits(&t6, hint_line, scope_lines, orig_lines, env)? {
             let adapted = adapt_repl_indent(repl, &scope_lines[s..e], search, false);
             let (next_lines, next_orig) = replace_span(scope_lines, orig_lines, s, e, adapted);
             if passes_firewall(&next_lines, trailing_nl, env) {
@@ -217,11 +226,8 @@ fn try_apply_search(
     {
         let adapted = adapt_repl_indent(repl, &scope_lines[s..e], search, false);
         let (next_lines, next_orig) = replace_span(scope_lines, orig_lines, s, e, adapted);
-        if !passes_firewall(&next_lines, trailing_nl, env) {
-            return Err(format!(
-                "SyntaxFirewall rejected structural hunk splice in {}: replacement introduces syntax errors",
-                path.display()
-            ));
+        if let Err((full_cand, diags)) = check_firewall(&next_lines, trailing_nl, env) {
+            return Err(format_firewall_diagnostics(path, env.lang, &full_cand, &diags));
         }
         return Ok(Some((next_lines, next_orig)));
     }
@@ -234,6 +240,8 @@ fn apply_single_hunk(
     trailing_nl: bool,
     hunk: &HunkBlock,
     env: &HunkEnv<'_>,
+    hunk_idx: usize,
+    total_hunks: usize,
 ) -> Result<HunkMatchLines, String> {
     let clean_search = hunk.search.strip_prefix('\u{FEFF}').unwrap_or(&hunk.search);
     let raw_search = split_hunk_lines(clean_search);
@@ -263,7 +271,7 @@ fn apply_single_hunk(
     )? {
         return Ok(res);
     }
-    Err(format_no_match(&search, &scope_lines, env.offset, env.path))
+    Err(format_no_match(&search, &scope_lines, env.offset, env.path, env.lang, hunk_idx, total_hunks))
 }
 
 pub fn apply_hunk_blocks(
@@ -280,8 +288,9 @@ pub fn apply_hunk_blocks(
     let env = HunkEnv { path, lang, eol, offset: scope_line_offset, ctx, has_bom };
     let (mut lines, trailing_nl) = split_lines_keep(clean_scope);
     let mut orig_lines: Vec<Option<usize>> = (0..lines.len()).map(|i| Some(i + scope_line_offset)).collect();
-    for h in hunks {
-        (lines, orig_lines) = apply_single_hunk(lines, orig_lines, trailing_nl, h, &env)?;
+    let total = hunks.len();
+    for (idx, h) in hunks.iter().enumerate() {
+        (lines, orig_lines) = apply_single_hunk(lines, orig_lines, trailing_nl, h, &env, idx + 1, total)?;
     }
     let mut out = join_lines_keep(&lines, trailing_nl, eol);
     if has_bom && !out.is_empty() && !out.starts_with('\u{FEFF}') {

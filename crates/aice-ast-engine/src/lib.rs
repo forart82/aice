@@ -66,6 +66,8 @@ pub mod element_index;
 mod firewall;
 mod firewall_aice;
 mod firewall_delim;
+mod firewall_sfc;
+mod firewall_sfc_scan;
 mod firewall_span;
 pub mod git_meta;
 mod git_meta_parse;
@@ -86,6 +88,7 @@ mod ts_pool;
 use aice_lang_registry::{AdapterLookup, AstSlicer, LanguageAdapter, LanguageId};
 
 pub use firewall::DefaultSyntaxFirewall;
+pub use firewall_sfc::{is_sfc_path, sfc_lang_label};
 pub use traits::{AdapterBundle, SyntaxIssue};
 pub use ts_pool::{ALL_GRAMMAR_SLOTS, GrammarSlot, ParserPool, parse_slot, parse_tree_sitter};
 

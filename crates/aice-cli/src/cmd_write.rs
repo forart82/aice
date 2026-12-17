@@ -6,7 +6,7 @@ use aice_governance::{
     has_regex_selector_part, split_target_selector_in_dir,
 };
 use aice_pipeline::{
-    DefaultPipelineExecutor, PipelineExecutor, StdoutWriter, has_write_targets,
+    DefaultPipelineExecutor, PipelineError, PipelineExecutor, StdoutWriter, has_write_targets,
     is_disallowed_write_selector, meter_and_seal, validate_raw_write_target,
     validate_write_op_selectors,
 };
@@ -16,7 +16,9 @@ use crate::{record_batch_error_only, record_write_failure};
 
 use crate::cli::CliParseError;
 use crate::cli_flags::take_opt_val;
-use crate::cmd_write_quotes::{normalize_quoted_heredoc_headers, unquote_target_spec};
+use crate::cmd_write_quotes::{
+    format_governance_err, format_pre_tx_err, normalize_quoted_heredoc_headers, unquote_target_spec,
+};
 use crate::cmd_write_targets::{
     consume_stdin_flag, empty_write_op, has_pending_manifest_target, is_batch_write_op,
     populate_stdin_payload, read_stdin_payload, resolve_manifest_files, should_consume_delete_arg,
@@ -183,16 +185,19 @@ where
             validate_raw_write_target(&raw_path, cwd).map_err(CliParseError::Message)?;
         }
         if let (file, Some(sel)) = split_target_selector_in_dir(&raw_path, cwd) {
+            let loc = if file.is_empty() { raw_path.as_str() } else { file };
             if !op.dry_run && (has_regex_selector_part(sel) || is_disallowed_write_selector(sel)) {
-                return Err(CliParseError::Message(format!(
-                    "regex selector '{sel}' is not supported for splice target '{raw_path}'"
+                return Err(CliParseError::Message(format_pre_tx_err(
+                    loc,
+                    &format!("regex selector '{sel}' is not supported for splice target '{raw_path}'"),
                 )));
             }
             if let Some(existing) = &op.symbol
                 && existing != sel
             {
-                return Err(CliParseError::Message(format!(
-                    "conflicting symbol '{existing}' and selector '{sel}' on target '{raw_path}'"
+                return Err(CliParseError::Message(format_pre_tx_err(
+                    loc,
+                    &format!("conflicting symbol '{existing}' and selector '{sel}' on target '{raw_path}'"),
                 )));
             }
             op.path = Some(PathBuf::from(file));
@@ -215,8 +220,10 @@ where
         && let Some(ref sym) = op.symbol
         && (has_regex_selector_part(sym) || is_disallowed_write_selector(sym))
     {
-        return Err(CliParseError::Message(format!(
-            "regex selector '{sym}' is not supported for splice"
+        let loc = op.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "<splice>".into());
+        return Err(CliParseError::Message(format_pre_tx_err(
+            &loc,
+            &format!("regex selector '{sym}' is not supported for splice"),
         )));
     }
     if !has_pending_manifest_target(&op) {
@@ -224,10 +231,10 @@ where
             validate_write_op_selectors(cwd, &op).map_err(CliParseError::Message)?;
         }
         if !has_write_targets(&op) {
-            return Err(CliParseError::Message(
-                "splice requires a target file, --batch, --edits, or heredoc --code targets"
-                    .to_string(),
-            ));
+            return Err(CliParseError::Message(format_pre_tx_err(
+                "<splice>",
+                "splice requires a target file, --batch, --edits, or heredoc --code targets",
+            )));
         }
     }
     op.target_paths = op.path.iter().cloned().collect();
@@ -240,13 +247,14 @@ pub(crate) fn run_write(mut op: WriteOp, cwd: &Path) -> i32 {
     let mut is_batch = is_batch_write_op(&op);
     if let Err(e) = resolve_manifest_files(&mut op, cwd) {
         let is_disabled = matches!(e, GovernanceError::Disabled);
-        let msg = e.to_string();
+        let msg = format_governance_err(&e, &label, cwd);
         eprintln!("{msg}");
         record_write_failure(cwd, op_kind, OutputSurface::Cli, &label, &msg, None, op.dry_run, is_batch, is_disabled);
         return 1;
     }
     is_batch |= is_batch_write_op(&op);
     if let Err(msg) = validate_write_op_selectors(cwd, &op) {
+        let msg = format_pre_tx_err(&label, &msg);
         eprintln!("{msg}");
         record_write_failure(cwd, op_kind, OutputSurface::Cli, &label, &msg, None, op.dry_run, is_batch, false);
         return 1;
@@ -268,7 +276,8 @@ pub(crate) fn run_write(mut op: WriteOp, cwd: &Path) -> i32 {
                 StdoutWriter::emit(metered)
             }
             Err(e) => {
-                let msg = e.to_string();
+                let raw = match &e { PipelineError::Execution(m) => m.as_str() };
+                let msg = format_pre_tx_err(&label, raw);
                 eprintln!("{msg}");
                 record_write_failure(cwd, op_kind, OutputSurface::Cli, &label, &msg, wasted.as_deref(), dry_run, is_batch, false);
                 1
@@ -276,7 +285,7 @@ pub(crate) fn run_write(mut op: WriteOp, cwd: &Path) -> i32 {
         },
         Err(e) => {
             let is_disabled = matches!(e, GovernanceError::Disabled);
-            let msg = e.to_string();
+            let msg = format_governance_err(&e, &label, cwd);
             eprintln!("{msg}");
             record_write_failure(cwd, op_kind, OutputSurface::Cli, &label, &msg, wasted.as_deref(), dry_run, is_batch, is_disabled);
             1

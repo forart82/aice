@@ -36,7 +36,11 @@ impl SyntaxFirewall for DefaultSyntaxFirewall {
         with_parser_pool(|pool| {
             let Some(base) = baseline_native else {
                 let (cand_spans, cand_tree) = collect_lang_spans_with_tree(lang, candidate_native, path, pool);
-                let cand_spans = refine_error_spans(lang, candidate_native, path, None, cand_tree.as_ref(), cand_spans, pool);
+                let cand_spans = if lang == LanguageId::PlainText && crate::firewall_sfc::is_sfc_path(path) {
+                    cand_spans
+                } else {
+                    refine_error_spans(lang, candidate_native, path, None, cand_tree.as_ref(), cand_spans, pool)
+                };
                 return verdict_from_spans(candidate_native, cand_spans);
             };
             let (base_spans, base_tree) = collect_lang_spans_with_tree(lang, base, path, pool);
@@ -46,7 +50,11 @@ impl SyntaxFirewall for DefaultSyntaxFirewall {
                 collect_lang_spans_with_tree(lang, candidate_native, path, pool)
             };
             if base_spans.is_empty() {
-                let cand_spans = refine_error_spans(lang, candidate_native, path, Some(base), cand_tree.as_ref(), cand_spans, pool);
+                let cand_spans = if lang == LanguageId::PlainText && crate::firewall_sfc::is_sfc_path(path) {
+                    cand_spans
+                } else {
+                    refine_error_spans(lang, candidate_native, path, Some(base), cand_tree.as_ref(), cand_spans, pool)
+                };
                 return verdict_from_spans(candidate_native, cand_spans);
             }
             verify_prebroken_delta(lang, path, pool, base, candidate_native, &base_spans, &cand_spans, base_tree.as_ref())
@@ -79,6 +87,9 @@ fn collect_lang_spans_with_tree(
 ) -> (Vec<ErrorSpan>, Option<tree_sitter::Tree>) {
     use LanguageId::*;
     match lang {
+        PlainText if crate::firewall_sfc::is_sfc_path(path) => {
+            (crate::firewall_sfc::verify_sfc_spans(src, path, pool), None)
+        }
         PlainText => (Vec::new(), None),
         Aice => (crate::firewall_aice::verify_aice_spans(src), None),
         AnsiSql | PostgreSql | MySql | Sqlite | TSql | Prisma | GraphQl | Cypher

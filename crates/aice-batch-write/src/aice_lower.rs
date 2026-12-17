@@ -86,8 +86,16 @@ pub(crate) fn format_native_only_ir_error(
     line: usize,
     marker: &str,
 ) -> String {
+    let hint = match (lang, marker) {
+        (LanguageId::Go, "'::=' binding") => {
+            " (in Go use ':=' instead of '::=', 'func' instead of 'fn ...:', 'return' instead of 'ret')"
+        }
+        (_, "'::=' binding") => " (use native variable declaration instead of AICE IR '::=')",
+        (_, "'ret ' statement") => " (use native 'return' instead of AICE IR 'ret')",
+        _ => "",
+    };
     format!(
-        "Native-only write rejected AICE IR in {}:L{} ({}, detected {marker}): aice splice accepts native {} source code directly (plus active project $idiom(...) macros). Rewrite this edit in native {}.",
+        "Native-only write rejected AICE IR in {}:L{} ({}, detected {marker}): aice splice accepts native {} source code directly (plus active project $idiom(...) macros). Rewrite this edit in native {}{hint}.",
         display_path.display(),
         line.max(1),
         lang.canonical_name(),

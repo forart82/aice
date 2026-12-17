@@ -33,7 +33,11 @@ pub(crate) fn run(
             .find(|ap| ap.requested == abs || ap.canonical == abs)
         {
             let content = std::fs::read_to_string(&auth.canonical).map_err(|e| {
-                PipelineError::Execution(format!("failed to read --from {}: {e}", from.display()))
+                PipelineError::Execution(format!(
+                    "ERR {}:1:1 - failed to read --from {}: {e}",
+                    from.display(),
+                    from.display()
+                ))
             })?;
             effective_op.code = Some(content);
         }

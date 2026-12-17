@@ -1,8 +1,16 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use aice_ast_engine::is_sfc_path;
 use aice_governance::WriteOp;
-use aice_lang_registry::detect_language;
+use aice_lang_registry::{LanguageId, detect_language};
+
+const PLAINTEXT_DISCLOSURE: &str = " [PlainText: binary/size checked; no AST grammar]";
+
+fn is_unparsed_plaintext(vf: &VirtualFile) -> bool {
+    detect_language(&vf.canonical, &vf.current) == LanguageId::PlainText
+        && !is_sfc_path(&vf.canonical)
+}
 
 use crate::aice_lower::decompile_to_aice;
 use crate::diagnostics::format_context_window;
@@ -49,7 +57,7 @@ fn extract_line_col_from_error(msg: &str) -> (usize, usize) {
 }
 
 fn split_message_and_context(err: &str) -> (String, String) {
-    for pat in ["\nContext around ", "\nClosest disk context ", "\nMatch #"] {
+    for pat in ["\nContext around ", "\nClosest disk context ", "\nMatch #", "\nHunk payload "] {
         if let Some(pos) = err.find(pat) {
             return (err[..pos].trim().to_string(), err[pos + 1..].to_string());
         }
@@ -200,21 +208,35 @@ pub(crate) fn build_partial_or_final_report(
         json_info = Some(info);
         rendered
     } else if exit_code == 0 {
+        let pt_tag = if committed_vfs.values().any(is_unparsed_plaintext) {
+            PLAINTEXT_DISCLOSURE
+        } else {
+            ""
+        };
         if op.diff {
-            render_dry_run_diff(committed_vfs)
+            let mut diff_out = render_dry_run_diff(committed_vfs);
+            if !pt_tag.is_empty() {
+                diff_out.push_str(&format!("{}\n", pt_tag.trim_start()));
+            }
+            diff_out
         } else if summaries.len() == 1 && committed_vfs.len() == 1 {
             banner_needs_tokens = true;
-            format!("{pfx}OK {} ({TOKENS_SAVED_PLACEHOLDER}t)\n", summaries[0].file_rel)
+            format!("{pfx}OK {} ({TOKENS_SAVED_PLACEHOLDER}t){pt_tag}\n", summaries[0].file_rel)
         } else {
             banner_needs_tokens = true;
-            format!("{pfx}OK {written_n}/{total_files} ({TOKENS_SAVED_PLACEHOLDER}t)\n")
+            format!("{pfx}OK {written_n}/{total_files} ({TOKENS_SAVED_PLACEHOLDER}t){pt_tag}\n")
         }
     } else if exit_code == 1 {
         banner_needs_tokens = true;
         let mut out = String::new();
         if op.diff { out.push_str(&render_dry_run_diff(committed_vfs)); }
         out.push_str(&format!("{pfx}PARTIAL {written_n}/{total_files} written ({TOKENS_SAVED_PLACEHOLDER}t)\n"));
-        for wf in &written_files { out.push_str(&format!("OK {wf}\n")); }
+        for p in written_order {
+            if let Some(vf) = committed_vfs.get(p) {
+                let tag = if is_unparsed_plaintext(vf) { PLAINTEXT_DISCLOSURE } else { "" };
+                out.push_str(&format!("OK {}{tag}\n", vf.rel_label));
+            }
+        }
         for f in &failed_files { out.push_str(&format_failure_block(f)); }
         out
     } else {

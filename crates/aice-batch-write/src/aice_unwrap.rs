@@ -75,7 +75,11 @@ fn strip_code_comments_and_strings(raw: &str, lang: LanguageId) -> Vec<(usize, S
             continue;
         }
         if in_bt {
-            if b == b'\\' && i + 1 < bytes.len() && bytes[i + 1] != b'\n' {
+            if lang != LanguageId::Go
+                && b == b'\\'
+                && i + 1 < bytes.len()
+                && bytes[i + 1] != b'\n'
+            {
                 i += 2;
             } else if b == b'`' {
                 in_bt = false;
@@ -267,7 +271,9 @@ pub(crate) fn detect_aice_ir_marker(
         }
         let is_first = !first_code_seen;
         first_code_seen = true;
+        let is_indented = line.starts_with([' ', '\t']);
         if allow_module_check
+            && (!is_indented || syntax_failed)
             && (!is_markup_or_data || is_first || syntax_failed)
             && is_aice_module_header_line(t)
         {
