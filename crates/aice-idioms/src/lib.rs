@@ -1,6 +1,7 @@
 pub mod expand;
 pub mod fold;
 mod json_mini;
+mod lexer_util;
 pub mod scan;
 pub mod schema;
 mod schema_parse;
@@ -38,7 +39,7 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
 /// Formats Tier-A pinned idioms into a compact prefix table (e.g. `<= 150` BPE tokens)
 /// for `AGENTS.md` (`rules_markdown.rs`) and MCP `InitializeResult.instructions`.
 pub fn format_pinned_idiom_table(idioms: &IdiomSet, max_bpe_tokens: usize) -> Option<String> {
-    if !idioms.enabled {
+    if !idioms.enabled || max_bpe_tokens == 0 {
         return None;
     }
     let mut pinned = idioms.pinned();
@@ -52,6 +53,9 @@ pub fn format_pinned_idiom_table(idioms: &IdiomSet, max_bpe_tokens: usize) -> Op
             .then_with(|| a.name.cmp(&b.name))
     });
     let mut out = String::from("## Pinned Project Idioms (auto-expanded on splice)\n");
+    if count_bpe_tokens(&out) >= max_bpe_tokens {
+        return None;
+    }
     let mut added = 0usize;
     for def in pinned.into_iter().take(8) {
         let summary = def
@@ -61,13 +65,36 @@ pub fn format_pinned_idiom_table(idioms: &IdiomSet, max_bpe_tokens: usize) -> Op
             .map(|s| format!("{} — {}", def.signature(), s.trim()))
             .unwrap_or_else(|| def.compact_legend_entry());
         let candidate = format!("{out}- `{summary}`\n");
-        if count_bpe_tokens(&candidate) > max_bpe_tokens && added > 0 {
-            break;
+        if count_bpe_tokens(&candidate) <= max_bpe_tokens {
+            out = candidate;
+            added += 1;
+            continue;
         }
-        out = candidate;
-        added += 1;
+        if let Some(fitted) = fit_truncated_bullet(&out, &summary, max_bpe_tokens) {
+            out = fitted;
+            added += 1;
+        }
+        break;
     }
     (added > 0).then_some(out)
+}
+
+fn fit_truncated_bullet(prefix: &str, summary: &str, max_bpe_tokens: usize) -> Option<String> {
+    let chars: Vec<char> = summary.chars().collect();
+    let (mut lo, mut hi, mut best) = (1usize, chars.len(), None);
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let cut: String = chars[..mid].iter().collect();
+        let cand = format!("{prefix}- `{cut}...`\n");
+        if count_bpe_tokens(&cand) <= max_bpe_tokens {
+            best = Some(cand);
+            lo = mid + 1;
+        } else {
+            if mid == 0 { break; }
+            hi = mid - 1;
+        }
+    }
+    best
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +123,7 @@ pub fn index_idiom_occurrences(
             if !def.matches_lang(lang) {
                 continue;
             }
-            for m in template::find_template_matches(&lines, &def.template, &def.params) {
+            for m in template::find_template_matches(&lines, &def.template, &def.params, lang) {
                 index.entry(def.name.clone()).or_default().push(IdiomOccurrence {
                     idiom_name: def.name.clone(),
                     file: rel_path.to_string(),

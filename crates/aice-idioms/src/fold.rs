@@ -100,7 +100,7 @@ pub fn fold_text(text: &str, idioms: &IdiomSet, opts: &mut FoldOpts<'_>) -> Fold
 
     for def in defs {
         let mut occs: Vec<CandidateOcc> = Vec::new();
-        for m in find_template_matches(&lines, &def.template, &def.params) {
+        for m in find_template_matches(&lines, &def.template, &def.params, opts.lang) {
             if (m.start_idx..=m.end_idx).any(|idx| occupied[idx]) {
                 continue;
             }

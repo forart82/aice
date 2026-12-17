@@ -168,14 +168,18 @@ pub(crate) fn parse_idioms_json_impl(raw: &str) -> Result<IdiomSet, String> {
     Ok(parse_idioms_json_detailed(raw)?.0)
 }
 
-pub(crate) fn parse_legacy_config_idioms_impl(raw: &str) -> Result<IdiomSet, String> {
+pub(crate) fn parse_legacy_config_idioms_detailed(raw: &str) -> Result<(IdiomSet, Option<bool>), String> {
     let val = parse_jsonc(raw)?;
-    let Some(root) = val.as_obj() else { return Ok(IdiomSet::default()); };
+    let Some(root) = val.as_obj() else { return Ok((IdiomSet::default(), None)); };
     let explicit_enabled = root.get("idiomsEnabled").and_then(JsonVal::as_bool);
     let mut idioms = Vec::new();
     if let Some(sub) = root.get("idioms") {
         collect_idiom_collection(sub, &mut idioms);
     }
     let enabled = explicit_enabled.unwrap_or(!idioms.is_empty());
-    Ok(IdiomSet { enabled, idioms })
+    Ok((IdiomSet { enabled, idioms }, explicit_enabled))
+}
+
+pub(crate) fn parse_legacy_config_idioms_impl(raw: &str) -> Result<IdiomSet, String> {
+    Ok(parse_legacy_config_idioms_detailed(raw)?.0)
 }

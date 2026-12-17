@@ -467,3 +467,70 @@ fn multilang_rust_ts_python_roundtrip_and_adversarial_recursion_and_boundary_hyg
         }
     }
 }
+
+#[test]
+fn redteam_pinned_cap_rust_lifetimes_and_opt_out_precedence() {
+    // 1. Hostile >200-token single pinned idiom must NEVER exceed max_bpe_tokens (150).
+    let long_desc = "verifies session authorization permissions audit telemetry retry backoff and structured error reporting ".repeat(25);
+    let huge_json = format!(
+        r#"{{ "enabled": true, "idioms": {{ "hugeGuard": {{ "params": ["req"], "template": "a\nb\nc\nd\ne", "tier": "pinned", "description": "{long_desc}" }} }} }}"#
+    );
+    let huge_set = parse_idioms_json(&huge_json).unwrap();
+    let tbl = format_pinned_idiom_table(&huge_set, 150).expect("truncated pinned table");
+    assert!(count_bpe_tokens(&tbl) <= 150, "table exceeded 150 BPE tokens: {}", count_bpe_tokens(&tbl));
+    assert!(tbl.contains("$hugeGuard(req)"), "{tbl}");
+    assert!(format_pinned_idiom_table(&huge_set, 5).is_none(), "tiny cap must return None instead of overflowing");
+
+    // 2. Real Rust lifetimes (`'a`, `'static`) in both fold_text and expand_idioms.
+    let rs_set = parse_idioms_json(r#"{
+  "enabled": true,
+  "idioms": {
+    "rsRetry": {
+      "params": ["op", "label"],
+      "template": "for attempt in 0..3 {\n    match {op} {\n        Ok(val) => return Ok(val),\n        Err(err) if attempt == 2 => return Err(format!(\"{}: {}\", {label}, err)),\n        Err(_) => continue,\n    }\n}",
+      "tier": "pinned",
+      "languages": ["rust"]
+    }
+  }
+}"#).unwrap();
+
+    // Expand on same line after `&'a Request` AND with `&'a req` inside call arguments AND char literal `'x'`.
+    let rs_inline_lt = "fn f<'a>(req: &'a Request) -> Result<String, String> { let _ = 'x'; $rsRetry(fetch(&'a req), \"x\") }\n";
+    let exp_lt = expand_idioms(rs_inline_lt, &rs_set, Some("rust"));
+    assert_eq!(exp_lt.expanded_count, 1, "Rust lifetime swallowed $rsRetry:\n{}", exp_lt.text);
+    assert!(exp_lt.text.contains("match fetch(&'a req)"), "{}", exp_lt.text);
+    // Also works when `lang` is None (language-agnostic caller).
+    let exp_lt_none = expand_idioms(rs_inline_lt, &rs_set, None);
+    assert_eq!(exp_lt_none.expanded_count, 1, "lang=None trapped on &'a:\n{}", exp_lt_none.text);
+    assert_eq!(expand_idioms("    $authGuard($req, 'ROLE_ADMIN,SUPER')\n", &make_auth_set("pinned"), None).expanded_count, 1);
+
+    // Fold a Rust block whose argument expression contains `&'a` lifetime annotation (`fetch::<&'a str>(req)`).
+    let rs_fold_lt = "fn load<'a>(req: &'a Request) -> Result<String, String> {\n    for attempt in 0..3 {\n        match fetch::<&'a str>(req) {\n            Ok(val) => return Ok(val),\n            Err(err) if attempt == 2 => return Err(format!(\"{}: {}\", \"load\", err)),\n            Err(_) => continue,\n        }\n    }\n    unreachable!()\n}\n";
+    let mut fopts = FoldOpts::stateless(Some("rust"), &[]);
+    let folded_lt = fold_text(rs_fold_lt, &rs_set, &mut fopts);
+    assert_eq!(folded_lt.folded_count, 1, "fold_text trapped on &'a:\n{}", folded_lt.text);
+    assert!(folded_lt.text.contains("$rsRetry(fetch::<&'a str>(req), \"load\")  # [L2-L8]"), "{}", folded_lt.text);
+    assert_eq!(expand_idioms(&folded_lt.text, &rs_set, Some("rust")).text, rs_fold_lt);
+
+    // 3. Config opt-out precedence: primary `idiomsEnabled: false` preserved when `.aice-idioms.json` omits flag.
+    let dir: PathBuf = std::env::temp_dir().join(format!("aice_idioms_optout_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("aice.config.json"), r#"{ "enabled": true, "idiomsEnabled": false }"#).unwrap();
+    std::fs::write(
+        dir.join(".aice-idioms.json"),
+        r#"{ "idioms": { "guard": { "template": "a\nb\nc\nd\ne", "tier": "pinned" } } }"#,
+    ).unwrap();
+    let optout = load_project_idioms(&dir).expect("load opt-out");
+    assert!(!optout.enabled, "primary idiomsEnabled: false must stay false when companion omits flag");
+    assert!(optout.get("$guard").is_some(), "definitions still parsed");
+
+    // Explicit companion `"enabled": true` re-enables cleanly.
+    std::fs::write(
+        dir.join(".aice-idioms.json"),
+        r#"{ "enabled": true, "idioms": { "guard": { "template": "a\nb\nc\nd\ne", "tier": "pinned" } } }"#,
+    ).unwrap();
+    let reenabled = load_project_idioms(&dir).expect("load re-enabled");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(reenabled.enabled);
+}

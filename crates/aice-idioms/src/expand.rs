@@ -1,3 +1,4 @@
+use crate::lexer_util::is_rust_lifetime_tick;
 use crate::schema::{IdiomSet, ProjectIdiomDefinition};
 use crate::template::render_template;
 
@@ -47,8 +48,8 @@ fn expand_once(src: &str, idioms: &IdiomSet, lang: Option<&str>) -> (String, usi
 
     while i < bytes.len() {
         let b = bytes[i];
-        // Skip string literals verbatim.
-        if matches!(b, b'"' | b'\'' | b'`') {
+        // Skip string/char literals verbatim, but never treat Rust lifetimes (`'a`/`'static`) as strings.
+        if matches!(b, b'"' | b'`') || (b == b'\'' && !is_rust_lifetime_tick(src, i, lang)) {
             let end = skip_quoted(src, i, b);
             out.push_str(&src[i..end]);
             i = end;
@@ -146,14 +147,14 @@ fn try_match_call<'a>(
     }
     let name = &src[dollar_pos..end];
     let def = idioms.idioms.iter().find(|d| d.name == name && d.matches_lang(lang))?;
-    let (args, close_pos) = parse_call_args(src, end)?;
+    let (args, close_pos) = parse_call_args(src, end, lang)?;
     if args.len() != def.params.len() {
         return None;
     }
     Some((def, args, close_pos + 1))
 }
 
-fn parse_call_args(src: &str, lparen: usize) -> Option<(Vec<String>, usize)> {
+fn parse_call_args(src: &str, lparen: usize, lang: Option<&str>) -> Option<(Vec<String>, usize)> {
     let bytes = src.as_bytes();
     let mut i = lparen + 1;
     let mut args = Vec::new();
@@ -170,6 +171,7 @@ fn parse_call_args(src: &str, lparen: usize) -> Option<(Vec<String>, usize)> {
             continue;
         }
         match ch {
+            b'\'' if is_rust_lifetime_tick(src, i, lang) => {}
             b'"' | b'\'' | b'`' => quote = Some(ch),
             b'(' => p += 1,
             b')' => {

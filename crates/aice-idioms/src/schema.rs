@@ -3,7 +3,8 @@ use std::path::Path;
 
 use crate::fnv1a64;
 use crate::schema_parse::{
-    parse_idioms_json_detailed, parse_idioms_json_impl, parse_legacy_config_idioms_impl,
+    parse_idioms_json_detailed, parse_idioms_json_impl, parse_legacy_config_idioms_detailed,
+    parse_legacy_config_idioms_impl,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -169,20 +170,22 @@ pub fn merge_idiom_sets(base: IdiomSet, overlay: IdiomSet) -> IdiomSet {
 
 pub fn load_project_idioms(project_root: &Path) -> Result<IdiomSet, String> {
     let cfg_path = project_root.join("aice.config.json");
-    let base = if cfg_path.is_file() {
+    let (base, base_explicit) = if cfg_path.is_file() {
         let raw = std::fs::read_to_string(&cfg_path).map_err(|e| format!("read {}: {e}", cfg_path.display()))?;
-        parse_legacy_config_idioms(&raw)?
+        parse_legacy_config_idioms_detailed(&raw)?
     } else {
-        IdiomSet::default()
+        (IdiomSet::default(), None)
     };
     let idioms_path = project_root.join(".aice-idioms.json");
     if idioms_path.is_file() {
         let raw = std::fs::read_to_string(&idioms_path).map_err(|e| format!("read {}: {e}", idioms_path.display()))?;
-        let (overlay, explicit_enabled) = parse_idioms_json_detailed(&raw)?;
+        let (overlay, overlay_explicit) = parse_idioms_json_detailed(&raw)?;
         let mut merged = merge_idiom_sets(base, overlay);
-        if explicit_enabled == Some(false) {
-            merged.enabled = false;
-        }
+        merged.enabled = match (overlay_explicit, base_explicit) {
+            (Some(b), _) => b,
+            (None, Some(b)) => b,
+            (None, None) => !merged.idioms.is_empty(),
+        };
         Ok(merged)
     } else {
         Ok(base)

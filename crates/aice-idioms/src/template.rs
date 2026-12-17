@@ -1,3 +1,4 @@
+use crate::lexer_util::is_rust_lifetime_tick;
 use crate::schema::IdiomParam;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +95,7 @@ fn tokenize_line(line: &str, markers: &[(String, usize)]) -> Vec<Part> {
     parts
 }
 
-fn match_line_parts(src: &str, parts: &[Part], captures: &mut [Option<String>]) -> bool {
+fn match_line_parts(src: &str, parts: &[Part], captures: &mut [Option<String>], lang: Option<&str>) -> bool {
     if parts.is_empty() {
         return src.trim().is_empty();
     }
@@ -113,7 +114,7 @@ fn match_line_parts(src: &str, parts: &[Part], captures: &mut [Option<String>]) 
                     Part::Param(_) => None,
                 });
                 let end = match next_lit {
-                    Some(anchor) => find_balanced_anchor(src, pos, anchor),
+                    Some(anchor) => find_balanced_anchor(src, pos, anchor, lang),
                     None => Some(src.len()),
                 };
                 let Some(end_pos) = end else { return false };
@@ -133,7 +134,7 @@ fn match_line_parts(src: &str, parts: &[Part], captures: &mut [Option<String>]) 
     pos == src.len()
 }
 
-fn find_balanced_anchor(src: &str, start: usize, anchor: &str) -> Option<usize> {
+fn find_balanced_anchor(src: &str, start: usize, anchor: &str, lang: Option<&str>) -> Option<usize> {
     let bytes = src.as_bytes();
     let mut i = start;
     let (mut p, mut b, mut c) = (0usize, 0usize, 0usize);
@@ -150,6 +151,7 @@ fn find_balanced_anchor(src: &str, start: usize, anchor: &str) -> Option<usize> 
             continue;
         }
         match ch {
+            b'\'' if is_rust_lifetime_tick(src, i, lang) => {}
             b'"' | b'\'' | b'`' => quote = Some(ch),
             b'(' => p += 1,
             b')' => { if p == 0 { return None; } p -= 1; }
@@ -168,6 +170,7 @@ pub(crate) fn find_template_matches(
     lines: &[&str],
     template: &str,
     params: &[IdiomParam],
+    lang: Option<&str>,
 ) -> Vec<TemplateMatch> {
     let tpl = compile_template(template, params);
     if tpl.is_empty() || lines.len() < tpl.len() {
@@ -176,7 +179,7 @@ pub(crate) fn find_template_matches(
     let mut out = Vec::new();
     let mut i = 0;
     while i + tpl.len() <= lines.len() {
-        if let Some(m) = try_match_at(lines, i, &tpl, params.len()) {
+        if let Some(m) = try_match_at(lines, i, &tpl, params.len(), lang) {
             let next_i = m.end_idx + 1;
             out.push(m);
             i = next_i;
@@ -192,6 +195,7 @@ fn try_match_at(
     start: usize,
     tpl: &[TemplateLine],
     param_count: usize,
+    lang: Option<&str>,
 ) -> Option<TemplateMatch> {
     let first = lines[start];
     if first.trim().is_empty() {
@@ -210,7 +214,7 @@ fn try_match_at(
             return None;
         }
         let body = line[indent_len..].trim();
-        if !match_line_parts(body, &tl.parts, &mut captures) {
+        if !match_line_parts(body, &tl.parts, &mut captures, lang) {
             return None;
         }
     }
