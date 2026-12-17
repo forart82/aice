@@ -343,10 +343,10 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
     ] {
         let req = PipelineRequest::new(
             WriteOp {
-                path: None, symbol: None, code: None, template: None, body: None, from_file: None,
+                path: None, symbol: None, code: None, from_file: None,
                 from_stdin: false, delete: None, insert_after: None, insert_before: None, edits: None,
                 batch: Some(ok_write.into()), create: false, overwrite: false, force: false,
-                in_place: false, dry_run: true, diff: false, json: false, preserve_docs: true, target_paths: vec![],
+                dry_run: true, diff: false, json: false, preserve_docs: true, target_paths: vec![],
             },
             dir.clone(),
             OutputSurface::Cli,
@@ -364,10 +364,10 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
         let payload = format!("[{{\"path\":\"{json_target}\",\"code\":\"ok\"}}]");
         let req = PipelineRequest::new(
             WriteOp {
-                path: None, symbol: None, code: None, template: None, body: None, from_file: None,
+                path: None, symbol: None, code: None, from_file: None,
                 from_stdin: false, delete: None, insert_after: None, insert_before: None,
                 edits: Some(payload), batch: None, create: false, overwrite: false, force: false,
-                in_place: false, dry_run: true, diff: false, json: false, preserve_docs: true, target_paths: vec![],
+                dry_run: true, diff: false, json: false, preserve_docs: true, target_paths: vec![],
             },
             dir.clone(),
             OutputSurface::Cli,
@@ -390,10 +390,10 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
     ] {
         let req = PipelineRequest::new(
             WriteOp {
-                path: None, symbol: None, code: None, template: None, body: None, from_file: None,
+                path: None, symbol: None, code: None, from_file: None,
                 from_stdin: false, delete: None, insert_after: None, insert_before: None, edits: None,
                 batch: Some(bad_write.into()), create: false, overwrite: false, force: false,
-                in_place: false, dry_run: true, diff: false, json: false, preserve_docs: true, target_paths: vec![],
+                dry_run: true, diff: false, json: false, preserve_docs: true, target_paths: vec![],
             },
             dir.clone(),
             OutputSurface::Cli,

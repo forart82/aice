@@ -40,9 +40,6 @@ impl AiceSurfaceMode {
 pub struct AiceConfig {
     pub enabled: bool,
     pub surface_mode: AiceSurfaceMode,
-    // TODO(Wave-2A): remove source_dir/out_dir once merged with aice-find-engine decoupling
-    pub source_dir: String,
-    pub out_dir: String,
     pub idioms_enabled: bool,
     pub idioms_config_path: Option<PathBuf>,
     pub allowed_read_roots: Vec<PathBuf>,
@@ -54,8 +51,6 @@ impl Default for AiceConfig {
         Self {
             enabled: true,
             surface_mode: AiceSurfaceMode::Cli,
-            source_dir: "src".to_string(),
-            out_dir: ".aice-build".to_string(),
             idioms_enabled: false,
             idioms_config_path: None,
             allowed_read_roots: Vec::new(),

@@ -93,9 +93,9 @@ fn gov_01_to_06_config_lifecycle_and_unknown_field_preservation() {
     assert_eq!(find_err, GovernanceError::Disabled);
     let write_err = authorize(PipelineRequest::new(
         WriteOp {
-            path: Some(PathBuf::from("a.rs")), symbol: None, code: Some("fn f() {}".into()), template: None,
-            body: None, from_file: None, from_stdin: false, delete: None, insert_after: None, insert_before: None,
-            edits: None, batch: None, create: false, overwrite: false, force: false, in_place: false, dry_run: true,
+            path: Some(PathBuf::from("a.rs")), symbol: None, code: Some("fn f() {}".into()),
+            from_file: None, from_stdin: false, delete: None, insert_after: None, insert_before: None,
+            edits: None, batch: None, create: false, overwrite: false, force: false, dry_run: true,
             diff: false, json: false, preserve_docs: true, target_paths: vec![],
         },
         dir.clone(),

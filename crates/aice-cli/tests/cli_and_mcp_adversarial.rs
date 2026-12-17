@@ -639,11 +639,11 @@ fn wave4_cli_f40_f41_f54_f55_f42_end_to_end_ux_and_stderr_newlines() {
             .unwrap()
     };
 
-    // F-40: empty search pattern, invalid regexes, missing target dir -> rc=1 + trailing `\n`
+    // F-40: empty search pattern, closed invalid regexes, missing target dir -> rc=1 + trailing `\n`
     for args in [
         &["search", ""][..],
         &["search", "/[unclosed/"][..],
-        &["search", "/unclosed["][..],
+        &["search", "/unclosed[/"][..],
         &["search", "count", "missing_dir_123"][..],
         &["find", "missing_dir_123/"][..],
     ] {
@@ -652,6 +652,16 @@ fn wave4_cli_f40_f41_f54_f55_f42_end_to_end_ux_and_stderr_newlines() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!err.is_empty() && err.ends_with('\n'), "missing \\n for {args:?}: {err:?}");
     }
+
+    // Step 19 Tier-2: unclosed leading '/' falls back to literal search with a hint (rc=0)
+    let unclosed = run(&["search", "/unclosed["]);
+    assert_eq!(unclosed.status.code(), Some(0));
+    let unclosed_out = String::from_utf8_lossy(&unclosed.stdout);
+    let unclosed_err = String::from_utf8_lossy(&unclosed.stderr);
+    assert!(
+        unclosed_out.contains("treated as literal") || unclosed_err.contains("treated as literal"),
+        "expected literal fallback hint: stdout={unclosed_out:?} stderr={unclosed_err:?}"
+    );
 
     // F-40: find --help exits 0 and documents real find flags
     let fh = run(&["find", "--help"]);

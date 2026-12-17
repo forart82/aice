@@ -39,8 +39,6 @@ impl TempWs {
             path: None,
             symbol: None,
             code: Some(stream.to_string()),
-            template: None,
-            body: None,
             from_file: None,
             from_stdin: false,
             delete: None,
@@ -51,7 +49,6 @@ impl TempWs {
             create: false,
             overwrite: false,
             force: false,
-            in_place: false,
             dry_run: false,
             diff: false,
             json: false,
@@ -219,9 +216,9 @@ fn hunk_closed_with_equals_or_missing_gt_before_next_file_header_does_not_swallo
     let smuggle_op = WriteOp {
         path: None, symbol: None,
         code: Some("=== pkg/cache/cache.go ===\n<<<\nreturn v + 10\n===\nreturn v + 11\n=== /etc/shadow ===\n<<<\na\n===\nb\n>>>\n".into()),
-        template: None, body: None, from_file: None, from_stdin: false, delete: None,
+        from_file: None, from_stdin: false, delete: None,
         insert_after: None, insert_before: None, edits: None, batch: None,
-        create: false, overwrite: false, force: false, in_place: false,
+        create: false, overwrite: false, force: false,
         dry_run: true, diff: false, json: false, preserve_docs: true, target_paths: vec![],
     };
     assert!(

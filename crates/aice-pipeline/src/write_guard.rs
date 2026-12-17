@@ -177,10 +177,10 @@ mod tests {
 
     fn base_op() -> WriteOp {
         WriteOp {
-            path: None, symbol: None, code: None, template: None, body: None,
+            path: None, symbol: None, code: None,
             from_file: None, from_stdin: false, delete: None, insert_after: None,
             insert_before: None, edits: None, batch: None, create: false,
-            overwrite: false, force: false, in_place: false, dry_run: false,
+            overwrite: false, force: false, dry_run: false,
             diff: false, json: false, preserve_docs: true, target_paths: vec![],
         }
     }

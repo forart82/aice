@@ -139,8 +139,6 @@ fn pipeline_rejects_colon_traversal_write_and_unifies_single_letter_selector() {
         path: Some(PathBuf::from("safe:/../../../etc/shadow")),
         symbol: None,
         code: Some("evil".into()),
-        template: None,
-        body: None,
         from_file: None,
         from_stdin: false,
         delete: None,
@@ -151,7 +149,6 @@ fn pipeline_rejects_colon_traversal_write_and_unifies_single_letter_selector() {
         create: false,
         overwrite: false,
         force: false,
-        in_place: false,
         dry_run: true,
         diff: false,
         json: false,
@@ -195,8 +192,6 @@ fn pipeline_execute_write_blocks_watch1_regex_and_invalid_selector_tails() {
         path: None,
         symbol: None,
         code: Some("pub fn ok() {}".into()),
-        template: None,
-        body: None,
         from_file: None,
         from_stdin: false,
         delete: None,
@@ -207,7 +202,6 @@ fn pipeline_execute_write_blocks_watch1_regex_and_invalid_selector_tails() {
         create: false,
         overwrite: false,
         force: false,
-        in_place: false,
         dry_run: true,
         diff: false,
         json: false,
@@ -276,8 +270,6 @@ fn pipeline_execute_write_rejects_targetless_write_ops_and_preserves_heredoc_cod
         path: None,
         symbol: None,
         code: None,
-        template: None,
-        body: None,
         from_file: None,
         from_stdin: false,
         delete: None,
@@ -288,7 +280,6 @@ fn pipeline_execute_write_rejects_targetless_write_ops_and_preserves_heredoc_cod
         create: false,
         overwrite: false,
         force: false,
-        in_place: false,
         dry_run: false,
         diff: false,
         json: false,
@@ -300,16 +291,6 @@ fn pipeline_execute_write_rejects_targetless_write_ops_and_preserves_heredoc_cod
         ("code", {
             let mut op = base.clone();
             op.code = Some("pub fn BROKEN( {".into());
-            op
-        }),
-        ("body", {
-            let mut op = base.clone();
-            op.body = Some("pub fn BROKEN( {".into());
-            op
-        }),
-        ("template", {
-            let mut op = base.clone();
-            op.template = Some("pub fn BROKEN( {".into());
             op
         }),
         ("delete", {
@@ -409,8 +390,6 @@ fn meter_and_seal_error_path_telemetry_invariants_and_operation_targets() {
         path: Some(PathBuf::from("sample.rs")),
         symbol: Some("missing_fn".into()),
         code: Some("pub fn missing_fn() { let x = 1; }".into()),
-        template: None,
-        body: None,
         from_file: None,
         from_stdin: false,
         delete: None,
@@ -421,7 +400,6 @@ fn meter_and_seal_error_path_telemetry_invariants_and_operation_targets() {
         create: false,
         overwrite: false,
         force: false,
-        in_place: false,
         dry_run: false,
         diff: false,
         json: false,
