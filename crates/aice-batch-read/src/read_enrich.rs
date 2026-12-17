@@ -1,0 +1,255 @@
+use std::collections::HashSet;
+
+use aice_ast_engine::git_meta::{
+    GitMetaReport, HIGH_CHURN_THRESHOLD, blame_line_span, file_churn_and_latest,
+    focused_symbol_git_meta,
+};
+use aice_find_engine::{FindWalkOpts, walk_governed_with_opts};
+use aice_governance::{Governed, ReadOp};
+use aice_lang_registry::{LanguageId, SymbolKind, SymbolNode};
+
+use crate::context_frame::{
+    ContextFrameData, FrameHeaderKind, format_symbol_label, lang_frame_name,
+    render_context_frame_header,
+};
+use crate::enrich_ctx::{WorkspaceEnrichCtx, find_enclosing_symbol};
+use crate::gitignore::{filter_walk_output, to_rel_posix};
+use crate::matcher::ResolvedTarget;
+use crate::selector::{ParsedTargetSpec, TargetSelector};
+
+pub(crate) const TIGHT_BUDGET_MIN_HEADER_TOKENS: usize = 40;
+
+#[derive(Debug, Default)]
+pub(crate) struct ReadTargetMeta {
+    pub focused_symbol: Option<SymbolNode>,
+    pub line_range: Option<(usize, usize)>,
+    pub folded_idioms: Vec<String>,
+    pub idioms_legend: Option<String>,
+}
+
+impl ReadTargetMeta {
+    pub(crate) fn record_fold(&mut self, legend: Option<String>, folded: Vec<String>) {
+        if let Some(leg) = legend {
+            let clean = leg.strip_prefix("// idioms:").map(str::trim).unwrap_or(leg.trim());
+            if !clean.is_empty() {
+                match self.idioms_legend.as_mut() {
+                    Some(existing) if !existing.contains(clean) => {
+                        existing.push_str(" | ");
+                        existing.push_str(clean);
+                    }
+                    None => self.idioms_legend = Some(format!("// idioms: {clean}")),
+                    _ => {}
+                }
+            }
+        }
+        for name in folded {
+            if !self.folded_idioms.contains(&name) {
+                self.folded_idioms.push(name);
+            }
+        }
+    }
+}
+
+pub(crate) fn header_includes_lang(lang: LanguageId, op: &ReadOp) -> bool {
+    !op.raw
+        && lang != LanguageId::PlainText
+        && !op.max_tokens.is_some_and(|mt| mt <= TIGHT_BUDGET_MIN_HEADER_TOKENS)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_read_header(
+    target: &ResolvedTarget,
+    lang: LanguageId,
+    total_lines: usize,
+    syms: &[SymbolNode],
+    meta: &ReadTargetMeta,
+    op: &ReadOp,
+    is_single_target: bool,
+    enrich: Option<&mut WorkspaceEnrichCtx>,
+) -> String {
+    let minimal = op.raw || op.max_tokens.is_some_and(|mt| mt <= TIGHT_BUDGET_MIN_HEADER_TOKENS);
+    if minimal {
+        return with_fuzzy_note(format!("// file: {}\n", target.rel_path), target);
+    }
+
+    let has_git = enrich.as_deref().is_some_and(|e| e.has_git);
+    if lang == LanguageId::PlainText
+        && meta.focused_symbol.is_none()
+        && meta.idioms_legend.is_none()
+        && !has_git
+    {
+        return with_fuzzy_note(format!("// file: {}\n", target.rel_path), target);
+    }
+
+    let line_range = if target.spec.selectors.len() == 1 && meta.line_range.is_some() {
+        meta.line_range
+    } else if lang != LanguageId::PlainText && total_lines > 0 {
+        Some((1, total_lines))
+    } else {
+        None
+    };
+
+    let single_sel = target.spec.selectors.len() == 1;
+    let is_sym_sel = single_sel
+        && matches!(
+            target.spec.selectors[0],
+            TargetSelector::Symbol(_) | TargetSelector::IntraBlock(_)
+        );
+    let is_line_sel = single_sel && matches!(target.spec.selectors[0], TargetSelector::LineRange { .. });
+    let focused_single_symbol = is_single_target && !target.is_expanded && is_sym_sel;
+
+    let display_sym = if single_sel {
+        meta.focused_symbol.clone().or_else(|| {
+            if is_line_sel && let Some((s, e)) = line_range {
+                find_enclosing_symbol(syms, s)
+                    .filter(|sym| sym.start_line <= s && e <= sym.end_line)
+                    .cloned()
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    let mut frame = ContextFrameData {
+        path: target.rel_path.clone(),
+        line_range,
+        lang: lang_frame_name(lang),
+        symbol: display_sym.as_ref().map(format_symbol_label),
+        idioms_legend: meta.idioms_legend.clone(),
+        ..ContextFrameData::default()
+    };
+
+    if let Some(ctx) = enrich {
+        let (git, expand_hist) =
+            query_read_git(ctx, &target.rel_path, line_range, focused_single_symbol, is_line_sel);
+        frame.git = git;
+        frame.expand_git_history = expand_hist;
+
+        let rel_sym = display_sym.as_ref().or_else(|| primary_file_symbol(&target.rel_path, syms));
+        let rels = ctx.query_relations_and_siblings(
+            &target.rel_path,
+            lang,
+            rel_sym,
+            None,
+            &meta.folded_idioms,
+            line_range,
+        );
+        frame.uses = rels.uses;
+        frame.uses_overflow = rels.uses_overflow;
+        frame.used_by = rels.used_by;
+        frame.used_by_overflow = rels.used_by_overflow;
+        frame.also_in = rels.also_in;
+        frame.also_in_overflow = rels.also_in_overflow;
+    }
+
+    let hdr = render_context_frame_header(&frame, FrameHeaderKind::ReadTarget);
+    with_fuzzy_note(hdr, target)
+}
+
+fn with_fuzzy_note(mut hdr: String, target: &ResolvedTarget) -> String {
+    if let Some(note) = &target.fuzzy_note {
+        hdr.push_str(note);
+    }
+    hdr
+}
+
+fn query_read_git(
+    enrich: &WorkspaceEnrichCtx,
+    rel_path: &str,
+    line_range: Option<(usize, usize)>,
+    focused_single_symbol: bool,
+    is_line_sel: bool,
+) -> (Option<GitMetaReport>, bool) {
+    if !enrich.has_git {
+        return (None, false);
+    }
+    if focused_single_symbol && let Some((s, e)) = line_range {
+        let report = focused_symbol_git_meta(&enrich.project_root, rel_path, s, e, &enrich.git_budget);
+        let expand = report
+            .as_ref()
+            .is_some_and(|r| r.file_churn_30d >= HIGH_CHURN_THRESHOLD && !r.history.is_empty());
+        return (report, expand);
+    }
+    let mut report = file_churn_and_latest(&enrich.project_root, rel_path, &enrich.git_budget);
+    if is_line_sel && let Some((s, e)) = line_range
+        && let Some(blame) = blame_line_span(&enrich.project_root, rel_path, s, e, &enrich.git_budget)
+    {
+        match report.as_mut() {
+            Some(r) => r.latest = blame,
+            None => {
+                report = Some(GitMetaReport { latest: blame, file_churn_30d: 0, history: Vec::new() });
+            }
+        }
+    }
+    (report, false)
+}
+
+fn primary_file_symbol<'a>(rel_path: &str, syms: &'a [SymbolNode]) -> Option<&'a SymbolNode> {
+    let fname = rel_path.rsplit('/').next().unwrap_or(rel_path);
+    let stem = fname.split('.').next().unwrap_or(fname);
+    if stem.len() < 2 {
+        return None;
+    }
+    syms.iter().find(|s| {
+        s.name.eq_ignore_ascii_case(stem)
+            && matches!(
+                s.kind,
+                SymbolKind::Class
+                    | SymbolKind::Struct
+                    | SymbolKind::Interface
+                    | SymbolKind::Trait
+                    | SymbolKind::Enum
+                    | SymbolKind::Function
+            )
+    })
+}
+
+pub(crate) fn expand_directory_targets(
+    governed: &Governed,
+    targets: Vec<ResolvedTarget>,
+) -> Vec<ResolvedTarget> {
+    let mut out = Vec::new();
+    let mut seen_dirs: HashSet<String> = HashSet::new();
+    let mut dir_files: HashSet<String> = HashSet::new();
+    let root = governed.project_root();
+
+    for t in targets {
+        if !t.is_dir {
+            out.push(t);
+            continue;
+        }
+        if !seen_dirs.insert(t.rel_path.clone()) {
+            continue;
+        }
+        let opts = FindWalkOpts {
+            include_binary: false,
+            measure_lines: false,
+            explicit_targets: vec![t.rel_path.clone()],
+            walk_project_root_if_untargeted: false,
+            ..FindWalkOpts::default()
+        };
+        if let Ok(mut walk) = walk_governed_with_opts(governed, &opts) {
+            filter_walk_output(governed, &mut walk, &[]);
+            for f in walk.files {
+                let rel = to_rel_posix(root, &f.path);
+                if dir_files.insert(rel.clone()) {
+                    out.push(ResolvedTarget {
+                        spec: ParsedTargetSpec {
+                            file_path: rel.clone(),
+                            selectors: vec![TargetSelector::Full],
+                        },
+                        canonical: f.path,
+                        rel_path: rel,
+                        is_dir: false,
+                        is_binary: f.is_binary,
+                        fuzzy_note: None,
+                        is_expanded: false,
+                    });
+                }
+            }
+        }
+    }
+    out
+}

@@ -363,21 +363,21 @@ fn d4_search_glob_ext_build_targets_and_mini_regex_warnings() {
     // 1. Glob / ext targets in SearchOp & ReadOp --search
     let rs_only = ws.search(base_search("target_token", vec!["*.rs"]));
     assert_eq!(rs_only.exit_code, 0, "{}", rs_only.stderr_output);
-    assert!(rs_only.emitted_output.contains("src/alpha.rs"), "{}", rs_only.emitted_output);
-    assert!(rs_only.emitted_output.contains("crates/sub/beta.rs"), "{}", rs_only.emitted_output);
-    assert!(!rs_only.emitted_output.contains("src/alpha.ts"), "{}", rs_only.emitted_output);
+    assert!(rs_only.multi_files.iter().any(|f| f == "src/alpha.rs"), "{:?}", rs_only.multi_files);
+    assert!(rs_only.multi_files.iter().any(|f| f == "crates/sub/beta.rs"), "{:?}", rs_only.multi_files);
+    assert!(!rs_only.multi_files.iter().any(|f| f == "src/alpha.ts"), "{:?}", rs_only.multi_files);
 
     let dir_plus_glob = ws.search(base_search("target_token", vec!["src", "*.ts"]));
     assert_eq!(dir_plus_glob.exit_code, 0);
-    assert!(dir_plus_glob.emitted_output.contains("src/alpha.ts"), "{}", dir_plus_glob.emitted_output);
-    assert!(!dir_plus_glob.emitted_output.contains("alpha.rs"), "{}", dir_plus_glob.emitted_output);
+    assert!(dir_plus_glob.multi_files.iter().any(|f| f == "src/alpha.ts"), "{:?}", dir_plus_glob.multi_files);
+    assert!(!dir_plus_glob.multi_files.iter().any(|f| f == "src/alpha.rs"), "{:?}", dir_plus_glob.multi_files);
 
     let mut read_search = base_read(vec!["crates/**/*.rs"]);
     read_search.search = Some("target_token".into());
     let rs_read = ws.read(read_search, OutputSurface::Mcp);
     assert_eq!(rs_read.exit_code, 0);
-    assert!(rs_read.emitted_output.contains("crates/sub/beta.rs"), "{}", rs_read.emitted_output);
-    assert!(!rs_read.emitted_output.contains("src/alpha.rs"), "{}", rs_read.emitted_output);
+    assert!(rs_read.multi_files.iter().any(|f| f == "crates/sub/beta.rs"), "{:?}", rs_read.multi_files);
+    assert!(!rs_read.multi_files.iter().any(|f| f == "src/alpha.rs"), "{:?}", rs_read.multi_files);
 
     // 2. Adversarial: nonexistent prefixed glob yields 0 hits (never scans whole repo)
     let miss_glob = ws.search(base_search("target_token", vec!["no_such_dir/*.rs"]));
@@ -583,7 +583,7 @@ fn d4_search_streams_over_2mib_utf8_logs_with_exact_line_numbers_and_skips_binar
     let explicit = ws.search(base_search("ALERT_RULE_OVERRIDE", vec!["data/events_stream.log"]));
     assert_eq!(explicit.exit_code, 0, "{}", explicit.stderr_output);
     assert!(
-        explicit.emitted_output.contains("data/events_stream.log:")
+        explicit.emitted_output.contains("data/events_stream.log")
             && explicit.emitted_output.contains("L28432:")
             && explicit.emitted_output.contains("ALERT_RULE_OVERRIDE"),
         "explicit >2 MiB search failed:\n{}",

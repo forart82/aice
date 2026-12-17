@@ -21,6 +21,7 @@ pub struct TopoPack {
     pub ordered_targets: Vec<ResolvedTarget>,
     pub dep_paths: Vec<String>,
     pub caller_hits: Vec<CallerHit>,
+    pub ws_inputs: Option<Vec<FileDepInput>>,
 }
 
 pub fn build_topo_pack(
@@ -39,6 +40,7 @@ pub fn build_topo_pack(
             ordered_targets: targets,
             dep_paths: Vec::new(),
             caller_hits: Vec::new(),
+            ws_inputs: None,
         };
     }
 
@@ -58,6 +60,7 @@ pub fn build_topo_pack(
             ordered_targets: ordered,
             dep_paths: Vec::new(),
             caller_hits: Vec::new(),
+            ws_inputs: None,
         };
     }
 
@@ -108,8 +111,9 @@ pub fn build_topo_pack(
     }
 
     let subset_inputs: Vec<FileDepInput> = ws_inputs
-        .into_iter()
+        .iter()
         .filter(|i| selected_set.contains(&i.path))
+        .cloned()
         .collect();
     let ordered_rels = order_files_topologically(&subset_inputs, project_root);
 
@@ -142,6 +146,7 @@ pub fn build_topo_pack(
         ordered_targets,
         dep_paths,
         caller_hits,
+        ws_inputs: Some(ws_inputs),
     }
 }
 
@@ -183,7 +188,7 @@ fn build_inputs_for_targets(
         .collect()
 }
 
-fn collect_workspace_text_paths(governed: &Governed) -> Vec<(String, PathBuf)> {
+pub(crate) fn collect_workspace_text_paths(governed: &Governed) -> Vec<(String, PathBuf)> {
     let find_op = FindOp {
         pattern: None,
         targets: Vec::new(),

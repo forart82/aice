@@ -70,6 +70,9 @@ fn is_aice_metadata_line(line: &str) -> bool {
     line.starts_with("// [fuzzy-") || line.starts_with("// [compacted to ")
         || line.starts_with("// [no regex matches ") || line.starts_with("// siblings in ")
         || line.starts_with("// Auto-outlined ")
+        || line.starts_with("// git") || line.starts_with("//   ")
+        || line.starts_with("// uses:") || line.starts_with("// used-by:")
+        || line.starts_with("// also-in") || line.starts_with("// idioms:")
 }
 
 fn parse_single_line_tag(line: &str) -> Option<usize> {

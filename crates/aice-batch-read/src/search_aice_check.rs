@@ -166,3 +166,93 @@ pub(crate) fn is_type_header_aice(line: &str) -> bool {
         .iter()
         .any(|p| t.starts_with(p))
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_window_aice_anchored(
+    out: &mut String,
+    s: usize,
+    e: usize,
+    cleaned: &str,
+    hit: &SearchHit,
+    raw_lines: &[&str],
+    line_numbers: bool,
+    compiled: Option<&CompiledPattern>,
+) {
+    let lines: Vec<&str> = cleaned.lines().collect();
+    if lines.is_empty() {
+        return;
+    }
+    if s == e {
+        out.push_str(&format!("  L{s}: {}\n", lines[0]));
+        for line in &lines[1..] {
+            out.push_str(&format!("    {line}\n"));
+        }
+        return;
+    }
+    if lines.len() == 1 {
+        let label = if line_numbers {
+            hit.matched_lines
+                .iter()
+                .copied()
+                .find(|&ln| ln >= s && ln <= e)
+                .map(|ln| format!("L{ln}"))
+                .unwrap_or_else(|| format!("L{s}-L{e}"))
+        } else {
+            format!("L{s}-L{e}")
+        };
+        out.push_str(&format!("  {label}: {}\n", lines[0]));
+        return;
+    }
+
+    let raw_count = (e - s) + 1;
+    if line_numbers && lines.len() == raw_count {
+        for (idx, line) in lines.iter().enumerate() {
+            out.push_str(&format!("  L{}: {line}\n", s + idx));
+        }
+        return;
+    }
+
+    let matched_in_win: Vec<usize> = hit
+        .matched_lines
+        .iter()
+        .copied()
+        .filter(|&ln| ln >= s && ln <= e)
+        .collect();
+    let mut anchors: Vec<Option<usize>> = vec![None; lines.len()];
+    let mut cursor = 0usize;
+    for ln in matched_in_win {
+        let Some(&raw_ln) = raw_lines.get(ln.saturating_sub(1)) else {
+            continue;
+        };
+        let toks = extract_substantive_tokens(raw_ln);
+        let found = (cursor..lines.len()).find(|&idx| {
+            let cand = lines[idx];
+            if cand.contains("# [L") || cand.contains("# L") {
+                return false;
+            }
+            if let Some(pat) = compiled && pat.find_in_line(cand).is_some() {
+                return true;
+            }
+            let low = cand.to_ascii_lowercase();
+            !toks.is_empty() && toks.iter().any(|t| low.contains(t))
+        });
+        if let Some(idx) = found {
+            anchors[idx] = Some(ln);
+            cursor = idx + 1;
+        }
+    }
+
+    out.push_str(&format!("  L{s}-L{e}:\n"));
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_end();
+        if let Some(ln) = anchors[idx] {
+            if line_numbers {
+                out.push_str(&format!("  L{ln}: {trimmed}\n"));
+            } else {
+                out.push_str(&format!("    {trimmed}  # L{ln}\n"));
+            }
+        } else {
+            out.push_str(&format!("    {line}\n"));
+        }
+    }
+}

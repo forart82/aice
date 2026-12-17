@@ -100,7 +100,12 @@ fn transpile_combined_head_block(req: &SliceTranspileReq<'_>, combined: &str) ->
             }
         }
     }
-    format!("module {}\n{}", req.lang.canonical_name(), normalize_fragment_comments(combined))
+    let norm = normalize_fragment_comments(combined);
+    if req.opts.emit_module_header {
+        format!("module {}\n{norm}", req.lang.canonical_name())
+    } else {
+        norm
+    }
 }
 
 fn render_intra_header_aice(req: &SliceTranspileReq<'_>, header_chunk: &str) -> String {
@@ -128,7 +133,12 @@ fn render_intra_header_aice(req: &SliceTranspileReq<'_>, header_chunk: &str) -> 
             }
         }
     }
-    format!("module {}\n{}", req.lang.canonical_name(), normalize_fragment_comments(header_chunk))
+    let norm = normalize_fragment_comments(header_chunk);
+    if req.opts.emit_module_header {
+        format!("module {}\n{norm}", req.lang.canonical_name())
+    } else {
+        norm
+    }
 }
 
 fn extract_sig_only_module(module: &AiceModule, short_hint: Option<&str>, start_line: usize) -> Option<AiceModule> {

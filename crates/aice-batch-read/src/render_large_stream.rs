@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use aice_aice_ir::DefaultAiceTranspiler;
@@ -10,7 +10,9 @@ use aice_governance::ReadOp;
 use aice_lang_registry::{AstSlice, LanguageId};
 
 use crate::matcher::ResolvedTarget;
+use crate::read_enrich::header_includes_lang;
 use crate::regex_compile::compile_slash_regex;
+use crate::render_large::MAX_STREAM_LINE_BYTES;
 use crate::render_single::{SingleRenderResult, binary_skip_result, err_result};
 use crate::search_rank::build_windows;
 use crate::selector::TargetSelector;
@@ -36,13 +38,22 @@ where
     let mut reader = BufReader::new(file);
     let mut buf = Vec::new();
     let mut line_no = 0usize;
+    let cap = (MAX_STREAM_LINE_BYTES + 1) as u64;
     loop {
         buf.clear();
         let n = reader
+            .by_ref()
+            .take(cap)
             .read_until(b'\n', &mut buf)
             .map_err(|e| LineReadStop::Io(format!("Failed reading {rel_path}: {e}")))?;
         if n == 0 {
             break;
+        }
+        if buf.len() > MAX_STREAM_LINE_BYTES {
+            return Err(LineReadStop::Io(format!(
+                "Line {} in {rel_path} exceeds 512 KiB streaming guard",
+                line_no + 1
+            )));
         }
         if buf.contains(&0) {
             return Err(LineReadStop::Binary);
@@ -126,13 +137,18 @@ pub(crate) fn stream_regex_target(
         Err(LineReadStop::Io(msg)) => return err_result(msg, None),
     };
 
+    let header_has_lang = header_includes_lang(lang, op);
     let opts = TranspileOpts {
         compact: op.compact,
         include_types: op.include_types,
         preserve_docs: true,
-        emit_module_header: true,
+        emit_module_header: !header_has_lang,
     };
-    let mut header = format!("// file: {}\n", target.rel_path);
+    let mut header = if header_has_lang && lang != LanguageId::PlainText {
+        format!("// file: {} ({})\n", target.rel_path, lang.canonical_name())
+    } else {
+        format!("// file: {}\n", target.rel_path)
+    };
     if let Some(note) = &target.fuzzy_note {
         header.push_str(note);
     }

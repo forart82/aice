@@ -77,7 +77,7 @@ fn native_reads_emit_disk_line_anchors_for_files_and_symbols() {
         "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn sub(a: i32, b: i32) -> i32 {\n    a - b\n}\n",
     );
     let full = ws.run(read_op(vec!["src/calc.rs"]), OutputSurface::Mcp);
-    assert!(full.contains("// file: src/calc.rs [L1-L7]\n"), "full={full}");
+    assert!(full.contains("// file: src/calc.rs [L1-L7] (rust)\n"), "full={full}");
 
     let sym = ws.run(read_op(vec!["src/calc.rs:sub"]), OutputSurface::Mcp);
     assert!(sym.contains("// [L5-L7]\n"), "sym={sym}");

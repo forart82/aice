@@ -14,7 +14,7 @@ use crate::aice_project_util::{
 use crate::regex_compile::CompiledPattern;
 use crate::search_aice_check::{
     collect_multiline_literal_spans, is_type_header_aice, looks_like_type_header,
-    preserves_matched_lines, window_cuts_matched_multiline_literal,
+    preserves_matched_lines, push_window_aice_anchored, window_cuts_matched_multiline_literal,
 };
 use crate::search_rank::SearchHit;
 use crate::transpile_helpers::{dedent_block, try_clean_aice};
@@ -34,20 +34,23 @@ pub fn render_search_hit_aice(
     line_numbers: bool,
     full_mode: bool,
 ) -> String {
-    render_search_hit_aice_with_pattern(hit, src, registry, transpiler, line_numbers, full_mode, None)
+    let body = render_search_hit_body(
+        hit, src, registry, transpiler, line_numbers, full_mode, None,
+    );
+    format!("{}:\n{body}", hit.rel_path)
 }
 
-pub(crate) fn render_search_hit_aice_with_pattern(
+pub(crate) fn render_search_hit_body(
     hit: &SearchHit,
     src: &str,
     registry: &EngineRegistry,
     transpiler: &DefaultAiceTranspiler,
-    _line_numbers: bool,
+    line_numbers: bool,
     full_mode: bool,
     compiled: Option<&CompiledPattern>,
 ) -> String {
     let lines: Vec<&str> = src.lines().collect();
-    let mut out = format!("{}:\n", hit.rel_path);
+    let mut out = String::new();
     if lines.is_empty() { return out; }
 
     if matches!(hit.lang, LanguageId::PlainText | LanguageId::Markdown) {
@@ -64,7 +67,11 @@ pub(crate) fn render_search_hit_aice_with_pattern(
         return out;
     }
 
-    let opts = TranspileOpts { preserve_docs: false, ..TranspileOpts::default() };
+    let opts = TranspileOpts {
+        preserve_docs: false,
+        emit_module_header: false,
+        ..TranspileOpts::default()
+    };
     let full_ctx = parse_full_ctx(hit.lang, src, registry, transpiler, &opts);
     let mut prev_window: Option<(usize, usize)> = None;
 
@@ -83,9 +90,10 @@ pub(crate) fn render_search_hit_aice_with_pattern(
         {
             let printed = clean_search_aice(&print_aice_with_opts(&ctx.module, &opts), src, false);
             if !printed.is_empty()
+                && aice_aice_ir::ir_quality_guard(src, &printed)
                 && preserves_matched_lines(hit, &lines, s, e, &printed, compiled)
             {
-                push_window_aice(&mut out, s, e, &printed);
+                push_window_aice_anchored(&mut out, s, e, &printed, hit, &lines, line_numbers, compiled);
                 continue;
             }
         }
@@ -124,7 +132,7 @@ pub(crate) fn render_search_hit_aice_with_pattern(
             if is_faithful_search_aice(&win_src, &printed, s == e, raw_lines)
                 && preserves_matched_lines(hit, &lines, s, e, &printed, compiled)
             {
-                push_window_aice(&mut out, s, e, &printed);
+                push_window_aice_anchored(&mut out, s, e, &printed, hit, &lines, line_numbers, compiled);
                 continue;
             }
         }
@@ -139,7 +147,7 @@ pub(crate) fn render_search_hit_aice_with_pattern(
                 if is_faithful_search_aice(&win_src, &cleaned, s == e, raw_lines)
                     && preserves_matched_lines(hit, &lines, s, e, &cleaned, compiled)
                 {
-                    push_window_aice(&mut out, s, e, &cleaned);
+                    push_window_aice_anchored(&mut out, s, e, &cleaned, hit, &lines, line_numbers, compiled);
                     continue;
                 }
             }
@@ -247,6 +255,9 @@ fn is_faithful_search_aice(
     if ct.len() > (raw_len * 3 / 2) + 24 {
         return false;
     }
+    if !aice_aice_ir::ir_quality_guard(win_src, ct) {
+        return false;
+    }
     if single_line
         && ct.lines().count() == 1
         && is_type_header_aice(ct)
@@ -255,26 +266,6 @@ fn is_faithful_search_aice(
         return false;
     }
     preserves_call_args_text(win_src, ct)
-}
-
-fn push_window_aice(out: &mut String, s: usize, e: usize, cleaned: &str) {
-    let lines: Vec<&str> = cleaned.lines().collect();
-    if lines.is_empty() {
-        return;
-    }
-    if s == e {
-        out.push_str(&format!("  L{s}: {}\n", lines[0]));
-        for line in &lines[1..] {
-            out.push_str(&format!("    {line}\n"));
-        }
-    } else if lines.len() == 1 {
-        out.push_str(&format!("  L{s}-L{e}: {}\n", lines[0]));
-    } else {
-        out.push_str(&format!("  L{s}-L{e}:\n"));
-        for line in lines {
-            out.push_str(&format!("    {line}\n"));
-        }
-    }
 }
 
 fn parse_full_ctx(

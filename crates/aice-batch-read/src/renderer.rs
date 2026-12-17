@@ -1,24 +1,22 @@
-use std::collections::HashSet;
-
 use aice_aice_ir::DefaultAiceTranspiler;
 use aice_ast_engine::EngineRegistry;
-use aice_find_engine::{FindWalkOpts, walk_governed_with_opts};
 use aice_governance::{Governed, OutputSurface, ReadOp};
 use aice_lang_registry::LanguageId;
 
-use crate::BatchReadPack;
 use crate::budget::{count_cl100k_exact, effective_read_token_budget};
 use crate::budget_fill::{BudgetCandidate, apply_water_fill_budget};
-use crate::gitignore::{filter_walk_output, to_rel_posix};
+use crate::enrich_ctx::WorkspaceEnrichCtx;
 use crate::inline_cap::{greedy_cap_bundle_to_bytes, resolve_inline_cap};
 use crate::matcher::{ResolvedTarget, apply_cli_symbol_flag, resolve_targets_with_governance};
+use crate::read_enrich::{TIGHT_BUDGET_MIN_HEADER_TOKENS, expand_directory_targets};
 use crate::render_json::{
     ReadJsonInput, append_stats_footer_within_budget, format_read_json, resolve_pack_language,
     resolve_stats_fill_budget,
 };
-use crate::render_single::{SingleRenderResult, render_resolved_target};
+use crate::render_single::{SingleRenderResult, render_resolved_target_enriched};
 use crate::selector::{ParsedTargetSpec, TargetSelector};
 use crate::topo_order::build_topo_pack;
+use crate::{BatchReadPack, SeenIdiomsMap};
 
 const MCP_INLINE_SIZE_THRESHOLD_BYTES: usize = 9_216;
 const MCP_INLINE_SIZE_TIP: &str = "// [aice-tip] >9KB output may spill to output.txt in CLI hosts; split 5+ targets across parallel 2-4 target aice_read calls in 1 turn.";
@@ -28,6 +26,16 @@ pub fn render_pack(
     specs: &[ParsedTargetSpec],
     op: &ReadOp,
     file_label: String,
+) -> BatchReadPack {
+    render_pack_with_session(governed, specs, op, file_label, None)
+}
+
+pub fn render_pack_with_session(
+    governed: &Governed,
+    specs: &[ParsedTargetSpec],
+    op: &ReadOp,
+    file_label: String,
+    mut seen_idioms: Option<&mut SeenIdiomsMap>,
 ) -> BatchReadPack {
     let mut working_specs = specs.to_vec();
     apply_cli_symbol_flag(&mut working_specs, op.symbol.as_deref());
@@ -41,6 +49,9 @@ pub fn render_pack(
     let registry = EngineRegistry::new();
     let transpiler = DefaultAiceTranspiler;
     let topo = build_topo_pack(governed, expanded, &registry, op);
+    let skip_enrich = op.raw || op.max_tokens.is_some_and(|mt| mt <= TIGHT_BUDGET_MIN_HEADER_TOKENS);
+    let mut enrich = WorkspaceEnrichCtx::build(governed, &registry, topo.ws_inputs, skip_enrich);
+    let is_single_target = topo.ordered_targets.len() == 1;
 
     let mut rendered: Vec<(ResolvedTarget, SingleRenderResult)> = Vec::new();
     let mut errors = resolve_errors;
@@ -48,7 +59,16 @@ pub fn render_pack(
     let mut has_wasted = false;
 
     for t in topo.ordered_targets {
-        let single = render_resolved_target(&t, &registry, &transpiler, op, governed.surface());
+        let single = render_resolved_target_enriched(
+            &t,
+            &registry,
+            &transpiler,
+            op,
+            governed.surface(),
+            is_single_target,
+            Some(&mut enrich),
+            seen_idioms.as_deref_mut(),
+        );
         if let Some(err) = single.error {
             errors.push(err);
             if let Some(w) = single.wasted_payload {
@@ -222,54 +242,6 @@ pub fn render_pack(
         preserved_trivia_tokens,
         wasted_input_tokens: None,
     }
-}
-
-fn expand_directory_targets(
-    governed: &Governed,
-    targets: Vec<ResolvedTarget>,
-) -> Vec<ResolvedTarget> {
-    let mut out = Vec::new();
-    let mut seen_dirs: HashSet<String> = HashSet::new();
-    let mut dir_files: HashSet<String> = HashSet::new();
-    let root = governed.project_root();
-
-    for t in targets {
-        if !t.is_dir {
-            out.push(t);
-            continue;
-        }
-        if !seen_dirs.insert(t.rel_path.clone()) {
-            continue;
-        }
-        let opts = FindWalkOpts {
-            include_binary: false,
-            measure_lines: false,
-            explicit_targets: vec![t.rel_path.clone()],
-            walk_project_root_if_untargeted: false,
-            ..FindWalkOpts::default()
-        };
-        if let Ok(mut walk) = walk_governed_with_opts(governed, &opts) {
-            filter_walk_output(governed, &mut walk, &[]);
-            for f in walk.files {
-                let rel = to_rel_posix(root, &f.path);
-                if dir_files.insert(rel.clone()) {
-                    out.push(ResolvedTarget {
-                        spec: ParsedTargetSpec {
-                            file_path: rel.clone(),
-                            selectors: vec![TargetSelector::Full],
-                        },
-                        canonical: f.path,
-                        rel_path: rel,
-                        is_dir: false,
-                        is_binary: f.is_binary,
-                        fuzzy_note: None,
-                        is_expanded: false,
-                    });
-                }
-            }
-        }
-    }
-    out
 }
 
 fn error_pack(file_label: String, mut stderr: String, wasted: Option<usize>) -> BatchReadPack {

@@ -4,20 +4,21 @@ use aice_aice_ir::DefaultAiceTranspiler;
 use aice_ast_engine::EngineRegistry;
 use aice_governance::binary_probe::DEFAULT_MAX_TEXT_FILE_BYTES;
 use aice_governance::{Governed, OperationKind, OperationTargets, OutputSurface, ReadOp, SearchOp};
-use aice_lang_registry::{AdapterLookup, LanguageId, detect_language};
+use aice_lang_registry::detect_language;
 
 use crate::budget::{DEFAULT_MCP_MULTI_BYTE_BUDGET, effective_token_budget};
 use crate::gitignore::to_rel_posix;
 use crate::render_json::{append_stats_footer_within_budget, resolve_stats_fill_budget};
+use crate::search_enrich::{EnrichedSearchHit, enrich_top_hits};
 use crate::search_glob::walk_search_targets;
 use crate::search_json::{budget_files_with_matches, build_budgeted_bundle, format_search_json};
 use crate::search_large::{SearchSource, build_mixed_rg_baseline, stream_search_large_file};
 use crate::search_rank::{SearchHit, build_windows, score_file_matches};
 use crate::search_validate::{
-    cap_mcp_search_output, compile_search_query, error_pack_with_mode, format_missing_targets_note,
-    partition_explicit_targets,
+    cap_mcp_search_output, compile_search_query, error_pack_with_mode, filter_lines_by_symbol,
+    format_missing_targets_note, partition_explicit_targets,
 };
-use crate::{BatchReadPack, verify_authorized_targets};
+use crate::{BatchReadPack, SeenIdiomsMap, verify_authorized_targets};
 
 pub struct SearchParams<'a> {
     pub pattern: &'a str,
@@ -27,6 +28,9 @@ pub struct SearchParams<'a> {
     pub symbol: Option<&'a str>,
     pub files_with_matches: bool,
     pub full: bool,
+    pub raw: bool,
+    pub include_deps: bool,
+    pub include_callers: bool,
     pub max_tokens: Option<usize>,
     pub json: bool,
     pub stats: bool,
@@ -34,6 +38,14 @@ pub struct SearchParams<'a> {
 }
 
 pub fn execute_search(governed: &Governed, op: &SearchOp) -> Result<BatchReadPack, String> {
+    execute_search_with_session(governed, op, None)
+}
+
+pub fn execute_search_with_session(
+    governed: &Governed,
+    op: &SearchOp,
+    seen_idioms: Option<&mut SeenIdiomsMap>,
+) -> Result<BatchReadPack, String> {
     let expected = op.target_paths_in_dir(governed.cwd());
     let has_raw = !op.targets.is_empty() || !op.target_paths.is_empty();
     verify_authorized_targets(governed, OperationKind::Search, &expected, has_raw)?;
@@ -45,15 +57,26 @@ pub fn execute_search(governed: &Governed, op: &SearchOp) -> Result<BatchReadPac
         symbol: op.symbol.as_deref(),
         files_with_matches: op.files_with_matches,
         full: op.full,
+        raw: false,
+        include_deps: false,
+        include_callers: false,
         max_tokens: op.max_tokens,
         json: op.json,
         stats: op.stats,
         from_read_flag: false,
     };
-    Ok(run_search_core(governed, &params))
+    Ok(run_search_core(governed, &params, seen_idioms))
 }
 
 pub fn execute_read_search(governed: &Governed, op: &ReadOp) -> Result<BatchReadPack, String> {
+    execute_read_search_with_session(governed, op, None)
+}
+
+pub fn execute_read_search_with_session(
+    governed: &Governed,
+    op: &ReadOp,
+    seen_idioms: Option<&mut SeenIdiomsMap>,
+) -> Result<BatchReadPack, String> {
     let pat = op.search.as_deref().unwrap_or("");
     let params = SearchParams {
         pattern: pat,
@@ -63,15 +86,22 @@ pub fn execute_read_search(governed: &Governed, op: &ReadOp) -> Result<BatchRead
         symbol: op.symbol.as_deref(),
         files_with_matches: false,
         full: op.full,
+        raw: op.raw,
+        include_deps: op.include_deps,
+        include_callers: op.include_callers,
         max_tokens: op.max_tokens,
         json: op.json,
         stats: op.stats,
         from_read_flag: true,
     };
-    Ok(run_search_core(governed, &params))
+    Ok(run_search_core(governed, &params, seen_idioms))
 }
 
-fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadPack {
+fn run_search_core(
+    governed: &Governed,
+    params: &SearchParams<'_>,
+    seen_idioms: Option<&mut SeenIdiomsMap>,
+) -> BatchReadPack {
     let validated = match compile_search_query(params.pattern) {
         Ok(v) => v,
         Err(msg) => return error_pack_with_mode("<directory>", msg, true, false),
@@ -159,15 +189,15 @@ fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadP
         max_tokens, params.stats, params.json, params.max_tokens, 0, 0, est_chars,
     );
 
-    let (mut emitted_output, multi_files, raw_baseline, included_chars) = if hits.is_empty() {
+    let (mut emitted_output, multi_files, raw_baseline, included_chars, dep_cnt, caller_cnt) = if hits.is_empty() {
         let empty_out = if params.json {
-            format_search_json(params.pattern, &[], "", params.files_with_matches)
+            format_search_json(params.pattern, &[], &[], "", params.files_with_matches)
         } else if params.from_read_flag && !params.targets.is_empty() {
             format!("// No matches for \"{}\" in {}\n", params.pattern, params.targets.join(", "))
         } else {
             String::new()
         };
-        (empty_out, Vec::new(), String::new(), 0usize)
+        (empty_out, Vec::new(), String::new(), 0usize, 0usize, 0usize)
     } else if params.files_with_matches {
         let mut sorted_paths: Vec<String> = hits.iter().map(|h| h.rel_path.clone()).collect();
         sorted_paths.sort();
@@ -186,32 +216,39 @@ fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadP
             .filter(|(h, _)| kept.contains(&h.rel_path))
             .map(|(_, s)| s.char_count())
             .sum();
-        (out, kept, baseline, inc_chars)
+        (out, kept, baseline, inc_chars, 0usize, 0usize)
     } else {
-        let mut bo = build_budgeted_bundle(
-            &hits, &sources, &registry, &transpiler, params, &compiled, fill_budget,
+        let enriched = enrich_top_hits(
+            governed, &hits, &sources, &registry, &transpiler, params, Some(&compiled), seen_idioms,
         );
+        let mut bo = build_budgeted_bundle(&hits, &enriched, params, fill_budget);
         if reserved_stats && bo.included_indices.is_empty() {
-            bo = build_budgeted_bundle(
-                &hits, &sources, &registry, &transpiler, params, &compiled, max_tokens,
-            );
+            bo = build_budgeted_bundle(&hits, &enriched, params, max_tokens);
         }
         let inc_hits: Vec<SearchHit> = bo.included_indices.iter().map(|&i| hits[i].clone()).collect();
         let inc_srcs: Vec<SearchSource> = bo.included_indices.iter().map(|&i| sources[i].clone()).collect();
+        let inc_enriched: Vec<EnrichedSearchHit> =
+            bo.included_indices.iter().filter_map(|&i| enriched.get(i).cloned()).collect();
+        let dep_cnt: usize = inc_enriched.iter().map(|e| e.frame.uses.len()).sum();
+        let caller_cnt: usize = inc_enriched.iter().map(|e| e.frame.used_by.len()).sum();
         let kept_files: Vec<String> = inc_hits.iter().map(|h| h.rel_path.clone()).collect();
         let baseline = build_mixed_rg_baseline(&inc_hits, &inc_srcs, false);
         let inc_chars: usize = inc_srcs.iter().map(SearchSource::char_count).sum();
         let out = if params.json {
-            format_search_json(params.pattern, &kept_files, &bo.bundle, false)
+            format_search_json(params.pattern, &kept_files, &inc_enriched, &bo.bundle, false)
         } else {
             bo.bundle
         };
-        (out, kept_files, baseline, inc_chars)
+        (out, kept_files, baseline, inc_chars, dep_cnt, caller_cnt)
     };
 
     if params.stats && !params.json && !emitted_output.is_empty() && !multi_files.is_empty() {
         append_stats_footer_within_budget(
-            &mut emitted_output, 0, 0, included_chars, params.max_tokens,
+            &mut emitted_output,
+            if params.include_deps { dep_cnt } else { 0 },
+            if params.include_callers { caller_cnt } else { 0 },
+            included_chars,
+            params.max_tokens,
         );
     }
     if governed.surface() == OutputSurface::Mcp
@@ -237,35 +274,4 @@ fn run_search_core(governed: &Governed, params: &SearchParams<'_>) -> BatchReadP
         preserved_trivia_tokens: 0,
         wasted_input_tokens: None,
     }
-}
-
-fn filter_lines_by_symbol(
-    registry: &EngineRegistry,
-    lang: LanguageId,
-    src: &str,
-    sym_name: &str,
-    matched_lines: &[usize],
-) -> Vec<usize> {
-    let Some(adapter) = registry.adapter(lang) else {
-        return Vec::new();
-    };
-    let Ok(tree) = adapter.parse_cst(src) else {
-        return Vec::new();
-    };
-    let syms = adapter.extract_symbols(&tree, src);
-    let q_low = sym_name.to_ascii_lowercase();
-    let matching_spans: Vec<(usize, usize)> = syms
-        .into_iter()
-        .filter(|s| {
-            s.name.eq_ignore_ascii_case(&q_low)
-                || s.qualified_name.eq_ignore_ascii_case(&q_low)
-                || s.qualified_name.to_ascii_lowercase().contains(&q_low)
-        })
-        .map(|s| (s.start_line, s.end_line))
-        .collect();
-    matched_lines
-        .iter()
-        .copied()
-        .filter(|&ln| matching_spans.iter().any(|&(s, e)| ln >= s && ln <= e))
-        .collect()
 }
