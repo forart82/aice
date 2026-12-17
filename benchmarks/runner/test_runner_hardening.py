@@ -2582,6 +2582,23 @@ class RunnerHardeningTests(unittest.TestCase):
         self.assertIn("+2.0", bad_claims["5. Saves LLM Turns"][1])
         self.assertIn("HO99_reg", bad_claims["4. Saves Billable Quota"][1])
 
+        # Null-safety check: explicit None values in provider_usage must not crash _single_call_tokens / paired_comparison
+        null_base = _row("HO98_null", "gemini_native", 1000.0, 2, 1000, 2, True)
+        null_cand = _row("HO98_null", "gemini_aice_cli", 1400.0, 2, 1400, 2, True)
+        null_base["provider_usage"]["uncached_input_tokens"] = None
+        null_cand["provider_usage"]["uncached_input_tokens"] = None
+        null_cand["provider_usage"]["total_tokens"] = None
+        null_pair = stats.paired_comparison(
+            {"HO98_null": {"gemini_native": [null_base], "gemini_aice_cli": [null_cand]}},
+            "gemini_native",
+            "gemini_aice_cli",
+        )
+        self.assertEqual(null_pair["k_common"], 1)
+        self.assertEqual(
+            [c["case_id"] for c in null_pair["metadata_overhead_no_turn_gain_cases"]],
+            ["HO98_null"],
+        )
+
     def test_ho26_symfony_php_twig_locked_valid_and_pre_fix_fails_cleanly(self) -> None:
         import run_bench  # noqa: PLC0415
         import validate  # noqa: PLC0415

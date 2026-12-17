@@ -90,9 +90,6 @@ pub(crate) fn compute_turn_economics(
                         searched_files.insert(f);
                     }
                 }
-                if concrete.len() >= 2 {
-                    inline_context_turns_saved += 1;
-                }
             }
             continue;
         }

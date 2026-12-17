@@ -51,7 +51,12 @@ def fmt_cost_per_pass(val: float) -> str:
 def _single_call_tokens(run: dict) -> float:
     pu = run.get("provider_usage") or {}
     tt = run.get("turns_and_tools") or {}
-    tok = float(pu.get("uncached_input_tokens", pu.get("total_tokens", 0.0)))
+    raw_tok = pu.get("uncached_input_tokens")
+    if raw_tok is None:
+        raw_tok = pu.get("total_tokens")
+    if raw_tok is None:
+        raw_tok = pu.get("billable_quota_Q")
+    tok = float(raw_tok) if raw_tok is not None else 0.0
     calls = int(tt.get("tool_calls_total") or tt.get("llm_turns") or 1)
     return tok / max(1, calls)
 

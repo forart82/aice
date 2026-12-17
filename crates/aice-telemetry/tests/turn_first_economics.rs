@@ -165,12 +165,27 @@ fn rich_cross_language_search_to_direct_splice_saves_turns_and_discloses_overhea
         splice_ev(30_010, "templates/order/show.html.twig", 50, 40),
     ];
     let econ = compute_project_systemic_economics(&events, &[]);
-    assert_eq!(econ.inline_context_turns_saved, 2);
-    assert_eq!(econ.estimated_turns_saved, 2);
+    assert_eq!(econ.inline_context_turns_saved, 1);
+    assert_eq!(econ.estimated_turns_saved, 1);
     assert_eq!(econ.single_call_token_overhead_cl100k, 80);
     assert_eq!(econ.turn_efficiency_verdict, "TURN-REDUCING");
 
-    // Hostile counterfactual: single-file search followed by a separate read of that SAME file
+    // Hostile counterfactual 1: dead-end multi-file search with +80t metadata overhead
+    // and ZERO direct splices MUST NOT claim turn savings.
+    let dead_end_search = vec![search_ev(
+        10_000,
+        "<multi-context>",
+        &["src/Controller/OrderController.php", "templates/order/show.html.twig"],
+        100,
+        180,
+    )];
+    let dead_econ = compute_project_systemic_economics(&dead_end_search, &[]);
+    assert_eq!(dead_econ.inline_context_turns_saved, 0);
+    assert_eq!(dead_econ.estimated_turns_saved, 0);
+    assert_eq!(dead_econ.single_call_token_overhead_cl100k, 80);
+    assert_eq!(dead_econ.turn_efficiency_verdict, "TOKEN-OVERHEAD-NO-TURN-GAIN");
+
+    // Hostile counterfactual 2: single-file search followed by a separate read of that SAME file
     // gets ZERO inline turn-saving credit AND incurs a sequential follow-up pagination penalty (-1).
     let followup_read = vec![
         search_ev(10_000, "src/OrderController.php", &[], 50, 90),
@@ -296,7 +311,7 @@ fn partial_commit_retry_savings_vs_total_rollback_and_unhealthy_splice_gate() {
     ];
     let mixed_errs = vec![make_splice_error(20_015, "src/AdminOrderController.php", "PARTIAL 1/2")];
     let mixed_econ = compute_project_systemic_economics(&mixed_events, &mixed_errs);
-    assert_eq!(mixed_econ.estimated_turns_saved, 2);
+    assert_eq!(mixed_econ.estimated_turns_saved, 1);
     assert!(mixed_econ.splice_error_rate_pct > 5.0);
     assert_eq!(mixed_econ.turn_efficiency_verdict, "MIXED");
 }
@@ -327,20 +342,20 @@ fn turn_first_fields_serialize_cleanly_in_gain_and_analyze_reports() {
         drop_ephemeral: false,
         ..Default::default()
     });
-    assert_eq!(report.economics.estimated_turns_saved, 2);
+    assert_eq!(report.economics.estimated_turns_saved, 1);
     assert_eq!(report.economics.single_call_token_overhead_cl100k, 65);
     assert_eq!(report.economics.turn_efficiency_verdict, "TURN-REDUCING");
 
     let json_str = gain_report_to_json(&report);
     let parsed = parse_json(&json_str).expect("valid gain json");
     let obj = parsed.as_object().expect("root obj");
-    assert_eq!(obj.get("estimatedTurnsSaved").and_then(JsonValue::as_i64), Some(2));
+    assert_eq!(obj.get("estimatedTurnsSaved").and_then(JsonValue::as_i64), Some(1));
     assert_eq!(obj.get("singleCallTokenOverheadCl100k").and_then(JsonValue::as_u64), Some(65));
     assert_eq!(
         obj.get("turnEfficiencyVerdict").and_then(JsonValue::as_str),
         Some("TURN-REDUCING")
     );
-    assert_eq!(obj.get("inlineContextTurnsSaved").and_then(JsonValue::as_u64), Some(2));
+    assert_eq!(obj.get("inlineContextTurnsSaved").and_then(JsonValue::as_u64), Some(1));
 
     let dash = format_global_gain_dashboard(&report);
     assert!(dash.contains("TURN-REDUCING"), "dashboard missing turn verdict: {dash}");
@@ -353,13 +368,13 @@ fn turn_first_fields_serialize_cleanly_in_gain_and_analyze_reports() {
         telemetry_path: Some(gains),
         transcripts_dir: Some(empty_transcripts),
     });
-    assert_eq!(analyze.end_to_end_economics.estimated_turns_saved, 2);
+    assert_eq!(analyze.end_to_end_economics.estimated_turns_saved, 1);
     assert_eq!(analyze.end_to_end_economics.single_call_token_overhead_cl100k, 65);
     assert_eq!(analyze.end_to_end_economics.turn_efficiency_verdict, "TURN-REDUCING");
     let analyze_json = analyze_report_to_json(&analyze);
     let ap = parse_json(&analyze_json).expect("valid analyze json");
     let e2e = ap.as_object().unwrap().get("endToEndEconomics").unwrap().as_object().unwrap();
-    assert_eq!(e2e.get("estimatedTurnsSaved").and_then(JsonValue::as_i64), Some(2));
+    assert_eq!(e2e.get("estimatedTurnsSaved").and_then(JsonValue::as_i64), Some(1));
     assert_eq!(e2e.get("singleCallTokenOverheadCl100k").and_then(JsonValue::as_u64), Some(65));
     assert_eq!(e2e.get("turnEfficiencyVerdict").and_then(JsonValue::as_str), Some("TURN-REDUCING"));
 

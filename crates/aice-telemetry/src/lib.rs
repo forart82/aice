@@ -19,7 +19,7 @@ pub mod gain_json;
 pub mod gain_report;
 pub mod gain_types;
 pub mod ledger;
-mod ledger_lock;
+mod ledger_read;
 pub mod meter;
 mod project_filter;
 pub mod record;
