@@ -2,14 +2,19 @@ use std::path::Path;
 
 use aice_ast_engine::intra_ast::find_intra_block_in_span;
 use aice_ast_engine::{DefaultSyntaxFirewall, EngineRegistry};
+use aice_idioms::IdiomSet;
 use aice_lang_registry::{AdapterLookup, LanguageId, SymbolKind, SymbolNode};
 
-use crate::aice_lower::lower_for_splice;
-pub use crate::ast_select::{ParsedSel, parse_ast_selector, resolve_symbol_node};
-use crate::hunk::{extract_hunk_blocks, has_hunk_markers};
+use crate::aice_lower::{lower_for_splice_with_idioms, prepare_hunk_blocks_native};
+pub use crate::ast_select::{
+    ParsedSel, parse_ast_selector, resolve_symbol_node, resolve_symbol_node_in_file,
+};
+use crate::diagnostics::format_context_window;
+use crate::hunk::{extract_hunk_blocks_for_file, has_hunk_markers};
 use crate::hunk_match::{EnclosingContext, apply_hunk_blocks};
 use crate::types::split_lines_keep;
 
+#[derive(Debug)]
 pub struct AstSpliceOutcome {
     pub new_src: String,
     pub original_snippet: String,
@@ -92,15 +97,38 @@ pub fn apply_ast_splice(
     preserve_docs: bool,
     force_aice_ir: bool,
 ) -> Result<AstSpliceOutcome, String> {
+    apply_ast_splice_with_ctx(
+        src, orig_disk, canonical_path, canonical_path, lang, eol, selector, payload, delete,
+        preserve_docs, force_aice_ir, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_ast_splice_with_ctx(
+    src: &str,
+    orig_disk: Option<&str>,
+    display_path: &Path,
+    canonical_path: &Path,
+    lang: LanguageId,
+    eol: &str,
+    selector: &str,
+    payload: &str,
+    delete: bool,
+    preserve_docs: bool,
+    force_aice_ir: bool,
+    idioms: Option<&IdiomSet>,
+) -> Result<AstSpliceOutcome, String> {
     let reg = EngineRegistry::new();
-    let adapter = reg.adapter(lang).ok_or_else(|| format!("AST symbol splicing unsupported for {}", lang.canonical_name()))?;
-    let tree = adapter.parse_cst(src).map_err(|e| format!("Failed to parse {}: {e}", canonical_path.display()))?;
+    let adapter = reg.adapter(lang).ok_or_else(|| {
+        format!("AST symbol splicing unsupported for {} in {}:L1", lang.canonical_name(), display_path.display())
+    })?;
+    let tree = adapter.parse_cst(src).map_err(|e| format!("Failed to parse {}:L1: {e}", display_path.display()))?;
     let syms = adapter.extract_symbols(&tree, src);
     let parsed = parse_ast_selector(selector);
     let fallback_sym: Option<SymbolNode>;
     let (sym, span_start, span_end, span_sl, span_el) = match &parsed {
         ParsedSel::Symbol { name, ordinal } => {
-            let s = match resolve_symbol_node(&syms, name, *ordinal) {
+            let s = match resolve_symbol_node_in_file(&syms, name, *ordinal, Some(display_path), Some(src)) {
                 Ok(s) => s,
                 Err(err) => {
                     fallback_sym = crate::ts_fallback::find_prebroken_ts_symbol(src, canonical_path, lang, name, *ordinal);
@@ -110,9 +138,14 @@ pub fn apply_ast_splice(
             (s, s.start_byte, s.end_byte, s.start_line, s.end_line)
         }
         ParsedSel::IntraBlock { symbol, pattern } => {
-            let s = resolve_symbol_node(&syms, symbol, None)?;
-            let blk = find_intra_block_in_span(&tree, src, s.start_byte, s.end_byte, pattern)
-                .ok_or_else(|| format!("Intra-block '{pattern}' not found inside '{symbol}'"))?;
+            let s = resolve_symbol_node_in_file(&syms, symbol, None, Some(display_path), Some(src))?;
+            let blk = find_intra_block_in_span(&tree, src, s.start_byte, s.end_byte, pattern).ok_or_else(|| {
+                let ctx = format_context_window(src, s.start_line, s.end_line);
+                format!(
+                    "Intra-block '{pattern}' not found inside '{symbol}' in {} [L{}-L{}]\n{ctx}",
+                    display_path.display(), s.start_line, s.end_line
+                )
+            })?;
             (s, blk.start_byte, blk.end_byte, blk.start_line, blk.end_line)
         }
     };
@@ -132,11 +165,12 @@ pub fn apply_ast_splice(
     }
 
     if has_hunk_markers(payload) {
-        let hunks = extract_hunk_blocks(payload)?;
+        let hunks = extract_hunk_blocks_for_file(payload, Some(display_path))?;
+        let hunks = prepare_hunk_blocks_native(hunks, lang, force_aice_ir, display_path, idioms)?;
         let scope_ls = line_start_at(src, span_start);
         let scope_src = &src[scope_ls..span_end];
         let ctx = EnclosingContext { full_before: &src[..scope_ls], full_after: &src[span_end..], orig_disk };
-        let updated_scope = apply_hunk_blocks(scope_src, &hunks, canonical_path, lang, eol, span_sl, &ctx)?;
+        let updated_scope = apply_hunk_blocks(scope_src, &hunks, display_path, lang, eol, span_sl, &ctx)?;
         let mut new_src = format!("{}{}{}", &src[..scope_ls], updated_scope, &src[span_end..]);
         if src.starts_with('\u{FEFF}') && !new_src.is_empty() && !new_src.starts_with('\u{FEFF}') {
             new_src.insert(0, '\u{FEFF}');
@@ -149,15 +183,8 @@ pub fn apply_ast_splice(
     let unwrap_cls = matches!(sym.kind, SymbolKind::Method)
         || (matches!(sym.kind, SymbolKind::Function) && (sym.qualified_name.contains('.') || sym.qualified_name.contains("::")));
     let sym_indent = line_indent_at(src, span_start);
-    let (new_src, (formatted, preserved)) = lower_for_splice(
-        payload,
-        lang,
-        force_aice_ir,
-        inside_class,
-        unwrap_cls,
-        orig_disk,
-        &fw,
-        canonical_path,
+    let (new_src, (formatted, preserved)) = lower_for_splice_with_idioms(
+        payload, lang, force_aice_ir, inside_class, unwrap_cls, orig_disk, &fw, display_path, canonical_path, idioms,
         |txt| {
             let replace_doc = doc_span.is_some() && (!preserve_docs || snippet_has_doc(txt));
             let (rep_start, formatted, preserved) = if replace_doc {
@@ -189,12 +216,34 @@ pub fn apply_insert_relative(
     payload: &str,
     force_aice_ir: bool,
 ) -> Result<AstSpliceOutcome, String> {
+    apply_insert_relative_with_ctx(
+        src, orig_disk, canonical_path, canonical_path, lang, eol, anchor, insert_after, payload,
+        force_aice_ir, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_insert_relative_with_ctx(
+    src: &str,
+    orig_disk: Option<&str>,
+    display_path: &Path,
+    canonical_path: &Path,
+    lang: LanguageId,
+    eol: &str,
+    anchor: &str,
+    insert_after: bool,
+    payload: &str,
+    force_aice_ir: bool,
+    idioms: Option<&IdiomSet>,
+) -> Result<AstSpliceOutcome, String> {
     let reg = EngineRegistry::new();
-    let adapter = reg.adapter(lang).ok_or_else(|| format!("AST insert unsupported for {}", lang.canonical_name()))?;
-    let tree = adapter.parse_cst(src).map_err(|e| format!("Failed to parse {}: {e}", canonical_path.display()))?;
+    let adapter = reg.adapter(lang).ok_or_else(|| {
+        format!("AST insert unsupported for {} in {}:L1", lang.canonical_name(), display_path.display())
+    })?;
+    let tree = adapter.parse_cst(src).map_err(|e| format!("Failed to parse {}:L1: {e}", display_path.display()))?;
     let syms = adapter.extract_symbols(&tree, src);
     let fallback_sym;
-    let sym = match resolve_symbol_node(&syms, anchor, None) {
+    let sym = match resolve_symbol_node_in_file(&syms, anchor, None, Some(display_path), Some(src)) {
         Ok(s) => s,
         Err(err) => {
             fallback_sym = crate::ts_fallback::find_prebroken_ts_symbol(src, canonical_path, lang, anchor, None);
@@ -212,15 +261,8 @@ pub fn apply_insert_relative(
         let raw_pos = find_leading_doc_span(src, sym.start_byte, lang).map(|(ds, _)| ds).unwrap_or_else(|| line_start_at(src, sym.start_byte));
         if src.starts_with('\u{FEFF}') && raw_pos < '\u{FEFF}'.len_utf8() { '\u{FEFF}'.len_utf8() } else { raw_pos }
     };
-    let (new_src, formatted) = lower_for_splice(
-        payload,
-        lang,
-        force_aice_ir,
-        inside_class,
-        unwrap_cls,
-        orig_disk,
-        &fw,
-        canonical_path,
+    let (new_src, formatted) = lower_for_splice_with_idioms(
+        payload, lang, force_aice_ir, inside_class, unwrap_cls, orig_disk, &fw, display_path, canonical_path, idioms,
         |txt| {
             let formatted = reindent_for_inline_replace(txt, indent, eol, true);
             let cand = if insert_after {

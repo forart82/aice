@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use aice_ast_engine::DefaultSyntaxFirewall;
 use aice_batch_write::aice_lower::{decompile_to_aice, lower_snippet};
@@ -49,9 +49,10 @@ fn wave8_v8_2c_05_graphql_and_mysql_exact_overwrite_repros() {
         execute_batch_write(gov.state(), &op).unwrap()
     };
 
-    // 1. Exact F-83 / V8-2C-05 GraphQL IR repro
+    // 1. Native-only writes reject GraphQL AICE IR with crisp guidance (original file stays intact)
     let gql_path = dir.join("schema_f83.graphql");
-    std::fs::write(&gql_path, "type Query { ping: String }\n").unwrap();
+    let gql_orig = "type Query { ping: String }\n";
+    std::fs::write(&gql_path, gql_orig).unwrap();
     let gql_ir = concat!(
         "// file: schema_f83.graphql\n",
         "module graphql\n",
@@ -70,16 +71,14 @@ fn wave8_v8_2c_05_graphql_and_mysql_exact_overwrite_repros() {
     op.path = Some(PathBuf::from("schema_f83.graphql"));
     op.code = Some(gql_ir.into());
     let rep = run_op(op);
-    assert_eq!(rep.exit_code, 0, "GraphQL IR overwrite failed: {rep:?}");
-    let gql_disk = std::fs::read_to_string(&gql_path).unwrap();
-    assert!(gql_disk.contains("union SearchResult = User | Post"), "gql={gql_disk}");
-    assert!(gql_disk.contains("directive @auth"), "gql={gql_disk}");
-    assert!(gql_disk.contains("@auth(role: ADMIN)"), "gql={gql_disk}");
-    assert_eq!(fw.verify(&gql_disk, &gql_path, LanguageId::GraphQl), FirewallVerdict::Valid);
+    assert_eq!(rep.exit_code, 2, "GraphQL IR overwrite must fail native-only: {rep:?}");
+    assert!(rep.emitted_output.contains("Native-only"), "out={}", rep.emitted_output);
+    assert_eq!(std::fs::read_to_string(&gql_path).unwrap(), gql_orig);
 
-    // 2. Exact F-88 / V8-2C-05 MySQL ENUM IR repro (both --overwrite and --create)
+    // 2. Native-only writes reject MySQL AICE IR on overwrite & create, while native MySQL passes
     let my_path = dir.join("mysql_enum.sql");
-    std::fs::write(&my_path, "CREATE TABLE `orders` (`id` INT PRIMARY KEY) ENGINE=InnoDB;\n").unwrap();
+    let my_orig = "CREATE TABLE `orders` (`id` INT PRIMARY KEY) ENGINE=InnoDB;\n";
+    std::fs::write(&my_path, my_orig).unwrap();
     let my_ir = concat!(
         "// file: mysql_enum.sql\n",
         "module mysql\n",
@@ -94,21 +93,19 @@ fn wave8_v8_2c_05_graphql_and_mysql_exact_overwrite_repros() {
     op2.path = Some(PathBuf::from("mysql_enum.sql"));
     op2.code = Some(my_ir.into());
     let rep2 = run_op(op2);
-    assert_eq!(rep2.exit_code, 0, "MySQL IR overwrite failed: {rep2:?}");
-    let my_disk = std::fs::read_to_string(&my_path).unwrap();
-    assert!(my_disk.contains("CREATE TABLE `orders`"), "mysql={my_disk}");
-    assert!(my_disk.contains("ENUM('new', 'paid', 'shipped')"), "mysql={my_disk}");
-    assert_eq!(fw.verify(&my_disk, &my_path, LanguageId::MySql), FirewallVerdict::Valid);
+    assert_eq!(rep2.exit_code, 2, "MySQL IR overwrite must fail native-only: {rep2:?}");
+    assert!(rep2.emitted_output.contains("Native-only"), "out={}", rep2.emitted_output);
+    assert_eq!(std::fs::read_to_string(&my_path).unwrap(), my_orig);
 
     let mut op3 = empty_op();
     op3.create = true;
     op3.path = Some(PathBuf::from("mysql_created.sql"));
     op3.code = Some(my_ir.into());
     let rep3 = run_op(op3);
-    assert_eq!(rep3.exit_code, 0, "MySQL IR create failed: {rep3:?}");
-    let my_cr = std::fs::read_to_string(dir.join("mysql_created.sql")).unwrap();
-    assert!(my_cr.contains("CREATE TABLE `orders`"), "mysql_cr={my_cr}");
-    assert_eq!(fw.verify(&my_cr, Path::new("mysql_created.sql"), LanguageId::MySql), FirewallVerdict::Valid);
+    assert_eq!(rep3.exit_code, 2, "MySQL IR create must fail native-only: {rep3:?}");
+    assert!(rep3.emitted_output.contains("Native-only"), "out={}", rep3.emitted_output);
+    assert!(!dir.join("mysql_created.sql").exists());
+    assert_eq!(fw.verify(my_orig, &my_path, LanguageId::MySql), FirewallVerdict::Valid);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -185,38 +182,32 @@ fn wave8_v8_2c_05_all_domain_languages_ir_roundtrip_and_native_splices() {
         let p = dir.join(file);
         std::fs::write(&p, native_src).unwrap();
 
-        // 1. Decompile to AICE IR -> overwrite via execute_batch_write -> must compile & pass firewall
+        // 1. Decompile to AICE IR -> native-only writes reject full AICE IR with clear guidance
         let ir = decompile_to_aice(native_src, lang);
-        let lowered = lower_snippet(&ir, lang, false, false, None, &fw, &p)
-            .unwrap_or_else(|e| panic!("lower_snippet failed for {file} ({lang:?}): {e}\nir:\n{ir}"));
-        assert!(
-            !lowered.trim().is_empty(),
-            "lower_snippet produced empty output for {file} ({lang:?})"
-        );
-        assert_eq!(
-            fw.verify(&lowered, &p, lang),
-            FirewallVerdict::Valid,
-            "lowered output failed firewall for {file} ({lang:?}):\n{lowered}"
-        );
+        assert!(ir.contains("module "), "expected AICE IR module header for {file}: {ir}");
+        let ir_err = lower_snippet(&ir, lang, false, false, None, &fw, &p)
+            .expect_err(&format!("expected native-only rejection for {file} ({lang:?})"));
+        assert!(ir_err.contains("Native-only"), "{file}: {ir_err}");
 
         let mut ow_ir = empty_op();
         ow_ir.overwrite = true;
         ow_ir.path = Some(PathBuf::from(file));
         ow_ir.code = Some(ir.clone());
         let rep = run_op(ow_ir);
-        assert_eq!(rep.exit_code, 0, "IR overwrite failed for {file} ({lang:?}): {rep:?}\nir:\n{ir}");
-        let on_disk = std::fs::read_to_string(&p).unwrap();
-        assert!(!on_disk.starts_with("module "), "{file} wrote raw AICE IR to disk:\n{on_disk}");
-        assert_eq!(fw.verify(&on_disk, &p, lang), FirewallVerdict::Valid, "{file} invalid on disk:\n{on_disk}");
+        assert_eq!(rep.exit_code, 2, "IR overwrite must be rejected for {file} ({lang:?}): {rep:?}");
+        assert!(rep.emitted_output.contains("Native-only"), "{file}: {}", rep.emitted_output);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), native_src);
 
-        // 2. Native raw overwrite must still pass untouched
+        // 2. Native raw overwrite must pass cleanly & verify with SyntaxFirewall
         let mut ow_native = empty_op();
         ow_native.overwrite = true;
         ow_native.path = Some(PathBuf::from(file));
         ow_native.code = Some(native_src.into());
         let rep_nat = run_op(ow_native);
         assert_eq!(rep_nat.exit_code, 0, "Native overwrite failed for {file} ({lang:?}): {rep_nat:?}");
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), native_src);
+        let on_disk = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(on_disk, native_src);
+        assert_eq!(fw.verify(&on_disk, &p, lang), FirewallVerdict::Valid);
     }
 
     let _ = std::fs::remove_dir_all(&dir);

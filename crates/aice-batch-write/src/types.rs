@@ -22,6 +22,15 @@ pub struct BatchSpliceItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSpliceFailure {
+    pub path: String,
+    pub line: usize,
+    pub column: usize,
+    pub message: String,
+    pub context: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonBatchEdit {
     pub file_path: String,
     pub symbol: String,
@@ -46,6 +55,8 @@ pub struct JsonSpliceInfo {
     pub dry_run: bool,
     pub modified_files: Vec<String>,
     pub batch_edits: Vec<JsonBatchEdit>,
+    pub written_files: Vec<String>,
+    pub failed_files: Vec<FileSpliceFailure>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +68,8 @@ pub struct BatchWriteReport {
     pub file_label: String,
     pub exit_code: i32,
     pub multi_files: Vec<String>,
+    pub written_files: Vec<String>,
+    pub failed_files: Vec<FileSpliceFailure>,
     pub primary_lang: Option<LanguageId>,
     pub realistic_native_payload: Option<String>,
     pub preserved_trivia_text: String,

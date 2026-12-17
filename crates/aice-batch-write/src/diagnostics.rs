@@ -49,7 +49,7 @@ pub fn format_context_window(src: &str, start_line: usize, end_line: usize) -> S
     out
 }
 
-fn format_diagnostics_context(src: &str, diagnostics: &[FirewallDiagnostic]) -> String {
+pub(crate) fn format_diagnostics_context(src: &str, diagnostics: &[FirewallDiagnostic]) -> String {
     let lines: Vec<&str> = src.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
     let total = lines.len();
     if total == 0 {
@@ -90,6 +90,29 @@ fn format_diagnostics_context(src: &str, diagnostics: &[FirewallDiagnostic]) -> 
         }
     }
     out
+}
+
+pub(crate) fn summarize_firewall_diagnostics(
+    lang: LanguageId,
+    diagnostics: &[FirewallDiagnostic],
+) -> (usize, usize, String) {
+    let first_line = diagnostics.first().map(|d| d.line.max(1)).unwrap_or(1);
+    let first_col = diagnostics.first().map(|d| d.column.max(1)).unwrap_or(1);
+    let items: Vec<String> = diagnostics
+        .iter()
+        .take(5)
+        .map(|d| format!("Line {}:{} - {}", d.line, d.column, d.message))
+        .collect();
+    let summary = if items.is_empty() {
+        "Syntax error".to_string()
+    } else {
+        items.join("; ")
+    };
+    (
+        first_line,
+        first_col,
+        format!("SyntaxFirewall rejected ({}): {summary}", lang.canonical_name()),
+    )
 }
 
 pub fn format_firewall_diagnostics(

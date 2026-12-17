@@ -105,8 +105,8 @@ fn hybrid_lowering_preserves_go_channels_and_compiles_explicit_aice_ir() {
     assert!(out.contains("\"ret <-chan literal\""));
 
     let ir = "module sample\npub fn add(a: i32, b: i32) -> i32:\n  ret a + b\n";
-    let ts_out = lower_snippet(ir, LanguageId::TypeScript, true, false, None, &fw, Path::new("sample.ts")).unwrap();
-    assert!(ts_out.contains("export function add"));
+    let ts_err = lower_snippet(ir, LanguageId::TypeScript, true, false, None, &fw, Path::new("sample.ts")).unwrap_err();
+    assert!(ts_err.contains("Native-only"), "ts_err={ts_err}");
 }
 
 #[test]
@@ -233,14 +233,15 @@ fn edits_json_new_aice_code_and_multi_file_json_formatting() {
     assert_eq!(items.len(), 2);
     assert!(!items[0].force_aice_ir);
     assert_eq!(items[0].file_path, Path::new("app.ts"));
-    let compiled = lower_snippet(&items[1].payload, LanguageId::TypeScript, items[1].force_aice_ir, false, None, &fw, Path::new("app.ts")).unwrap();
-    assert!(compiled.contains("function g"), "compiled={compiled}");
+    let ir_err = lower_snippet(&items[1].payload, LanguageId::TypeScript, items[1].force_aice_ir, false, None, &fw, Path::new("app.ts")).unwrap_err();
+    assert!(ir_err.contains("Native-only"), "ir_err={ir_err}");
 
     let single = JsonSpliceInfo {
         success: true, file_path: "a.ts".into(), symbol: "f".into(), start_line: 1, end_line: 1,
         original_snippet: "a".into(), new_snippet: "b".into(), modified_code: "b".into(),
         new_aice_source: "b".into(), preserved_trivia_text: String::new(),
         dry_run: false, modified_files: vec![], batch_edits: vec![],
+        written_files: vec![], failed_files: vec![],
     };
     let s_json = format_splice_json(&single, -10, 0, -10);
     let s_obj = parse_json(&s_json).unwrap();
@@ -287,7 +288,7 @@ fn malformed_and_empty_batch_or_edits_report_manifest_errors_with_rollback_flag(
         ))
         .unwrap();
         let report = aice_batch_write::execute_batch_write(gov.state(), &op).unwrap();
-        assert_eq!(report.exit_code, 1);
+        assert_eq!(report.exit_code, 2);
         assert!(report.is_batch_rollback);
         assert!(report.emitted_output.contains(expect_sub), "got: {}", report.emitted_output);
     }
@@ -296,31 +297,25 @@ fn malformed_and_empty_batch_or_edits_report_manifest_errors_with_rollback_flag(
 
 #[test]
 fn aice_ir_symbol_splice_unwraps_module_wrappers_and_heredoc_ignores_spoofs() {
-    // Go: single package main + preserves import
+    // Native-only writes reject full AICE IR on Go, Java, PHP with crisp guidance
     let go_src = "package main\n\nimport \"fmt\"\n\nfunc div(a int, b int) int {\n\tfmt.Println(a)\n\treturn a / b\n}\n";
     let go_ir = "fn div(a: int, b: int) -> int:\n  ret a / b + 1\n";
-    let go_out = apply_ast_splice(go_src, Some(go_src), Path::new("d.go"), LanguageId::Go, "\n", "div", go_ir, false, true, false).unwrap();
-    assert_eq!(go_out.new_src.matches("package main").count(), 1, "go={}", go_out.new_src);
-    assert!(go_out.new_src.contains("import \"fmt\"") && go_out.new_src.contains("return a / b + 1"));
+    let go_err = apply_ast_splice(go_src, Some(go_src), Path::new("d.go"), LanguageId::Go, "\n", "div", go_ir, false, true, false).unwrap_err();
+    assert!(go_err.contains("Native-only"), "go={go_err}");
 
-    // Java: no nested public class Module inside class App
     let java_src = "public class App {\n    public static int add(int a, int b) {\n        return a + b;\n    }\n}\n";
     let java_ir = "pub fn add(a: int, b: int) -> int:\n  ret a + b + 1\n";
-    let java_out = apply_ast_splice(java_src, Some(java_src), Path::new("App.java"), LanguageId::Java, "\n", "App.add", java_ir, false, true, false).unwrap();
-    assert!(!java_out.new_src.contains("class Module"), "java={}", java_out.new_src);
-    assert!(java_out.new_src.contains("return a + b + 1;"));
+    let java_err = apply_ast_splice(java_src, Some(java_src), Path::new("App.java"), LanguageId::Java, "\n", "App.add", java_ir, false, true, false).unwrap_err();
+    assert!(java_err.contains("Native-only"), "java={java_err}");
 
-    // PHP: no duplicate <?php
     let php_src = "<?php\nfunction add(int $a, int $b): int {\n    return $a + $b;\n}\n";
     let php_ir = "fn add(a: int, b: int) -> int:\n  ret a + b + 1\n";
-    let php_out = apply_ast_splice(php_src, Some(php_src), Path::new("a.php"), LanguageId::Php, "\n", "add", php_ir, false, true, false).unwrap();
-    assert_eq!(php_out.new_src.matches("<?php").count(), 1, "php={}", php_out.new_src);
-    assert!(php_out.new_src.contains("return $a + $b + 1;"));
+    let php_err = apply_ast_splice(php_src, Some(php_src), Path::new("a.php"), LanguageId::Php, "\n", "add", php_ir, false, true, false).unwrap_err();
+    assert!(php_err.contains("Native-only"), "php={php_err}");
 
-    // Whole-file lower_snippet still emits complete module wrappers
     let fw = DefaultSyntaxFirewall;
-    let go_full = lower_snippet(go_ir, LanguageId::Go, true, false, None, &fw, Path::new("d.go")).unwrap();
-    assert!(go_full.contains("package main"));
+    let go_full_err = lower_snippet(go_ir, LanguageId::Go, true, false, None, &fw, Path::new("d.go")).unwrap_err();
+    assert!(go_full_err.contains("Native-only"), "go_full={go_full_err}");
 
     // Heredoc spoofing: md closed heading, Rust/TS multiline /* */, TS template literal
     let md_stream = "=== README.md ===\n# Title\n\n=== Section Inside Markdown ===\nBody text.\n=== src/next.ts ===\nexport const X = 1;\n";
@@ -348,46 +343,27 @@ fn aice_ir_symbol_splice_unwraps_module_wrappers_and_heredoc_ignores_spoofs() {
 fn standalone_class_ir_go_import_unwrap_and_java_comment_triple_quote_precedence() {
     let fw = DefaultSyntaxFirewall;
 
-    // Bug 1A: standalone `pub class` AICE IR for :create and class symbol splice
-    let new_java = lower_snippet(
+    // Bug 1A/1B migrated to native-only: standalone `pub class` & `module` AICE IR rejected cleanly
+    let new_java_err = lower_snippet(
         "pub class NewApp:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b\n",
-        LanguageId::Java,
-        false,
-        false,
-        None,
-        &fw,
-        Path::new("NewApp.java"),
-    )
-    .unwrap();
-    assert!(new_java.contains("public class NewApp") && new_java.contains("return a + b;"), "got={new_java}");
+        LanguageId::Java, false, false, None, &fw, Path::new("NewApp.java"),
+    ).unwrap_err();
+    assert!(new_java_err.contains("Native-only"), "got={new_java_err}");
 
     let app_java_src = "public class App {\n    public static int add(int a, int b) { return a + b; }\n}\n";
-    let app_java_out = apply_ast_splice(
-        app_java_src,
-        Some(app_java_src),
-        Path::new("App.java"),
-        LanguageId::Java,
-        "\n",
-        "App",
+    let app_java_err = apply_ast_splice(
+        app_java_src, Some(app_java_src), Path::new("App.java"), LanguageId::Java, "\n", "App",
         "pub class App:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b + 2\n",
-        false,
-        true,
-        false,
-    )
-    .unwrap();
-    assert!(app_java_out.new_src.contains("public class App") && app_java_out.new_src.contains("a + b + 2"), "got={}", app_java_out.new_src);
+        false, true, false,
+    ).unwrap_err();
+    assert!(app_java_err.contains("Native-only"), "got={app_java_err}");
 
-    // Bug 1B: Go symbol splice with `module main\nimport "fmt"` strips top-level import when whole_file == false
     let go_src = "package main\n\nimport \"fmt\"\n\nfunc add(a int, b int) int { return a + b }\n\nfunc div(a int, b int) int {\n\tfmt.Println(a)\n\treturn a / b\n}\n";
     let go_ir = "module main\nimport \"fmt\"\nfn div(a: int, b: int) -> int:\n  fmt.Println(a)\n  ret a / b + 1\n";
-    let go_out = apply_ast_splice(go_src, Some(go_src), Path::new("d.go"), LanguageId::Go, "\n", "div", go_ir, false, true, false).unwrap();
-    assert_eq!(go_out.new_src.matches("import \"fmt\"").count(), 1, "got={}", go_out.new_src);
-    assert_eq!(go_out.new_src.matches("package main").count(), 1, "got={}", go_out.new_src);
-    assert!(go_out.new_src.contains("return a / b + 1"));
-
-    // Whole-file lower_snippet keeps import "fmt"
-    let go_full = lower_snippet(go_ir, LanguageId::Go, false, false, None, &fw, Path::new("d.go")).unwrap();
-    assert!(go_full.contains("import \"fmt\"") && go_full.contains("package main"));
+    let go_err = apply_ast_splice(go_src, Some(go_src), Path::new("d.go"), LanguageId::Go, "\n", "div", go_ir, false, true, false).unwrap_err();
+    assert!(go_err.contains("Native-only"), "got={go_err}");
+    let go_full_err = lower_snippet(go_ir, LanguageId::Go, false, false, None, &fw, Path::new("d.go")).unwrap_err();
+    assert!(go_full_err.contains("Native-only"), "got={go_full_err}");
 
     // Bug 2: Java/C#/Kotlin /* """ */ and // """ do not swallow next section; real """ suppresses fake header
     let stream = concat!(
@@ -460,51 +436,38 @@ fn plaintext_and_native_python_subclasses_preserved_and_multi_lang_aice_ir_works
     .unwrap();
     assert!(py_splice.new_src.contains("class User(BaseModel):"), "got={}", py_splice.new_src);
 
-    // Go leading comment + module + import stripped on symbol splice
+    // Multi-lang full AICE IR payloads emit crisp native-only guidance errors
     let go_src = "package main\n\nimport \"fmt\"\n\nfunc div(a int, b int) int {\n\tfmt.Println(a)\n\treturn a / b\n}\n";
     let go_ir = "// note\nmodule main\nimport \"fmt\"\nfn div(a: int, b: int) -> int:\n  fmt.Println(a)\n  ret a / b + 2\n";
-    let go_out = apply_ast_splice(go_src, Some(go_src), Path::new("d.go"), LanguageId::Go, "\n", "div", go_ir, false, true, false).unwrap();
-    assert_eq!(go_out.new_src.matches("import \"fmt\"").count(), 1, "got={}", go_out.new_src);
-    assert!(go_out.new_src.contains("// note") && go_out.new_src.contains("return a / b + 2"));
+    assert!(apply_ast_splice(go_src, Some(go_src), Path::new("d.go"), LanguageId::Go, "\n", "div", go_ir, false, true, false).unwrap_err().contains("Native-only"));
 
-    // Legitimate AICE IR across Python, TypeScript, Rust, Kotlin, PHP continues to lower cleanly
-    let py_ir = lower_snippet("pub class Calc:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b\n", LanguageId::Python, false, false, None, &fw, Path::new("c.py")).unwrap();
-    assert!(py_ir.contains("class Calc:") && py_ir.contains("return a + b"), "py_ir={py_ir}");
-    let py_ext = lower_snippet("class Sub extends Base:\n  fn f() -> int:\n    ret 1\n", LanguageId::Python, false, false, None, &fw, Path::new("c.py")).unwrap();
-    assert!(py_ext.contains("class Sub(Base):") && py_ext.contains("return 1"), "py_ext={py_ext}");
-    let ts_ir = lower_snippet("pub class User:\n  name: str\n", LanguageId::TypeScript, false, false, None, &fw, Path::new("app.ts")).unwrap();
-    assert!(ts_ir.contains("export class User") && ts_ir.contains("name: string"), "ts_ir={ts_ir}");
-    let rs_ir = lower_snippet("pub struct Point:\n  x: i32\n  y: i32\n", LanguageId::Rust, false, false, None, &fw, Path::new("a.rs")).unwrap();
-    assert!(rs_ir.contains("pub struct Point") && rs_ir.contains("x: i32"), "rs_ir={rs_ir}");
-    let kt_ir = lower_snippet("pub class Calc:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b\n", LanguageId::Kotlin, false, false, None, &fw, Path::new("a.kt")).unwrap();
-    assert!(kt_ir.contains("class Calc") && kt_ir.contains("return a + b"), "kt_ir={kt_ir}");
-    let php_ir = lower_snippet("pub class Calc:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b\n", LanguageId::Php, false, false, None, &fw, Path::new("a.php")).unwrap();
-    assert!(php_ir.contains("class Calc") && php_ir.contains("return $a + $b;"), "php_ir={php_ir}");
+    for (code, lang, file) in [
+        ("pub class Calc:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b\n", LanguageId::Python, "c.py"),
+        ("class Sub extends Base:\n  fn f() -> int:\n    ret 1\n", LanguageId::Python, "c.py"),
+        ("pub class User:\n  name: str\n", LanguageId::TypeScript, "app.ts"),
+        ("pub struct Point:\n  x: i32\n  y: i32\n", LanguageId::Rust, "a.rs"),
+        ("pub class Calc:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b\n", LanguageId::Kotlin, "a.kt"),
+        ("pub class Calc:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b\n", LanguageId::Php, "a.php"),
+    ] {
+        let err = lower_snippet(code, lang, false, false, None, &fw, Path::new(file)).unwrap_err();
+        assert!(err.contains("Native-only"), "{file}: {err}");
+    }
 }
 
 #[test]
 fn c_cpp_include_stripping_non_standalone_splices_and_extensionless_heredoc_guards() {
-    // 1. C / C++ #include stripping + leading // comment + Python # comment
+    // 1. C / C++ / Python AICE IR splices rejected cleanly with native-only guidance
     let c_src = "#include <stdio.h>\n\nint add(int a, int b) {\n    return a + b;\n}\n";
     let c_ir = "// note\nmodule main\nimport \"<stdio.h>\"\nfn add(a: int, b: int) -> int:\n  ret a + b + 1\n";
-    let c_out = apply_ast_splice(c_src, Some(c_src), Path::new("main.c"), LanguageId::C, "\n", "add", c_ir, false, true, false).unwrap();
-    assert_eq!(c_out.new_src.matches("#include <stdio.h>").count(), 1, "c={}", c_out.new_src);
-    assert!(c_out.new_src.contains("// note") && c_out.new_src.contains("return a + b + 1;"), "c={}", c_out.new_src);
+    assert!(apply_ast_splice(c_src, Some(c_src), Path::new("main.c"), LanguageId::C, "\n", "add", c_ir, false, true, false).unwrap_err().contains("Native-only"));
 
     let cpp_src = "#include <vector>\n\nclass Math {\npublic:\n    int add(int a, int b) {\n        return a + b;\n    }\n};\n";
     let cpp_ir = "// note\nmodule main\nimport \"<vector>\"\nfn add(a: int, b: int) -> int:\n  ret a + b + 2\n";
-    let cpp_out = apply_ast_splice(cpp_src, Some(cpp_src), Path::new("math.cpp"), LanguageId::Cpp, "\n", "Math.add", cpp_ir, false, true, false).unwrap();
-    assert_eq!(cpp_out.new_src.matches("#include <vector>").count(), 1, "cpp={}", cpp_out.new_src);
-    assert!(!cpp_out.new_src.split("class Math").nth(1).unwrap().contains("#include"), "cpp={}", cpp_out.new_src);
-    assert!(cpp_out.new_src.contains("// note") && cpp_out.new_src.contains("return a + b + 2;"), "cpp={}", cpp_out.new_src);
+    assert!(apply_ast_splice(cpp_src, Some(cpp_src), Path::new("math.cpp"), LanguageId::Cpp, "\n", "Math.add", cpp_ir, false, true, false).unwrap_err().contains("Native-only"));
 
     let py_src = "import os\n\ndef f(x: int) -> int:\n    return x\n";
     let py_ir = "# note\nimport \"os\"\nfn f(x: int) -> int:\n  ret x + 1\n";
-    let py_out = apply_ast_splice(py_src, Some(py_src), Path::new("p.py"), LanguageId::Python, "\n", "f", py_ir, false, true, false).unwrap();
-    assert_eq!(py_out.new_src.matches("import os").count(), 1, "py={}", py_out.new_src);
-    assert!(!py_out.new_src.contains("import \"os\""), "py={}", py_out.new_src);
-    assert!(py_out.new_src.contains("def f(x: int) -> int:") && py_out.new_src.contains("# note") && py_out.new_src.contains("return x + 1"), "py={}", py_out.new_src);
-    assert!(matches!(DefaultSyntaxFirewall.verify_incremental(Some(py_src), &py_out.new_src, Path::new("p.py"), LanguageId::Python), FirewallVerdict::Valid), "py={}", py_out.new_src);
+    assert!(apply_ast_splice(py_src, Some(py_src), Path::new("p.py"), LanguageId::Python, "\n", "f", py_ir, false, true, false).unwrap_err().contains("Native-only"));
 
     // 2. Non-standalone Python & TS :L splices preserve cls, :=, and ret;
     let py_else = "def f(x, cls):\n    if x:\n        return 1\n    else:\n        return 0\n";
@@ -564,32 +527,20 @@ fn c_cpp_include_stripping_non_standalone_splices_and_extensionless_heredoc_guar
 fn w4_m2_r8_bug1_aice_ir_leading_headers_and_preservations() {
     let fw = DefaultSyntaxFirewall;
 
-    // Ruby # comment + import
+    // Native-only writes reject AICE IR with leading headers across Ruby, Rust, Python
     let rb_src = "require 'json'\n\ndef greet(name)\n  name\nend\n";
     let rb_ir = "# rb-note\nimport \"json\"\nfn greet(name: str) -> str:\n  ret name\n";
-    let rb_out = apply_ast_splice(rb_src, Some(rb_src), Path::new("app.rb"), LanguageId::Ruby, "\n", "greet", rb_ir, false, true, false).unwrap();
-    assert_eq!(rb_out.new_src.matches("require 'json'").count(), 1, "rb={}", rb_out.new_src);
-    assert!(!rb_out.new_src.contains("import \"json\""), "rb={}", rb_out.new_src);
-    assert!(rb_out.new_src.contains("# rb-note"), "rb={}", rb_out.new_src);
-    assert!(matches!(fw.verify_incremental(Some(rb_src), &rb_out.new_src, Path::new("app.rb"), LanguageId::Ruby), FirewallVerdict::Valid));
+    assert!(apply_ast_splice(rb_src, Some(rb_src), Path::new("app.rb"), LanguageId::Ruby, "\n", "greet", rb_ir, false, true, false).unwrap_err().contains("Native-only"));
 
-    // Rust // comment + import + directive #[inline]
     let rs_src = "use std::fmt;\n\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
     let rs_ir = "// rs-note\nimport \"std::fmt\"\ndirective #[inline]\npub fn add(a: i32, b: i32) -> i32:\n  ret a + b + 1\n";
-    let rs_out = apply_ast_splice(rs_src, Some(rs_src), Path::new("lib.rs"), LanguageId::Rust, "\n", "add", rs_ir, false, true, false).unwrap();
-    assert_eq!(rs_out.new_src.matches("use std::fmt;").count(), 1, "rs={}", rs_out.new_src);
-    assert!(rs_out.new_src.contains("#[inline]") && rs_out.new_src.contains("// rs-note"), "rs={}", rs_out.new_src);
-    assert!(!rs_out.new_src.contains("directive") && !rs_out.new_src.contains("import \"std::fmt\""), "rs={}", rs_out.new_src);
-    assert!(matches!(fw.verify_incremental(Some(rs_src), &rs_out.new_src, Path::new("lib.rs"), LanguageId::Rust), FirewallVerdict::Valid));
+    assert!(apply_ast_splice(rs_src, Some(rs_src), Path::new("lib.rs"), LanguageId::Rust, "\n", "add", rs_ir, false, true, false).unwrap_err().contains("Native-only"));
 
-    // Multi-line block comment + pub import + @decorator
     let py_src = "import os\n\ndef f(x: int) -> int:\n    return x\n";
     let blk_ir = "/* note\n   line 2 */\npub import \"os\"\n@dec\nfn f(x: int) -> int:\n  ret x + 1\n";
-    let blk_out = apply_ast_splice(py_src, Some(py_src), Path::new("p.py"), LanguageId::Python, "\n", "f", blk_ir, false, true, false).unwrap();
-    assert!(!blk_out.new_src.contains("import \"os\"") && blk_out.new_src.contains("@dec"), "blk={}", blk_out.new_src);
-    assert!(matches!(fw.verify_incremental(Some(py_src), &blk_out.new_src, Path::new("p.py"), LanguageId::Python), FirewallVerdict::Valid));
+    assert!(apply_ast_splice(py_src, Some(py_src), Path::new("p.py"), LanguageId::Python, "\n", "f", blk_ir, false, true, false).unwrap_err().contains("Native-only"));
 
-    // Preservation: native Python, native Rust #![...], PlainText .txt, B-W2 pre-broken Python, non-skipped export/extern/use
+    // Preservation: native Python, native Rust #![...], PlainText .txt, and B-W2 pre-broken Python native splice
     let native_py = "# comment\nclass Foo(Base):\n    x = 1\n";
     assert_eq!(lower_snippet(native_py, LanguageId::Python, false, false, None, &fw, Path::new("f.py")).unwrap(), native_py);
     let native_rs = "#![allow(dead_code)]\n#[inline]\npub fn foo() {}\n";
@@ -598,96 +549,46 @@ fn w4_m2_r8_bug1_aice_ir_leading_headers_and_preservations() {
     assert_eq!(lower_snippet(plain_txt, LanguageId::PlainText, false, false, None, &fw, Path::new("notes.txt")).unwrap(), plain_txt);
 
     let broken_py = "def broken(:\n    return 1\n\nimport os\n\ndef f(x: int) -> int:\n    return x\n";
-    let bw2_ir = "# note\nimport \"os\"\nfn f(x: int) -> int:\n  ret x + 1\n";
-    let bw2_out = apply_ast_splice(broken_py, Some(broken_py), Path::new("b.py"), LanguageId::Python, "\n", "f", bw2_ir, false, true, false).unwrap();
-    assert!(!bw2_out.new_src.contains("import \"os\"") && bw2_out.new_src.contains("return x + 1"), "bw2={}", bw2_out.new_src);
+    let bw2_native = "def f(x: int) -> int:\n    return x + 1";
+    let bw2_out = apply_ast_splice(broken_py, Some(broken_py), Path::new("b.py"), LanguageId::Python, "\n", "f", bw2_native, false, true, false).unwrap();
+    assert!(bw2_out.new_src.contains("return x + 1"), "bw2={}", bw2_out.new_src);
     assert!(matches!(fw.verify_incremental(Some(broken_py), &bw2_out.new_src, Path::new("b.py"), LanguageId::Python), FirewallVerdict::Valid));
-    for kw in ["export", "extern", "use"] {
-        let non_ir = format!("{kw}\nimport \"os\"\nfn f():\n  ret 1\n");
-        let lowered = lower_snippet(&non_ir, LanguageId::Rust, false, false, None, &fw, Path::new("k.rs")).unwrap();
-        assert!(lowered.contains("import \"os\""), "keyword {kw} must not be skipped: {lowered}");
-    }
 }
 
 #[test]
 fn w4_m2_r8_bug2_single_class_unwrapping_all_7_languages_and_guards() {
     let fw = DefaultSyntaxFirewall;
 
-    // T1 & T2: C++ class + import + namespace + priv fn
+    // Native-only writes reject full AICE IR across all 7 languages while native method splices succeed
     let cpp_src = "#include <vector>\n\nclass Math {\npublic:\n    int add(int a, int b) {\n        return a + b;\n    }\n};\n";
     let cpp_ir = "module main\nimport \"<vector>\"\nclass Math:\n  pub fn add(a: int, b: int) -> int:\n    ret a + b + 3\n";
-    let cpp_out = apply_ast_splice(cpp_src, Some(cpp_src), Path::new("math.cpp"), LanguageId::Cpp, "\n", "Math::add", cpp_ir, false, true, false).unwrap();
-    assert_eq!(cpp_out.new_src.matches("class Math").count(), 1, "cpp={}", cpp_out.new_src);
-    assert_eq!(cpp_out.new_src.matches("public:").count(), 1, "cpp={}", cpp_out.new_src);
-    assert_eq!(cpp_out.new_src.matches("#include <vector>").count(), 1, "cpp={}", cpp_out.new_src);
-    assert!(cpp_out.new_src.contains("return a + b + 3;") && matches!(fw.verify(&cpp_out.new_src, Path::new("math.cpp"), LanguageId::Cpp), FirewallVerdict::Valid));
+    assert!(apply_ast_splice(cpp_src, Some(cpp_src), Path::new("math.cpp"), LanguageId::Cpp, "\n", "Math::add", cpp_ir, false, true, false).unwrap_err().contains("Native-only"));
 
-    let cpp_ns_src = "namespace myns {\nclass Math {\nprivate:\n    int secret() { return 1; }\n};\n}\n";
-    let cpp_ns_ir = "module myns\nclass Math:\n  priv fn secret() -> int:\n    ret 7\n";
-    let cpp_ns_out = apply_ast_splice(cpp_ns_src, Some(cpp_ns_src), Path::new("ns.cpp"), LanguageId::Cpp, "\n", "myns::Math::secret", cpp_ns_ir, false, true, false).unwrap();
-    assert_eq!(cpp_ns_out.new_src.matches("namespace myns").count(), 1, "cpp_ns={}", cpp_ns_out.new_src);
-    assert_eq!(cpp_ns_out.new_src.matches("class Math").count(), 1, "cpp_ns={}", cpp_ns_out.new_src);
-    assert!(cpp_ns_out.new_src.contains("return 7;") && matches!(fw.verify(&cpp_ns_out.new_src, Path::new("ns.cpp"), LanguageId::Cpp), FirewallVerdict::Valid));
-
-    // T3-T8: TS, TSX, JS, Python (@dataclass + # comment + import), Dart, Rust (pub class & class)
     let ts_src = "export class App {\n  /// doc\n  public inc(x: number): number {\n    return x + 1;\n  }\n}\n";
     let ts_ir = "module ts\npub class App:\n  pub fn inc(x: number) -> number:\n    ret x + 2\n";
-    let ts_out = apply_ast_splice(ts_src, Some(ts_src), Path::new("app.ts"), LanguageId::TypeScript, "\n", "App.inc", ts_ir, false, true, false).unwrap();
-    assert_eq!(ts_out.new_src.matches("class App").count(), 1, "ts={}", ts_out.new_src);
-    assert!(ts_out.new_src.contains("/// doc") && ts_out.new_src.contains("return x + 2;") && matches!(fw.verify(&ts_out.new_src, Path::new("app.ts"), LanguageId::TypeScript), FirewallVerdict::Valid));
+    assert!(apply_ast_splice(ts_src, Some(ts_src), Path::new("app.ts"), LanguageId::TypeScript, "\n", "App.inc", ts_ir, false, true, false).unwrap_err().contains("Native-only"));
+    let ts_native = apply_ast_splice(ts_src, Some(ts_src), Path::new("app.ts"), LanguageId::TypeScript, "\n", "App.inc", "public inc(x: number): number {\n  return x + 2;\n}", false, true, false).unwrap();
+    assert!(ts_native.new_src.contains("/// doc") && ts_native.new_src.contains("return x + 2;") && matches!(fw.verify(&ts_native.new_src, Path::new("app.ts"), LanguageId::TypeScript), FirewallVerdict::Valid));
 
     let tsx_src = "export class Card {\n  public render(): string {\n    return \"hi\";\n  }\n}\n";
-    let tsx_ir = "module tsx\npub class Card:\n  pub fn render() -> string:\n    ret \"ok\"\n";
-    let tsx_out = apply_ast_splice(tsx_src, Some(tsx_src), Path::new("card.tsx"), LanguageId::Tsx, "\n", "Card.render", tsx_ir, false, true, false).unwrap();
-    assert_eq!(tsx_out.new_src.matches("class Card").count(), 1, "tsx={}", tsx_out.new_src);
-    assert!(tsx_out.new_src.contains("return \"ok\";") && matches!(fw.verify(&tsx_out.new_src, Path::new("card.tsx"), LanguageId::Tsx), FirewallVerdict::Valid));
+    assert!(apply_ast_splice(tsx_src, Some(tsx_src), Path::new("card.tsx"), LanguageId::Tsx, "\n", "Card.render", "module tsx\npub class Card:\n  pub fn render() -> string:\n    ret \"ok\"\n", false, true, false).unwrap_err().contains("Native-only"));
 
     let js_src = "export class Calc {\n  add(a, b) {\n    return a + b;\n  }\n}\n";
-    let js_ir = "module js\npub class Calc:\n  fn add(a, b):\n    ret a + b + 2\n";
-    let js_out = apply_ast_splice(js_src, Some(js_src), Path::new("calc.js"), LanguageId::JavaScript, "\n", "Calc.add", js_ir, false, true, false).unwrap();
-    assert_eq!(js_out.new_src.matches("class Calc").count(), 1, "js={}", js_out.new_src);
-    assert!(js_out.new_src.contains("return a + b + 2;") && matches!(fw.verify(&js_out.new_src, Path::new("calc.js"), LanguageId::JavaScript), FirewallVerdict::Valid));
+    assert!(apply_ast_splice(js_src, Some(js_src), Path::new("calc.js"), LanguageId::JavaScript, "\n", "Calc.add", "module js\npub class Calc:\n  fn add(a, b):\n    ret a + b + 2\n", false, true, false).unwrap_err().contains("Native-only"));
 
     let py_src = "import math\n\nclass Calc:\n    def add(self, a: int, b: int) -> int:\n        return a + b\n";
-    let py_ir = "# py-cls-note\nmodule python\nimport \"math\"\n@dataclass\nclass Calc:\n  fn add(self, a: int, b: int) -> int:\n    ret a + b + 2\n";
-    let py_out = apply_ast_splice(py_src, Some(py_src), Path::new("calc.py"), LanguageId::Python, "\n", "Calc.add", py_ir, false, true, false).unwrap();
-    assert_eq!(py_out.new_src.matches("class Calc:").count(), 1, "py={}", py_out.new_src);
-    assert!(!py_out.new_src.contains("@dataclass") && py_out.new_src.contains("# py-cls-note"), "py={}", py_out.new_src);
-    assert!(py_out.new_src.contains("return a + b + 2") && matches!(fw.verify(&py_out.new_src, Path::new("calc.py"), LanguageId::Python), FirewallVerdict::Valid));
+    assert!(apply_ast_splice(py_src, Some(py_src), Path::new("calc.py"), LanguageId::Python, "\n", "Calc.add", "module python\nclass Calc:\n  fn add(self, a: int, b: int) -> int:\n    ret a + b + 2\n", false, true, false).unwrap_err().contains("Native-only"));
 
     let dart_src = "import 'dart:math';\n\nclass Calc {\n  int add(int a, int b) {\n    return a + b;\n  }\n}\n";
-    let dart_ir = "module dart\nimport \"dart:math\"\nclass Calc:\n  fn add(a: int, b: int) -> int:\n    ret a + b + 2\n";
-    let dart_out = apply_ast_splice(dart_src, Some(dart_src), Path::new("calc.dart"), LanguageId::Dart, "\n", "Calc.add", dart_ir, false, true, false).unwrap();
-    assert_eq!(dart_out.new_src.matches("class Calc").count(), 1, "dart={}", dart_out.new_src);
-    assert!(dart_out.new_src.contains("return a + b + 2;") && matches!(fw.verify(&dart_out.new_src, Path::new("calc.dart"), LanguageId::Dart), FirewallVerdict::Valid));
+    assert!(apply_ast_splice(dart_src, Some(dart_src), Path::new("calc.dart"), LanguageId::Dart, "\n", "Calc.add", "module dart\nclass Calc:\n  fn add(a: int, b: int) -> int:\n    ret a + b + 2\n", false, true, false).unwrap_err().contains("Native-only"));
 
     let rs_src = "use std::fmt;\n\npub struct Calc;\n\nimpl Calc {\n    pub fn add(&self, a: i32, b: i32) -> i32 {\n        a + b\n    }\n}\n";
-    for rs_ir in [
-        "module rust\nimport \"std::fmt\"\npub class Calc:\n  pub fn add(&self, a: i32, b: i32) -> i32:\n    ret a + b + 2\n",
-        "module rust\nclass Calc:\n  pub fn add(&self, a: i32, b: i32) -> i32:\n    ret a + b + 2\n",
-    ] {
-        let rs_out = apply_ast_splice(rs_src, Some(rs_src), Path::new("calc.rs"), LanguageId::Rust, "\n", "Calc::add", rs_ir, false, true, false).unwrap();
-        assert_eq!(rs_out.new_src.matches("struct Calc;").count(), 1, "rs={}", rs_out.new_src);
-        assert_eq!(rs_out.new_src.matches("impl Calc").count(), 1, "rs={}", rs_out.new_src);
-        assert!(rs_out.new_src.contains("a + b + 2") && matches!(fw.verify(&rs_out.new_src, Path::new("calc.rs"), LanguageId::Rust), FirewallVerdict::Valid), "rs={}", rs_out.new_src);
-    }
+    assert!(apply_ast_splice(rs_src, Some(rs_src), Path::new("calc.rs"), LanguageId::Rust, "\n", "Calc::add", "module rust\npub class Calc:\n  pub fn add(&self, a: i32, b: i32) -> i32:\n    ret a + b + 2\n", false, true, false).unwrap_err().contains("Native-only"));
 
-    // T9: Whole-class splices preserve class/struct/impl declarations
-    let whole_ts = apply_ast_splice(ts_src, Some(ts_src), Path::new("app.ts"), LanguageId::TypeScript, "\n", "App", ts_ir, false, true, false).unwrap();
-    assert!(whole_ts.new_src.contains("export class App {"));
-    let whole_py = apply_ast_splice(py_src, Some(py_src), Path::new("calc.py"), LanguageId::Python, "\n", "Calc", py_ir, false, true, false).unwrap();
-    assert!(whole_py.new_src.contains("class Calc:") && whole_py.new_src.contains("@dataclass"));
-    let whole_rs = apply_ast_splice(rs_src, Some(rs_src), Path::new("calc.rs"), LanguageId::Rust, "\n", "Calc", "module rust\npub class Calc:\n  pub fn add(&self, a: i32, b: i32) -> i32:\n    ret a + b\n", false, true, false).unwrap();
-    assert!(whole_rs.new_src.contains("pub struct Calc;"));
-
-    // T10 & T11: Multi-method guard & --insert-after unwrap
-    let two_m = "module ts\npub class App:\n  pub fn a() -> number:\n    ret 1\n  pub fn b() -> number:\n    ret 2\n";
-    let two_m_out = apply_ast_splice(ts_src, Some(ts_src), Path::new("app.ts"), LanguageId::TypeScript, "\n", "App.inc", two_m, false, true, false).unwrap();
-    assert!(two_m_out.new_src.matches("class App").count() > 1);
     let ins_ir = "module ts\npub class App:\n  pub fn dec(x: number) -> number:\n    ret x - 1\n";
-    let ins_out = apply_insert_relative(ts_src, Some(ts_src), Path::new("app.ts"), LanguageId::TypeScript, "\n", "App.inc", true, ins_ir, false).unwrap();
-    assert_eq!(ins_out.new_src.matches("class App").count(), 1, "ins={}", ins_out.new_src);
-    assert!(ins_out.new_src.contains("dec(x: number): number") && matches!(fw.verify(&ins_out.new_src, Path::new("app.ts"), LanguageId::TypeScript), FirewallVerdict::Valid));
+    assert!(apply_insert_relative(ts_src, Some(ts_src), Path::new("app.ts"), LanguageId::TypeScript, "\n", "App.inc", true, ins_ir, false).unwrap_err().contains("Native-only"));
+    let ins_native = apply_insert_relative(ts_src, Some(ts_src), Path::new("app.ts"), LanguageId::TypeScript, "\n", "App.inc", true, "public dec(x: number): number {\n  return x - 1;\n}", false).unwrap();
+    assert!(ins_native.new_src.contains("public dec(x: number): number") && matches!(fw.verify(&ins_native.new_src, Path::new("app.ts"), LanguageId::TypeScript), FirewallVerdict::Valid));
 }
 
 #[test]
@@ -747,7 +648,7 @@ fn w4_m2_r8_bug3_python_walrus_lowering_and_firewall() {
     op_hunk.symbol = Some("old".into());
     op_hunk.code = Some("<<<\n    return y\n===\n    w := 9\n    return w\n>>>".into());
     let hunk_rep = run_op(op_hunk);
-    assert_eq!(hunk_rep.exit_code, 1, "hunk should fail");
+    assert_eq!(hunk_rep.exit_code, 2, "hunk should fail");
     assert_eq!(std::fs::read_to_string(&p).unwrap(), before_hunk);
 
     // Illegal non-standalone := statements are blocked pre-disk
@@ -765,7 +666,7 @@ fn w4_m2_r8_bug3_python_walrus_lowering_and_firewall() {
         bad_op.symbol = Some("old".into());
         bad_op.code = Some(bad.into());
         let bad_rep = run_op(bad_op);
-        assert_eq!(bad_rep.exit_code, 1, "expected reject for: {bad}");
+        assert_eq!(bad_rep.exit_code, 2, "expected reject for: {bad}");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), before_hunk);
     }
 
@@ -797,7 +698,7 @@ fn w4_m2_r8_bug3_python_walrus_lowering_and_firewall() {
     bw2_bad.path = Some(PathBuf::from("bw2.py"));
     bw2_bad.symbol = Some("L1-L1".into());
     bw2_bad.code = Some("a = bad := 2".into());
-    assert_eq!(run_op(bw2_bad).exit_code, 1);
+    assert_eq!(run_op(bw2_bad).exit_code, 2);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -835,7 +736,7 @@ fn w4_m2_r9_compound_walrus_bw2_unclosed_kotlin_module_and_mixed_walrus() {
         op.path = Some(PathBuf::from("cmp.py"));
         op.symbol = Some("f".into());
         op.code = Some(bad.into());
-        assert_eq!(run_op(op).exit_code, 1, "expected reject for:\n{bad}");
+        assert_eq!(run_op(op).exit_code, 2, "expected reject for:\n{bad}");
     }
     let valid_cmp = "def f(a, v, xs):\n    if (a and (y := 1)):\n        pass\n    match v:\n        case _ if (a and (m := v)):\n            pass\n    c1 = [x for x in xs if (z := x)]\n    c2 = [w := x for x in xs]\n    c3 = [x for x in xs if a in (q := xs)]\n    return (len(c1) + len(c2) + len(c3))\n";
     let mut ok_cmp = empty_op();
@@ -857,7 +758,7 @@ fn w4_m2_r9_compound_walrus_bw2_unclosed_kotlin_module_and_mixed_walrus() {
         bad.path = Some(PathBuf::from("bw2_open.py"));
         bad.symbol = Some("ok".into());
         bad.code = Some("def ok(x):\n    return y := 1".into());
-        assert_eq!(run_op(bad).exit_code, 1, "force={force}");
+        assert_eq!(run_op(bad).exit_code, 2, "force={force}");
         assert_eq!(std::fs::read_to_string(&bw2_p).unwrap(), bw2_init);
     }
     let mut bad_hunk = empty_op();
@@ -865,7 +766,7 @@ fn w4_m2_r9_compound_walrus_bw2_unclosed_kotlin_module_and_mixed_walrus() {
     bad_hunk.path = Some(PathBuf::from("bw2_open.py"));
     bad_hunk.symbol = Some("ok".into());
     bad_hunk.code = Some("<<<\n    return x\n===\n    z := 2\n    return z\n>>>".into());
-    assert_eq!(run_op(bad_hunk).exit_code, 1);
+    assert_eq!(run_op(bad_hunk).exit_code, 2);
     assert_eq!(std::fs::read_to_string(&bw2_p).unwrap(), bw2_init);
 
     let bw2_tq = dir.join("bw2_tq.py");
@@ -876,7 +777,7 @@ fn w4_m2_r9_compound_walrus_bw2_unclosed_kotlin_module_and_mixed_walrus() {
     bad_tq.path = Some(PathBuf::from("bw2_tq.py"));
     bad_tq.symbol = Some("ok".into());
     bad_tq.code = Some("def ok(x):\n    return y := 1".into());
-    assert_eq!(run_op(bad_tq).exit_code, 1);
+    assert_eq!(run_op(bad_tq).exit_code, 2);
     assert_eq!(std::fs::read_to_string(&bw2_tq).unwrap(), tq_init);
     let mut ok_tq = empty_op();
     ok_tq.dry_run = false;
@@ -886,20 +787,19 @@ fn w4_m2_r9_compound_walrus_bw2_unclosed_kotlin_module_and_mixed_walrus() {
     let ok_tq_rep = run_op(ok_tq);
     assert_eq!(ok_tq_rep.exit_code, 0, "{}", ok_tq_rep.emitted_output);
 
-    // 3. Kotlin `module kotlin` + `import "..."` + `class App:` round-trip & :create
+    // 3. Kotlin `module kotlin` AICE IR rejected cleanly (native-only), while native Ruby `module MyMod` stays untouched
     let kt_p = dir.join("K.kt");
-    std::fs::write(&kt_p, "import kotlin.math.abs\n\nclass App {\n    fun add(a: Int, b: Int): Int {\n        return a + b\n    }\n}\n").unwrap();
+    let kt_init = "import kotlin.math.abs\n\nclass App {\n    fun add(a: Int, b: Int): Int {\n        return a + b\n    }\n}\n";
+    std::fs::write(&kt_p, kt_init).unwrap();
     let mut kt_op = empty_op();
     kt_op.dry_run = false;
     kt_op.path = Some(PathBuf::from("K.kt"));
     kt_op.symbol = Some("App.add".into());
     kt_op.code = Some("module kotlin\nimport \"kotlin.math.abs\"\npub class App:\n  pub fn add(a: int, b: int) -> int = a + b + 1\n".into());
     let kt_rep = run_op(kt_op);
-    assert_eq!(kt_rep.exit_code, 0, "{}", kt_rep.emitted_output);
-    let kt_disk = std::fs::read_to_string(&kt_p).unwrap();
-    assert_eq!(kt_disk.matches("class App").count(), 1, "kt={kt_disk}");
-    assert_eq!(kt_disk.matches("import kotlin.math.abs").count(), 1, "kt={kt_disk}");
-    assert!(!kt_disk.contains("module kotlin") && kt_disk.contains("a + b + 1"), "kt={kt_disk}");
+    assert_eq!(kt_rep.exit_code, 2, "{}", kt_rep.emitted_output);
+    assert!(kt_rep.emitted_output.contains("Native-only"), "{}", kt_rep.emitted_output);
+    assert_eq!(std::fs::read_to_string(&kt_p).unwrap(), kt_init);
 
     let mut kt_cr = empty_op();
     kt_cr.dry_run = false;
@@ -907,9 +807,9 @@ fn w4_m2_r9_compound_walrus_bw2_unclosed_kotlin_module_and_mixed_walrus() {
     kt_cr.path = Some(PathBuf::from("kt_c.kt"));
     kt_cr.code = Some("module kotlin\nimport \"kotlin.math.abs\"\nclass App:\n  fn add(a: int, b: int) -> int:\n    ret a + b + 1\n".into());
     let kt_cr_rep = run_op(kt_cr);
-    assert_eq!(kt_cr_rep.exit_code, 0, "{}", kt_cr_rep.emitted_output);
-    let kt_c_disk = std::fs::read_to_string(dir.join("kt_c.kt")).unwrap();
-    assert!(kt_c_disk.contains("import kotlin.math.abs") && kt_c_disk.contains("class App") && kt_c_disk.contains("return a + b + 1") && !kt_c_disk.contains("module kotlin"), "kt_c={kt_c_disk}");
+    assert_eq!(kt_cr_rep.exit_code, 2, "{}", kt_cr_rep.emitted_output);
+    assert!(kt_cr_rep.emitted_output.contains("Native-only"), "{}", kt_cr_rep.emitted_output);
+    assert!(!dir.join("kt_c.kt").exists());
 
     // Native Ruby `module MyMod` must stay untouched
     let mut rb_cr = empty_op();
@@ -998,7 +898,7 @@ fn w4_m2_r10_module_lang_non_wipe_cpython_walrus_parity_and_match_dec() {
         if let Some(expected) = orig {
             let on_disk = std::fs::read_to_string(dir.join(file)).unwrap();
             assert!(!on_disk.is_empty(), "{file} wiped to empty!");
-            if rep.exit_code == 1 {
+            if rep.exit_code == 2 {
                 assert_eq!(on_disk, expected);
             }
         } else if rep.exit_code == 0 {
@@ -1039,7 +939,7 @@ fn w4_m2_r10_module_lang_non_wipe_cpython_walrus_parity_and_match_dec() {
         op.path = Some(PathBuf::from("p.py"));
         op.symbol = Some("f".into());
         op.code = Some(bad.into());
-        assert_eq!(run_op(op).exit_code, 1, "expected reject for:\n{bad}");
+        assert_eq!(run_op(op).exit_code, 2, "expected reject for:\n{bad}");
         assert_eq!(std::fs::read_to_string(&py_p).unwrap(), py_init);
     }
 
@@ -1082,7 +982,7 @@ fn w4_m2_r10_module_lang_non_wipe_cpython_walrus_parity_and_match_dec() {
         op.path = Some(PathBuf::from("p.py"));
         op.symbol = Some("f".into());
         op.code = Some(bad_m.into());
-        assert_eq!(run_op(op).exit_code, 1, "expected reject for:\n{bad_m}");
+        assert_eq!(run_op(op).exit_code, 2, "expected reject for:\n{bad_m}");
     }
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -1128,7 +1028,7 @@ fn w4_m2_r11_cst_walrus_challenger_repros_bw2_and_context_lowering() {
         op.create = true;
         op.path = Some(PathBuf::from(format!("bad_{i}.py")));
         op.code = Some(bad.into());
-        assert_eq!(run_op(op).exit_code, 1, "expected reject for:\n{bad}");
+        assert_eq!(run_op(op).exit_code, 2, "expected reject for:\n{bad}");
     }
 
     // 2. Challenge 3 + valid PEP 572/comprehension/f-string edge cases
@@ -1171,7 +1071,7 @@ fn w4_m2_r11_cst_walrus_challenger_repros_bw2_and_context_lowering() {
     kw_bad.path = Some(PathBuf::from("kw.py"));
     kw_bad.symbol = Some("L4".into());
     kw_bad.code = Some("        y := 1".into());
-    assert_eq!(run_op(kw_bad).exit_code, 1);
+    assert_eq!(run_op(kw_bad).exit_code, 2);
     assert_eq!(std::fs::read_to_string(dir.join("kw.py")).unwrap(), kw_init);
 
     let df_init = "def f(\n    a=1,\n    b=2\n):\n    return a + b\n";
@@ -1181,7 +1081,7 @@ fn w4_m2_r11_cst_walrus_challenger_repros_bw2_and_context_lowering() {
     df_bad.path = Some(PathBuf::from("df.py"));
     df_bad.symbol = Some("L3".into());
     df_bad.code = Some("    y := 1".into());
-    assert_eq!(run_op(df_bad).exit_code, 1);
+    assert_eq!(run_op(df_bad).exit_code, 2);
     assert_eq!(std::fs::read_to_string(dir.join("df.py")).unwrap(), df_init);
 
     std::fs::write(dir.join("kw_pos.py"), "def f():\n    return g(\n        a,\n        b\n    )\n").unwrap();
@@ -1204,7 +1104,7 @@ fn w4_m2_r11_cst_walrus_challenger_repros_bw2_and_context_lowering() {
             b.path = Some(PathBuf::from("nf.py"));
             b.symbol = Some("L4".into());
             b.code = Some(bad_l4.into());
-            assert_eq!(run_op(b).exit_code, 1, "nf force={force} bad={bad_l4}");
+            assert_eq!(run_op(b).exit_code, 2, "nf force={force} bad={bad_l4}");
             assert_eq!(std::fs::read_to_string(dir.join("nf.py")).unwrap(), nf_init);
         }
     }
@@ -1247,7 +1147,7 @@ fn w4_m2_r12_fixes_1_to_6_bounds_dictcomp_fstr_classdef_400l_and_same_indent() {
     p1.symbol = Some("L2".into());
     p1.code = Some("y := 1\n\n".into());
     let r1 = run_op(p1);
-    assert!(matches!(r1.exit_code, 0 | 1));
+    assert!(matches!(r1.exit_code, 0 | 2));
 
     std::fs::write(dir.join("panic2.py"), "s = f\"outer { f'''unclosed := 1\n\nreturn 1\n").unwrap();
     let mut p2 = empty_op();
@@ -1256,7 +1156,7 @@ fn w4_m2_r12_fixes_1_to_6_bounds_dictcomp_fstr_classdef_400l_and_same_indent() {
     p2.symbol = Some("L3".into());
     p2.code = Some(String::new());
     let r2 = run_op(p2);
-    assert!(matches!(r2.exit_code, 0 | 1));
+    assert!(matches!(r2.exit_code, 0 | 2));
 
     std::fs::write(dir.join("panic3.py"), "s = f\"outer { f'''unclosed := 1\nx = 1").unwrap();
     let mut p3 = empty_op();
@@ -1265,7 +1165,7 @@ fn w4_m2_r12_fixes_1_to_6_bounds_dictcomp_fstr_classdef_400l_and_same_indent() {
     p3.symbol = Some("L2".into());
     p3.code = Some(String::new());
     let r3 = run_op(p3);
-    assert!(matches!(r3.exit_code, 0 | 1));
+    assert!(matches!(r3.exit_code, 0 | 2));
 
     // Fixes 2, 3, 4: illegal cases rejected
     for (i, bad) in [
@@ -1288,7 +1188,7 @@ fn w4_m2_r12_fixes_1_to_6_bounds_dictcomp_fstr_classdef_400l_and_same_indent() {
         op.create = true;
         op.path = Some(PathBuf::from(format!("r12_bad_{i}.py")));
         op.code = Some(bad.into());
-        assert_eq!(run_op(op).exit_code, 1, "expected reject for:\n{bad}");
+        assert_eq!(run_op(op).exit_code, 2, "expected reject for:\n{bad}");
     }
 
     // Fixes 2, 3, 4: valid cases accepted
@@ -1332,7 +1232,7 @@ fn w4_m2_r12_fixes_1_to_6_bounds_dictcomp_fstr_classdef_400l_and_same_indent() {
         op.path = Some(PathBuf::from("h400.py"));
         op.symbol = sym.map(str::to_string);
         op.code = Some(bad_hunks.into());
-        assert_eq!(run_op(op).exit_code, 1, "force={force} sym={sym:?}");
+        assert_eq!(run_op(op).exit_code, 2, "force={force} sym={sym:?}");
         assert_eq!(std::fs::read_to_string(dir.join("h400.py")).unwrap(), big_bw2);
     }
 
@@ -1344,7 +1244,7 @@ fn w4_m2_r12_fixes_1_to_6_bounds_dictcomp_fstr_classdef_400l_and_same_indent() {
     si_op.path = Some(PathBuf::from("bw2_same_ind.py"));
     si_op.symbol = Some("L5".into());
     si_op.code = Some("    y := 1".into());
-    assert_eq!(run_op(si_op).exit_code, 1);
+    assert_eq!(run_op(si_op).exit_code, 2);
     assert_eq!(std::fs::read_to_string(dir.join("bw2_same_ind.py")).unwrap(), si_init);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -1497,7 +1397,7 @@ fn wave1_f14_force_overwrite_truncation_and_single_file_create_guards() {
     let mut ow_no_force = empty_op_clone_fix("big.ts", None, Some("export const SMALL = 1;\n"), None);
     ow_no_force.overwrite = true;
     let rep = run_op(ow_no_force);
-    assert_eq!(rep.exit_code, 1, "expected >25L overwrite without --force to fail");
+    assert_eq!(rep.exit_code, 2, "expected >25L overwrite without --force to fail");
     assert!(rep.emitted_output.contains("--force"), "msg={}", rep.emitted_output);
     assert_eq!(std::fs::read_to_string(dir.join("big.ts")).unwrap(), big_40l);
 
@@ -1505,7 +1405,7 @@ fn wave1_f14_force_overwrite_truncation_and_single_file_create_guards() {
     let mut trunc_big = empty_op_clone_fix("big.ts", None, Some(""), None);
     trunc_big.overwrite = true;
     let rep_tb = run_op(trunc_big);
-    assert_eq!(rep_tb.exit_code, 1);
+    assert_eq!(rep_tb.exit_code, 2);
     assert!(rep_tb.emitted_output.contains("--force"), "msg={}", rep_tb.emitted_output);
     assert_eq!(std::fs::read_to_string(dir.join("big.ts")).unwrap(), big_40l);
 
@@ -1513,7 +1413,7 @@ fn wave1_f14_force_overwrite_truncation_and_single_file_create_guards() {
     let mut trunc_small = empty_op_clone_fix("small.ts", None, Some(""), None);
     trunc_small.overwrite = true;
     let rep_ts = run_op(trunc_small);
-    assert_eq!(rep_ts.exit_code, 1);
+    assert_eq!(rep_ts.exit_code, 2);
     assert!(rep_ts.emitted_output.contains("--force"), "msg={}", rep_ts.emitted_output);
     assert_eq!(std::fs::read_to_string(dir.join("small.ts")).unwrap(), "export const S = 1;\n");
 
@@ -1538,13 +1438,13 @@ fn wave1_f14_force_overwrite_truncation_and_single_file_create_guards() {
 
     // 3. Single-file CLI writes to nonexistent file reject without --create (even with --overwrite)
     let no_create = empty_op_clone_fix("missing.ts", None, Some("export const M = 1;\n"), None);
-    assert_eq!(run_op(no_create).exit_code, 1);
+    assert_eq!(run_op(no_create).exit_code, 2);
     assert!(!dir.join("missing.ts").exists());
 
     let mut ow_missing = empty_op_clone_fix("missing.ts", None, Some("export const M = 1;\n"), None);
     ow_missing.overwrite = true;
     let rep_owm = run_op(ow_missing);
-    assert_eq!(rep_owm.exit_code, 1);
+    assert_eq!(rep_owm.exit_code, 2);
     assert!(rep_owm.emitted_output.contains("--create"), "msg={}", rep_owm.emitted_output);
     assert!(!dir.join("missing.ts").exists());
 
@@ -1761,8 +1661,7 @@ fn regression_f21_dry_run_diff_trim_prefix_suffix_and_no_body_dump() {
         true,
         false,
     )
-    .err()
-    .expect("f@match must fail when no match_expression exists");
+    .expect_err("f@match must fail when no match_expression exists");
     assert!(err.contains("not found"), "err={err}");
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -124,24 +124,24 @@ fn d1_leading_empty_fence_noise_stripped_on_overwrite_and_create_with_firewall_i
 
     // Hostile 1: broken syntax AFTER stripping `<<<\n>>>` MUST still fail SyntaxFirewall!
     let bad1 = ws.splice_stream("=== src/bad1.ts:overwrite ===\n<<<\n>>>\nexport const broken = (\n");
-    assert_eq!(bad1.exit_code, 1, "broken syntax after <<< >>> must fail");
+    assert_eq!(bad1.exit_code, 2, "broken syntax after <<< >>> must fail");
     assert!(bad1.emitted_output.contains("SyntaxFirewall"), "bad1={}", bad1.emitted_output);
     assert!(!ws.exists("src/bad1.ts"), "rejected file must not exist");
 
     // Hostile 2: broken syntax AFTER stripping `<<<\n\n===` MUST still fail SyntaxFirewall!
     let bad2 = ws.splice_stream("=== src/bad2.py:create ===\n<<<\n\n===\ndef bad(:\n>>>\n");
-    assert_eq!(bad2.exit_code, 1, "broken syntax after <<< === must fail");
+    assert_eq!(bad2.exit_code, 2, "broken syntax after <<< === must fail");
     assert!(bad2.emitted_output.contains("SyntaxFirewall"), "bad2={}", bad2.emitted_output);
     assert!(!ws.exists("src/bad2.py"), "rejected file must not exist");
 
     // Hostile 3: fence-only payload (`<<<\n>>>` or `<<<\n===\n>>>`) MUST NOT silently truncate existing file!
     let before_c = ws.read("src/c.rs");
     let bad3 = ws.splice_stream("=== src/c.rs:overwrite ===\n<<<\n>>>\n");
-    assert_eq!(bad3.exit_code, 1, "fence-only <<< >>> must not silently truncate existing file");
+    assert_eq!(bad3.exit_code, 2, "fence-only <<< >>> must not silently truncate existing file");
     assert_eq!(ws.read("src/c.rs"), before_c, "existing file must remain intact");
 
     let bad4 = ws.splice_stream("=== src/c.rs:overwrite ===\n<<<\n===\n>>>\n");
-    assert_eq!(bad4.exit_code, 1, "fence-only <<< === >>> must not silently truncate existing file");
+    assert_eq!(bad4.exit_code, 2, "fence-only <<< === >>> must not silently truncate existing file");
     assert_eq!(ws.read("src/c.rs"), before_c, "existing file must remain intact");
 
     // Hostile 4: Markdown file preserves literal fence documentation
@@ -226,37 +226,37 @@ fn d2_three_fence_hunk_recovery_and_hostile_malformed_rejections() {
 
     // Hostile 1: single->>> malformed hunk MUST still fail with missing '===' separator
     let h1 = ws.splice_stream("=== src/lib.rs ===\n<<<\n    11\n>>>\n");
-    assert_eq!(h1.exit_code, 1, "single->>> malformed hunk must fail");
+    assert_eq!(h1.exit_code, 2, "single->>> malformed hunk must fail");
     assert!(h1.emitted_output.contains("Malformed hunk: missing '===' separator"), "h1={}", h1.emitted_output);
 
     // Hostile 2: two consecutive single->>> malformed hunks MUST still fail
     let h2 = ws.splice_stream("=== src/lib.rs ===\n<<<\n    11\n>>>\n<<<\n    20\n>>>\n");
-    assert_eq!(h2.exit_code, 1, "consecutive single->>> malformed hunks must fail");
+    assert_eq!(h2.exit_code, 2, "consecutive single->>> malformed hunks must fail");
 
     // Hostile 3: unclosed 3-fence at EOF (missing closing >>>) MUST fail
     let h3 = ws.splice_stream("=== src/lib.rs ===\n<<<\n    11\n>>>\n    99\n");
-    assert_eq!(h3.exit_code, 1, "unclosed 3-fence at EOF must fail");
+    assert_eq!(h3.exit_code, 2, "unclosed 3-fence at EOF must fail");
 
     // Hostile 4: unclosed standard hunk at EOF MUST still fail
     let h4 = ws.splice_stream("=== src/lib.rs ===\n<<<\n    11\n===\n    99\n");
-    assert_eq!(h4.exit_code, 1, "unclosed standard hunk at EOF must fail");
+    assert_eq!(h4.exit_code, 2, "unclosed standard hunk at EOF must fail");
 
     // Hostile 5: 3-fence with empty replacement (`<<<\nold\n>>>\n\n>>>`) MUST fail
     let h5 = ws.splice_stream("=== src/lib.rs ===\n<<<\n    11\n>>>\n\n>>>\n");
-    assert_eq!(h5.exit_code, 1, "3-fence with empty replacement must fail");
+    assert_eq!(h5.exit_code, 2, "3-fence with empty replacement must fail");
 
     // Hostile 6: 3-fence with empty search on existing file MUST fail
     let h6 = ws.splice_stream("=== src/lib.rs ===\n<<<\n\n>>>\n    99\n>>>\n");
-    assert_eq!(h6.exit_code, 1, "3-fence with empty search on existing file must fail");
+    assert_eq!(h6.exit_code, 2, "3-fence with empty search on existing file must fail");
 
     // Hostile 7: bare empty-search hunk on existing file MUST still fail
     let h7 = ws.splice_stream("=== src/lib.rs ===\n<<<\n===\npub fn extra() {}\n>>>\n");
-    assert_eq!(h7.exit_code, 1, "bare empty-search hunk on existing file must fail");
+    assert_eq!(h7.exit_code, 2, "bare empty-search hunk on existing file must fail");
     assert!(h7.emitted_output.contains("empty search block"), "h7={}", h7.emitted_output);
 
     // Hostile 8: 3-fence hunk producing invalid syntax MUST fail SyntaxFirewall
     let h8 = ws.splice_stream("=== src/lib.rs ===\n<<<\n    11\n>>>\n    let broken =\n>>>\n");
-    assert_eq!(h8.exit_code, 1, "3-fence with broken syntax must fail SyntaxFirewall");
+    assert_eq!(h8.exit_code, 2, "3-fence with broken syntax must fail SyntaxFirewall");
     assert!(h8.emitted_output.contains("SyntaxFirewall"), "h8={}", h8.emitted_output);
 
     assert_eq!(ws.read("src/lib.rs"), snap, "all hostile attempts must leave disk untouched");
@@ -291,7 +291,7 @@ fn d3a_hint_line_disambiguates_exact_and_trimmed_duplicates_without_weakening_am
         "    return v;\n",
         ">>>\n",
     ));
-    assert_eq!(amb1.exit_code, 1, "unnumbered duplicate must fail");
+    assert_eq!(amb1.exit_code, 2, "unnumbered duplicate must fail");
     assert!(amb1.emitted_output.contains("Ambiguous hunk matched 2 locations"), "amb1={}", amb1.emitted_output);
 
     // Hostile 2: wrong hint_line (off-by-one L6 or distant L99) MUST still fail as ambiguous!
@@ -305,7 +305,7 @@ fn d3a_hint_line_disambiguates_exact_and_trimmed_duplicates_without_weakening_am
         "    return v;\n",
         ">>>\n",
     ));
-    assert_eq!(amb2.exit_code, 1, "off-by-one hint_line must NOT guess nearest match");
+    assert_eq!(amb2.exit_code, 2, "off-by-one hint_line must NOT guess nearest match");
     assert!(amb2.emitted_output.contains("Ambiguous hunk matched 2 locations"), "amb2={}", amb2.emitted_output);
 
     // 1. Exact pipe-gutter hint_line (`7│`) selects ONLY second() at L7, leaving first() at L2 untouched
@@ -387,7 +387,7 @@ fn d3a_hint_line_disambiguates_exact_and_trimmed_duplicates_without_weakening_am
     // Hostile 3: same-line duplicate (`2│ val`) MUST STILL fail as ambiguous!
     ws.write("src/same.ts", "export const a = 1;\nexport const x = val + val;\n");
     let amb3 = ws.splice_stream("=== src/same.ts ===\n<<<\n2│ val\n===\nother\n>>>\n");
-    assert_eq!(amb3.exit_code, 1, "same-line duplicate must still fail even with hint_line");
+    assert_eq!(amb3.exit_code, 2, "same-line duplicate must still fail even with hint_line");
     assert!(amb3.emitted_output.contains("Ambiguous hunk matched 2 locations"), "amb3={}", amb3.emitted_output);
 
     // 4. Leading blank gutter line (`5│ \n6│     return 5;`) must anchor to first non-blank line (L6)
@@ -492,7 +492,7 @@ fn d3b_single_line_inline_collapse_ws_gated_on_syntax_firewall() {
         "\"unclosed_str\n",
         ">>>\n",
     ));
-    assert_eq!(bad_syn.exit_code, 1, "broken syntax via inline collapse_ws must fail");
+    assert_eq!(bad_syn.exit_code, 2, "broken syntax via inline collapse_ws must fail");
     assert_eq!(ws.read("src/cfg.ts"), snap, "disk must stay untouched on firewall rejection");
 
     // Hostile 2: ambiguous inline collapse_ws across 2 lines MUST fail!
@@ -501,13 +501,13 @@ fn d3b_single_line_inline_collapse_ws_gated_on_syntax_firewall() {
         "export const x = foo(a,  b);\nexport const y = foo(a,   b);\n",
     );
     let amb_lines = ws.splice_stream("=== src/amb.ts ===\n<<<\nfoo(a, b)\n===\nbar(a, b)\n>>>\n");
-    assert_eq!(amb_lines.exit_code, 1, "multi-line ambiguous inline collapse_ws must fail");
+    assert_eq!(amb_lines.exit_code, 2, "multi-line ambiguous inline collapse_ws must fail");
     assert!(amb_lines.emitted_output.contains("Ambiguous hunk matched 2 locations"), "out={}", amb_lines.emitted_output);
 
     // Hostile 3: ambiguous inline collapse_ws twice on SAME line MUST fail!
     ws.write("src/amb_same.ts", "export const z = foo(a,  b) + foo(a,   b);\n");
     let amb_same = ws.splice_stream("=== src/amb_same.ts ===\n<<<\nfoo(a, b)\n===\nbar(a, b)\n>>>\n");
-    assert_eq!(amb_same.exit_code, 1, "same-line ambiguous inline collapse_ws must fail");
+    assert_eq!(amb_same.exit_code, 2, "same-line ambiguous inline collapse_ws must fail");
     assert!(amb_same.emitted_output.contains("Ambiguous hunk matched 2 locations"), "out={}", amb_same.emitted_output);
 }
 
@@ -519,7 +519,7 @@ fn d4_empty_eof_hunk_gives_actionable_eof_diagnostic_not_missing_search_context(
 
     // 1. Exact repro: `=== f:eof ===\n<<<\n===\n\n>>>`
     let r1 = ws.splice_stream("=== src/app.go:eof ===\n<<<\n===\n\n>>>\n");
-    assert_eq!(r1.exit_code, 1, "empty :eof hunk must fail");
+    assert_eq!(r1.exit_code, 2, "empty :eof hunk must fail");
     assert!(
         r1.emitted_output.contains(":eof") && r1.emitted_output.to_ascii_lowercase().contains("empty"),
         "expected crisp :eof empty diagnostic, got: {}",
@@ -534,16 +534,16 @@ fn d4_empty_eof_hunk_gives_actionable_eof_diagnostic_not_missing_search_context(
 
     // 2. Variants: `<<<\n===\n>>>` and `<<<\n>>>` on :eof
     let r2 = ws.splice_stream("=== src/app.go:eof ===\n<<<\n===\n>>>\n");
-    assert_eq!(r2.exit_code, 1);
+    assert_eq!(r2.exit_code, 2);
     assert!(r2.emitted_output.contains(":eof") && !r2.emitted_output.contains("empty search block"), "r2={}", r2.emitted_output);
 
     let r3 = ws.splice_stream("=== src/app.go:eof ===\n<<<\n>>>\n");
-    assert_eq!(r3.exit_code, 1);
+    assert_eq!(r3.exit_code, 2);
     assert!(r3.emitted_output.contains(":eof") && !r3.emitted_output.contains("missing '==='"), "r3={}", r3.emitted_output);
 
     // 3. Nonexistent file with empty `:eof` hunk must give :eof diagnostic and NOT create empty file
     let r4 = ws.splice_stream("=== src/new_empty.go:eof ===\n<<<\n===\n\n>>>\n");
-    assert_eq!(r4.exit_code, 1);
+    assert_eq!(r4.exit_code, 2);
     assert!(r4.emitted_output.contains(":eof") && !r4.emitted_output.contains("Source file not found"), "r4={}", r4.emitted_output);
     assert!(!ws.exists("src/new_empty.go"), "must not create empty file");
 
@@ -554,7 +554,7 @@ fn d4_empty_eof_hunk_gives_actionable_eof_diagnostic_not_missing_search_context(
 
     // 5. Bare empty-search hunk WITHOUT `:eof` on existing file MUST STILL claim empty search block
     let bare = ws.splice_stream("=== src/app.go ===\n<<<\n===\nfunc C() int { return 3 }\n>>>\n");
-    assert_eq!(bare.exit_code, 1);
+    assert_eq!(bare.exit_code, 2);
     assert!(bare.emitted_output.contains("empty search block"), "bare={}", bare.emitted_output);
     let _ = Path::new("src/app.go");
 }

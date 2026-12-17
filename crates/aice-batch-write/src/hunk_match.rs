@@ -226,7 +226,23 @@ fn apply_single_hunk(
     let raw_repl = split_hunk_lines(&hunk.replace);
     let (search, repl) = trim_symmetric_blank_edges(&raw_search, &raw_repl);
     if search.is_empty() {
-        return Err("Empty hunk search block".into());
+        let line_no = hunk.hint_line.unwrap_or(env.offset).max(1);
+        let preview = if scope_lines.is_empty() {
+            String::new()
+        } else {
+            let win_e = scope_lines.len().min(6);
+            let body = scope_lines[..win_e]
+                .iter()
+                .enumerate()
+                .map(|(i, l)| format!("{}│ {l}", i + env.offset))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("\nContext around L{}-L{}:\n{body}\n", env.offset, env.offset + win_e - 1)
+        };
+        return Err(format!(
+            "Empty hunk search block in {}:L{line_no}{preview}",
+            env.path.display()
+        ));
     }
     if let Some(res) = try_apply_search(
         &scope_lines, &orig_lines, trailing_nl, &search, &repl, hunk.hint_line, env,

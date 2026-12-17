@@ -117,22 +117,39 @@ fn p01_cpp_template_class_indented_const_methods_and_out_of_line_aice_ir_batch()
         ),
     );
 
-    let stream = concat!(
+    let ir_stream = concat!(
         "=== include/ring_buffer.hpp:RingBuffer::push ===\n",
         "  pub fn push(v: const T&) -> void:\n",
         "    buf_[head_] = v\n",
         "    head_ = (head_ + 1) % cap_\n",
-        "=== include/ring_buffer.hpp:RingBuffer::snapshot ===\n",
-        "  pub fn snapshot() const -> std::vector[T]:\n",
-        "    ret buf_\n",
         "=== src/agg.cpp:LatencyAggregator::mean ===\n",
         "fn LatencyAggregator::mean() const -> f64:\n",
         "  ret 42.5\n",
-        "=== src/agg.cpp:LatencyAggregator::p95 ===\n",
-        "fn LatencyAggregator::p95() const -> f64:\n",
-        "  ret 95.0\n",
     );
-    let rep = ws.run_stream(stream);
+    let ir_rep = ws.run_stream(ir_stream);
+    assert_eq!(ir_rep.exit_code, 2, "AICE IR C++ splice must fail native-only: {}", ir_rep.emitted_output);
+    assert!(ir_rep.emitted_output.contains("Native-only"), "out={}", ir_rep.emitted_output);
+
+    let native_stream = concat!(
+        "=== include/ring_buffer.hpp:RingBuffer::push ===\n",
+        "    void push(const T& v) {\n",
+        "        buf_[head_] = v;\n",
+        "        head_ = (head_ + 1) % cap_;\n",
+        "    }\n",
+        "=== include/ring_buffer.hpp:RingBuffer::snapshot ===\n",
+        "    std::vector<T> snapshot() const {\n",
+        "        return buf_;\n",
+        "    }\n",
+        "=== src/agg.cpp:LatencyAggregator::mean ===\n",
+        "double LatencyAggregator::mean() const {\n",
+        "    return 42.5;\n",
+        "}\n",
+        "=== src/agg.cpp:LatencyAggregator::p95 ===\n",
+        "double LatencyAggregator::p95() const {\n",
+        "    return 95.0;\n",
+        "}\n",
+    );
+    let rep = ws.run_stream(native_stream);
     assert_eq!(rep.exit_code, 0, "err: {}", rep.emitted_output);
     let rb = ws.read("include/ring_buffer.hpp");
     assert!(rb.contains("std::vector<T> snapshot() const"), "rb:\n{rb}");
@@ -178,7 +195,7 @@ fn p01_rust_js_indented_aice_ir_line_range_and_broken_ir_no_vfs_corruption() {
         ),
     );
 
-    let ok_stream = concat!(
+    let ir_stream = concat!(
         "=== src/ledger.rs:Ledger::net_settled_cents ===\n",
         "  # Compute net settled amount\n",
         "  pub fn net_settled_cents(&self) -> i64:\n",
@@ -188,6 +205,22 @@ fn p01_rust_js_indented_aice_ir_line_range_and_broken_ir_no_vfs_corruption() {
         "    this.items.push(item)\n",
         "    ret this.items.length\n",
     );
+    let ir_rep = ws.run_stream(ir_stream);
+    assert_eq!(ir_rep.exit_code, 2, "IR must fail native-only: {}", ir_rep.emitted_output);
+    assert!(ir_rep.emitted_output.contains("Native-only"), "out={}", ir_rep.emitted_output);
+
+    let ok_stream = concat!(
+        "=== src/ledger.rs:Ledger::net_settled_cents ===\n",
+        "    // Compute net settled amount\n",
+        "    pub fn net_settled_cents(&self) -> i64 {\n",
+        "        self.settled - self.refunded\n",
+        "    }\n",
+        "=== src/queue.js:Queue.enqueue ===\n",
+        "  enqueue(item) {\n",
+        "    this.items.push(item);\n",
+        "    return this.items.length;\n",
+        "  }\n",
+    );
     let rep = ws.run_stream(ok_stream);
     assert_eq!(rep.exit_code, 0, "err: {}", rep.emitted_output);
     let rs = ws.read("src/ledger.rs");
@@ -195,15 +228,15 @@ fn p01_rust_js_indented_aice_ir_line_range_and_broken_ir_no_vfs_corruption() {
     let js = ws.read("src/queue.js");
     assert!(js.contains("return this.items.length;") && !js.contains("export function"), "js:\n{js}");
 
-    // Line-range indented AICE IR inside impl block
+    // Line-range indented AICE IR inside impl block rejected with native-only guidance
     let lr_stream = concat!(
         "=== src/ledger.rs:L10-L12 ===\n",
         "  pub fn gross_cents(&self) -> i64:\n",
         "    ret self.settled + 1\n",
     );
     let lr_rep = ws.run_stream(lr_stream);
-    assert_eq!(lr_rep.exit_code, 0, "lr err: {}", lr_rep.emitted_output);
-    assert!(ws.read("src/ledger.rs").contains("self.settled + 1"));
+    assert_eq!(lr_rep.exit_code, 2, "lr IR must fail native-only: {}", lr_rep.emitted_output);
+    assert!(lr_rep.emitted_output.contains("Native-only"), "lr={}", lr_rep.emitted_output);
 
     // Broken AICE IR in item 1 MUST fail explicitly (NOT corrupt VFS and report 'gross_cents not found')
     let before = ws.read("src/ledger.rs");
@@ -217,10 +250,10 @@ fn p01_rust_js_indented_aice_ir_line_range_and_broken_ir_no_vfs_corruption() {
         "  }\n",
     );
     let bad_rep = ws.run_stream(bad_batch);
-    assert_eq!(bad_rep.exit_code, 1);
+    assert_eq!(bad_rep.exit_code, 2);
     assert!(
-        bad_rep.emitted_output.contains("AICE IR lowering failed"),
-        "expected explicit AICE IR error, got: {}",
+        bad_rep.emitted_output.contains("Native-only"),
+        "expected explicit native-only AICE IR error, got: {}",
         bad_rep.emitted_output
     );
     assert!(!bad_rep.emitted_output.contains("not found"), "must not report bogus symbol not found: {}", bad_rep.emitted_output);
@@ -243,7 +276,7 @@ fn p02_malformed_hunk_without_separator_rejected_clearly_and_fenced_md_allowed()
         ">>>\n",
     );
     let rep = ws.run_stream(bad_sym);
-    assert_eq!(rep.exit_code, 1);
+    assert_eq!(rep.exit_code, 2);
     assert!(
         rep.emitted_output.contains("Malformed hunk: missing '===' separator"),
         "expected malformed hunk error, got: {}",
@@ -253,7 +286,7 @@ fn p02_malformed_hunk_without_separator_rejected_clearly_and_fenced_md_allowed()
 
     let bad_bare = "=== src/queue.js ===\n<<<\nfunction enqueue(x) { return 2; }\n>>>\n";
     let rep2 = ws.run_stream(bad_bare);
-    assert_eq!(rep2.exit_code, 1);
+    assert_eq!(rep2.exit_code, 2);
     assert!(rep2.emitted_output.contains("Malformed hunk: missing '===' separator"), "{}", rep2.emitted_output);
 
     // Markdown file containing fenced <<< ... >>> example creates cleanly
@@ -335,7 +368,7 @@ fn c31_heredoc_force_overwrite_create_modifiers_never_create_literal_flag_files(
 
     // Without --force, >25L overwrite rejects and mentions === file --force ===
     let no_force = ws.run_stream("=== pkg/service/profile.go ===\npackage service\n\nconst Updated = 1\n");
-    assert_eq!(no_force.exit_code, 1);
+    assert_eq!(no_force.exit_code, 2);
     assert!(no_force.emitted_output.contains("--force"), "{}", no_force.emitted_output);
 
     // With === file --force === in heredoc stream, overwrites real files and NEVER creates bogus literal "--force" files
@@ -355,7 +388,7 @@ fn c31_heredoc_force_overwrite_create_modifiers_never_create_literal_flag_files(
 
     // === file --create === rejects existing file cleanly
     let bad_create = ws.run_stream("=== pkg/service/profile.go --create ===\npackage service\n");
-    assert_eq!(bad_create.exit_code, 1);
+    assert_eq!(bad_create.exit_code, 2);
     assert!(bad_create.emitted_output.contains("already exists"), "{}", bad_create.emitted_output);
 
     // Governance still blocks traversal even with --force modifier
@@ -408,12 +441,12 @@ fn c32_labeled_hunk_markers_accepted_and_symbol_not_found_lists_available() {
     // Malformed <<< OLD ... >>> END without === still rejected with actionable message
     let bad = "=== src/queue.js:enqueue ===\n<<< OLD\nfunction enqueue(x) { return 0; }\n>>> END\n";
     let bad_rep = ws.run_stream(bad);
-    assert_eq!(bad_rep.exit_code, 1);
+    assert_eq!(bad_rep.exit_code, 2);
     assert!(bad_rep.emitted_output.contains("Malformed hunk: missing '===' separator"), "{}", bad_rep.emitted_output);
 
     // Missing symbol error lists available symbols + :imports hint
     let miss = ws.run_stream("=== src/queue.js:import foo ===\nconst x = 1;\n");
-    assert_eq!(miss.exit_code, 1);
+    assert_eq!(miss.exit_code, 2);
     assert!(
         miss.emitted_output.contains("Symbol 'import foo' not found")
             && miss.emitted_output.contains("available:")

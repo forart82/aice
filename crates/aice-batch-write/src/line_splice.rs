@@ -1,11 +1,14 @@
 use std::path::Path;
 
 use aice_ast_engine::DefaultSyntaxFirewall;
+use aice_idioms::IdiomSet;
 use aice_lang_registry::{FirewallVerdict, LanguageId, SyntaxFirewall};
 
-use crate::aice_lower::{is_explicit_aice_module, lower_line_range_candidates};
-use crate::diagnostics::format_range_rejected;
-use crate::hunk::{extract_hunk_blocks, has_hunk_markers};
+use crate::aice_lower::{
+    expand_project_idioms, prepare_hunk_blocks_native, reject_aice_ir_if_detected,
+};
+use crate::diagnostics::{format_context_window, format_range_rejected};
+use crate::hunk::{extract_hunk_blocks_for_file, has_hunk_markers};
 use crate::hunk_match::{EnclosingContext, apply_hunk_blocks, slice_enclosing};
 use crate::types::{join_lines_keep, split_lines_keep};
 
@@ -47,12 +50,9 @@ fn net_delim_balance(lines: &[String]) -> (i32, i32, i32) {
     for l in lines {
         for ch in l.chars() {
             match ch {
-                '{' => b += 1,
-                '}' => b -= 1,
-                '(' => p += 1,
-                ')' => p -= 1,
-                '[' => k += 1,
-                ']' => k -= 1,
+                '{' => b += 1, '}' => b -= 1,
+                '(' => p += 1, ')' => p -= 1,
+                '[' => k += 1, ']' => k -= 1,
                 _ => {}
             }
         }
@@ -80,26 +80,21 @@ fn extract_assign_lhs(line: &str) -> Option<&str> {
 
 fn check_half_open_assignment_guard(lines: &[String], start: usize, end: usize, repl: &[String]) -> Option<String> {
     let span = end.saturating_sub(start) + 1;
-    if span < 4 || repl.len() + 1 != span {
-        return None;
-    }
+    if span < 4 || repl.len() + 1 != span { return None; }
     let lhs_match = (0..repl.len()).all(|i| {
-        match (extract_assign_lhs(&lines[start - 1 + i]), extract_assign_lhs(&repl[i])) {
-            (Some(a), Some(b)) => a == b,
-            _ => false,
-        }
+        matches!(
+            (extract_assign_lhs(&lines[start - 1 + i]), extract_assign_lhs(&repl[i])),
+            (Some(a), Some(b)) if a == b
+        )
     });
-    if !lhs_match {
-        return None;
-    }
+    if !lhs_match { return None; }
     let last_orig = lines[end - 1].trim();
     if last_orig.is_empty() || last_orig.starts_with("//") || last_orig.starts_with('#') {
         return None;
     }
     if let Some(last_lhs) = extract_assign_lhs(last_orig) {
         let lookahead_end = (end + 15).min(lines.len());
-        let used_later = lines[end..lookahead_end].iter().any(|l| l.contains(last_lhs));
-        if used_later {
+        if lines[end..lookahead_end].iter().any(|l| l.contains(last_lhs)) {
             return Some(format!(
                 "half-open off-by-one suspected on L{start}-L{end}: '{last_lhs}' on L{end} would be dropped"
             ));
@@ -108,6 +103,7 @@ fn check_half_open_assignment_guard(lines: &[String], start: usize, end: usize, 
     None
 }
 
+#[derive(Debug)]
 pub struct LineSpliceOutcome {
     pub new_src: String,
     pub original_snippet: String,
@@ -118,19 +114,9 @@ pub struct LineSpliceOutcome {
 
 #[allow(clippy::too_many_arguments)]
 fn try_apply_line_repl(
-    src: &str,
-    orig_disk: Option<&str>,
-    display_path: &Path,
-    canonical_path: &Path,
-    lang: LanguageId,
-    eol: &str,
-    lines: &[String],
-    trailing_nl: bool,
-    start: usize,
-    end: usize,
-    orig_snippet: &str,
-    repl_lines: &[String],
-    fw: &DefaultSyntaxFirewall,
+    src: &str, orig_disk: Option<&str>, display_path: &Path, canonical_path: &Path,
+    lang: LanguageId, eol: &str, lines: &[String], trailing_nl: bool, start: usize, end: usize,
+    orig_snippet: &str, repl_lines: &[String], fw: &DefaultSyntaxFirewall,
 ) -> Result<Result<LineSpliceOutcome, String>, String> {
     let total = lines.len();
     if let Some(reason) = check_half_open_assignment_guard(lines, start, end, repl_lines) {
@@ -155,17 +141,15 @@ fn try_apply_line_repl(
             aligned.extend_from_slice(&lines[end - 1..]);
             let edit_end = start + repl_lines.len().saturating_sub(1);
             let mut raw_al = join_lines_keep(&aligned, trailing_nl, eol);
-            if start == 1 {
-                raw_al = restore_bom_if_needed(src, raw_al);
-            }
+            if start == 1 { raw_al = restore_bom_if_needed(src, raw_al); }
             let (cand_aligned, aligned_snippet) = crate::py_walrus::lower_py_splice_candidate(lang, orig_disk, raw_al, start, edit_end, repl_lines, eol);
             let sn_lines: Vec<&str> = aligned_snippet.lines().collect();
-            let post_match = sn_lines.first().is_some_and(|l| l.trim_start_matches('\u{FEFF}').trim() == first_orig) && sn_lines.last().is_some_and(|l| l.trim() == prev_orig);
+            let post_match = sn_lines.first().is_some_and(|l| l.trim_start_matches('\u{FEFF}').trim() == first_orig)
+                && sn_lines.last().is_some_and(|l| l.trim() == prev_orig);
             if post_match
                 && net_delim_balance(repl_lines) == net_delim_balance(&lines[start - 1..end - 1])
                 && matches!(fw.verify_incremental(orig_disk, &cand_aligned, canonical_path, lang), FirewallVerdict::Valid)
-                && (lang != LanguageId::Python
-                    || crate::py_walrus::verify_py_walrus_delta(orig_disk, &cand_aligned).is_empty())
+                && (lang != LanguageId::Python || crate::py_walrus::verify_py_walrus_delta(orig_disk, &cand_aligned).is_empty())
             {
                 return Ok(Ok(LineSpliceOutcome {
                     new_src: cand_aligned,
@@ -183,9 +167,7 @@ fn try_apply_line_repl(
     next.extend_from_slice(&lines[end..]);
     let edit_end = start + repl_lines.len().saturating_sub(1);
     let mut raw_cand = join_lines_keep(&next, trailing_nl, eol);
-    if start == 1 {
-        raw_cand = restore_bom_if_needed(src, raw_cand);
-    }
+    if start == 1 { raw_cand = restore_bom_if_needed(src, raw_cand); }
     let (cand, new_snippet) = crate::py_walrus::lower_py_splice_candidate(lang, orig_disk, raw_cand, start, edit_end, repl_lines, eol);
     if let FirewallVerdict::Invalid { diagnostics } = fw.verify_incremental(orig_disk, &cand, canonical_path, lang) {
         let msg = if net_delim_balance(repl_lines) != net_delim_balance(&lines[start - 1..end]) {
@@ -221,22 +203,35 @@ fn try_apply_line_repl(
 
 #[allow(clippy::too_many_arguments)]
 pub fn apply_line_range(
-    src: &str,
-    orig_disk: Option<&str>,
-    display_path: &Path,
-    canonical_path: &Path,
-    lang: LanguageId,
-    eol: &str,
-    start: usize,
-    req_end: usize,
-    payload: &str,
-    delete: bool,
-    force_aice_ir: bool,
+    src: &str, orig_disk: Option<&str>, display_path: &Path, canonical_path: &Path,
+    lang: LanguageId, eol: &str, start: usize, req_end: usize, payload: &str,
+    delete: bool, force_aice_ir: bool,
+) -> Result<LineSpliceOutcome, String> {
+    apply_line_range_with_idioms(
+        src, orig_disk, display_path, canonical_path, lang, eol, start, req_end, payload, delete,
+        force_aice_ir, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_line_range_with_idioms(
+    src: &str, orig_disk: Option<&str>, display_path: &Path, canonical_path: &Path,
+    lang: LanguageId, eol: &str, start: usize, req_end: usize, payload: &str,
+    delete: bool, force_aice_ir: bool, idioms: Option<&IdiomSet>,
 ) -> Result<LineSpliceOutcome, String> {
     let (lines, trailing_nl) = split_lines_keep(src);
     let total = lines.len();
     if total == 0 || start < 1 || start > total || req_end < start {
-        return Err(format!("Line range L{start}-L{req_end} out of bounds (file has {total} lines)"));
+        let ctx = if total > 0 {
+            let clamped = start.clamp(1, total);
+            format!("\n{}", format_context_window(src, clamped, clamped))
+        } else {
+            String::new()
+        };
+        return Err(format!(
+            "Line range L{start}-L{req_end} out of bounds in {} (file has {total} lines){ctx}",
+            display_path.display()
+        ));
     }
     let end = req_end.min(total);
     let orig_snippet = lines[start - 1..end].join(eol);
@@ -251,10 +246,11 @@ pub fn apply_line_range(
     }
 
     if has_hunk_markers(payload) {
-        let hunks = extract_hunk_blocks(payload)?;
+        let hunks = extract_hunk_blocks_for_file(payload, Some(display_path))?;
+        let hunks = prepare_hunk_blocks_native(hunks, lang, force_aice_ir, display_path, idioms)?;
         let (scope, fb, fa) = slice_enclosing(&lines, start, end, trailing_nl, eol);
         let ctx = EnclosingContext { full_before: &fb, full_after: &fa, orig_disk };
-        if let Ok(updated_scope) = apply_hunk_blocks(&scope, &hunks, canonical_path, lang, eol, start, &ctx) {
+        if let Ok(updated_scope) = apply_hunk_blocks(&scope, &hunks, display_path, lang, eol, start, &ctx) {
             let (rep, _) = split_lines_keep(&updated_scope);
             let mut next = Vec::with_capacity(total);
             next.extend_from_slice(&lines[..start - 1]);
@@ -266,7 +262,7 @@ pub fn apply_line_range(
         let (win_s, win_e) = (start.saturating_sub(40).max(1), (end + 40).min(total));
         let (win_scope, w_fb, w_fa) = slice_enclosing(&lines, win_s, win_e, trailing_nl, eol);
         let w_ctx = EnclosingContext { full_before: &w_fb, full_after: &w_fa, orig_disk };
-        let updated_win = apply_hunk_blocks(&win_scope, &hunks, canonical_path, lang, eol, win_s, &w_ctx)?;
+        let updated_win = apply_hunk_blocks(&win_scope, &hunks, display_path, lang, eol, win_s, &w_ctx)?;
         let (rep, _) = split_lines_keep(&updated_win);
         let mut next = Vec::with_capacity(total);
         next.extend_from_slice(&lines[..win_s - 1]);
@@ -276,24 +272,15 @@ pub fn apply_line_range(
         return Ok(LineSpliceOutcome { new_src, original_snippet: lines[win_s - 1..win_e].join(eol), new_snippet: updated_win, start_line: win_s, end_line: win_e });
     }
 
+    let expanded = expand_project_idioms(payload, lang, idioms);
+    reject_aice_ir_if_detected(&expanded, lang, force_aice_ir, false, display_path)?;
     let fw = DefaultSyntaxFirewall;
-    if !force_aice_ir && (matches!(lang, LanguageId::Aice | LanguageId::PlainText) || !is_explicit_aice_module(payload, lang)) {
-        let (raw_lines, _) = split_lines_keep(payload);
-    if let Ok(outcome) = try_apply_line_repl(src, orig_disk, display_path, canonical_path, lang, eol, &lines, trailing_nl, start, end, &orig_snippet, &raw_lines, &fw)? {
-            return Ok(outcome);
+    let (raw_lines, _) = split_lines_keep(&expanded);
+    match try_apply_line_repl(src, orig_disk, display_path, canonical_path, lang, eol, &lines, trailing_nl, start, end, &orig_snippet, &raw_lines, &fw)? {
+        Ok(outcome) => Ok(outcome),
+        Err(formatted) => {
+            reject_aice_ir_if_detected(&expanded, lang, force_aice_ir, true, display_path)?;
+            Err(formatted)
         }
     }
-    let in_class = net_delim_balance(&lines[..start - 1]).0 > 0;
-    let first_line = lines[start - 1].trim_start_matches('\u{FEFF}');
-    let base_indent = &first_line[..first_line.bytes().take_while(|&b| b == b' ' || b == b'\t').count()];
-    let cands = lower_line_range_candidates(payload, lang, force_aice_ir, in_class, base_indent, &fw, canonical_path)?;
-    let mut last_err = String::new();
-    for cand in cands {
-        let (repl_lines, _) = split_lines_keep(&cand);
-        match try_apply_line_repl(src, orig_disk, display_path, canonical_path, lang, eol, &lines, trailing_nl, start, end, &orig_snippet, &repl_lines, &fw)? {
-            Ok(outcome) => return Ok(outcome),
-            Err(e) => last_err = e,
-        }
-    }
-    Err(last_err)
 }

@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use aice_governance::heredoc_targets::is_hunk_fence_line;
 
 pub use crate::hunk_clean::{
@@ -9,6 +11,14 @@ pub use crate::hunk_fence::{
 };
 
 const MISSING_EQ_ERR: &str = "Malformed hunk: missing '===' separator inside <<< ... >>> (use <<<\\nold\\n===\\nnew\\n>>> for partial hunks, or omit <<< and >>> for full symbol replacement)";
+
+fn with_loc(display_path: Option<&Path>, line_no: usize, msg: &str) -> String {
+    let ln = line_no.max(1);
+    match display_path {
+        Some(p) => format!("{}:L{ln}: {msg}", p.display()),
+        None => format!("L{ln}: {msg}"),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HunkBlock {
@@ -61,6 +71,13 @@ pub struct ParsedHunkPayload {
 }
 
 pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayload, String> {
+    extract_hunk_blocks_with_append_for_file(payload, None)
+}
+
+pub fn extract_hunk_blocks_with_append_for_file(
+    payload: &str,
+    display_path: Option<&Path>,
+) -> Result<ParsedHunkPayload, String> {
     let norm = payload.replace("\r\n", "\n");
     let lines: Vec<&str> = norm.split('\n').collect();
     let mut blocks = Vec::new();
@@ -69,6 +86,7 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
 
     while i < lines.len() {
         let trimmed = lines[i].trim();
+        let cur_ln = i + 1;
         if is_ignorable_outside_line(trimmed) {
             if !append_lines.is_empty() {
                 append_lines.push(lines[i]);
@@ -77,6 +95,7 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
             continue;
         }
         if is_marker(trimmed, b'<') {
+            let open_ln = cur_ln;
             i += 1;
             let mut search_lines = Vec::new();
             let mut repl_lines = Vec::new();
@@ -113,9 +132,9 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
                                 i = end_gt + 1;
                                 break;
                             }
-                            return Err(MISSING_EQ_ERR.into());
+                            return Err(with_loc(display_path, open_ln, MISSING_EQ_ERR));
                         }
-                        _ => return Err(MISSING_EQ_ERR.into()),
+                        _ => return Err(with_loc(display_path, open_ln, MISSING_EQ_ERR)),
                     }
                 }
                 search_lines.push(lines[i]);
@@ -123,7 +142,7 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
             }
             if !three_fence_done {
                 if !found_sep {
-                    return Err(MISSING_EQ_ERR.into());
+                    return Err(with_loc(display_path, open_ln, MISSING_EQ_ERR));
                 }
                 let mut found_end = false;
                 while i < lines.len() {
@@ -151,7 +170,11 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
                     i += 1;
                 }
                 if !found_end {
-                    return Err("Malformed hunk: missing closing '>>>' marker".into());
+                    return Err(with_loc(
+                        display_path,
+                        open_ln,
+                        "Malformed hunk: missing closing '>>>' marker",
+                    ));
                 }
             }
             let (search, hint_line) =
@@ -161,7 +184,11 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
                     .lines()
                     .all(|l| l.trim().is_empty() || is_marker(l.trim(), b'>'))
             {
-                return Err("Malformed hunk: empty search block inside <<< ... === (include >=1 existing context line, or use === file:eof === to append)".into());
+                return Err(with_loc(
+                    display_path,
+                    open_ln,
+                    "Malformed hunk: empty search block inside <<< ... === (include >=1 existing context line, or use === file:eof === to append)",
+                ));
             }
             let replace = strip_numbered_gutter_prefixes(&repl_lines.join("\n"));
             blocks.push(HunkBlock { search, replace, hint_line });
@@ -178,25 +205,37 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
                 end -= 1;
             }
             if k >= end {
-                return Err("Cannot append empty payload after :eof (provide non-empty lines after ':eof')".into());
+                return Err(with_loc(
+                    display_path,
+                    cur_ln,
+                    "Cannot append empty payload after :eof (provide non-empty lines after ':eof')",
+                ));
             }
             append_lines.clear();
             append_lines.extend_from_slice(&lines[k..end]);
             break;
         } else if is_marker(trimmed, b'=') || is_marker(trimmed, b'>') {
-            return Err(format!("Unexpected hunk marker '{trimmed}' outside <<< ... >>> block"));
+            return Err(with_loc(
+                display_path,
+                cur_ln,
+                &format!("Unexpected hunk marker '{trimmed}' outside <<< ... >>> block"),
+            ));
         } else if !blocks.is_empty() {
             append_lines.push(lines[i]);
             i += 1;
         } else {
-            return Err(format!(
-                "Unexpected non-hunk line outside <<< ... >>> block: '{}'",
-                trimmed.chars().take(60).collect::<String>()
+            return Err(with_loc(
+                display_path,
+                cur_ln,
+                &format!(
+                    "Unexpected non-hunk line outside <<< ... >>> block: '{}'",
+                    trimmed.chars().take(60).collect::<String>()
+                ),
             ));
         }
     }
     if blocks.is_empty() {
-        return Err("No <<< ... === ... >>> hunk blocks found".into());
+        return Err(with_loc(display_path, 1, "No <<< ... === ... >>> hunk blocks found"));
     }
     let trailing_append = if append_lines.iter().any(|l| !l.trim().is_empty()) {
         Some(append_lines.join("\n").trim_end_matches('\n').to_string())
@@ -207,12 +246,23 @@ pub fn extract_hunk_blocks_with_append(payload: &str) -> Result<ParsedHunkPayloa
 }
 
 pub fn extract_hunk_blocks(payload: &str) -> Result<Vec<HunkBlock>, String> {
-    let parsed = extract_hunk_blocks_with_append(payload)?;
+    extract_hunk_blocks_for_file(payload, None)
+}
+
+pub fn extract_hunk_blocks_for_file(
+    payload: &str,
+    display_path: Option<&Path>,
+) -> Result<Vec<HunkBlock>, String> {
+    let parsed = extract_hunk_blocks_with_append_for_file(payload, display_path)?;
     if let Some(extra) = parsed.trailing_append {
         let first = extra.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-        return Err(format!(
-            "Unexpected non-hunk line outside <<< ... >>> block: '{}'",
-            first.chars().take(60).collect::<String>()
+        return Err(with_loc(
+            display_path,
+            1,
+            &format!(
+                "Unexpected non-hunk line outside <<< ... >>> block: '{}'",
+                first.chars().take(60).collect::<String>()
+            ),
         ));
     }
     Ok(parsed.blocks)

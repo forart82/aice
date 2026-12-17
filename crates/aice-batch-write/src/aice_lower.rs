@@ -1,113 +1,123 @@
 use std::path::Path;
 
-use aice_aice_ir::compile::compile_module;
-use aice_aice_ir::decompile::decompile_tree;
-use aice_aice_ir::hybrid_lower::{HybridLowerOpts, lower_hybrid_sigils_with_opts};
-use aice_aice_ir::parser::parse_aice;
-use aice_aice_ir::printer::print_aice;
 use aice_aice_ir::TranspileOpts;
+use aice_aice_ir::decompile::decompile_tree;
+use aice_aice_ir::printer::print_aice;
 use aice_ast_engine::{DefaultSyntaxFirewall, EngineRegistry};
+use aice_idioms::{IdiomSet, expand_idioms};
 use aice_lang_registry::{AdapterLookup, FirewallVerdict, LanguageId, SyntaxFirewall};
 
-use crate::aice_unwrap::{
-    dedent_common_indent, has_explicit_aice_module_header, is_unambiguous_aice_ir,
-    looks_like_aice_ir_block, unwrap_module_wrappers,
-};
+use crate::aice_unwrap::detect_aice_ir_marker;
 
-pub use crate::aice_lower_splice::lower_for_splice;
-pub(crate) use crate::aice_lower_splice::lower_line_range_candidates;
+pub use crate::aice_lower_splice::{lower_for_splice, lower_for_splice_with_idioms};
 
-pub(crate) fn supports_module_header_aice_ir(lang: LanguageId) -> bool {
-    matches!(
-        lang,
-        LanguageId::TypeScript | LanguageId::Tsx | LanguageId::JavaScript | LanguageId::Python
-            | LanguageId::Rust | LanguageId::Go | LanguageId::C | LanguageId::Cpp
-            | LanguageId::CSharp | LanguageId::Java | LanguageId::Kotlin | LanguageId::Dart
-            | LanguageId::Php | LanguageId::Ruby | LanguageId::GraphQl | LanguageId::MySql
-            | LanguageId::PostgreSql | LanguageId::Sqlite | LanguageId::TSql | LanguageId::AnsiSql
-            | LanguageId::DbMigration | LanguageId::Prisma | LanguageId::Cypher
-            | LanguageId::Html | LanguageId::Css
-    )
-}
-
-fn resolve_aice_target_lang(module_name: &str, lang: LanguageId) -> LanguageId {
-    if !matches!(
-        lang,
+pub(crate) fn idiom_lang_tag(lang: LanguageId) -> Option<&'static str> {
+    match lang {
+        LanguageId::Rust => Some("rust"),
+        LanguageId::Go => Some("go"),
+        LanguageId::Php => Some("php"),
+        LanguageId::Python => Some("python"),
+        LanguageId::TypeScript | LanguageId::Tsx => Some("typescript"),
+        LanguageId::JavaScript => Some("javascript"),
+        LanguageId::Java => Some("java"),
+        LanguageId::Kotlin => Some("kotlin"),
+        LanguageId::CSharp => Some("csharp"),
+        LanguageId::Cpp => Some("cpp"),
+        LanguageId::C => Some("c"),
+        LanguageId::Ruby => Some("ruby"),
+        LanguageId::Dart => Some("dart"),
+        LanguageId::Html => Some("html"),
+        LanguageId::Twig => Some("twig"),
+        LanguageId::Css => Some("css"),
+        LanguageId::Bash => Some("bash"),
+        LanguageId::GraphQl => Some("graphql"),
+        LanguageId::Prisma => Some("prisma"),
         LanguageId::AnsiSql
-            | LanguageId::MySql
-            | LanguageId::PostgreSql
-            | LanguageId::Sqlite
-            | LanguageId::TSql
-            | LanguageId::DbMigration
-    ) {
-        return lang;
-    }
-    match module_name.to_ascii_lowercase().as_str() {
-        "mysql" => LanguageId::MySql,
-        "postgresql" | "postgres" | "plpgsql" | "pg" => LanguageId::PostgreSql,
-        "sqlite" | "sqlite3" => LanguageId::Sqlite,
-        "tsql" | "mssql" => LanguageId::TSql,
-        "migration" | "dbmigration" | "db_migration" => LanguageId::DbMigration,
-        _ => lang,
+        | LanguageId::MySql
+        | LanguageId::PostgreSql
+        | LanguageId::Sqlite
+        | LanguageId::TSql
+        | LanguageId::DbMigration => Some("sql"),
+        LanguageId::Cypher => Some("cypher"),
+        LanguageId::Yaml => Some("yaml"),
+        LanguageId::Toml => Some("toml"),
+        LanguageId::Json => Some("json"),
+        LanguageId::Xml => Some("xml"),
+        LanguageId::Markdown | LanguageId::PlainText | LanguageId::Aice => None,
     }
 }
 
-pub(crate) fn is_explicit_aice_module(raw: &str, lang: LanguageId) -> bool {
-    let dedented = dedent_common_indent(raw);
-    supports_module_header_aice_ir(lang)
-        && has_explicit_aice_module_header(&dedented)
-        && parse_aice(&dedented).is_ok_and(|m| {
-            let eff = resolve_aice_target_lang(&m.module_name, lang);
-            !m.items.is_empty()
-                && compile_module(&m, eff)
-                    .is_ok_and(|c| dedented.trim().is_empty() || !c.trim().is_empty())
-        })
-}
-
-pub(crate) fn wrap_in_synthetic_class(dedented: &str) -> String {
-    let mut out = String::from("class __AiceWrap__:\n");
-    for line in dedented.lines() {
-        if line.trim().is_empty() {
-            out.push('\n');
-        } else {
-            out.push_str("  ");
-            out.push_str(line);
-            out.push('\n');
-        }
+pub fn expand_project_idioms(raw: &str, lang: LanguageId, idioms: Option<&IdiomSet>) -> String {
+    if matches!(lang, LanguageId::PlainText | LanguageId::Markdown | LanguageId::Aice) {
+        return raw.to_string();
     }
-    out
+    if let Some(set) = idioms
+        && set.enabled
+        && !set.idioms.is_empty()
+        && raw.contains('$')
+    {
+        return expand_idioms(raw, set, idiom_lang_tag(lang)).text;
+    }
+    raw.to_string()
 }
 
-pub(crate) fn compile_aice_candidate(
-    dedented: &str,
+pub(crate) fn prepare_hunk_blocks_native(
+    blocks: Vec<crate::hunk::HunkBlock>,
     lang: LanguageId,
-    whole_file: bool,
-    unwrap_enclosing_class: bool,
-) -> Result<(String, String, LanguageId), String> {
-    let module = parse_aice(dedented).map_err(|e| format!("AICE IR parse error: {e}"))?;
-    if module.items.is_empty() {
-        return Err("AICE IR parsed zero items".into());
+    force_aice_ir: bool,
+    display_path: &Path,
+    idioms: Option<&IdiomSet>,
+) -> Result<Vec<crate::hunk::HunkBlock>, String> {
+    let mut out = Vec::with_capacity(blocks.len());
+    for mut b in blocks {
+        if b.search.contains('$') {
+            b.search = expand_project_idioms(&b.search, lang, idioms);
+        }
+        b.replace = expand_project_idioms(&b.replace, lang, idioms);
+        reject_aice_ir_if_detected(&b.replace, lang, force_aice_ir, false, display_path)?;
+        out.push(b);
     }
-    let eff = resolve_aice_target_lang(&module.module_name, lang);
-    let compiled = compile_module(&module, eff).map_err(|e| format!("AICE IR compile error: {e}"))?;
-    if !dedented.trim().is_empty() && compiled.trim().is_empty() {
-        return Err(format!("AICE IR produced empty output for {}", eff.canonical_name()));
-    }
-    let lowered = if whole_file {
-        compiled.clone()
-    } else {
-        unwrap_module_wrappers(&compiled, &module, eff, unwrap_enclosing_class)
-    };
-    Ok((compiled, lowered, eff))
+    Ok(out)
 }
 
-pub(crate) fn format_ir_lower_error(path: &Path, lang: LanguageId, detail: &str) -> String {
+pub(crate) fn format_native_only_ir_error(
+    display_path: &Path,
+    lang: LanguageId,
+    line: usize,
+    marker: &str,
+) -> String {
     format!(
-        "AICE IR lowering failed for {} ({}): {detail}. Tip: aice splice accepts native {} source code directly.",
-        path.display(),
+        "Native-only write rejected AICE IR in {}:L{} ({}, detected {marker}): aice splice accepts native {} source code directly (plus active project $idiom(...) macros). Rewrite this edit in native {}.",
+        display_path.display(),
+        line.max(1),
         lang.canonical_name(),
-        lang.canonical_name()
+        lang.canonical_name(),
+        lang.canonical_name(),
     )
+}
+
+pub(crate) fn reject_aice_ir_if_detected(
+    raw: &str,
+    lang: LanguageId,
+    force_aice_ir: bool,
+    syntax_failed: bool,
+    display_path: &Path,
+) -> Result<(), String> {
+    if matches!(lang, LanguageId::Aice | LanguageId::PlainText | LanguageId::Markdown) {
+        return Ok(());
+    }
+    if force_aice_ir {
+        return Err(format_native_only_ir_error(
+            display_path,
+            lang,
+            1,
+            "explicit AICE IR mode",
+        ));
+    }
+    if let Some((line, marker)) = detect_aice_ir_marker(raw, lang, syntax_failed) {
+        return Err(format_native_only_ir_error(display_path, lang, line, marker));
+    }
+    Ok(())
 }
 
 pub fn lower_snippet(
@@ -119,87 +129,41 @@ pub fn lower_snippet(
     firewall: &DefaultSyntaxFirewall,
     path: &Path,
 ) -> Result<String, String> {
-    lower_snippet_with_scope(raw, lang, force_aice_ir, inside_class, go_receiver, firewall, path, true, false)
+    lower_snippet_with_idioms(raw, lang, force_aice_ir, inside_class, go_receiver, firewall, path, path, None)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn lower_snippet_with_scope(
+pub fn lower_snippet_with_idioms(
     raw: &str,
     lang: LanguageId,
     force_aice_ir: bool,
-    inside_class: bool,
-    go_receiver: Option<String>,
+    _inside_class: bool,
+    _go_receiver: Option<String>,
     firewall: &DefaultSyntaxFirewall,
-    path: &Path,
-    whole_file: bool,
-    unwrap_enclosing_class: bool,
+    display_path: &Path,
+    canonical_path: &Path,
+    idioms: Option<&IdiomSet>,
 ) -> Result<String, String> {
-    if matches!(lang, LanguageId::Aice | LanguageId::PlainText) {
-        return Ok(raw.to_string());
+    let expanded = expand_project_idioms(raw, lang, idioms);
+    if matches!(lang, LanguageId::Aice | LanguageId::PlainText | LanguageId::Markdown) {
+        return Ok(expanded);
     }
-    let dedented = dedent_common_indent(raw);
-    if force_aice_ir {
-        match compile_aice_candidate(&dedented, lang, whole_file, unwrap_enclosing_class) {
-            Ok((_, lowered, _)) => return Ok(lowered),
-            Err(e) if inside_class && !whole_file => {
-                let wrapped = wrap_in_synthetic_class(&dedented);
-                return compile_aice_candidate(&wrapped, lang, false, true)
-                    .map(|(_, lowered, _)| lowered)
-                    .map_err(|_| e);
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    let py_hybrid_walrus =
-        lang == LanguageId::Python && crate::py_walrus::has_standalone_hybrid_walrus(raw);
-    let walrus_lowered;
-    let fast_raw = if py_hybrid_walrus {
-        walrus_lowered = crate::py_walrus::lower_standalone_walrus(raw);
-        walrus_lowered.as_str()
-    } else {
-        raw
-    };
-    let explicit_aice_mod = is_explicit_aice_module(raw, lang);
-    if !explicit_aice_mod && matches!(firewall.verify(fast_raw, path, lang), FirewallVerdict::Valid) {
-        return Ok(fast_raw.to_string());
-    }
-    if lang == LanguageId::Python && crate::py_walrus::has_illegal_walrus(raw) {
-        return Ok(raw.to_string());
-    }
-    if (!has_explicit_aice_module_header(&dedented) || supports_module_header_aice_ir(lang))
-        && looks_like_aice_ir_block(&dedented)
+    reject_aice_ir_if_detected(&expanded, lang, force_aice_ir, false, display_path)?;
+
+    let candidate = if lang == LanguageId::Python
+        && expanded.contains(":=")
+        && crate::py_walrus::has_standalone_hybrid_walrus(&expanded)
     {
-        let mut compiled_fallback: Option<String> = None;
-        let last_err = match compile_aice_candidate(&dedented, lang, whole_file, unwrap_enclosing_class) {
-            Ok((compiled, lowered, eff)) => {
-                if matches!(firewall.verify(&compiled, path, eff), FirewallVerdict::Valid) {
-                    return Ok(lowered);
-                }
-                compiled_fallback = Some(lowered);
-                "compiled output failed syntax verification".to_string()
-            }
-            Err(e) => e,
-        };
-        if inside_class && !whole_file {
-            let wrapped = wrap_in_synthetic_class(&dedented);
-            if let Ok((compiled, lowered, eff)) = compile_aice_candidate(&wrapped, lang, false, true)
-                && matches!(firewall.verify(&compiled, path, eff), FirewallVerdict::Valid)
-            {
-                return Ok(lowered);
-            }
-        }
-        if let Some(lowered) = compiled_fallback {
-            return Ok(lowered);
-        }
-        if is_unambiguous_aice_ir(&dedented, lang) {
-            return Err(format_ir_lower_error(path, lang, &last_err));
-        }
-    }
-    let opts = HybridLowerOpts {
-        inside_class,
-        go_receiver,
+        crate::py_walrus::lower_standalone_walrus(&expanded)
+    } else {
+        expanded
     };
-    Ok(lower_hybrid_sigils_with_opts(raw, lang, &opts))
+
+    if matches!(firewall.verify(&candidate, canonical_path, lang), FirewallVerdict::Valid) {
+        return Ok(candidate);
+    }
+    reject_aice_ir_if_detected(&candidate, lang, force_aice_ir, true, display_path)?;
+    Ok(candidate)
 }
 
 pub fn decompile_to_aice(src: &str, lang: LanguageId) -> String {

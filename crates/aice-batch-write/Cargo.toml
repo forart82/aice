@@ -10,3 +10,4 @@ aice-governance.workspace = true
 aice-lang-registry.workspace = true
 aice-ast-engine.workspace = true
 aice-aice-ir.workspace = true
+aice-idioms.workspace = true

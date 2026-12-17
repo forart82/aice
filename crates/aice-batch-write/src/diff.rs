@@ -210,6 +210,28 @@ pub fn format_splice_json_with_wire(
             results.join(", ")
         ));
     }
+    if !info.written_files.is_empty() || !info.failed_files.is_empty() {
+        let written: Vec<String> = info.written_files.iter().map(|f| esc(f)).collect();
+        let failed: Vec<String> = info
+            .failed_files
+            .iter()
+            .map(|f| {
+                format!(
+                    "{{\"path\": {}, \"line\": {}, \"column\": {}, \"message\": {}, \"context\": {}}}",
+                    esc(&f.path),
+                    f.line,
+                    f.column,
+                    esc(&f.message),
+                    esc(&f.context)
+                )
+            })
+            .collect();
+        out.push_str(&format!(
+            ",\n  \"writtenFiles\": [{}],\n  \"failedFiles\": [{}]",
+            written.join(", "),
+            failed.join(", ")
+        ));
+    }
     out.push_str("\n}\n");
     out
 }

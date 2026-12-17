@@ -1,7 +1,6 @@
 pub mod aice_lower;
 mod aice_lower_splice;
 mod aice_unwrap;
-mod aice_unwrap_cls;
 pub mod ast_select;
 pub mod ast_splice;
 pub mod diagnostics;
@@ -29,6 +28,8 @@ pub mod tx_commit;
 mod tx_fs;
 mod tx_lock;
 pub mod tx_order;
+mod tx_partial;
+mod tx_report;
 pub mod tx_rollback;
 pub mod types;
 mod wire_meter;
@@ -37,7 +38,7 @@ use aice_governance::{Governed, OperationKind, OperationTargets, WriteOp};
 
 pub use diff::{SpliceJsonWire, format_splice_json, format_splice_json_with_wire};
 pub use tx_commit::TOKENS_SAVED_PLACEHOLDER;
-pub use types::{BatchWriteReport, JsonBatchEdit, JsonSpliceInfo};
+pub use types::{BatchWriteReport, FileSpliceFailure, JsonBatchEdit, JsonSpliceInfo};
 
 /// Wave 1+ contract: takes `&Governed` (never `&AdminGoverned`).
 /// Resolves and commits write targets strictly via `governed.authorized_paths()`.
@@ -96,14 +97,23 @@ pub fn execute_batch_write(governed: &Governed, op: &WriteOp) -> Result<BatchWri
     let items = match manifest::parse_manifest_in_dir(op, governed.cwd()) {
         Ok(items) => items,
         Err(msg) => {
+            let failure = FileSpliceFailure {
+                path: label.clone(),
+                line: 1,
+                column: 1,
+                message: msg.clone(),
+                context: String::new(),
+            };
             return Ok(BatchWriteReport {
                 raw_baseline: String::new(),
                 native_write_input: String::new(),
                 aice_write_input: String::new(),
                 emitted_output: msg,
                 file_label: label,
-                exit_code: 1,
+                exit_code: 2,
                 multi_files: Vec::new(),
+                written_files: Vec::new(),
+                failed_files: vec![failure],
                 primary_lang: None,
                 realistic_native_payload: None,
                 preserved_trivia_text: String::new(),

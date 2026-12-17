@@ -104,7 +104,7 @@ fn mixed_hunk_and_trailing_append_in_same_section_succeeds_and_firewall_blocks_i
         "def broken(:\n",
     );
     let bad = ws.splice_stream(bad_stream);
-    assert_eq!(bad.exit_code, 1, "broken syntax must fail: {}", bad.emitted_output);
+    assert_eq!(bad.exit_code, 2, "broken syntax must fail: {}", bad.emitted_output);
     assert_eq!(ws.read("worker/dispatch.py"), after, "disk must roll back cleanly");
 }
 
@@ -156,7 +156,7 @@ fn explicit_colon_overwrite_on_over_25_lines_succeeds_while_bare_still_requires_
 
     // Bare `=== src/big.js ===` still protects against accidental overwrite
     let bare = ws.splice_stream("=== src/big.js ===\nexport const ONLY = 1;\n");
-    assert_eq!(bare.exit_code, 1, "bare overwrite >25L must fail without --force");
+    assert_eq!(bare.exit_code, 2, "bare overwrite >25L must fail without --force");
     assert_eq!(ws.read("src/big.js"), big);
 
     // Explicit `=== src/big.js:overwrite ===` succeeds without extra --force retry
@@ -213,7 +213,7 @@ fn hunk_closed_with_equals_or_missing_gt_before_next_file_header_does_not_swallo
     // Adversarial 1: single-file unclosed hunk (no `===` closer, no next header) MUST still fail
     let bad_unclosed = "=== pkg/cache/cache.go ===\n<<<\nreturn v + 10\n===\nreturn v + 99\n";
     let bad = ws.splice_stream(bad_unclosed);
-    assert_eq!(bad.exit_code, 1, "unclosed single hunk must still fail: {}", bad.emitted_output);
+    assert_eq!(bad.exit_code, 2, "unclosed single hunk must still fail: {}", bad.emitted_output);
 
     // Adversarial 2: unclosed hunk smuggling out-of-workspace header MUST be rejected by governance
     let smuggle_op = WriteOp {
@@ -256,7 +256,7 @@ fn colon_overwrite_and_star_create_new_files_in_heredoc_while_firewall_still_blo
 
     // Adversarial: broken syntax on new file via `:overwrite` MUST still be rejected by SyntaxFirewall
     let bad = ws.splice_stream("=== test/broken_new.js:overwrite ===\nexport const broken = (\n");
-    assert_eq!(bad.exit_code, 1, "broken syntax on new :overwrite file must fail");
+    assert_eq!(bad.exit_code, 2, "broken syntax on new :overwrite file must fail");
     assert!(!ws.0.join("test/broken_new.js").exists(), "rejected file must not exist on disk");
 }
 
@@ -287,7 +287,7 @@ fn spaced_colon_overwrite_and_trailing_overwrite_never_create_trailing_space_fil
 
     // Adversarial: syntax firewall still rejects invalid code on spaced `:overwrite`
     let bad = ws.splice_stream("=== tests/bad.py :overwrite ===\ndef broken(:\n");
-    assert_eq!(bad.exit_code, 1, "broken syntax on spaced :overwrite must fail");
+    assert_eq!(bad.exit_code, 2, "broken syntax on spaced :overwrite must fail");
     assert!(!ws.0.join("tests/bad.py").exists() && !ws.0.join("tests/bad.py ").exists());
 }
 
@@ -324,12 +324,12 @@ fn body_line1_colon_overwrite_and_eof_hoist_without_leaking_into_file_and_keep_f
 
     // Adversarial 1: SyntaxFirewall MUST still reject broken code after body-line-1 `:overwrite`
     let bad = ws.splice_stream("=== tests/broken_dir.py ===\n:overwrite\ndef broken(:\n");
-    assert_eq!(bad.exit_code, 1, "broken syntax after body-line-1 :overwrite must fail");
+    assert_eq!(bad.exit_code, 2, "broken syntax after body-line-1 :overwrite must fail");
     assert!(!ws.0.join("tests/broken_dir.py").exists());
 
     // Adversarial 2: standalone `:overwrite` with NO following code MUST NOT silently wipe an existing file
     let empty_dir = ws.splice_stream("=== tests/existing.py ===\n:overwrite\n");
-    assert_eq!(empty_dir.exit_code, 1, "empty body after :overwrite must fail instead of wiping file");
+    assert_eq!(empty_dir.exit_code, 2, "empty body after :overwrite must fail instead of wiping file");
     assert!(ws.read("tests/existing.py").contains("def replaced():"));
 }
 
@@ -365,7 +365,7 @@ fn ambiguous_hunk_error_includes_preceding_context_to_disambiguate() {
         ">>>\n",
     );
     let rep = ws.splice_stream(stream);
-    assert_eq!(rep.exit_code, 1, "ambiguous hunk must fail");
+    assert_eq!(rep.exit_code, 2, "ambiguous hunk must fail");
     assert!(
         rep.emitted_output.contains("Ambiguous hunk matched 2 locations"),
         "expected ambiguity message, got: {}",
@@ -398,7 +398,7 @@ fn step07_stray_trailing_gt_fence_stripped_on_overwrite_and_eof_with_firewall_in
 
     // 3. Hostile falsification: genuine syntax error BEFORE stray `>>>` MUST still be rejected by SyntaxFirewall!
     let bad = ws.splice_stream("=== tests/bad.js:overwrite ===\nfunction broken( {\n>>>\n");
-    assert_eq!(bad.exit_code, 1, "SyntaxFirewall must still reject broken syntax");
+    assert_eq!(bad.exit_code, 2, "SyntaxFirewall must still reject broken syntax");
     assert!(bad.emitted_output.contains("SyntaxFirewall"), "out={}", bad.emitted_output);
     assert!(!ws.0.join("tests/bad.js").exists());
 }
@@ -440,13 +440,13 @@ fn step07_unclosed_hunk_before_next_hunk_recovers_while_eof_unclosed_still_fails
         ">>>\n",
     );
     let bad = ws.splice_stream(bad_syn);
-    assert_eq!(bad.exit_code, 1, "broken syntax before next <<< must fail SyntaxFirewall");
+    assert_eq!(bad.exit_code, 2, "broken syntax before next <<< must fail SyntaxFirewall");
     assert!(bad.emitted_output.contains("SyntaxFirewall"), "bad={}", bad.emitted_output);
 
     // 3. Hostile falsification: unclosed final hunk at EOF without `>>>` MUST still fail (truncation guard)
     let trunc_eof = "=== src/math.rs ===\n<<<\npub fn a() -> i32 { 10 }\n===\npub fn a() -> i32 { 99 }\n";
     let bad_eof = ws.splice_stream(trunc_eof);
-    assert_eq!(bad_eof.exit_code, 1, "unclosed final hunk at EOF must still fail");
+    assert_eq!(bad_eof.exit_code, 2, "unclosed final hunk at EOF must still fail");
 }
 
 #[test]
@@ -458,7 +458,7 @@ fn step07_heredoc_eof_auto_creates_new_file_with_firewall() {
 
     // Hostile falsification: broken syntax on new `:eof` file MUST fail SyntaxFirewall
     let bad = ws.splice_stream("=== tests/bad_new.py:eof ===\ndef broken(:\n");
-    assert_eq!(bad.exit_code, 1);
+    assert_eq!(bad.exit_code, 2);
     assert!(!ws.0.join("tests/bad_new.py").exists());
 }
 
@@ -482,14 +482,14 @@ fn step07_c2_empty_search_hunk_creates_new_file_with_firewall() {
     // 2. Hostile falsification: broken Python syntax inside empty-search hunk create MUST fail SyntaxFirewall!
     let bad_syn = "=== tests/broken_new.py ===\n<<<\n===\ndef bad_fn(:\n    pass\n>>>\n";
     let rej_syn = ws.splice_stream(bad_syn);
-    assert_eq!(rej_syn.exit_code, 1, "broken syntax in empty-search hunk create must fail");
+    assert_eq!(rej_syn.exit_code, 2, "broken syntax in empty-search hunk create must fail");
     assert!(rej_syn.emitted_output.contains("SyntaxFirewall"), "out={}", rej_syn.emitted_output);
     assert!(!ws.0.join("tests/broken_new.py").exists());
 
     // 3. Hostile falsification: non-empty search hunk targeting nonexistent file MUST STILL fail!
     let missing = "=== tests/does_not_exist.py ===\n<<<\nold_line = 1\n===\nold_line = 2\n>>>\n";
     let rej_missing = ws.splice_stream(missing);
-    assert_eq!(rej_missing.exit_code, 1, "non-empty search hunk on nonexistent file must fail");
+    assert_eq!(rej_missing.exit_code, 2, "non-empty search hunk on nonexistent file must fail");
     assert!(rej_missing.emitted_output.contains("Source file not found"), "out={}", rej_missing.emitted_output);
     assert!(!ws.0.join("tests/does_not_exist.py").exists());
 }
@@ -509,13 +509,13 @@ fn step07_c3_eof_empty_search_hunk_and_equals_closed_hunk_with_firewall() {
     // 2. Hostile falsification: broken syntax on `:eof` empty-search hunk MUST fail SyntaxFirewall!
     let bad_eof = "=== src/app.go:eof ===\n<<<\n===\nfunc Broken( {\n>>>\n";
     let rej_eof = ws.splice_stream(bad_eof);
-    assert_eq!(rej_eof.exit_code, 1, "broken syntax on :eof empty-search hunk must fail");
+    assert_eq!(rej_eof.exit_code, 2, "broken syntax on :eof empty-search hunk must fail");
     assert!(rej_eof.emitted_output.contains("SyntaxFirewall"), "out={}", rej_eof.emitted_output);
 
     // 3. Hostile falsification: empty-search hunk WITHOUT `:eof` on existing file MUST STILL fail!
     let bare_empty = "=== src/app.go ===\n<<<\n===\nfunc C() int { return 3 }\n>>>\n";
     let rej_bare = ws.splice_stream(bare_empty);
-    assert_eq!(rej_bare.exit_code, 1, "bare empty-search hunk on existing file must still fail");
+    assert_eq!(rej_bare.exit_code, 2, "bare empty-search hunk on existing file must still fail");
     assert!(rej_bare.emitted_output.contains("empty search block"), "out={}", rej_bare.emitted_output);
 
     // 4. Exact RW04 Cycle 2 MCP repro: LLM closes replacement block with `===` instead of `>>>`

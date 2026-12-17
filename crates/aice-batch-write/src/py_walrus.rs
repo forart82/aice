@@ -76,12 +76,6 @@ pub(crate) fn has_standalone_hybrid_walrus(src: &str) -> bool {
         && !hits.iter().any(|h| h.kind == WalrusKind::Illegal)
 }
 
-pub(crate) fn has_illegal_walrus(src: &str) -> bool {
-    scan_snippet_cst(src)
-        .iter()
-        .any(|h| h.kind == WalrusKind::Illegal)
-}
-
 pub(crate) fn lower_standalone_walrus(src: &str) -> String {
     let hits = scan_snippet_cst(src);
     let offsets: Vec<usize> = hits

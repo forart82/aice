@@ -200,7 +200,7 @@ fn d1_concurrent_threads_no_lost_updates_no_deadlock_and_mkdir_race_safe() {
 
     // Lock is released on error (SyntaxFirewall failure) so subsequent edit succeeds
     let bad = ws.splice_stream("=== src/a.rs:a ===\npub fn a() -> i32 { let broken = ;\n");
-    assert_eq!(bad.exit_code, 1);
+    assert_eq!(bad.exit_code, 2);
     let ok = ws.splice_stream("=== src/a.rs:a ===\npub fn a() -> i32 { 777 }\n");
     assert_eq!(ok.exit_code, 0, "lock leaked after error: {}", ok.emitted_output);
     assert_no_lockfiles_or_tmp_in(&ws.0);
@@ -213,13 +213,13 @@ fn d2_tier2_inline_hunk_rejects_mid_identifier_and_enforces_firewall() {
 
     // Hostile 1: mid-identifier match (`count` inside `counter`) MUST be rejected!
     let mid = ws.splice_stream("=== src/vars.rs ===\n<<<\ncount\n===\ntotal\n>>>\n");
-    assert_eq!(mid.exit_code, 1, "Tier 2 must reject mid-identifier match");
+    assert_eq!(mid.exit_code, 2, "Tier 2 must reject mid-identifier match");
     assert!(ws.read("src/vars.rs").contains("let counter = 10;"));
 
     // Hostile 2: `return 1` must NOT match mid-token inside `return 10;`
     ws.write("src/ret.ts", "export function f(): number {\n  return 10;\n}\n");
     let mid_num = ws.splice_stream("=== src/ret.ts ===\n<<<\nreturn 1\n===\nreturn 2\n>>>\n");
-    assert_eq!(mid_num.exit_code, 1, "Tier 2 must not corrupt `return 10` via `return 1`");
+    assert_eq!(mid_num.exit_code, 2, "Tier 2 must not corrupt `return 10` via `return 1`");
     assert!(ws.read("src/ret.ts").contains("return 10;"));
 
     // Valid delimited match skips mid-identifier `counter` and matches standalone `count`
@@ -316,7 +316,7 @@ fn d4_eof_and_overwrite_repeated_fences_handled_with_firewall_intact() {
     // Hostile: broken syntax after <<<\n>>> on :eof MUST fail SyntaxFirewall!
     let snap = ws.read("src/app.ts");
     let bad_eof = ws.splice_stream("=== src/app.ts:eof ===\n<<<\n>>>\nexport const bad = (\n");
-    assert_eq!(bad_eof.exit_code, 1);
+    assert_eq!(bad_eof.exit_code, 2);
     assert!(bad_eof.emitted_output.contains("SyntaxFirewall"), "out={}", bad_eof.emitted_output);
     assert_eq!(ws.read("src/app.ts"), snap);
 
@@ -335,14 +335,14 @@ fn d4_eof_and_overwrite_repeated_fences_handled_with_firewall_intact() {
 
     // Hostile: broken syntax after repeated fences MUST still fail SyntaxFirewall!
     let bad_ow = ws.splice_stream("=== src/bad_ow.ts:overwrite ===\n<<<\n>>>\n<<<\nexport const bad = (\n>>>\n");
-    assert_eq!(bad_ow.exit_code, 1);
+    assert_eq!(bad_ow.exit_code, 2);
     assert!(bad_ow.emitted_output.contains("SyntaxFirewall"), "out={}", bad_ow.emitted_output);
     assert!(!ws.exists("src/bad_ow.ts"));
 
     // Hostile: fence-only <<<\n>>>\n<<< MUST NOT wipe existing file
     let snap_ow1 = ws.read("src/ow1.ts");
     let fence_only = ws.splice_stream("=== src/ow1.ts:overwrite ===\n<<<\n>>>\n<<<\n");
-    assert_eq!(fence_only.exit_code, 1);
+    assert_eq!(fence_only.exit_code, 2);
     assert_eq!(ws.read("src/ow1.ts"), snap_ow1);
 }
 
@@ -456,7 +456,7 @@ fn d6_small_file_no_silent_wipe_and_delete_advertising() {
 
     // 1. Bare heredoc without :overwrite on existing <=25L file MUST NOT silently wipe it
     let bare = ws.splice_stream("=== src/small.rs ===\npub fn overwritten() -> i32 { 0 }\n");
-    assert_eq!(bare.exit_code, 1, "bare heredoc must not silently wipe <=25L file");
+    assert_eq!(bare.exit_code, 2, "bare heredoc must not silently wipe <=25L file");
     assert_eq!(ws.read("src/small.rs"), small_orig);
     assert!(
         bare.emitted_output.contains(":overwrite") && bare.emitted_output.contains("--delete"),
@@ -469,12 +469,12 @@ fn d6_small_file_no_silent_wipe_and_delete_advertising() {
     cli_op.path = Some("src/small.rs".into());
     cli_op.code = Some("pub fn overwritten() -> i32 { 0 }\n".into());
     let cli_rep = ws.run_op(cli_op);
-    assert_eq!(cli_rep.exit_code, 1, "CLI splice without --overwrite must not wipe <=25L file");
+    assert_eq!(cli_rep.exit_code, 2, "CLI splice without --overwrite must not wipe <=25L file");
     assert_eq!(ws.read("src/small.rs"), small_orig);
 
     // 3. Empty or whitespace-only body without :overwrite --force MUST fail and advertise --delete / :delete
     let empty_heredoc = ws.splice_stream("=== src/small.rs ===\n");
-    assert_eq!(empty_heredoc.exit_code, 1);
+    assert_eq!(empty_heredoc.exit_code, 2);
     assert_eq!(ws.read("src/small.rs"), small_orig);
     assert!(
         empty_heredoc.emitted_output.contains("--delete") && empty_heredoc.emitted_output.contains(":delete"),
@@ -483,12 +483,12 @@ fn d6_small_file_no_silent_wipe_and_delete_advertising() {
     );
 
     let ws_ow = ws.splice_stream("=== src/small.rs:overwrite ===\n   \n\n");
-    assert_eq!(ws_ow.exit_code, 1, "whitespace-only :overwrite without --force must fail");
+    assert_eq!(ws_ow.exit_code, 2, "whitespace-only :overwrite without --force must fail");
     assert_eq!(ws.read("src/small.rs"), small_orig);
 
     // 4. Symbolless --delete advertises --delete / :delete usage cleanly
     let sym_del = ws.splice_stream("=== src/small.rs --delete ===\n");
-    assert_eq!(sym_del.exit_code, 1);
+    assert_eq!(sym_del.exit_code, 2);
     assert!(
         sym_del.emitted_output.contains("--delete") && sym_del.emitted_output.contains(":delete"),
         "expected --delete/:delete usage hint, got: {}",
@@ -712,7 +712,7 @@ fn ho24_hunk_followed_by_eof_preserves_legitimate_markdown_and_doctest_fences() 
         "===\n",
         "func TestStrayFence(t *testing.T) {}\n",
     ));
-    assert_eq!(bad_fences.exit_code, 1, "stray <<< / === after :eof on Go must NOT be silently stripped");
+    assert_eq!(bad_fences.exit_code, 2, "stray <<< / === after :eof on Go must NOT be silently stripped");
     assert_eq!(ws.read("internal/triage/detector_test.go"), snap);
 
     // 5. Negative gate: standalone empty-search `<<<\n===\n...` WITHOUT `:eof` MUST STILL fail!
@@ -723,7 +723,7 @@ fn ho24_hunk_followed_by_eof_preserves_legitimate_markdown_and_doctest_fences() 
         "func TestShouldFail(t *testing.T) {}\n",
         ">>>\n",
     ));
-    assert_eq!(bad_empty.exit_code, 1, "standalone empty-search hunk must still fail");
+    assert_eq!(bad_empty.exit_code, 2, "standalone empty-search hunk must still fail");
     assert!(bad_empty.emitted_output.contains("empty search block"), "out={}", bad_empty.emitted_output);
     assert_eq!(ws.read("internal/triage/detector_test.go"), snap);
 
@@ -740,7 +740,7 @@ fn ho24_hunk_followed_by_eof_preserves_legitimate_markdown_and_doctest_fences() 
         "func TestShouldFail(t *testing.T) {}\n",
         ">>>\n",
     ));
-    assert_eq!(bad_second.exit_code, 1, "second empty-search hunk without :eof must still fail");
+    assert_eq!(bad_second.exit_code, 2, "second empty-search hunk without :eof must still fail");
     assert!(bad_second.emitted_output.contains("empty search block"), "out={}", bad_second.emitted_output);
     assert_eq!(ws.read("internal/triage/detector_test.go"), snap);
 }
@@ -801,7 +801,7 @@ fn ho10_ho20_trailing_modifiers_after_closing_equals_parse_and_preserve_js_tripl
 
     // 4. Negative gate: `=== src/new.rs ===:create` on ALREADY EXISTING file must fail
     let dup_create = ws.splice_stream("=== src/new.rs ===:create\npub fn dup() {}\n");
-    assert_eq!(dup_create.exit_code, 1, ":create on existing file must fail");
+    assert_eq!(dup_create.exit_code, 2, ":create on existing file must fail");
     assert!(dup_create.emitted_output.contains("already exists"), "out={}", dup_create.emitted_output);
 }
 
@@ -861,7 +861,7 @@ fn shard3_f4_oversized_file_rejected_before_reading_into_ram() {
     drop(f);
 
     let rep = execute_batch_write(gov.state(), &op).expect("execute_batch_write");
-    assert_eq!(rep.exit_code, 1, "64 MiB file must be rejected by pre-read guard");
+    assert_eq!(rep.exit_code, 2, "64 MiB file must be rejected by pre-read guard");
     assert!(
         rep.emitted_output.contains("exceeds 2 MiB text limit"),
         "expected 2 MiB size guard message, got: {}",
