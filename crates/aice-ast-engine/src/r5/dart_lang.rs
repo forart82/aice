@@ -264,7 +264,7 @@ fn walk_dart_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge
         if node.kind() == "import_or_export" {
             let text = node_text(node, src);
             if let Some(uri) = text.split(['\'', '"']).nth(1).filter(|s| !s.is_empty()) {
-                deps.push(DepEdge { source: "dart".to_string(), target: uri.to_string(), kind: DepKind::Import });
+                deps.push(DepEdge::new("dart".to_string(), uri.to_string(), DepKind::Import));
             }
         }
     });

@@ -23,6 +23,27 @@ pub(crate) fn scan_other_lang_imports(
     unqual_star: &mut bool,
 ) {
     use LanguageId as L;
+    if matches!(
+        lang,
+        L::Twig
+            | L::Html
+            | L::Prisma
+            | L::GraphQl
+            | L::AnsiSql
+            | L::PostgreSql
+            | L::MySql
+            | L::Sqlite
+            | L::TSql
+            | L::DbMigration
+    ) {
+        // Preserve template/markup/schema lines intact for bridge & schema caller scanning.
+        for (dst, src) in code_lines.iter_mut().zip(imp_work.iter()) {
+            if dst.trim().is_empty() && !src.trim().is_empty() {
+                *dst = src.clone();
+            }
+        }
+        return;
+    }
     if !matches!(
         lang,
         L::Go | L::Java | L::Kotlin | L::CSharp | L::Php | L::Ruby | L::Dart | L::C | L::Cpp | L::Bash

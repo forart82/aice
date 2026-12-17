@@ -39,6 +39,7 @@ impl LanguageAdapter for PhpAdapter {
         with_ts_root(tree, Vec::new(), |root| {
             let mut deps = Vec::new();
             walk_php_deps(root, src, &mut deps);
+            crate::dep_bridges_php_twig::collect_php_twig_bridges(root, src, &syms, &mut deps);
             augment_r5_deps(LanguageId::Php, root, src, &syms, &mut deps);
             deps
         })
@@ -159,7 +160,7 @@ fn walk_php_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge>
             let clean = strip_php_comments(node_text(node, src));
             let text = clean.trim().trim_end_matches(';').trim();
             if !text.is_empty() {
-                deps.push(DepEdge { source: "php".to_string(), target: format!("use:{text}"), kind: DepKind::Import });
+                deps.push(DepEdge::new("php", format!("use:{text}"), DepKind::Import));
             }
         }
         "require_expression"
@@ -167,7 +168,7 @@ fn walk_php_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge>
         | "include_expression"
         | "include_once_expression" => {
             if let Some(path) = extract_php_include_path(node, src) {
-                deps.push(DepEdge { source: "php".to_string(), target: path, kind: DepKind::Import });
+                deps.push(DepEdge::new("php".to_string(), path, DepKind::Import));
             }
         }
         _ => {}

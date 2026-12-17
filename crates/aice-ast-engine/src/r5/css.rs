@@ -94,7 +94,7 @@ fn walk_css_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge>
         if node.kind() == "import_statement" {
             let text = node_text(node, src);
             if let Some(target) = text.split(['"', '\'']).nth(1).filter(|s| !s.is_empty()) {
-                deps.push(DepEdge { source: "stylesheet".to_string(), target: target.to_string(), kind: DepKind::Import });
+                deps.push(DepEdge::new("stylesheet".to_string(), target.to_string(), DepKind::Import));
             }
         }
     });

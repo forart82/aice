@@ -8,8 +8,8 @@ pub mod traits;
 
 pub use ast_dto::{
     AstSlice, DepEdge, DepKind, FirewallDiagnostic, FirewallVerdict, IntraBlockKind,
-    IntraBlockNode, IntraBlockSelector, OutlineEntry, OutlineView, ParseError, SliceError,
-    SymbolKind, SymbolNode, SymbolSelector,
+    IntraBlockNode, IntraBlockSelector, OutlineEntry, OutlineView, ParseError, RelationKind,
+    SiblingHit, SliceError, SymbolKind, SymbolNode, SymbolSelector,
 };
 pub use cst::{ParsedTree, RdNode, RdTree};
 pub use detect::detect_language;

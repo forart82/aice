@@ -53,12 +53,16 @@ pub struct IntraBlockNode {
     pub end_byte: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DepKind {
     Import,
     TypeRef,
     Call,
     SchemaRef,
+    TemplateRender,
+    TemplateVar,
+    SchemaQuery,
+    RouteRef,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +70,84 @@ pub struct DepEdge {
     pub source: String,
     pub target: String,
     pub kind: DepKind,
+    pub bridge_tool: Option<&'static str>,
+    pub imported_symbols: Vec<String>,
+}
+
+impl DepEdge {
+    pub fn new(source: impl Into<String>, target: impl Into<String>, kind: DepKind) -> Self {
+        Self {
+            source: source.into(),
+            target: target.into(),
+            kind,
+            bridge_tool: None,
+            imported_symbols: Vec::new(),
+        }
+    }
+
+    pub fn bridge(
+        source: impl Into<String>,
+        target: impl Into<String>,
+        kind: DepKind,
+        bridge_tool: &'static str,
+        imported_symbols: Vec<String>,
+    ) -> Self {
+        Self {
+            source: source.into(),
+            target: target.into(),
+            kind,
+            bridge_tool: Some(bridge_tool),
+            imported_symbols,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RelationKind {
+    DupSymbol,
+    TwigVar,
+    TemplateVar,
+    MirrorImpl,
+    Test,
+    SameName,
+    TemplateRender,
+    SchemaQuery,
+    RouteRef,
+}
+
+impl RelationKind {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::DupSymbol => "dup-symbol",
+            Self::TwigVar => "twig-var",
+            Self::TemplateVar => "template-var",
+            Self::MirrorImpl => "mirror-impl",
+            Self::Test => "test",
+            Self::SameName => "same-name",
+            Self::TemplateRender => "symfony-render",
+            Self::SchemaQuery => "schema-query",
+            Self::RouteRef => "route-ref",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiblingHit {
+    pub path: String,
+    pub line: usize,
+    pub symbol: String,
+    pub kind: RelationKind,
+    pub detail: Option<String>,
+    pub score: u32,
+}
+
+impl SiblingHit {
+    pub fn format_tag(&self) -> String {
+        match self.detail.as_deref() {
+            Some(d) if !d.is_empty() => format!("{}:{d}", self.kind.tag()),
+            _ => self.kind.tag().to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

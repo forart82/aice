@@ -54,7 +54,7 @@ impl LanguageAdapter for CypherAdapter {
                 if node.kind() == "procedure_name" {
                     let tgt = node_text(node, src).trim().to_string();
                     if !tgt.is_empty() && seen.insert((tgt.clone(), true)) {
-                        out.push(DepEdge { source: "cypher".to_string(), target: tgt, kind: DepKind::Call });
+                        out.push(DepEdge::new("cypher".to_string(), tgt, DepKind::Call));
                     }
                 } else if node.kind() == "label_expression" {
                     let mut lstack = vec![node];
@@ -62,7 +62,7 @@ impl LanguageAdapter for CypherAdapter {
                         if ln.kind() == "identifier" {
                             let tgt = node_text(ln, src).trim().to_string();
                             if !tgt.is_empty() && seen.insert((tgt.clone(), false)) {
-                                out.push(DepEdge { source: "cypher".to_string(), target: tgt, kind: DepKind::SchemaRef });
+                                out.push(DepEdge::new("cypher".to_string(), tgt, DepKind::SchemaRef));
                             }
                         }
                         for i in (0..ln.named_child_count()).rev() {

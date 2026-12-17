@@ -176,7 +176,7 @@ fn walk_kt_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge>)
                 base
             };
             if !target.is_empty() {
-                deps.push(DepEdge { source: "kotlin".to_string(), target, kind: DepKind::Import });
+                deps.push(DepEdge::new("kotlin".to_string(), target, DepKind::Import));
             }
         }
     });

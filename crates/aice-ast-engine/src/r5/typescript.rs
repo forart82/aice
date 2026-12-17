@@ -227,7 +227,7 @@ fn walk_ts_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge>)
                 .unwrap_or(target)
                 .trim();
             if !clean.is_empty() && seen.insert(clean.to_string()) {
-                deps.push(DepEdge { source: "module".to_string(), target: clean.to_string(), kind: DepKind::Import });
+                deps.push(DepEdge::new("module".to_string(), clean.to_string(), DepKind::Import));
             }
         }
     });

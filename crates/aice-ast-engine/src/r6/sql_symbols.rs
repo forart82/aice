@@ -93,7 +93,7 @@ fn collect_references_targets(
         {
             let target = clean_ident(node_text(next, src));
             if !target.is_empty() && target != scope && seen.insert((scope.to_string(), target.clone())) {
-                out.push(DepEdge { source: scope.to_string(), target, kind: DepKind::SchemaRef });
+                out.push(DepEdge::new(scope.to_string(), target, DepKind::SchemaRef));
             }
         }
     }
@@ -111,11 +111,7 @@ fn collect_ref_targets(
         if c.kind() == "object_reference" {
             let target = clean_ident(node_text(c, src));
             if !target.is_empty() && target != scope && seen.insert((scope.to_string(), target.clone())) {
-                out.push(DepEdge {
-                    source: scope.to_string(),
-                    target,
-                    kind: DepKind::SchemaRef,
-                });
+                out.push(DepEdge::new(scope.to_string(), target, DepKind::SchemaRef));
             }
         }
     }
@@ -207,11 +203,7 @@ pub fn extract_rd_deps(root: &RdNode) -> Vec<DepEdge> {
             && let Some((src_s, tgt)) = lbl.split_once("->")
             && seen.insert((src_s.to_string(), tgt.to_string()))
         {
-            out.push(DepEdge {
-                source: src_s.to_string(),
-                target: tgt.to_string(),
-                kind: DepKind::SchemaRef,
-            });
+            out.push(DepEdge::new(src_s.to_string(), tgt.to_string(), DepKind::SchemaRef));
         }
         stack.extend(node.children.iter().rev());
     }

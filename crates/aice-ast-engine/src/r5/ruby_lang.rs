@@ -116,7 +116,7 @@ fn walk_ruby_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge
         {
             let target = node_text(arg, src).trim().trim_matches(['"', '\'']);
             if !target.is_empty() {
-                deps.push(DepEdge { source: "ruby".to_string(), target: target.to_string(), kind: DepKind::Import });
+                deps.push(DepEdge::new("ruby".to_string(), target.to_string(), DepKind::Import));
             }
         }
     });

@@ -51,11 +51,7 @@ impl LanguageAdapter for JsonAdapter {
                 {
                     let target = node_text(val, src).trim().trim_matches('"').trim();
                     if !target.is_empty() && seen.insert(target.to_string()) {
-                        deps.push(DepEdge {
-                            source: "file".to_string(),
-                            target: target.to_string(),
-                            kind: DepKind::SchemaRef,
-                        });
+                        deps.push(DepEdge::new("file".to_string(), target.to_string(), DepKind::SchemaRef));
                     }
                 }
                 for i in (0..node.named_child_count()).rev() {

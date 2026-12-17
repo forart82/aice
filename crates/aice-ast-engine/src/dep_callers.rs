@@ -3,6 +3,10 @@ use std::path::Path;
 
 use aice_lang_registry::{DepKind, LanguageId, SymbolKind};
 
+use crate::dep_callers_bridge::{
+    augment_bridge_caller_info, find_twig_consumer_hit, has_bridge_edge, is_bridge_or_markup_lang,
+    select_bridge_tool,
+};
 use crate::dep_callers_scan::{TargetLookup, push_unique_sym, scan_caller_source};
 use crate::dep_graph::{CallerHit, FileDepInput};
 use crate::dep_resolve::{
@@ -89,29 +93,46 @@ pub(crate) fn find_callers_impl(
         _ => HashSet::new(),
     };
 
+    let target_idx_opt = ws.known_files.get(&norm_target).copied();
+    let target_lang = target_idx_opt.map_or(LanguageId::PlainText, |ti| workspace[ti].lang);
     let mut hits = Vec::new();
     for (u, file) in workspace.iter().enumerate() {
         let norm_u = normalize_rel_path(&file.path, project_root, ws.canon_root());
         if norm_u == norm_target {
             continue;
         }
-        let references_target = file.edges.iter().any(|edge| {
-            resolve_dep_edges(u, file, edge, &ws, project_root)
-                .into_iter()
-                .any(|o| matches!(o, ResolveOutcome::WorkspaceFile(p) if p == norm_target))
+        let matched_edges: Vec<&_> = file
+            .edges
+            .iter()
+            .filter(|edge| {
+                resolve_dep_edges(u, file, edge, &ws, project_root)
+                    .into_iter()
+                    .any(|o| matches!(o, ResolveOutcome::WorkspaceFile(p) if p == norm_target))
+            })
+            .collect();
+        let twig_consumer = target_idx_opt.and_then(|ti| {
+            find_twig_consumer_hit(ti, &workspace[ti], file, &norm_u, target_leaf, &ws, project_root)
         });
-        if !references_target {
+        if matched_edges.is_empty() {
+            if let Some(hit) = twig_consumer {
+                hits.push(hit);
+            }
             continue;
         }
-        let (imported_symbols, call_lines) = if let Some(src) =
-            read_contained(project_root, ws.canon_root(), &norm_u)
-        {
-            scan_caller_source(&src, file.lang, &targets)
+        let src_opt = read_contained(project_root, ws.canon_root(), &norm_u);
+        let (mut imported_symbols, mut call_lines) = if let Some(ref src) = src_opt {
+            scan_caller_source(src, file.lang, &targets)
         } else {
             virtual_caller_info(file, target_leaf, &target_syms)
         };
+        let bridge_mode = has_bridge_edge(&matched_edges) || is_bridge_or_markup_lang(file.lang);
+        let bridge_matched_sym = if bridge_mode {
+            augment_bridge_caller_info(file, src_opt.as_deref(), &matched_edges, target_leaf, &mut imported_symbols, &mut call_lines)
+        } else {
+            false
+        };
         if let Some(leaf) = target_leaf {
-            let matches_sym = if imported_symbols.iter().any(|s| s == leaf) {
+            let matches_sym = if bridge_matched_sym || imported_symbols.iter().any(|s| s == leaf) {
                 true
             } else if imported_symbols.iter().any(|s| s == "*")
                 || imported_symbols.is_empty()
@@ -122,10 +143,28 @@ pub(crate) fn find_callers_impl(
                 false
             };
             if !matches_sym {
+                if let Some(hit) = twig_consumer {
+                    hits.push(hit);
+                }
                 continue;
             }
         }
-        hits.push(CallerHit { caller_path: file.path.clone(), imported_symbols, call_lines });
+        let mut bridge_tool = select_bridge_tool(&matched_edges, target_lang);
+        if let Some(tc) = twig_consumer {
+            for s in tc.imported_symbols {
+                push_unique_sym(&mut imported_symbols, &s);
+            }
+            for ln in tc.call_lines {
+                if !call_lines.contains(&ln) {
+                    call_lines.push(ln);
+                }
+            }
+            call_lines.sort_unstable();
+            if bridge_tool.is_none() {
+                bridge_tool = tc.bridge_tool;
+            }
+        }
+        hits.push(CallerHit { caller_path: file.path.clone(), imported_symbols, call_lines, bridge_tool });
     }
     hits.sort_by(|a, b| a.caller_path.cmp(&b.caller_path));
     hits

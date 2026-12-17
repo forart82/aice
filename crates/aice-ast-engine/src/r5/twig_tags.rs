@@ -116,6 +116,8 @@ pub fn handle_tag(
         "elseif" => {
             if rest.is_empty() {
                 errors.push(err_sp(tok.line, tok.col, "Missing condition in {% elseif %}"));
+            } else {
+                push_leaf(stack, "twig_elseif", Some(rest.to_string()), tok);
             }
             if stack.last().map(|f| f.kind != "twig_if" || f.saw_else).unwrap_or(true) {
                 errors.push(err_sp(tok.line, tok.col, "Unexpected {% elseif %} outside {% if %}"));

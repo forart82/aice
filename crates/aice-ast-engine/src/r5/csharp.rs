@@ -125,7 +125,7 @@ fn walk_cs_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge>)
         if node.kind() == "using_directive"
             && let Some(target) = cs_using_target(node, src)
         {
-            deps.push(DepEdge { source: "assembly".to_string(), target: target.to_string(), kind: DepKind::Import });
+            deps.push(DepEdge::new("assembly".to_string(), target.to_string(), DepKind::Import));
         }
     });
 }

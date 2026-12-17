@@ -54,7 +54,7 @@ impl LanguageAdapter for GraphQlAdapter {
                     if !ty.is_empty() && ty != cur_scope && !GQL_BUILTINS.contains(&ty)
                         && seen.insert((cur_scope.clone(), ty.to_string()))
                     {
-                        out.push(DepEdge { source: cur_scope.clone(), target: ty.to_string(), kind: DepKind::TypeRef });
+                        out.push(DepEdge::new(cur_scope.clone(), ty.to_string(), DepKind::TypeRef));
                     }
                 }
                 for i in (0..node.named_child_count()).rev() {

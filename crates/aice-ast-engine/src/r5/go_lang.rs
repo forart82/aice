@@ -169,11 +169,7 @@ fn walk_go_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge>)
         {
             let target = path.trim_matches(['"', '`']);
             if !target.is_empty() {
-                deps.push(DepEdge {
-                    source: "package".to_string(),
-                    target: target.to_string(),
-                    kind: DepKind::Import,
-                });
+                deps.push(DepEdge::new("package".to_string(), target.to_string(), DepKind::Import));
             }
         }
     });

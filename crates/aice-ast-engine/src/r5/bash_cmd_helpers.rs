@@ -279,7 +279,7 @@ pub(super) fn extract_bash_command_dep_words(
                 if !target.is_empty()
                     && !deps.iter().any(|d| d.kind == DepKind::Import && d.target == target && d.source == "script")
                 {
-                    deps.push(DepEdge { source: "script".to_string(), target, kind: DepKind::Import });
+                    deps.push(DepEdge::new("script".to_string(), target, DepKind::Import));
                 }
             }
             break;

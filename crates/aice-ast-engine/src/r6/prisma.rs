@@ -70,12 +70,13 @@ impl LanguageAdapter for PrismaAdapter {
                     && !PRISMA_SCALARS.contains(&ty)
                     && seen.insert((cur_scope.clone(), ty.to_string()))
                 {
-                    out.push(DepEdge { source: cur_scope.clone(), target: ty.to_string(), kind: DepKind::TypeRef });
+                    out.push(DepEdge::new(cur_scope.clone(), ty.to_string(), DepKind::TypeRef));
                 }
                 for i in (0..node.named_child_count()).rev() {
                     if let Some(c) = node.named_child(i as u32) { stack.push((c, cur_scope.clone())); }
                 }
             }
+            crate::dep_bridges_data_scan::collect_prisma_map_deps(src, &mut out);
             out
         })
     }

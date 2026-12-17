@@ -92,28 +92,28 @@ fn dep_resolve_ts_python_rust_containment_and_misses() {
     ];
     let idx = WorkspaceIndex::build(&files, root);
 
-    let r_ts = resolve_dep_edge(0, &files[0], &DepEdge { source: "module".into(), target: "./math.js".into(), kind: DepKind::Import }, &idx, root);
+    let r_ts = resolve_dep_edge(0, &files[0], &DepEdge::new("module", "./math.js", DepKind::Import), &idx, root);
     assert_eq!(r_ts, ResolveOutcome::WorkspaceFile("src/math.ts".into()));
 
-    let r_idx = resolve_dep_edge(0, &files[0], &DepEdge { source: "module".into(), target: "./ui".into(), kind: DepKind::Import }, &idx, root);
+    let r_idx = resolve_dep_edge(0, &files[0], &DepEdge::new("module", "./ui", DepKind::Import), &idx, root);
     assert_eq!(r_idx, ResolveOutcome::WorkspaceFile("src/ui/index.tsx".into()));
 
-    let r_ext = resolve_dep_edge(0, &files[0], &DepEdge { source: "module".into(), target: "react".into(), kind: DepKind::Import }, &idx, root);
+    let r_ext = resolve_dep_edge(0, &files[0], &DepEdge::new("module", "react", DepKind::Import), &idx, root);
     assert_eq!(r_ext, ResolveOutcome::ExternalPackage);
 
-    let r_miss = resolve_dep_edge(0, &files[0], &DepEdge { source: "module".into(), target: "./missing.js".into(), kind: DepKind::Import }, &idx, root);
+    let r_miss = resolve_dep_edge(0, &files[0], &DepEdge::new("module", "./missing.js", DepKind::Import), &idx, root);
     assert_eq!(r_miss, ResolveOutcome::MissingLocal);
 
-    let r_esc = resolve_dep_edge(0, &files[0], &DepEdge { source: "module".into(), target: "../../etc/passwd".into(), kind: DepKind::Import }, &idx, root);
+    let r_esc = resolve_dep_edge(0, &files[0], &DepEdge::new("module", "../../etc/passwd", DepKind::Import), &idx, root);
     assert_eq!(r_esc, ResolveOutcome::MissingLocal);
 
-    let r_self = resolve_dep_edge(0, &files[0], &DepEdge { source: "module".into(), target: "./app.ts".into(), kind: DepKind::Import }, &idx, root);
+    let r_self = resolve_dep_edge(0, &files[0], &DepEdge::new("module", "./app.ts", DepKind::Import), &idx, root);
     assert_eq!(r_self, ResolveOutcome::SelfReference);
 
-    let r_mod = resolve_dep_edge(3, &files[3], &DepEdge { source: "crate".into(), target: "mod:sub".into(), kind: DepKind::Import }, &idx, root);
+    let r_mod = resolve_dep_edge(3, &files[3], &DepEdge::new("crate", "mod:sub", DepKind::Import), &idx, root);
     assert_eq!(r_mod, ResolveOutcome::WorkspaceFile("src/sub.rs".into()));
 
-    let r_py = resolve_dep_edge(6, &files[6], &DepEdge { source: "module".into(), target: ".b".into(), kind: DepKind::Import }, &idx, root);
+    let r_py = resolve_dep_edge(6, &files[6], &DepEdge::new("module", ".b", DepKind::Import), &idx, root);
     assert_eq!(r_py, ResolveOutcome::WorkspaceFile("pkg/b.py".into()));
 }
 
@@ -126,8 +126,8 @@ fn dep_graph_topo_sort_diamonds_cycles_schemas_and_closures() {
     let basic = sort_by_dependency(
         vec!["app".into(), "svc".into(), "base".into()],
         &[
-            DepEdge { source: "app".into(), target: "svc".into(), kind: DepKind::Import },
-            DepEdge { source: "svc".into(), target: "base".into(), kind: DepKind::Import },
+            DepEdge::new("app", "svc", DepKind::Import),
+            DepEdge::new("svc", "base", DepKind::Import),
         ],
     );
     assert_eq!(basic, vec!["base", "svc", "app"]);
@@ -210,11 +210,7 @@ fn deep_4500_node_chain_and_cycle_on_2mib_stack() {
             let items: Vec<String> = (0..n).map(|i| format!("n{i}")).collect();
             let mut chain_edges = Vec::with_capacity(n);
             for i in 1..n {
-                chain_edges.push(DepEdge {
-                    source: format!("n{i}"),
-                    target: format!("n{}", i - 1),
-                    kind: DepKind::Import,
-                });
+                chain_edges.push(DepEdge::new(format!("n{i}"), format!("n{}", i - 1), DepKind::Import));
             }
             let sorted = sort_by_dependency(items.clone(), &chain_edges);
             assert_eq!(sorted.len(), n);
@@ -222,7 +218,7 @@ fn deep_4500_node_chain_and_cycle_on_2mib_stack() {
             assert_eq!(sorted[n - 1], format!("n{}", n - 1));
 
             let mut cyc_edges = chain_edges;
-            cyc_edges.push(DepEdge { source: "n0".into(), target: format!("n{}", n - 1), kind: DepKind::Import });
+            cyc_edges.push(DepEdge::new("n0", format!("n{}", n - 1), DepKind::Import));
             let cyc_sorted = sort_by_dependency(items, &cyc_edges);
             assert_eq!(cyc_sorted.len(), n);
         })
@@ -339,7 +335,7 @@ fn regression_w3m2_r3_reexports_kotlin_csharp_php_and_caller_scanning() {
     ];
     let kt_idx = WorkspaceIndex::build(&kt_ws, Path::new("/virtual/ws"));
     assert_eq!(
-        resolve_dep_edge(0, &kt_ws[0], &DepEdge { source: "kotlin".into(), target: "com.example.models.User".into(), kind: DepKind::Import }, &kt_idx, Path::new("/virtual/ws")),
+        resolve_dep_edge(0, &kt_ws[0], &DepEdge::new("kotlin", "com.example.models.User", DepKind::Import), &kt_idx, Path::new("/virtual/ws")),
         ResolveOutcome::WorkspaceFile("src/main/kotlin/com/example/models/User.kt".into())
     );
 
@@ -351,7 +347,7 @@ fn regression_w3m2_r3_reexports_kotlin_csharp_php_and_caller_scanning() {
     let cs_ws = vec![cs_in, parse_input(&reg, "src/Models.cs", LanguageId::CSharp, cs_models)];
     let cs_idx = WorkspaceIndex::build(&cs_ws, Path::new("/virtual/ws"));
     assert_eq!(
-        resolve_dep_edge(0, &cs_ws[0], &DepEdge { source: "assembly".into(), target: "MyApp.Models".into(), kind: DepKind::Import }, &cs_idx, Path::new("/virtual/ws")),
+        resolve_dep_edge(0, &cs_ws[0], &DepEdge::new("assembly", "MyApp.Models", DepKind::Import), &cs_idx, Path::new("/virtual/ws")),
         ResolveOutcome::WorkspaceFile("src/Models.cs".into())
     );
 
@@ -381,7 +377,7 @@ fn regression_w3m2_r3_reexports_kotlin_csharp_php_and_caller_scanning() {
         ("./helper4.php", "src/helper4.php"),
     ] {
         assert_eq!(
-            resolve_dep_edge(0, &php_ws[0], &DepEdge { source: "php".into(), target: spec.into(), kind: DepKind::Import }, &php_idx, &php_dir),
+            resolve_dep_edge(0, &php_ws[0], &DepEdge::new("php", spec, DepKind::Import), &php_idx, &php_dir),
             ResolveOutcome::WorkspaceFile(expected.into())
         );
     }
@@ -625,10 +621,10 @@ fn regression_w3m2_r4_python_dot_relative_imports() {
     assert!(ws[6].edges.iter().any(|e| e.kind == DepKind::Import && e.target == ".math_mod"));
 
     let idx = WorkspaceIndex::build(&ws, &dir);
-    assert_eq!(resolve_dep_edge(3, &ws[3], &DepEdge { source: "module".into(), target: ".math_mod".into(), kind: DepKind::Import }, &idx, &dir), ResolveOutcome::WorkspaceFile("pkg/math_mod.py".into()));
-    assert_eq!(resolve_dep_edge(5, &ws[5], &DepEdge { source: "module".into(), target: "..math_mod".into(), kind: DepKind::Import }, &idx, &dir), ResolveOutcome::WorkspaceFile("pkg/math_mod.py".into()));
-    assert_eq!(resolve_dep_edge(7, &ws[7], &DepEdge { source: "module".into(), target: ".".into(), kind: DepKind::Import }, &idx, &dir), ResolveOutcome::WorkspaceFile("pkg/__init__.py".into()));
-    assert_eq!(resolve_dep_edge(8, &ws[8], &DepEdge { source: "module".into(), target: "..math_mod".into(), kind: DepKind::Import }, &idx, &dir), ResolveOutcome::MissingLocal);
+    assert_eq!(resolve_dep_edge(3, &ws[3], &DepEdge::new("module", ".math_mod", DepKind::Import), &idx, &dir), ResolveOutcome::WorkspaceFile("pkg/math_mod.py".into()));
+    assert_eq!(resolve_dep_edge(5, &ws[5], &DepEdge::new("module", "..math_mod", DepKind::Import), &idx, &dir), ResolveOutcome::WorkspaceFile("pkg/math_mod.py".into()));
+    assert_eq!(resolve_dep_edge(7, &ws[7], &DepEdge::new("module", ".", DepKind::Import), &idx, &dir), ResolveOutcome::WorkspaceFile("pkg/__init__.py".into()));
+    assert_eq!(resolve_dep_edge(8, &ws[8], &DepEdge::new("module", "..math_mod", DepKind::Import), &idx, &dir), ResolveOutcome::MissingLocal);
 
     let ord = order_files_topologically(&ws, &dir);
     let pos = |p: &str| ord.iter().position(|x| x == p).unwrap();
@@ -1686,7 +1682,7 @@ fn regression_w3m2_r12_js_ts_deps_exts_alias_block_scope_php_cpp_and_cjs_generic
         verify_and_parse(&reg, &fw, "src/entry.js", LanguageId::JavaScript, "export const j = 7;\n"),
     ];
     let idx = WorkspaceIndex::build(&res_files, &dir);
-    let edge = |t: &str| DepEdge { source: "module".into(), target: t.into(), kind: DepKind::Import };
+    let edge = |t: &str| DepEdge::new("module", t, DepKind::Import);
     assert_eq!(resolve_dep_edge(0, &res_files[0], &edge("./a.mts"), &idx, &dir), ResolveOutcome::WorkspaceFile("src/a.ts".into()));
     assert_eq!(resolve_dep_edge(0, &res_files[0], &edge("./b"), &idx, &dir), ResolveOutcome::WorkspaceFile("src/b.mjs".into()));
     assert_eq!(resolve_dep_edge(0, &res_files[0], &edge("./c"), &idx, &dir), ResolveOutcome::WorkspaceFile("src/c.cjs".into()));
@@ -2218,7 +2214,7 @@ fn regression_w3m2_r14_heredocs_bash_subshells_and_cpp_ns() {
         fs::write(dir.join(p), src).unwrap();
         let mut neg = verify_and_parse(&reg, &fw, p, LanguageId::Bash, src);
         assert!(!neg.edges.iter().any(|e| e.kind == DepKind::Import), "unexpected import edge in {p}");
-        neg.edges.push(DepEdge { source: "module".into(), target: "./helpers.sh".into(), kind: DepKind::Import });
+        neg.edges.push(DepEdge::new("module", "./helpers.sh", DepKind::Import));
         sh_ws.push(neg);
         sh_files.push((p, src, vec![]));
     }
@@ -2250,7 +2246,7 @@ fn regression_w3m2_r14_heredocs_bash_subshells_and_cpp_ns() {
     let rb_arr_src = "arr = []\narr<<'x'\narr<<\"x\"\narr<<`x`\narr<<-'x'\narr<<~'x'\nrequire_relative './utils'\nHelpers.run\n";
     fs::write(dir.join("lib/rb_arr_shift.rb"), rb_arr_src).unwrap();
     let mut rb_arr = parse_input(&reg, "lib/rb_arr_shift.rb", LanguageId::Ruby, rb_arr_src);
-    rb_arr.edges.push(DepEdge { source: "ruby".into(), target: "./utils".into(), kind: DepKind::Import });
+    rb_arr.edges.push(DepEdge::new("ruby", "./utils", DepKind::Import));
     rb_ws.push(rb_arr);
     let rb_hits = find_workspace_callers("lib/utils.rb", Some("run"), &rb_ws, &dir);
     for (p, _, exp) in &rb_files[2..] {
@@ -2472,7 +2468,7 @@ fn regression_w3m2_r15_bash_ruby_ts_cs_php_cpp() {
         fs::write(dir.join(p), src).unwrap();
         let mut f = verify_and_parse(&reg, &fw, p, LanguageId::Ruby, src);
         if *needs_edge {
-            f.edges.push(DepEdge { source: "ruby".into(), target: "./utils".into(), kind: DepKind::Import });
+            f.edges.push(DepEdge::new("ruby", "./utils", DepKind::Import));
         }
         rb_ws.push(f);
     }
@@ -2575,9 +2571,9 @@ fn regression_w3m2_r15_bash_ruby_ts_cs_php_cpp() {
         assert_eq!(find_workspace_callers(target, Some(sym), &php_ws, &dir)[0].call_lines, vec![3]);
     }
     let php_idx = WorkspaceIndex::build(&php_ws, &dir);
-    let syn_use = DepEdge { source: "php".into(), target: "use/*c*/App\\Math\\Foo".into(), kind: DepKind::Import };
+    let syn_use = DepEdge::new("php", "use/*c*/App\\Math\\Foo", DepKind::Import);
     assert_eq!(resolve_dep_edge(5, &php_ws[5], &syn_use, &php_idx, &dir), ResolveOutcome::WorkspaceFile("src/App/Math/Foo.php".into()));
-    let syn_php8 = DepEdge { source: "php".into(), target: "use helper.php8".into(), kind: DepKind::Import };
+    let syn_php8 = DepEdge::new("php", "use helper.php8", DepKind::Import);
     assert_eq!(resolve_dep_edge(5, &php_ws[5], &syn_php8, &php_idx, &dir), ResolveOutcome::WorkspaceFile("src/use helper.php8".into()));
 
     // 6. C++ inline namespace (nested & C++20), #ifdef, and #define \
@@ -2758,7 +2754,7 @@ fn regression_w3m2_r16_bash_ts_cs_php() {
     let clos_miss = expand_dependency_closure(&["src/php_req_use_missing.php".into()], 2, &php_ws, &dir);
     assert!(!clos_miss.contains(&"src/trap.php".to_string()), "{clos_miss:?}");
     let php_idx = WorkspaceIndex::build(&php_ws, &dir);
-    let syn_use = DepEdge { source: "php".into(), target: "use/*c*/App\\Sub\\Leaf".into(), kind: DepKind::Import };
+    let syn_use = DepEdge::new("php", "use/*c*/App\\Sub\\Leaf", DepKind::Import);
     assert_eq!(resolve_dep_edge(5, &php_ws[5], &syn_use, &php_idx, &dir), ResolveOutcome::WorkspaceFile("src/App/Sub/Leaf.php".into()));
 
     let _ = fs::remove_dir_all(&dir);
@@ -5497,7 +5493,7 @@ fn regression_f31_cargo_workspace_crate_and_scoped_deps() {
     let crate_local = resolve_dep_edge(
         3,
         &files[3],
-        &DepEdge { source: "crate".into(), target: "crate::cli::CliAction".into(), kind: DepKind::Import },
+        &DepEdge::new("crate", "crate::cli::CliAction", DepKind::Import),
         &idx,
         root,
     );
@@ -5507,7 +5503,7 @@ fn regression_f31_cargo_workspace_crate_and_scoped_deps() {
     let gov_reexport = resolve_dep_edge(
         3,
         &files[3],
-        &DepEdge { source: "crate".into(), target: "aice_governance::parse_json".into(), kind: DepKind::Import },
+        &DepEdge::new("crate", "aice_governance::parse_json", DepKind::Import),
         &idx,
         root,
     );
@@ -5516,7 +5512,7 @@ fn regression_f31_cargo_workspace_crate_and_scoped_deps() {
     let gov_sub = resolve_dep_edge(
         3,
         &files[3],
-        &DepEdge { source: "crate".into(), target: "aice_governance::json::parse_json".into(), kind: DepKind::Import },
+        &DepEdge::new("crate", "aice_governance::json::parse_json", DepKind::Import),
         &idx,
         root,
     );
@@ -5526,7 +5522,7 @@ fn regression_f31_cargo_workspace_crate_and_scoped_deps() {
     let ext_std = resolve_dep_edge(
         0,
         &files[0],
-        &DepEdge { source: "crate".into(), target: "std::process".into(), kind: DepKind::Import },
+        &DepEdge::new("crate", "std::process", DepKind::Import),
         &idx,
         root,
     );

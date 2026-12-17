@@ -111,7 +111,8 @@ fn parse_twig_tree(src: &str, tokens: &[TwigTok], errors: &mut Vec<ErrorSpan>) -
             TwigTokKind::Comment => push_leaf(&mut stack, "twig_comment", None, tok),
             TwigTokKind::Output => {
                 validate_twig_pipes(src, tok, errors);
-                push_leaf(&mut stack, "twig_output", None, tok);
+                let inner = extract_twig_output_inner(src, tok);
+                push_leaf(&mut stack, "twig_output", inner, tok);
             }
             TwigTokKind::Tag { keyword, rest } => {
                 if !matches!(keyword.as_str(), "verbatim" | "endverbatim") {
@@ -153,6 +154,18 @@ fn parse_twig_tree(src: &str, tokens: &[TwigTok], errors: &mut Vec<ErrorSpan>) -
         end_byte: src.len(),
         children: root.children,
     }
+}
+
+fn extract_twig_output_inner(src: &str, tok: &TwigTok) -> Option<String> {
+    let raw = src.get(tok.start_byte..tok.end_byte)?;
+    let b = raw.as_bytes();
+    if b.len() < 4 {
+        return None;
+    }
+    let open = if b.get(2) == Some(&b'-') { 3 } else { 2 };
+    let close = if b.len() >= open + 3 && b[b.len() - 3] == b'-' { 3 } else { 2 };
+    let inner = raw.get(open..b.len().saturating_sub(close))?.trim();
+    (!inner.is_empty()).then(|| inner.to_string())
 }
 
 fn validate_twig_pipes(src: &str, tok: &TwigTok, errors: &mut Vec<ErrorSpan>) {

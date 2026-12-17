@@ -158,7 +158,7 @@ fn walk_rust_deps(root: tree_sitter::Node<'_>, src: &str, deps: &mut Vec<DepEdge
         {
             let target = node_text(arg, src).trim().to_string();
             if !target.is_empty() {
-                deps.push(DepEdge { source: "crate".to_string(), target, kind: DepKind::Import });
+                deps.push(DepEdge::new("crate".to_string(), target, DepKind::Import));
             }
         }
     });

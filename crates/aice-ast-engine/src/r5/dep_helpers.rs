@@ -40,11 +40,7 @@ pub fn collect_schema_comment_deps(src: &str, default_scope: &str, deps: &mut Ve
                 .unwrap_or("")
                 .trim_matches(['"', '\'', '`']);
             if !tok.is_empty() && seen.insert(tok.to_string()) {
-                deps.push(DepEdge {
-                    source: default_scope.to_string(),
-                    target: tok.to_string(),
-                    kind: DepKind::SchemaRef,
-                });
+                deps.push(DepEdge::new(default_scope.to_string(), tok.to_string(), DepKind::SchemaRef));
             }
         }
     }
@@ -62,6 +58,7 @@ pub fn augment_r5_deps(
     if !is_code_language(lang) {
         return;
     }
+    crate::dep_bridges_data::collect_data_bridge_deps(root, src, syms, default_scope, deps);
 
     let mut seen: HashSet<(String, String, u8)> = deps
         .iter()
@@ -134,7 +131,7 @@ fn push_unique(
 ) {
     let tag = dep_kind_tag(kind);
     if seen.insert((source.to_string(), target.to_string(), tag)) {
-        deps.push(DepEdge { source: source.to_string(), target: target.to_string(), kind });
+        deps.push(DepEdge::new(source.to_string(), target.to_string(), kind));
     }
 }
 
@@ -144,6 +141,10 @@ fn dep_kind_tag(kind: DepKind) -> u8 {
         DepKind::TypeRef => 1,
         DepKind::Call => 2,
         DepKind::SchemaRef => 3,
+        DepKind::TemplateRender => 4,
+        DepKind::TemplateVar => 5,
+        DepKind::SchemaQuery => 6,
+        DepKind::RouteRef => 7,
     }
 }
 

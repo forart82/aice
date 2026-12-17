@@ -164,7 +164,7 @@ fn extract_tsql_deps(src: &str) -> Vec<DepEdge> {
             }
             let kind = if is_exec { DepKind::Call } else { DepKind::SchemaRef };
             if !target.is_empty() && seen.insert((target.clone(), is_exec)) {
-                out.push(DepEdge { source: "tsql".to_string(), target, kind });
+                out.push(DepEdge::new("tsql".to_string(), target, kind));
             }
             i = j;
             continue;
