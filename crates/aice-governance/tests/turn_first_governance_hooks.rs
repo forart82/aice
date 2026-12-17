@@ -105,15 +105,24 @@ fn hook_passthrough_untranslatable_reads_and_prevents_pipe_redir_corruption() {
         "cat src/app.rs | grep -v other".to_string(),
         "head -c 50 src/app.rs".to_string(),
         "head --bytes=50 src/app.rs".to_string(),
+        "head -n 0 src/app.rs".to_string(),
         "tail -c 50 src/app.rs".to_string(),
+        "tail -n 0 src/app.rs".to_string(),
         "tail -n +2 src/app.rs".to_string(),
         "awk '{print $1}' src/app.rs".to_string(),
         "sed 's/42/99/g' src/app.rs".to_string(),
         "sed -n -e '1,2p' -e 's/42/99/g' src/app.rs".to_string(),
+        "sed -n '0,5p' src/app.rs".to_string(),
+        "sed -n '5,2p' src/app.rs".to_string(),
+        "sed -n '0p' src/app.rs".to_string(),
         "cat -A src/app.rs | head -n 5".to_string(),
         "sh -c \"cat config.json\" | jq .foo".to_string(),
         format!("sh -c \"cat a.csv\" > {}", ext_csv.display()),
         "find src -name '*.rs' -exec wc -l {} +".to_string(),
+        "find src ! -name '*.rs'".to_string(),
+        "find src -name '*.rs' -name '*.ts'".to_string(),
+        "find src -maxdepth 1 -maxdepth 2".to_string(),
+        "find src -type f -type d".to_string(),
         "grep -v other src/app.rs".to_string(),
         "grep -c run src/app.rs".to_string(),
         "grep -o run src/app.rs".to_string(),
@@ -164,6 +173,24 @@ fn hook_passthrough_untranslatable_reads_and_prevents_pipe_redir_corruption() {
                 "wrong routing log for `{cmd}`: {l}"
             );
         }
+    }
+
+    // Valid 1-based ranges and single-predicate find still rewrite cleanly
+    for (cmd_in, expect_ow) in [
+        ("head -n 5 src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L1-L5"),
+        ("sed -n '1,5p' src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L1-L5"),
+        ("sed -n '3p' src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L3-L3"),
+        ("find src -maxdepth 2 -name '*.rs'", "AICE_HOOK_ROUTED=1 aice find -d 2 '*.rs' src"),
+    ] {
+        let res = run_hook_py(&script, &repo, &envs, &agy_shell_payload(cmd_in));
+        let obj = res.as_object().unwrap();
+        assert_eq!(obj.get("decision").and_then(JsonValue::as_str), Some("allow"), "for {cmd_in}");
+        let ow = obj
+            .get("overwrite")
+            .and_then(JsonValue::as_object)
+            .and_then(|m| m.get("CommandLine"))
+            .and_then(JsonValue::as_str);
+        assert_eq!(ow, Some(expect_ow), "for {cmd_in}");
     }
 
     // Mode=mcp: untranslatable shell reads STILL pass through cleanly, while plain `cat src/app.rs` stays denied!

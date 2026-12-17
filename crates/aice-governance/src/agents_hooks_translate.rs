@@ -16,6 +16,10 @@ def has_stdout_write_redir(w_pairs):
     return any(not op.startswith(("2>", "2<")) for op, _ in (w_pairs or []))
 
 
+def is_ascii_digits(s):
+    return bool(s) and s.isascii() and s.isdigit()
+
+
 def parse_head_tail_lines(args):
     lines, i = 10, 0
     while i < len(args):
@@ -25,24 +29,24 @@ def parse_head_tail_lines(args):
         if a in ("-c", "--bytes", "-f", "--follow", "-F", "-q", "--quiet", "--silent", "-v", "--verbose", "-z", "--zero-terminated") or a.startswith(("-c", "--bytes=", "--follow=")):
             return None
         if a in ("-n", "--lines"):
-            if i + 1 >= len(args) or not args[i + 1].isdigit():
+            if i + 1 >= len(args) or not is_ascii_digits(args[i + 1]):
                 return None
             lines = int(args[i + 1]); i += 2; continue
         if a.startswith("--lines="):
             val = a.split("=", 1)[1]
-            if not val.isdigit():
+            if not is_ascii_digits(val):
                 return None
             lines = int(val); i += 1; continue
         if a.startswith("-n") and len(a) > 2:
-            if not a[2:].isdigit():
+            if not is_ascii_digits(a[2:]):
                 return None
             lines = int(a[2:]); i += 1; continue
         if a.startswith("-") and a != "-":
-            if a[1:].isdigit():
+            if is_ascii_digits(a[1:]):
                 lines = int(a[1:]); i += 1; continue
             return None
         i += 1
-    return lines
+    return lines if lines > 0 else None
 
 
 def parse_grep_rewrite(cmd, args):
@@ -151,10 +155,16 @@ def translate_single_cmd(cmd, args, read_redirs, env_assigns, ext_w_pairs=None, 
             if len(exprs) == 1:
                 m = re.match(r"^(\d+),(\d+)p$", exprs[0])
                 if m:
-                    return f"{base} read {shlex.quote(ops[0] + ':L' + m.group(1) + '-L' + m.group(2))}{wsfx}"
+                    s_ln, e_ln = int(m.group(1)), int(m.group(2))
+                    if s_ln >= 1 and e_ln >= s_ln:
+                        return f"{base} read {shlex.quote(ops[0] + ':L' + str(s_ln) + '-L' + str(e_ln))}{wsfx}"
+                    return None
                 m1 = re.match(r"^(\d+)p$", exprs[0])
                 if m1:
-                    return f"{base} read {shlex.quote(ops[0] + ':L' + m1.group(1) + '-L' + m1.group(1))}{wsfx}"
+                    ln = int(m1.group(1))
+                    if ln >= 1:
+                        return f"{base} read {shlex.quote(ops[0] + ':L' + str(ln) + '-L' + str(ln))}{wsfx}"
+                    return None
         return None
     if cmd in ("grep", "rg"):
         parsed = parse_grep_rewrite(cmd, args)
@@ -164,14 +174,23 @@ def translate_single_cmd(cmd, args, read_redirs, env_assigns, ext_w_pairs=None, 
         pat_args = ["--", shlex.quote(pat)] if pat.startswith("-") else [shlex.quote(pat)]
         return f"{base} search " + " ".join(flags + pat_args + q_ops) + wsfx
     if cmd == "find":
-        depth, name_pat, dirs_only, i = None, None, False, 0
+        depth, name_pat, dirs_only, seen_type, i = None, None, False, False, 0
         while i < len(args):
             a = args[i]
-            if a == "-maxdepth" and i + 1 < len(args) and args[i + 1].isdigit():
+            if a in ("!", "(", ")", ","):
+                return None
+            if a == "-maxdepth":
+                if depth is not None or i + 1 >= len(args) or not is_ascii_digits(args[i + 1]):
+                    return None
                 depth = args[i + 1]; i += 2; continue
-            if a == "-name" and i + 1 < len(args):
+            if a == "-name":
+                if name_pat is not None or i + 1 >= len(args):
+                    return None
                 name_pat = args[i + 1]; i += 2; continue
-            if a == "-type" and i + 1 < len(args):
+            if a == "-type":
+                if seen_type or i + 1 >= len(args):
+                    return None
+                seen_type = True
                 if args[i + 1] == "d":
                     dirs_only = True
                 elif args[i + 1] != "f":
