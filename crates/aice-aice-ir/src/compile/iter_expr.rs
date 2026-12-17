@@ -155,7 +155,7 @@ pub(crate) fn step_expr_task<'a>(
             let t = st.vals.pop().unwrap();
             st.vals.push(format!("{t} {} {v}", assign_native(op, lang)));
         }
-        CTask::MakeAwait => { let v = st.vals.pop().unwrap(); st.vals.push(format!("await {v}")); }
+        CTask::MakeAwait => { let v = st.vals.pop().unwrap(); st.vals.push(if lang == LanguageId::Rust { format!("{v}.await") } else { format!("await {v}") }); }
         CTask::MakeCall { callee_lit, class_new, n_args, is_optional, is_new } => {
             finish_make_call(callee_lit, class_new, n_args, is_optional, is_new, lang, st);
         }

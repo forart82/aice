@@ -22,6 +22,7 @@ pub struct TranspileOpts {
     pub compact: bool,
     pub include_types: bool,
     pub preserve_docs: bool,
+    pub emit_module_header: bool,
 }
 
 impl Default for TranspileOpts {
@@ -30,6 +31,7 @@ impl Default for TranspileOpts {
             compact: true,
             include_types: true,
             preserve_docs: true,
+            emit_module_header: true,
         }
     }
 }

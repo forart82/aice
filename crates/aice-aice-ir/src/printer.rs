@@ -28,7 +28,9 @@ pub fn print_aice_with_opts(module: &AiceModule, opts: &TranspileOpts) -> String
     };
     let mut ctx = PrintCtx::new(opts, eff_lang);
     ctx.emit_trivia(&module.module_trivia, 0);
-    ctx.line(0, &format!("module {}", module.module_name));
+    if opts.emit_module_header {
+        ctx.line(0, &format!("module {}", module.module_name));
+    }
     for (idx, item) in module.items.iter().enumerate() {
         if !opts.compact && idx > 0 {
             ctx.out.push('\n');

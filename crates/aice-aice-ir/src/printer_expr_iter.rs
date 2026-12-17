@@ -84,6 +84,7 @@ fn push_expr<'a>(tasks: &mut Vec<PTask<'a>>, expr: &'a Expr, out: &mut String) {
             }
             let wrap = !matches!(*op, UnaryOp::Yield | UnaryOp::YieldStar | UnaryOp::Generator | UnaryOp::Move)
                 && (matches!(operand.as_ref(), Expr::Binary { .. } | Expr::Conditional { .. } | Expr::Assign { .. })
+                    || crate::printer_raw_compact::needs_compact_raw_parens(operand)
                     || (*is_postfix && matches!(operand.as_ref(), Expr::Await(_) | Expr::Unary { is_postfix: false, .. })));
             if *is_postfix {
                 tasks.push(PTask::Lit(unary_op_str(*op)));
@@ -105,7 +106,8 @@ fn push_expr<'a>(tasks: &mut Vec<PTask<'a>>, expr: &'a Expr, out: &mut String) {
             tasks.push(PTask::Expr(cond));
         }
         Expr::PostfixTry(e) => {
-            let wrap = matches!(e.as_ref(), Expr::Binary { .. } | Expr::Conditional { .. });
+            let wrap = matches!(e.as_ref(), Expr::Binary { .. } | Expr::Conditional { .. })
+                || crate::printer_raw_compact::needs_compact_raw_parens(e);
             tasks.push(PTask::Lit(if wrap { ")?" } else { "?" }));
             tasks.push(PTask::Expr(e));
             if wrap { out.push('('); }
@@ -141,12 +143,16 @@ fn push_expr<'a>(tasks: &mut Vec<PTask<'a>>, expr: &'a Expr, out: &mut String) {
                     if i > 0 { tasks.push(PTask::Lit(", ")); }
                 }
             }
+            let wrap_callee = crate::printer_raw_compact::needs_compact_raw_parens(callee);
             tasks.push(PTask::Lit(if *is_optional { "?.(" } else { "(" }));
+            if wrap_callee { tasks.push(PTask::Lit(")")); }
             tasks.push(PTask::Expr(callee));
+            if wrap_callee { tasks.push(PTask::Lit("(")); }
             if *is_new { out.push_str("new "); }
         }
         Expr::Member { object, property, kind } => {
-            let wrap = matches!(object.as_ref(), Expr::Binary { .. } | Expr::Conditional { .. } | Expr::Assign { .. });
+            let wrap = matches!(object.as_ref(), Expr::Binary { .. } | Expr::Conditional { .. } | Expr::Assign { .. })
+                || crate::printer_raw_compact::needs_compact_raw_parens(object);
             let op = match kind { MemberKind::Dot => ".", MemberKind::SafeNav => "?.", MemberKind::Scope => "::" };
             tasks.push(PTask::Str(format!("{op}{property}")));
             if wrap { tasks.push(PTask::Lit(")")); }
@@ -154,7 +160,8 @@ fn push_expr<'a>(tasks: &mut Vec<PTask<'a>>, expr: &'a Expr, out: &mut String) {
             if wrap { out.push('('); }
         }
         Expr::Index { object, index, is_optional } => {
-            let wrap = matches!(object.as_ref(), Expr::Binary { .. } | Expr::Conditional { .. } | Expr::Assign { .. });
+            let wrap = matches!(object.as_ref(), Expr::Binary { .. } | Expr::Conditional { .. } | Expr::Assign { .. })
+                || crate::printer_raw_compact::needs_compact_raw_parens(object);
             tasks.push(PTask::Lit("]"));
             if let Expr::Call { callee, args, .. } = index.as_ref()
                 && matches!(callee.as_ref(), Expr::Ident(s) if s == "\0idx")

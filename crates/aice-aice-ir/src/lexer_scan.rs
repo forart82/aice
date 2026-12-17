@@ -237,6 +237,7 @@ fn scan_ident(s: &mut Scanner<'_>, start: usize) -> Result<(), TranspileError> {
             break;
         }
     }
+    if crate::lexer_macro::try_scan_prefixed_char_lit(s, start) { return Ok(()); }
     let word = &s.src[start..s.i];
     let kind = keyword_kind(word).unwrap_or(TokenKind::Ident);
     s.push_tok(kind, word.to_string(), start, s.i);

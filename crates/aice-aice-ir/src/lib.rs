@@ -44,6 +44,8 @@ mod parser_iter_lit;
 mod parser_iter_match;
 mod parser_iter_pat;
 mod parser_iter_stmt;
+mod parser_native_raw;
+mod parser_native_stmt;
 mod parser_new;
 mod parser_nil;
 pub mod parser_stmt;
@@ -58,13 +60,17 @@ mod printer_domain_doc;
 pub mod printer_domain_ui;
 pub mod printer_expr;
 mod printer_expr_iter;
+mod printer_raw_compact;
+mod printer_raw_stmt_compact;
 pub mod printer_stmt;
 mod printer_stmt_inline;
 mod printer_types;
+pub mod quality_guard;
 pub mod traits;
 
 pub use ir::{
     AiceDecl, AiceItem, AiceModule, AiceStmt, Span, TranspileError, TranspileOpts, Trivia,
     Visibility,
 };
+pub use quality_guard::ir_quality_guard;
 pub use traits::{AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome};

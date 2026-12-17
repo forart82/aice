@@ -114,6 +114,12 @@ fn step_single_pattern(p: &mut Parser<'_>, stack: &mut Vec<ParseCont>, vals: &mu
             vals.push(ParseVal::Pat(Pattern::Literal(lit)));
         }
         TokenKind::String => vals.push(ParseVal::Pat(Pattern::Literal(LiteralVal::Str { value: p.advance().lexeme, multiline: false }))),
+        TokenKind::CharLit => {
+            if p.peek_n(1).kind == TokenKind::Dot && p.peek_n(2).kind == TokenKind::Dot {
+                return start_range_pattern(p, false, stack, vals);
+            }
+            vals.push(ParseVal::Pat(Pattern::Ident(p.advance().lexeme)));
+        }
         TokenKind::Boolean => vals.push(ParseVal::Pat(Pattern::Literal(LiteralVal::Bool(p.advance().lexeme == "true")))),
         TokenKind::Nil => { p.advance(); vals.push(ParseVal::Pat(Pattern::Literal(LiteralVal::Nil))); }
         TokenKind::Ident if p.peek().lexeme == "raw" && matches!(p.peek_n(1).kind, TokenKind::String | TokenKind::TripleString) => {
@@ -209,6 +215,7 @@ fn parse_atom_range_bound(p: &mut Parser<'_>) -> Result<Expr, TranspileError> {
             Ok(Expr::Literal(lit))
         }
         TokenKind::String => { p.advance(); Ok(Expr::Literal(LiteralVal::Str { value: tok.lexeme, multiline: false })) }
+        TokenKind::CharLit => { p.advance(); Ok(Expr::Raw(tok.lexeme)) }
         TokenKind::Ident => { p.advance(); Ok(Expr::Ident(tok.lexeme)) }
         _ if tok.is_keyword() => { p.advance(); Ok(Expr::Ident(tok.lexeme)) }
         _ => Err(TranspileError::at(format!("Expected range bound, got {:?}", tok.kind), tok.span)),

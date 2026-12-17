@@ -274,7 +274,7 @@ pub struct PlainConfig {
     // Attributes are semantic code and must remain even when preserve_docs is false
     let reg = EngineRegistry::default();
     let tree = reg.adapter(LanguageId::Rust).unwrap().parse_cst(rs).unwrap();
-    let no_docs = TranspileOpts { compact: true, include_types: true, preserve_docs: false };
+    let no_docs = TranspileOpts { compact: true, include_types: true, preserve_docs: false, ..TranspileOpts::default() };
     let TranspileOutcome::Transpiled(m) = DefaultAiceTranspiler.to_aice(&tree, rs, &no_docs).unwrap() else { panic!() };
     let aice_no_docs = print_aice_with_opts(&m, &no_docs);
     assert!(aice_no_docs.contains("#[serde(default)]"), "attr dropped when preserve_docs=false:\n{aice_no_docs}");

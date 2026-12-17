@@ -42,7 +42,7 @@ def f(x):
     let reparsed = parse_aice(&aice).unwrap();
     let nat = DefaultAiceTranspiler.to_native(&reparsed, LanguageId::Python).unwrap();
     assert_eq!(DefaultSyntaxFirewall.verify(&nat, Path::new("f.py"), LanguageId::Python), FirewallVerdict::Valid, "{nat}");
-    let nodocs = print_aice_with_opts(&m, &TranspileOpts { compact: true, include_types: true, preserve_docs: false });
+    let nodocs = print_aice_with_opts(&m, &TranspileOpts { compact: true, include_types: true, preserve_docs: false, ..TranspileOpts::default() });
     assert!(!nodocs.contains("if_t") && !nodocs.contains("elif_t") && !nodocs.contains("else_t"), "{nodocs}");
 
     let py_plain = "def g(x):\n    if x > 0:\n        return 1\n    elif x == 0:\n        return 0\n    else:\n        return -1\n";
@@ -75,7 +75,7 @@ fn iter12_consecutive_siblings_no_trailing_comment_duplication() {
         let reparsed = parse_aice(&aice).unwrap_or_else(|e| panic!("{lang:?}: {e}\n{aice}"));
         let nat = DefaultAiceTranspiler.to_native(&reparsed, *lang).unwrap();
         assert_eq!(DefaultSyntaxFirewall.verify(&nat, Path::new(vpath), *lang), FirewallVerdict::Valid, "{lang:?}:\n{nat}");
-        let nodocs = print_aice_with_opts(&m, &TranspileOpts { compact: true, include_types: true, preserve_docs: false });
+        let nodocs = print_aice_with_opts(&m, &TranspileOpts { compact: true, include_types: true, preserve_docs: false, ..TranspileOpts::default() });
         for mk in *markers {
             assert!(!nodocs.contains(mk), "{lang:?} leaked {mk:?} when preserve_docs=false:\n{nodocs}");
         }
@@ -90,7 +90,7 @@ fn iter12_graphql_enum_comments_and_rd_sql_multiline_and_col_comments() {
     assert!(!gaice.contains("field \"# gql_enum_tail\""), "phantom comment field:\n{gaice}");
     assert_eq!(gaice.matches("gql_enum_tail").count(), 1, "{gaice}");
     assert_eq!(gaice.matches("gql_enum_user").count(), 1, "{gaice}");
-    let g_nodocs = print_aice_with_opts(&gm, &TranspileOpts { compact: true, include_types: true, preserve_docs: false });
+    let g_nodocs = print_aice_with_opts(&gm, &TranspileOpts { compact: true, include_types: true, preserve_docs: false, ..TranspileOpts::default() });
     assert!(!g_nodocs.contains("gql_enum_tail"), "{g_nodocs}");
     let g_nat = DefaultAiceTranspiler.to_native(&parse_aice(&gaice).unwrap(), LanguageId::GraphQl).unwrap();
     assert_eq!(DefaultSyntaxFirewall.verify(&g_nat, Path::new("r.graphql"), LanguageId::GraphQl), FirewallVerdict::Valid, "{g_nat}");
@@ -102,7 +102,7 @@ fn iter12_graphql_enum_comments_and_rd_sql_multiline_and_col_comments() {
     for mk in ["pg1", "pg2", "pg3", "pg4"] {
         assert_eq!(pg_aice.matches(mk).count(), 1, "expected 1 {mk} in:\n{pg_aice}");
     }
-    let nodocs_opts = TranspileOpts { compact: true, include_types: true, preserve_docs: false };
+    let nodocs_opts = TranspileOpts { compact: true, include_types: true, preserve_docs: false, ..TranspileOpts::default() };
     let (_, pg_nodocs) = to_aice_str(LanguageId::PostgreSql, pg_ml, &nodocs_opts);
     assert!(pg_nodocs.contains("query \"postgresql\" \"select\":"), "{pg_nodocs}");
     assert!(!pg_nodocs.contains("pg1") && !pg_nodocs.contains("pg3") && !pg_nodocs.contains("ddl:"), "{pg_nodocs}");

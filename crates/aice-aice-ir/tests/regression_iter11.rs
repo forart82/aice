@@ -172,7 +172,7 @@ fn iter11_multiline_comments_and_aice_cf_branch_match_arms_roundtrip() {
     let sc_aice = print_aice(&sc_mod);
     assert!(sc_aice.contains("# ld1\n  # ld2") && sc_aice.contains("# sc_line1\n  # sc_line2"), "{sc_aice}");
     assert!(parse_aice(&sc_aice).is_ok(), "Stmt::Comment multi-line broke parse_aice:\n{sc_aice}");
-    let sc_nodocs = print_aice_with_opts(&sc_mod, &TranspileOpts { compact: true, include_types: true, preserve_docs: false });
+    let sc_nodocs = print_aice_with_opts(&sc_mod, &TranspileOpts { compact: true, include_types: true, preserve_docs: false, ..TranspileOpts::default() });
     assert!(!sc_nodocs.contains("sc_line1"), "{sc_nodocs}");
 
     let cf_aice = "\
@@ -229,7 +229,7 @@ fn iter11_native_trailing_comments_xml_sql_prisma_gql_py_rust() {
         let reparsed = parse_aice(&aice).unwrap_or_else(|e| panic!("{lang:?}: {e}\n{aice}"));
         let nat = tr.to_native(&reparsed, lang).unwrap();
         assert_eq!(fw.verify(&nat, Path::new(vpath), lang), FirewallVerdict::Valid, "{lang:?}:\n{nat}");
-        let nodocs = print_aice_with_opts(&m, &TranspileOpts { compact: true, include_types: true, preserve_docs: false });
+        let nodocs = print_aice_with_opts(&m, &TranspileOpts { compact: true, include_types: true, preserve_docs: false, ..TranspileOpts::default() });
         assert!(!nodocs.contains(marker), "{lang:?} leaked {marker:?} when preserve_docs=false:\n{nodocs}");
     }
 }

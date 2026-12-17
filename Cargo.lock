@@ -106,6 +106,13 @@ name = "aice-governance"
 version = "0.9.59"
 
 [[package]]
+name = "aice-idioms"
+version = "0.9.59"
+dependencies = [
+ "bpe-openai",
+]
+
+[[package]]
 name = "aice-lang-registry"
 version = "0.9.59"
 dependencies = [

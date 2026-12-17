@@ -39,19 +39,19 @@ fn transpile_opts_control_types_docs_and_compactness() {
     let transpiler = DefaultAiceTranspiler;
 
     let TranspileOutcome::Transpiled(m_docs) = transpiler
-        .to_aice(&tree, src, &TranspileOpts { compact: true, include_types: true, preserve_docs: true })
+        .to_aice(&tree, src, &TranspileOpts { compact: true, include_types: true, preserve_docs: true, ..TranspileOpts::default() })
         .unwrap()
     else { panic!() };
-    let out_full = print_aice_with_opts(&m_docs, &TranspileOpts { compact: true, include_types: true, preserve_docs: true });
+    let out_full = print_aice_with_opts(&m_docs, &TranspileOpts { compact: true, include_types: true, preserve_docs: true, ..TranspileOpts::default() });
     assert!(out_full.contains("# Leading doc"), "{out_full}");
     assert!(out_full.contains("compute(x:num) -> num"), "{out_full}");
 
-    let out_notypes = print_aice_with_opts(&m_docs, &TranspileOpts { compact: true, include_types: false, preserve_docs: false });
+    let out_notypes = print_aice_with_opts(&m_docs, &TranspileOpts { compact: true, include_types: false, preserve_docs: false, ..TranspileOpts::default() });
     assert!(!out_notypes.contains("# Leading doc"), "{out_notypes}");
     assert!(!out_notypes.contains(":num"), "{out_notypes}");
     assert!(!out_notypes.contains("-> num"), "{out_notypes}");
 
-    let out_expanded = print_aice_with_opts(&m_docs, &TranspileOpts { compact: false, include_types: true, preserve_docs: true });
+    let out_expanded = print_aice_with_opts(&m_docs, &TranspileOpts { compact: false, include_types: true, preserve_docs: true, ..TranspileOpts::default() });
     assert!(out_expanded.contains("x: num"), "{out_expanded}");
 }
 
