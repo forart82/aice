@@ -11,7 +11,7 @@ use crate::context_frame::{
     render_context_frame_header,
 };
 use crate::enrich_ctx::{WorkspaceEnrichCtx, find_enclosing_symbol};
-use crate::idiom_fold::fold_code_with_idioms;
+use crate::idiom_fold::fold_search_hit_with_idioms;
 use crate::regex_compile::CompiledPattern;
 use crate::search::SearchParams;
 use crate::search_aice::render_search_hit_body;
@@ -82,15 +82,8 @@ pub(crate) fn enrich_search_hit(
         .first()
         .zip(hit.windows.last())
         .map(|(&(s, _), &(_, e))| (s, e));
-    let primary_line = hit.matched_lines.first().copied().unwrap_or(1);
-    let enclosing_sym = find_hit_enclosing_symbol(hit, src, registry, enrich, primary_line);
-    let query_ident = is_identifier_query(params.pattern).then_some(params.pattern);
-
-    let (code, legend_line, folded_idioms) = render_hit_code_with_idioms(
-        hit, src, registry, transpiler, params, compiled, &enrich.idioms, session_seen,
-    );
-
     if params.raw {
+        let code = src.render_raw_body(hit);
         let frame = ContextFrameData {
             path: hit.rel_path.clone(),
             line_range,
@@ -99,6 +92,14 @@ pub(crate) fn enrich_search_hit(
         let rendered = format!("{}:\n{code}", hit.rel_path);
         return EnrichedSearchHit { hit_idx, rank, score, frame, code, rendered };
     }
+
+    let primary_line = hit.matched_lines.first().copied().unwrap_or(1);
+    let enclosing_sym = find_hit_enclosing_symbol(hit, src, registry, enrich, primary_line);
+    let query_ident = is_identifier_query(params.pattern).then_some(params.pattern);
+
+    let (code, legend_line, folded_idioms) = render_hit_code_with_idioms(
+        hit, src, registry, transpiler, params, compiled, &enrich.idioms, session_seen,
+    );
 
     let git = query_search_git(enrich, hit, hit_idx, primary_line);
     let rels = enrich.query_relations_and_siblings(
@@ -221,26 +222,18 @@ fn render_hit_code_with_idioms(
     if cursor <= total {
         protected.push((cursor, total));
     }
-    let folded = fold_code_with_idioms(
+    let folded = fold_search_hit_with_idioms(
         full_src,
         hit.lang,
-        1,
+        &hit.windows,
         &protected,
         idioms,
         session_seen,
-        true,
         |sentinel_src| {
-            Some(render_search_hit_body(
+            render_search_hit_body(
                 hit, sentinel_src, registry, transpiler, params.line_numbers, params.full, compiled,
-            ))
+            )
         },
     );
-    if folded.folded_count > 0 {
-        (folded.text, folded.legend_line, folded.folded_idioms)
-    } else {
-        let code = render_search_hit_body(
-            hit, full_src, registry, transpiler, params.line_numbers, params.full, compiled,
-        );
-        (code, None, Vec::new())
-    }
+    (folded.text, folded.legend_line, folded.folded_idioms)
 }

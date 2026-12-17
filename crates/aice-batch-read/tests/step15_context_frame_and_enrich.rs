@@ -861,3 +861,205 @@ fn adversarial_idioms_tier_a_pinned_tier_b_compaction_hash_and_rule2_reject() {
         r3.emitted_output
     );
 }
+
+#[test]
+fn redteam_36_windowed_idiom_fallback_no_ghost_blanks_prefix_kept_exact_also_in_and_raw_search() {
+    // 1. Class-scope/non-statement idiom in search MUST stay windowed (no full-file dump),
+    //    must NOT emit ghost `L<n>: ` blanks, and single-line fn prefix must survive IR restoration.
+    let ws = TempWs::new("rt36_idiom_search");
+    let yaml_block = concat!(
+        "  timeout: 30s\n",
+        "  retries: 5\n",
+        "  backoff: exponential\n",
+        "  jitter: enabled",
+    )
+    .replace('\n', "\\n");
+    let guard_tpl = concat!(
+        "if (!$req->isGranted($role)) {\n",
+        "    $this->auditLogger->warning('access_denied', ['role' => $role, 'path' => $req->getPathInfo()]);\n",
+        "    $this->metrics->increment('auth.denied', ['role' => $role]);\n",
+        "    throw new AccessDeniedHttpException('Missing permission: ' . $role);\n",
+        "}",
+    )
+    .replace('\n', "\\n");
+    ws.write(
+        ".aice-idioms.json",
+        &format!(
+            r#"{{
+  "enabled": true,
+  "idioms": {{
+    "retryPolicy": {{
+      "params": [],
+      "template": "{yaml_block}",
+      "tier": "pinned",
+      "languages": ["yaml"]
+    }},
+    "authGuard": {{
+      "params": ["req", "role"],
+      "template": "{guard_tpl}",
+      "tier": "pinned",
+      "languages": ["php"]
+    }}
+  }}
+}}"#
+        ),
+    );
+    let mut yml = String::from("service_a:\n  timeout: 30s\n  retries: 5\n  backoff: exponential\n  jitter: enabled\n  endpoint: MATCH_HERE\n");
+    for i in 1..=30 {
+        yml.push_str(&format!("tail_section_{i}:\n  unrelated_marker_{i}: value_{i}\n"));
+    }
+    ws.write("config/app.yaml", &yml);
+
+    let mut s_yml = base_search("MATCH_HERE", vec!["config/app.yaml"]);
+    s_yml.context_lines = Some(5);
+    let yml_res = ws.run_search(s_yml);
+    assert_eq!(yml_res.exit_code, 0, "stderr: {}", yml_res.stderr_output);
+    assert!(yml_res.emitted_output.contains("MATCH_HERE"), "{}", yml_res.emitted_output);
+    assert!(
+        !yml_res.emitted_output.contains("unrelated_marker_25"),
+        "search idiom fallback dumped entire unwindowed file:\n{}",
+        yml_res.emitted_output
+    );
+    for ghost in ["  L3: \n", "  L4: \n", "  L5: \n"] {
+        assert!(
+            !yml_res.emitted_output.contains(ghost),
+            "ghost blank line '{ghost}' leaked after folded idiom:\n{}",
+            yml_res.emitted_output
+        );
+    }
+
+    // Class-header PHP properties idiom (sentinel invalid at class member scope -> triggers windowed fallback!)
+    let prop_tpl = concat!(
+        "private LoggerInterface $logger;\n",
+        "private MetricsClient $metrics;\n",
+        "private FeatureFlags $flags;\n",
+        "private ClockInterface $clock;",
+    )
+    .replace('\n', "\\n");
+    ws.write(
+        ".aice-idioms.json",
+        &format!(
+            r#"{{
+  "enabled": true,
+  "idioms": {{
+    "retryPolicy": {{
+      "params": [],
+      "template": "{yaml_block}",
+      "tier": "pinned",
+      "languages": ["yaml"]
+    }},
+    "authGuard": {{
+      "params": ["req", "role"],
+      "template": "{guard_tpl}",
+      "tier": "pinned",
+      "languages": ["php"]
+    }},
+    "commonDeps": {{
+      "params": [],
+      "template": "{prop_tpl}",
+      "tier": "pinned",
+      "languages": ["php"]
+    }}
+  }}
+}}"#
+        ),
+    );
+    let mut php_cls = String::from(concat!(
+        "<?php\n",
+        "class HeavyService {\n",
+        "    private LoggerInterface $logger;\n",
+        "    private MetricsClient $metrics;\n",
+        "    private FeatureFlags $flags;\n",
+        "    private ClockInterface $clock;\n",
+        "    public function needleTarget(): int { return 777; }\n",
+    ));
+    for i in 1..=30 {
+        php_cls.push_str(&format!("    public function farMethod{i}(): int {{ return {i}; }}\n"));
+    }
+    php_cls.push_str("}\n");
+    ws.write("src/HeavyService.php", &php_cls);
+
+    let mut s_cls = base_search("needleTarget", vec!["src/HeavyService.php"]);
+    s_cls.context_lines = Some(5);
+    let cls_res = ws.run_search(s_cls);
+    assert_eq!(cls_res.exit_code, 0);
+    assert!(cls_res.emitted_output.contains("needleTarget"), "{}", cls_res.emitted_output);
+    assert!(
+        !cls_res.emitted_output.contains("farMethod25"),
+        "class-scope idiom fallback dumped unwindowed file:\n{}",
+        cls_res.emitted_output
+    );
+
+    // Single-statement PHP method whose ONLY body is the folded idiom must NOT delete `fn checkOnly`!
+    ws.write(
+        "src/GuardOnly.php",
+        concat!(
+            "<?php\n",
+            "class GuardOnly {\n",
+            "    public function checkOnly($req) {\n",
+            "        if (!$req->isGranted('ADMIN')) {\n",
+            "            $this->auditLogger->warning('access_denied', ['role' => 'ADMIN', 'path' => $req->getPathInfo()]);\n",
+            "            $this->metrics->increment('auth.denied', ['role' => 'ADMIN']);\n",
+            "            throw new AccessDeniedHttpException('Missing permission: ' . 'ADMIN');\n",
+            "        }\n",
+            "    }\n",
+            "}\n",
+        ),
+    );
+    let go_res = ws.run_read(base_read(vec!["src/GuardOnly.php"]));
+    assert_eq!(go_res.exit_code, 0);
+    assert!(
+        go_res.emitted_output.contains("checkOnly"),
+        "single-statement fn signature prefix was deleted during sentinel restore:\n{}",
+        go_res.emitted_output
+    );
+    assert!(
+        go_res.emitted_output.contains("$authGuard($req, 'ADMIN')"),
+        "idiom not folded:\n{}",
+        go_res.emitted_output
+    );
+
+    // 2. Exact `also-in` count across 14 duplicate-symbol files (zero double-counting!)
+    let ws_dup = TempWs::new("rt36_exact_also_in");
+    for i in 0..14 {
+        ws_dup.write(
+            &format!("src/mod_{i:02}.rs"),
+            &format!("pub fn compute_vat(x: i32) -> i32 {{ x + {i} }}\n"),
+        );
+    }
+    let dup_res = ws_dup.run_search(base_search("compute_vat", vec!["src/mod_00.rs"]));
+    assert_eq!(dup_res.exit_code, 0);
+    assert!(
+        dup_res.emitted_output.contains("// also-in (13):"),
+        "expected exact 13 siblings (not double-counted overflow):\n{}",
+        dup_res.emitted_output
+    );
+    assert!(
+        dup_res.emitted_output.contains("(+8 more)"),
+        "expected exact (+8 more) for 13 - 5:\n{}",
+        dup_res.emitted_output
+    );
+
+    // 3. `aice read --search <pat> --raw` MUST emit verbatim native syntax (no AICE IR transpilation!)
+    let ws_raw = TempWs::new("rt36_raw_search");
+    ws_raw.write(
+        "src/calc.ts",
+        "export function calcTax(price: number): number {\n  const rate = 0.2;\n  return price * rate;\n}\n",
+    );
+    let mut raw_op = base_read(vec!["src/calc.ts"]);
+    raw_op.search = Some("calcTax".to_string());
+    raw_op.context_lines = Some(2);
+    raw_op.raw = true;
+    let raw_res = ws_raw.run_read(raw_op);
+    assert_eq!(raw_res.exit_code, 0);
+    assert!(
+        raw_res.emitted_output.contains("export function calcTax(price: number): number {"),
+        "read --search --raw transpiled to AICE IR instead of raw native:\n{}",
+        raw_res.emitted_output
+    );
+    assert!(
+        !raw_res.emitted_output.contains("pub fn calcTax") && !raw_res.emitted_output.contains("rate :="),
+        "AICE IR leaked into --raw search:\n{}",
+        raw_res.emitted_output
+    );
+}

@@ -63,6 +63,38 @@ impl SearchSource {
             }
         }
     }
+
+    pub(crate) fn render_raw_body(&self, hit: &SearchHit) -> String {
+        let mut out = String::new();
+        match self {
+            Self::Full(src) => {
+                let lines: Vec<&str> = src.lines().collect();
+                for (wi, &(ws, we)) in hit.windows.iter().enumerate() {
+                    if wi > 0 {
+                        out.push_str("  ..\n");
+                    }
+                    for ln in ws..=we {
+                        if let Some(txt) = lines.get(ln.saturating_sub(1)) {
+                            out.push_str(&format!("  L{ln}: {txt}\n"));
+                        }
+                    }
+                }
+            }
+            Self::Sparse { lines, .. } => {
+                for (wi, &(ws, we)) in hit.windows.iter().enumerate() {
+                    if wi > 0 {
+                        out.push_str("  ..\n");
+                    }
+                    for ln in ws..=we {
+                        if let Some(txt) = lines.get(&ln) {
+                            out.push_str(&format!("  L{ln}: {txt}\n"));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 pub(crate) fn build_mixed_rg_baseline(

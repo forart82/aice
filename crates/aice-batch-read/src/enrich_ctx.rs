@@ -108,9 +108,9 @@ impl WorkspaceEnrichCtx {
         idiom_name: &str,
         exclude_file: &str,
         exclude_span: Option<(usize, usize)>,
-    ) -> (Vec<SiblingHit>, usize) {
+    ) -> Vec<SiblingHit> {
         if !self.idioms.enabled || self.idioms.idioms.is_empty() {
-            return (Vec::new(), 0);
+            return Vec::new();
         }
         if self.idiom_index.is_none() {
             let mut owned: Vec<(String, String)> = Vec::new();
@@ -123,12 +123,11 @@ impl WorkspaceEnrichCtx {
             self.idiom_index = Some(index_idiom_occurrences(&refs, &self.idioms));
         }
         let Some(index) = self.idiom_index.as_ref() else {
-            return (Vec::new(), 0);
+            return Vec::new();
         };
-        let (occs, overflow) =
-            find_sibling_idiom_occurrences(index, idiom_name, exclude_file, exclude_span, MAX_ALSO_IN);
-        let hits = occs
-            .into_iter()
+        let (occs, _) =
+            find_sibling_idiom_occurrences(index, idiom_name, exclude_file, exclude_span, usize::MAX);
+        occs.into_iter()
             .map(|o| SiblingHit {
                 path: o.file,
                 line: o.start_line,
@@ -137,8 +136,7 @@ impl WorkspaceEnrichCtx {
                 detail: Some(o.idiom_name),
                 score: 84,
             })
-            .collect();
-        (hits, overflow)
+            .collect()
     }
 
     pub(crate) fn query_relations_and_siblings(
@@ -208,27 +206,22 @@ impl WorkspaceEnrichCtx {
         used_by_paths: &HashSet<String>,
     ) -> (Vec<SiblingHit>, usize) {
         let mut by_path: HashMap<String, SiblingHit> = HashMap::new();
-        let mut extra_overflow = 0usize;
         let skip_block_name =
             enclosing_sym.is_some_and(|s| s.kind == SymbolKind::Block) && query_ident.is_some();
         if let Some(sym) = enclosing_sym && !skip_block_name {
-            let res = self.element_index.query(rel_path, lang, Some(sym.kind), &sym.name, MAX_ALSO_IN * 2);
-            extra_overflow += res.overflow;
+            let res = self.element_index.query(rel_path, lang, Some(sym.kind), &sym.name, usize::MAX);
             for h in res.hits {
                 insert_sibling(&mut by_path, h, used_by_paths);
             }
         }
         if let Some(qi) = query_ident.filter(|q| q.len() >= 2) {
-            let res = self.element_index.query(rel_path, lang, None, qi, MAX_ALSO_IN * 2);
-            extra_overflow += res.overflow;
+            let res = self.element_index.query(rel_path, lang, None, qi, usize::MAX);
             for h in res.hits {
                 insert_sibling(&mut by_path, h, used_by_paths);
             }
         }
         for idiom_name in folded_idioms {
-            let (hits, ov) = self.sibling_idiom_hits(idiom_name, rel_path, exclude_span);
-            extra_overflow += ov;
-            for h in hits {
+            for h in self.sibling_idiom_hits(idiom_name, rel_path, exclude_span) {
                 insert_sibling(&mut by_path, h, used_by_paths);
             }
         }
@@ -239,7 +232,7 @@ impl WorkspaceEnrichCtx {
                 .then_with(|| a.path.cmp(&b.path))
                 .then_with(|| a.line.cmp(&b.line))
         });
-        let overflow = hits.len().saturating_sub(MAX_ALSO_IN) + extra_overflow;
+        let overflow = hits.len().saturating_sub(MAX_ALSO_IN);
         hits.truncate(MAX_ALSO_IN);
         (hits, overflow)
     }
