@@ -17,9 +17,9 @@ DEFAULT_MCP_LOCK_PATH = Path("/tmp/aice_bench_mcp_guard.lock")
 # Canonical 2-tool AICE MCP schema JSON fallback (matches crates/aice-telemetry/src/economics_reconcile.rs)
 AICE_MCP_SCHEMA_JSON = (
     r'[{"description":"Read/outline/search/find (2-4 <8KB or parallel SAME turn).",'
-    r'"inputSchema":{"properties":{"contextLines":{"type":"integer"},"depth":{"type":"integer"},"ext":{"type":"string"},"filesOnly":{"type":"boolean"},"filesWithMatches":{"type":"boolean"},"full":{"type":"boolean"},"glob":{"type":"string"},"json":{"type":"boolean"},"maxTokens":{"type":"integer"},"outline":{"type":"boolean"},"path":{"type":"string"},"paths":{"type":"array"},"raw":{"type":"boolean"},"search":{"type":"string"},"stats":{"type":"boolean"},"symbol":{"type":"string"}},"required":[],"type":"object"},"name":"aice_read"},'
+    r'"inputSchema":{"properties":{"glob":{"type":"string"},"lines":{"type":"string"},"path":{"type":"string"},"paths":{"type":"array"},"search":{"type":"string"},"symbol":{"type":"string"}},"required":[],"type":"object"},"name":"aice_read"},'
     r'{"description":"Edit/create/delete via === file === (2-4/call): <<<>>> hunks,:sym,:eof,:overwrite.",'
-    r'"inputSchema":{"properties":{"batch":{"type":"array"},"code":{"type":"string"},"delete":{"type":"boolean"},"diff":{"type":"boolean"},"dryRun":{"type":"boolean"},"edits":{"type":"array"},"filePath":{"type":"string"},"force":{"type":"boolean"},"json":{"type":"boolean"},"preserveDocs":{"type":"boolean"}},"required":[],"type":"object"},"name":"aice_splice"}]'
+    r'"inputSchema":{"properties":{"code":{"type":"string"},"delete":{"type":"boolean"},"diff":{"type":"boolean"},"dryRun":{"type":"boolean"},"filePath":{"type":"string"},"symbol":{"type":"string"}},"required":[],"type":"object"},"name":"aice_splice"}]'
 )
 
 RTK_RULES_MD = """---

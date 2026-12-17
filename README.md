@@ -9,7 +9,7 @@
 [![Rust Edition 2024](https://img.shields.io/badge/Rust-Edition_2024-orange?logo=rust)](Cargo.toml)
 [![Tests Passing](https://img.shields.io/badge/Tests-897_Rust_%7C_81%2F81_Golden_%7C_222%2F222_E2E-brightgreen)](tests/)
 
-> **Turn-First AICE (`v0.9.60`) — a zero-runtime-dependency native Linux Rust binary with a unified 4-question context frame (location, cross-language bridges, default 32-language AICE IR with `--raw` escape hatch, and `also-in` siblings), automatic Hybrid Git metadata, cost-reducing project idioms (`.aice-idioms.json`), per-file partial-commit multi-file splices (`0`/`1`/`2`), safe active-hook pass-through, honest `bpe-openai` telemetry, and strictly 14 CLI commands / 2 MCP tools (`0` new flags).**
+> **Turn-First & Intent-First AICE (`v0.9.60`) — a zero-runtime-dependency native Linux Rust binary with a unified 4-question context frame (location, cross-language bridges, default 32-language AICE IR with `--raw` escape hatch, and `also-in` siblings), automatic Hybrid Git metadata, density-adaptive smart-case search, auto-stdin partial-commit splices (`0`/`1`/`2`), cost-reducing project idioms (`.aice-idioms.json`), safe active-hook pass-through, honest `bpe-openai` telemetry, and strictly 14 CLI commands / slim 2-tool MCP (`6 + 6` intent-first keys).**
 
 ![How AICE Works](assets/aice-workflow.svg)
 
@@ -92,43 +92,43 @@ aice --version && aice agents status
 
 ### 2. Turn AICE On or Off Per Project
 
-AICE is configurable per workspace via `aice.config.json` (enabled by default; opt out via `"enabled": false` / `aice disable`) and maintains a single compact **`AGENTS.md`** (`v0.9.60`) instruction card with explicit anti-pagination guardrails and optional Tier-A pinned idioms (`<= 150` BPE tokens, automatically stripping legacy duplicate `GEMINI.md` / `.agents/rules/aice.md` blocks):
+AICE is configurable per workspace via a lean `aice.config.json` (`enabled`, `mode: "cli"|"mcp"|"both"`, `allowedReadRoots`; legacy keys like `isolated`/`watermark`/`targetLanguage`/`sourceDir`/`outDir` are safely tolerated on load and stripped cleanly by `aice enable`/`disable`) and maintains a single compact **`AGENTS.md`** (`<= 300` BPE tokens) instruction card with optional Tier-A pinned idioms (`<= 150` BPE tokens, automatically stripping legacy duplicate `GEMINI.md` / `.agents/rules/aice.md` blocks):
 
 ```bash
 aice enable ~/dev/my-project    # Writes "enabled": true in aice.config.json + <=300-tok AGENTS.md
 aice disable ~/dev/my-project   # Sets "enabled": false and strips AICE blocks cleanly
-aice config ~/dev/my-project    # Inspect active settings (alias: aice status)
+aice config ~/dev/my-project    # Read-only inspection of active settings (alias: aice status)
 ```
 
 ### 3. How Your AI Agent Uses It (Everyday Cheat-Sheet)
 
-Autonomous agents see **strictly 2 MCP tools** (`aice_read` and `aice_splice`) — mirrored on the CLI by `aice read` (aliases `context`, `ctx`), `aice search` (`grep`), `aice find` (`tree`), and `aice splice` (`write`):
+Autonomous agents see **strictly 2 slim MCP tools** with exact **6 + 6** intent-first keys (`aice_read`: `path`, `paths`, `search`, `glob`, `lines`, `symbol`; `aice_splice`: `code`, `filePath`, `symbol`, `delete`, `dryRun`, `diff` — strict JSON-RPC `-32602` on unknown keys) — mirrored on the CLI by `aice read` (aliases `context`, `ctx`), `aice search` (`grep`), `aice find` (`tree`), and auto-stdin `aice splice` (`write`):
 
-| Task | CLI Shortcut | MCP Tool (`tools/list`: strictly 2) |
+| Task | CLI Shortcut | Slim MCP Tool (`tools/list`: strictly 2, `6 + 6` keys) |
 | :--- | :--- | :--- |
-| **Fast parallel file & symbol discovery** | `aice find "*.rs" crates/` *(alias: `tree`)* | `aice_read({ path: "crates", filesOnly: true })` |
-| **4-Tier ranked search (AICE IR snippets)** | `aice search "validateToken" src -C 5` *(alias: `grep`)* | `aice_read({ path: "src", search: "validateToken", contextLines: 5 })` |
+| **Fast parallel file & symbol discovery** | `aice find "*.rs" crates/` *(alias: `tree`)* | `aice_read({ path: "crates", glob: "*.rs" })` *(bare dir/glob auto-lists)* |
+| **Density-adaptive smart-case search** | `aice search "validateToken" src` *(alias: `grep`)* | `aice_read({ path: "src", search: "validateToken" })` |
 | **Universal AICE IR read / `#` / intra-AST** | `aice read src/engine.rs#Engine::step@if` | `aice_read({ path: "src/engine.rs#Engine::step@if" })` |
-| **Dependency-ordered multi-file pack** | `aice read src/api.ts src/types.ts --deps --max-tokens 1200` | `aice_read({ paths: ["src/api.ts", "src/types.ts"], includeDeps: true, maxTokens: 1200 })` |
-| **Multi-file create & surgical splice** | `aice splice --stdin << 'EOF'` *(alias: `write`)* | `aice_splice({ code: "=== file:sym ===..." })` |
+| **Exact line range or multi-file batch pack** | `aice read src/api.ts:L1-L80 src/types.ts` | `aice_read({ paths: ["src/api.ts", "src/types.ts"], lines: "1-80" })` |
+| **Auto-stdin create & surgical splice** | `aice splice << 'EOF'` *(alias: `write`)* | `aice_splice({ code: "=== file:sym ===..." })` |
 
 ```bash
-# 1. Parallel ignore-aware file list & ranked AST search
+# 1. Parallel ignore-aware file list & density-adaptive smart-case AST search
 aice find "*.rs" crates/ -d 2
-aice search "validateToken" src -C 5
+aice search "validateToken" src               # 1-5 files: AST symbol; 6-20: compact snippets; >20: file list + counts
 
 # 2. Default AICE IR reads with Turn-First 4Q frame + Hybrid Git (--raw for verbatim native + 0 git)
 aice read src/app.ts                          # Compact AICE IR if <=120L (ir_quality_guard safe), else X-Ray outline
 aice read src/app.ts --raw                    # Verbatim native source escape hatch (0 IR, 0 git headers)
-aice read src/monolith.rs:outline             # >120L Monolith X-Ray with internal landmarks
+aice read src/monolith.rs:L1-L80              # Unconditional exact-source line-range escape hatch (never auto-outlined)
 aice read src/monolith.rs:bigFn@if            # Intra-function AST branch/loop/CTE focus slice
 aice read src/file.ts:fnA src/file.ts:fnB     # Batch symbols in 1 call (high-churn single-symbol read auto-adds 3-5L git log)
-aice read src/a.rs#Mod::fn src/b.rs --deps    # Dependency-ordered + cross-lang bridges (Symfony PHP<->Twig, Prisma/SQL/GraphQL) + also-in
+aice read src/a.rs#Mod::fn src/b.rs           # Auto 4Q frame: cross-lang bridges (PHP<->Twig, Prisma/SQL/GraphQL) + also-in
 
-# 3. Native-only surgical edits & per-file partial-commit --stdin batches (exit 0 all / 1 partial / 2 zero written)
+# 3. Auto-stdin native-only surgical edits & per-file partial-commit batches (exit 0 all / 1 partial / 2 zero written)
 aice splice src/engine.ts -s GameEngine.step -c $'<<<\n  this.tick += 1;\n===\n  this.tick += BONUS;\n>>>'
 
-aice splice --stdin << 'EOF'
+aice splice << 'EOF'
 === src/new_helper.ts ===
 export const BONUS = 2;
 === src/constants.ts:eof ===
@@ -202,13 +202,13 @@ aice/
 │   ├── aice-lang-registry/     # LanguageId (23 R5 + 9 R6 + Aice + PlainText), bridge DTOs & core traits
 │   ├── aice-idioms/            # Pure-Rust (std + bpe-openai) project idioms (Rules 1-4), MCP seen_idioms & boilerplate scanner
 │   ├── aice-ast-engine/        # 25 tree-sitter grammars, RD parsers, audited git_meta, PHP<->Twig/data bridges, ElementIndex & SyntaxFirewall
-│   ├── aice-aice-ir/           # Bidirectional AICE IR lexer, parser, printer, ir_quality_guard, decompile & compile
+│   ├── aice-aice-ir/           # Read-only AICE IR lexer, parser, printer, ir_quality_guard & decompile
 │   ├── aice-find-engine/       # Parallel ignore-aware walker & trigram + AST symbol fuzzy guesser
 │   ├── aice-telemetry/         # Honest bpe-openai cl100k/o200k metering, tail-sampled gains/routing ledgers & gain/analyze
-│   ├── aice-batch-read/        # Turn-First 4Q context frame, selectors, water-filling budget, topological packing & streaming search
-│   ├── aice-batch-write/       # Heredoc/JSON manifest, native-only + $idiom expand, 5-tier hunk/AST/line splicer & partial-commit (0/1/2)
+│   ├── aice-batch-read/        # Turn-First 4Q context frame, selectors, greedy 8.8KB budget & density-adaptive smart-case search
+│   ├── aice-batch-write/       # Canonical heredoc/JSON manifest, native-only + $idiom expand, 5-tier hunk/AST/line splicer & partial-commit (0/1/2)
 │   ├── aice-pipeline/          # Compile-time type-state PipelineExecutor, sealed verify/output, StdoutWriter & benchmark runner
-│   └── aice-cli/               # Thin pure-std CLI parser (14 commands, 0 new flags) + strict 2-tool MCP stdio JSON-RPC server
+│   └── aice-cli/               # Thin pure-std CLI parser (14 commands, unified cli_flags, auto-stdin splice) + slim 6+6 2-tool MCP stdio server
 ├── tests/
 │   ├── golden/                 # Frozen Wave 0 baseline (01_governance..09_anti_bypass)
 │   ├── e2e/                    # Opaque-box E2E test suite (Tiers 1–4, 222 cases incl. Turn-First T4-TF-01..07)
