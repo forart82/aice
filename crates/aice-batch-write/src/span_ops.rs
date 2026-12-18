@@ -37,6 +37,14 @@ pub(crate) fn mk_summary(
     }
 }
 
+/// Step 22_04: does the parsed file define a symbol literally named `name` (e.g. `def delete`)?
+pub(crate) fn file_defines_symbol(src: &str, lang: LanguageId, name: &str) -> bool {
+    let reg = EngineRegistry::new();
+    let Some(adapter) = reg.adapter(lang) else { return false };
+    let Ok(tree) = adapter.parse_cst(src) else { return false };
+    adapter.extract_symbols(&tree, src).iter().any(|s| s.name == name || s.qualified_name == name)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_clone(
     vf: &VirtualFile,

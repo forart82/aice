@@ -19,7 +19,7 @@ use crate::hunk::{
 use crate::hunk_match::{EnclosingContext, apply_hunk_blocks};
 use crate::imports_splice::apply_imports_splice;
 use crate::line_splice::{apply_line_range_with_idioms, parse_line_range_selector};
-use crate::span_ops::{apply_clone, apply_delete_item, mk_summary};
+use crate::span_ops::{apply_clone, apply_delete_item, file_defines_symbol, mk_summary};
 use crate::types::{BatchSpliceItem, EditSummary, VirtualFile};
 
 fn is_eof_sel(s: &str) -> bool {
@@ -87,6 +87,13 @@ pub(crate) fn apply_item_to_vfs_with_idioms(
         return Ok(mk_summary(vf, anchor.clone(), "Inserted before", out.start_line, out.end_line, String::new(), out.new_snippet));
     }
 
+    // Step 22_04: `file.py:delete` + body (or bare `--symbol eof` + body) names a real AST symbol.
+    if let Some(kw) = item.kw_symbol.as_deref()
+        && vf.existed_on_disk
+        && file_defines_symbol(&vf.current, lang, kw)
+    {
+        return ast_symbol_splice(vf, item, disp, lang, kw, idioms);
+    }
     if item.delete {
         let eof = item.symbol.as_deref().is_some_and(is_eof_sel);
         return apply_delete_item(vf, item, lang, eof);
@@ -228,8 +235,19 @@ pub(crate) fn apply_item_to_vfs_with_idioms(
     if !vf.existed_on_disk {
         return Err(format!("Source file not found: {}", item.requested_display));
     }
+    ast_symbol_splice(vf, item, disp, lang, sym_str, idioms)
+}
+
+fn ast_symbol_splice(
+    vf: &mut VirtualFile,
+    item: &BatchSpliceItem,
+    disp: &Path,
+    lang: LanguageId,
+    sym_str: &str,
+    idioms: Option<&IdiomSet>,
+) -> Result<EditSummary, String> {
     let out = apply_ast_splice_with_ctx(
-        &vf.current, vf.original_disk.as_deref(), disp, &vf.canonical, lang, eol, sym_str,
+        &vf.current, vf.original_disk.as_deref(), disp, &vf.canonical, lang, vf.eol, sym_str,
         &item.payload, false, item.preserve_docs, item.force_aice_ir, idioms,
     )?;
     vf.current = out.new_src;

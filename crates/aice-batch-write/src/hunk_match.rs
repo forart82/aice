@@ -14,6 +14,7 @@ use crate::hunk_diag::{
     disambiguate_by_hint, find_inline_collapse_ws_hits, format_ambiguous, leading_ws,
     splice_inline_span, try_multiline_inline_match,
 };
+use crate::hunk_ir::find_ir_match;
 use crate::hunk_mismatch::format_no_match;
 use crate::hunk_structural::find_structural_match;
 use crate::types::{join_lines_keep, split_lines_keep};
@@ -31,16 +32,16 @@ impl<'a> EnclosingContext<'a> {
     }
 }
 
-struct HunkEnv<'a> {
-    path: &'a Path,
-    lang: LanguageId,
-    eol: &'a str,
-    offset: usize,
-    ctx: &'a EnclosingContext<'a>,
-    has_bom: bool,
+pub(crate) struct HunkEnv<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) lang: LanguageId,
+    pub(crate) eol: &'a str,
+    pub(crate) offset: usize,
+    pub(crate) ctx: &'a EnclosingContext<'a>,
+    pub(crate) has_bom: bool,
 }
 
-fn check_firewall(
+pub(crate) fn check_firewall(
     next_lines: &[String],
     trailing_nl: bool,
     env: &HunkEnv<'_>,
@@ -52,10 +53,6 @@ fn check_firewall(
         FirewallVerdict::Valid => Ok(()),
         FirewallVerdict::Invalid { diagnostics } => Err((full_candidate, diagnostics)),
     }
-}
-
-fn passes_firewall(next_lines: &[String], trailing_nl: bool, env: &HunkEnv<'_>) -> bool {
-    check_firewall(next_lines, trailing_nl, env).is_ok()
 }
 
 fn resolve_span_hits(
@@ -73,7 +70,7 @@ fn resolve_span_hits(
         .ok_or_else(|| format_ambiguous(hits, scope_lines, env.offset, env.path))
 }
 
-type HunkMatchLines = (Vec<String>, Vec<Option<usize>>);
+pub(crate) type HunkMatchLines = (Vec<String>, Vec<Option<usize>>);
 
 fn try_apply_search(
     scope_lines: &[String],
@@ -122,7 +119,7 @@ fn try_apply_search(
                 if !is_whole_line {
                     let new_lines = splice_inline_span(line, pos, pos + needle.len(), repl, eol);
                     let (next_lines, next_orig) = replace_span(scope_lines, orig_lines, i, i + 1, new_lines);
-                    if passes_firewall(&next_lines, trailing_nl, env) {
+                    if check_firewall(&next_lines, trailing_nl, env).is_ok() {
                         return Ok(Some((next_lines, next_orig)));
                     }
                 }
@@ -190,7 +187,7 @@ fn try_apply_search(
         if let Some((s, e)) = resolve_span_hits(&t6, hint_line, scope_lines, orig_lines, env)? {
             let adapted = adapt_repl_indent(repl, &scope_lines[s..e], search, false);
             let (next_lines, next_orig) = replace_span(scope_lines, orig_lines, s, e, adapted);
-            if passes_firewall(&next_lines, trailing_nl, env) {
+            if check_firewall(&next_lines, trailing_nl, env).is_ok() {
                 return Ok(Some((next_lines, next_orig)));
             }
         }
@@ -215,7 +212,7 @@ fn try_apply_search(
             if !is_whole {
                 let new_lines = splice_inline_span(line, orig_s, orig_e, repl, eol);
                 let (next_lines, next_orig) = replace_span(scope_lines, orig_lines, i, i + 1, new_lines);
-                if passes_firewall(&next_lines, trailing_nl, env) {
+                if check_firewall(&next_lines, trailing_nl, env).is_ok() {
                     return Ok(Some((next_lines, next_orig)));
                 }
             }
@@ -231,7 +228,7 @@ fn try_apply_search(
         }
         return Ok(Some((next_lines, next_orig)));
     }
-    Ok(None)
+    find_ir_match(scope_lines, orig_lines, trailing_nl, search, repl, hint_line, env)
 }
 
 fn apply_single_hunk(

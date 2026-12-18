@@ -19,6 +19,9 @@ pub struct BatchSpliceItem {
     pub overwrite: bool,
     pub force: bool,
     pub preserve_docs: bool,
+    /// Step 22_04: keyword (`delete`/`eof`/`overwrite`/`create`) that becomes a plain AST symbol
+    /// splice when the target file defines a symbol literally named so (body present).
+    pub kw_symbol: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

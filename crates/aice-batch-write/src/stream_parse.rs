@@ -231,6 +231,7 @@ fn build_items(
         let no_rel_mods =
             mods.insert_after.is_none() && mods.insert_before.is_none() && !mods.delete;
         let (mut symbol, mut body_slice) = (symbol, body_lines.as_slice());
+        let header_sym_none = symbol.is_none();
         if symbol.is_none() && no_rel_mods {
             if mods.eof {
                 symbol = Some("eof".to_string());
@@ -253,9 +254,9 @@ fn build_items(
             }
         }
         let body = clean_body(body_slice);
-        if body.trim().eq_ignore_ascii_case("--delete") || body.trim() == "DELETE" {
-            mods.delete = true;
-        }
+        let is_del_marker = body.trim().eq_ignore_ascii_case("--delete") || body.trim() == "DELETE";
+        mods.delete |= is_del_marker;
+        let kw_symbol = mods.attached_kw.filter(|_| header_sym_none && !is_del_marker && !body.trim().is_empty());
         let is_bare_file = symbol.is_none() && mods.insert_after.is_none() && mods.insert_before.is_none() && !mods.delete;
         let final_sym = if is_bare_file && has_hunk_markers(&body) { Some(":hunk".to_string()) } else { symbol };
         let sym_lower = final_sym.as_deref().map(|s| s.trim().trim_start_matches(':').to_ascii_lowercase());
@@ -277,6 +278,7 @@ fn build_items(
             overwrite: op.overwrite || explicit_overwrite || mods.overwrite,
             force: op.force || mods.force,
             preserve_docs: mods.preserve_docs,
+            kw_symbol: kw_symbol.map(str::to_string),
         });
     }
     Ok(items)

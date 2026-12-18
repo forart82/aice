@@ -14,6 +14,9 @@ pub(crate) struct HeaderMods {
     pub clone_from: Option<String>,
     pub insert_after: Option<String>,
     pub insert_before: Option<String>,
+    /// Step 22_04: a `:delete`/`:eof`/`:overwrite`/`:create` modifier glued directly to the
+    /// target (`file.py:delete`, no whitespace) — a symbol literally named so may be meant.
+    pub attached_kw: Option<&'static str>,
 }
 
 fn strip_flag_arg(s: &str, flag: &str) -> Option<(String, String)> {
@@ -109,7 +112,13 @@ fn strip_mods(
         ] {
             if lower.ends_with(suf) && cur.len() > suf.len() {
                 let prefix = &cur[..cur.len() - suf.len()];
-                if matches!(suf, ":delete" | ":overwrite" | ":create" | ":eof")
+                let is_kw = matches!(suf, ":delete" | ":overwrite" | ":create" | ":eof");
+                // Step 22_04 (lockstep with governance `heredoc_targets.rs`): `Store::delete`,
+                // `Buf::eof` are qualified symbols, never modifiers.
+                if is_kw && prefix.ends_with(':') {
+                    continue;
+                }
+                if is_kw
                     || prefix.ends_with(|c: char| c.is_ascii_whitespace())
                     || (cur.starts_with("===") && prefix.ends_with("==="))
                 {
@@ -120,6 +129,9 @@ fn strip_mods(
                         ":create" => mods.create = true,
                         ":eof" => mods.eof = true,
                         _ => mods.preserve_docs = false,
+                    }
+                    if is_kw && !prefix.ends_with(|c: char| c.is_whitespace() || c == '=') {
+                        mods.attached_kw = Some(&suf[1..]);
                     }
                     cur = prefix.trim_end().to_string();
                     break;

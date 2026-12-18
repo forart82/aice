@@ -10,6 +10,7 @@ mod hunk_adapt;
 mod hunk_clean;
 mod hunk_diag;
 mod hunk_fence;
+mod hunk_ir;
 pub mod hunk_match;
 mod hunk_mismatch;
 mod hunk_structural;

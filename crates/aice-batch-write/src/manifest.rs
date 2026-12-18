@@ -81,6 +81,13 @@ fn make_single_item(
         && !delete
         && op.insert_after.is_none()
         && op.insert_before.is_none();
+    // Step 22_04: bare `--symbol create|overwrite|eof|delete` + code body may name a real AST
+    // symbol; `:create`/`:eof` (colon-prefixed) or explicit flags force file-mode semantics.
+    let kw_symbol = symbol
+        .as_deref()
+        .filter(|s| matches!(*s, "create" | "overwrite" | "eof" | "delete"))
+        .filter(|_| !delete && !op.create && !op.overwrite && !payload.trim().is_empty())
+        .map(str::to_string);
     BatchSpliceItem {
         requested_display: path.display().to_string(),
         file_path: path.to_path_buf(),
@@ -96,5 +103,6 @@ fn make_single_item(
         overwrite: op.overwrite || explicit_overwrite,
         force: op.force,
         preserve_docs: op.preserve_docs,
+        kw_symbol,
     }
 }

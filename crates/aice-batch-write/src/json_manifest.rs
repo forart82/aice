@@ -100,6 +100,10 @@ fn parse_edit_obj(
     let overwrite = bool_field(map, &["overwrite"])?.unwrap_or(op.overwrite);
     let force = bool_field(map, &["force"])?.unwrap_or(op.force);
     let preserve_docs = bool_field(map, &["preserveDocs", "preserve_docs"])?.unwrap_or(op.preserve_docs);
+    let kw_symbol = symbol
+        .clone()
+        .filter(|s| matches!(s.as_str(), "create" | "overwrite" | "eof" | "delete"))
+        .filter(|_| !delete && !create && !overwrite && !payload.trim().is_empty());
     Ok(BatchSpliceItem {
         requested_display: file_path.display().to_string(),
         file_path,
@@ -115,6 +119,7 @@ fn parse_edit_obj(
         overwrite,
         force,
         preserve_docs,
+        kw_symbol,
     })
 }
 
