@@ -34,7 +34,8 @@ fn strip_heredoc_modifiers(raw: &str) -> &str {
         for sfx in [":delete", ":overwrite", ":create", ":eof", "@replace-docs", "--force"] {
             if lower.ends_with(sfx) && cur.len() > sfx.len() {
                 let pfx = &cur[..cur.len() - sfx.len()];
-                let ok_sep = matches!(sfx, ":delete" | ":overwrite" | ":create" | ":eof");
+                // `Store::delete` / `Buf::eof` are symbols (lockstep with aice-batch-write strip_mods).
+                let ok_sep = matches!(sfx, ":delete" | ":overwrite" | ":create" | ":eof") && !pfx.ends_with(':');
                 if ok_sep || pfx.ends_with(|c: char| c.is_ascii_whitespace()) || pfx.ends_with("===") {
                     cur = pfx.trim_end();
                     break;
@@ -48,7 +49,7 @@ fn strip_heredoc_modifiers(raw: &str) -> &str {
     cur
 }
 
-pub(crate) fn parse_heredoc_header_line(trimmed: &str) -> Option<&str> {
+pub fn parse_heredoc_header_line(trimmed: &str) -> Option<&str> {
     let header = strip_heredoc_modifiers(trimmed);
     if header.is_empty() || header.bytes().all(|b| b == b'=') { return None; }
     let eq_l = header.bytes().take_while(|&b| b == b'=').count();

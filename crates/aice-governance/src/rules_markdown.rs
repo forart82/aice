@@ -14,10 +14,11 @@ pub const MANDATORY_AGENT_RULES_CLI_MARKDOWN: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " -->\n",
     "## AICE\n",
-    "- Gate: `aice.config.json` (do NOT read it first); `aice disable`/`enable`; `aice agents hook`.\n",
-    "- ONLY `aice` (`read`/`search`/`find`/`splice`/`verify`); no native/`cat`/`sed`/`grep`/`find`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`)/call (`aice read a.rs b.rs`, `a.rs:sym`, `a.rs:L1-L80`, `a.rs:outline`, `aice search <pat>`, `aice find`); 5+: parallel `aice read` (no `output.txt`). `[ir:read-only]`/opt-in idioms: no IR in splice.\n",
-    "- Splice: 1 `aice splice << 'EOF'` for 2-4 files (`=== a.rs ===`+`<<<\\nold\\n===\\nnew\\n>>>`, `:sym`/`:eof`/`:overwrite`/`:delete`, NEVER wrap full replacements in `<<< >>>`) && `aice verify \"<test_cmd>\"`.\n",
+    "- Gate: aice.config.json (do NOT read it first); aice disable/enable; aice agents hook.\n",
+    "- ONLY aice (read/search/find/splice/verify); no native/cat/sed/grep/find/python3. Binary (.png/.pdf) or outside (../): use native read_file.\n",
+    "- Turn-First: read all targets in parallel upfront (no re-reads); plan all edits upfront.\n",
+    "- Read: 2-4 targets (`<8KB`)/call (aice read a.rs b.rs, a.rs:sym, a.rs:L1-L80, a.rs:outline, aice search <pat>, aice find); 5+: parallel `aice read` (no output.txt).\n",
+    "- Splice native code: 1 `aice splice << 'EOF'` for 2-4 files (=== a.rs === + <<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:overwrite/:delete, NEVER wrap full replacements in `<<< >>>`); 5+ files: parallel batched calls; then `aice verify \"<test_cmd>\"`.\n",
     "<!-- AICE:END -->"
 );
 
@@ -26,10 +27,11 @@ pub const MANDATORY_AGENT_RULES_MCP_MARKDOWN: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " -->\n",
     "## AICE\n",
-    "- Gate: `aice.config.json` (do NOT read it first); `enabled:false`; `aice agents hook`.\n",
-    "- ONLY MCP `aice_read`/`aice_splice`; no native/`cat`/`sed`/`grep`/`find`/`python3`. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`) (`aice_read({paths:[\"a.rs\",\"b.rs\"]})`, `{path:\"dir/\"}`, `{glob:\"*.rs\"}`, `{search:\"pat\"}`, `symbol`, `lines:\"1-80\"`, `a.rs:outline`); 5+: parallel `aice_read` (no `output.txt`). `[ir:read-only]`/opt-in idioms: no IR in splice.\n",
-    "- Splice: 1 `aice_splice` call for 2-4 files (`{code:\"=== a.rs ===\\n<<<\\nold\\n===\\nnew\\n>>>\\n=== b.rs ===\"}`, `{filePath,code}`, `:sym`/`:eof`/`:delete`, `=== a.rs:overwrite ===`, NEVER wrap full replacements in `<<< >>>`).\n",
+    "- Gate: aice.config.json (do NOT read it first); enabled:false; aice agents hook.\n",
+    "- ONLY MCP aice_read/aice_splice; no native/cat/sed/grep/find/python3. Binary (.png/.pdf) or outside (../): use native read_file.\n",
+    "- Turn-First: read all targets in parallel upfront (no re-reads); plan all edits upfront.\n",
+    "- Read: 2-4 targets (`<8KB`) (aice_read({paths:[\"a.rs\",\"b.rs\"]}), {path:\"dir/\"}, {glob:\"*.rs\"}, {search:\"pat\"}, symbol, lines:\"1-80\", a.rs:outline); 5+: parallel aice_read (no output.txt).\n",
+    "- Splice native code: 1 `aice_splice` call for 2-4 files ({code:\"=== a.rs ===\\n<<<\\nold\\n===\\nnew\\n>>>\\n=== b.rs ===\"}, {filePath,code}, :sym/:eof/:delete, === a.rs:overwrite ===, NEVER wrap full replacements in `<<< >>>`); 5+ files: parallel aice_splice calls, then verify.\n",
     "<!-- AICE:END -->"
 );
 
@@ -46,10 +48,11 @@ pub const MANDATORY_AGENT_RULES_MARKDOWN: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " -->\n",
     "## AICE\n",
-    "- Gate: aice.config.json (do NOT read it first); aice disable/enable; aice agents hook.\n",
-    "- ONLY aice (read/search/find/splice/verify) or MCP (aice_read/aice_splice); no native/cat/sed/grep/find/python3. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`) (aice_read({paths:[\"a.rs\"]}), {path:\"dir/\"}, {glob:\"*.rs\"}, aice read a.rs:sym, aice find); 5+ targets: parallel `aice_read`/`aice read` (no output.txt). [ir:read-only]/opt-in idioms: no IR in splice.\n",
-    "- Splice: 2-4 files (aice_splice({code:...}), {filePath,code}, 1 `aice splice << 'EOF'` && aice verify \"<test_cmd>\"); === a.rs === + <<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:overwrite (NEVER wrap full replacements in `<<< >>>`).\n",
+    "- Gate: aice.config.json (do NOT read it first); aice agents hook.\n",
+    "- ONLY aice (read/search/find/splice/verify) or MCP; no native/cat/sed/grep/find/python3. Binary (.png/.pdf) or outside (../): use native read_file.\n",
+    "- Turn-First: read all targets in parallel upfront (no re-reads); plan all edits upfront.\n",
+    "- Read: 2-4 targets (`<8KB`) (aice_read({paths:[\"a.rs\"]}), {path:\"dir/\"}, {glob:\"*.rs\"}, aice read a.rs:sym); 5+ targets: parallel `aice_read`/`aice read` (no output.txt).\n",
+    "- Splice native code: 2-4 files (aice_splice({code:...}), {filePath,code}, 1 `aice splice << 'EOF'`); 5+ files: parallel calls; then aice verify \"<test_cmd>\". === a.rs === <<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:overwrite. NEVER wrap full replacements in `<<< >>>`.\n",
     "<!-- AICE:END -->"
 );
 
@@ -62,10 +65,11 @@ pub const ALWAYS_ON_AICE_RULE_FILE: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " -->\n",
     "## AICE\n",
-    "- Gate: aice.config.json (do NOT read it first); aice disable/enable; aice agents hook.\n",
-    "- ONLY aice (read/search/find/splice/verify) or MCP (aice_read/aice_splice); no native/cat/sed/grep/find/python3. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Read: 2-4 targets (`<8KB`) (aice_read({paths:[\"a.rs\"]}), {path:\"dir/\"}, {glob:\"*.rs\"}, aice read a.rs:sym, aice find); 5+ targets: parallel `aice_read`/`aice read` (no output.txt). [ir:read-only]/opt-in idioms: no IR in splice.\n",
-    "- Splice: 2-4 files (aice_splice({code:...}), {filePath,code}, 1 `aice splice << 'EOF'` && aice verify \"<test_cmd>\"); === a.rs === + <<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:overwrite (NEVER wrap full replacements in `<<< >>>`).\n",
+    "- Gate: aice.config.json (do NOT read it first); aice agents hook.\n",
+    "- ONLY aice (read/search/find/splice/verify) or MCP; no native/cat/sed/grep/find/python3. Binary (.png/.pdf) or outside (../): use native read_file.\n",
+    "- Turn-First: read all targets in parallel upfront (no re-reads); plan all edits upfront.\n",
+    "- Read: 2-4 targets (`<8KB`) (aice_read({paths:[\"a.rs\"]}), {path:\"dir/\"}, {glob:\"*.rs\"}, aice read a.rs:sym); 5+ targets: parallel `aice_read`/`aice read` (no output.txt).\n",
+    "- Splice native code: 2-4 files (aice_splice({code:...}), {filePath,code}, 1 `aice splice << 'EOF'`); 5+ files: parallel calls; then aice verify \"<test_cmd>\". === a.rs === <<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:overwrite. NEVER wrap full replacements in `<<< >>>`.\n",
     "<!-- AICE:END -->\n"
 );
 

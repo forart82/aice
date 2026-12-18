@@ -439,8 +439,9 @@ fn target_spec_allows_regex_and_range_dots_while_blocking_traversal_and_verify_r
         MANDATORY_AGENT_RULES_MARKDOWN,
         ALWAYS_ON_AICE_RULE_FILE,
     ] {
-        assert!(doc.contains("[ir:read-only]"), "missing [ir:read-only] note in: {doc}");
-        assert!(doc.contains("opt-in idioms"), "missing opt-in idioms note in: {doc}");
+        // Step 22_05: alarmist `[ir:read-only]` wording retired; native-only splice stated calmly.
+        assert!(!doc.contains("[ir:read-only]"), "alarmist [ir:read-only] wording must be gone: {doc}");
+        assert!(doc.contains("Splice native code"), "missing native-code splice note in: {doc}");
         assert!(doc.contains("aice agents hook"), "missing pure-Rust hook note in: {doc}");
     }
     assert!(MANDATORY_AGENT_RULES_MARKDOWN.contains("{path:\"dir/\"}"));
