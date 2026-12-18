@@ -85,28 +85,26 @@ fn parse_write_op(
     }
 
     if delete.is_some() && code.as_deref().is_some_and(|c| !c.trim().is_empty()) {
-        return Err((
-            -32602,
-            "Conflicting arguments for aice_splice: cannot combine 'code' and 'delete'".into(),
-        ));
+        return Err((-32602, "Conflicting arguments for aice_splice: cannot combine 'code' and 'delete'".into()));
     }
     if code.is_none() && delete.is_none() {
         let msg = match &path {
-            Some(p) => format!(
-                "aice_splice requires 'code' (hunks/content) or 'delete' for target '{}'",
-                p.display()
-            ),
-            None => "aice_splice requires 'code' (single-file or === file === batch) or 'filePath' with 'delete'"
-                .to_string(),
+            Some(p) => format!("aice_splice requires 'code' (hunks/content) or 'delete' for target '{}'", p.display()),
+            None => "aice_splice requires 'code' (single-file or === file === batch) or 'filePath' with 'delete'".into(),
         };
         return Err((-32602, msg));
     }
     if delete.is_some() && path.is_none() {
-        return Err((
-            -32602,
-            "aice_splice with 'delete' requires 'filePath' (or use 'code' with '=== file:delete ===')"
-                .into(),
-        ));
+        return Err((-32602, "aice_splice with 'delete' requires 'filePath' (or use 'code' with '=== file:delete ===')".into()));
+    }
+    if delete.as_deref() == Some("") {
+        let t = path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "<file>".into());
+        return Err((-32602, format!(
+            "aice_splice \"delete\": true requires \"symbol\" (e.g. \"filePath\": \"{t}\", \"symbol\": \"MyFn\", \"delete\": true) or a \":Lstart-Lend\" selector; for whole-file truncate/clear, pass \"code\": \"=== {t}:delete --force ===\\n\""
+        )));
+    }
+    if path.is_none() && let Some(c) = code.as_deref() && !starts_with_heredoc_header_for(c, None) {
+        return Err((-32602, "aice_splice requires \"filePath\" (for single-file edits) or a multi-file \"=== <file> ===\\n...\" heredoc in \"code\"".into()));
     }
 
     let mut create = false;

@@ -191,3 +191,53 @@ fn s23_mcp_unknown_arg_hints_for_raw_and_nested_wrapper_keys() {
     );
     assert_eq!(CANONICAL_MCP_TOOLS_JSON.len(), 659);
 }
+
+#[test]
+fn s23_mcp_splice_missing_target_and_bare_delete_emit_mcp_accurate_errors() {
+    let dir = TempDir::new("mcp_splice_ux");
+    dir.write("aice.config.json", "{\"enabled\": true}\n");
+    dir.write("src/a.rs", "pub fn keep() -> i32 { 1 }\n");
+
+    let (code, frames) = run_mcp(
+        dir.path(),
+        &[
+            // 1. Missing filePath & non-heredoc code: must emit MCP-accurate -32602 without leaking CLI flags
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_splice","arguments":{"code":"<<<\nold\n===\nnew\n>>>"}}}"#,
+            // 2. Bare delete: true without symbol/selector: must reject -32602 with MCP-accurate hint & preserve disk
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_splice","arguments":{"filePath":"src/a.rs","delete":true}}}"#,
+        ],
+        &[],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(frames.len(), 2);
+
+    let err1 = frames[0].as_object().and_then(|o| o.get("error")).and_then(JsonValue::as_object)
+        .expect("missing filePath + non-heredoc code must return -32602 JSON-RPC error");
+    assert_eq!(err1.get("code").and_then(JsonValue::as_i64), Some(-32602));
+    let msg1 = err1.get("message").and_then(JsonValue::as_str).unwrap();
+    assert!(msg1.contains("\"filePath\"") && msg1.contains("=== <file> ==="), "unexpected msg1: {msg1}");
+    for leaked in ["--batch", "--edits", "--code"] {
+        assert!(!msg1.contains(leaked), "MCP error leaked CLI flag {leaked}: {msg1}");
+    }
+
+    let err2 = frames[1].as_object().and_then(|o| o.get("error")).and_then(JsonValue::as_object)
+        .expect("bare delete:true without symbol must return -32602 JSON-RPC error");
+    assert_eq!(err2.get("code").and_then(JsonValue::as_i64), Some(-32602));
+    let msg2 = err2.get("message").and_then(JsonValue::as_str).unwrap();
+    assert!(
+        msg2.contains("\"delete\": true") && msg2.contains("\"symbol\"") && msg2.contains(":Lstart-Lend") && msg2.contains(":delete --force ==="),
+        "unexpected msg2: {msg2}"
+    );
+    assert_eq!(fs::read_to_string(dir.path().join("src/a.rs")).unwrap(), "pub fn keep() -> i32 { 1 }\n");
+
+    // 3. Positive control: whole-file truncate via heredoc `:delete --force` still succeeds cleanly
+    let (code3, frames3) = run_mcp(
+        dir.path(),
+        &[r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_splice","arguments":{"code":"=== src/a.rs:delete --force ===\n"}}}"#],
+        &[],
+    );
+    assert_eq!(code3, 0);
+    assert!(frames3[0].as_object().and_then(|o| o.get("error")).is_none(), "unexpected error: {:?}", frames3[0]);
+    assert_eq!(fs::read_to_string(dir.path().join("src/a.rs")).unwrap(), "");
+    assert_eq!(CANONICAL_MCP_TOOLS_JSON.len(), 659);
+}
