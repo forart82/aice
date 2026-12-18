@@ -39,11 +39,13 @@ from benchmarks.runner.gemini_driver import parse_stream_and_audit  # noqa: E402
 from benchmarks.runner.parity import prepare_session_transcripts_dir  # noqa: E402
 from benchmarks.stress_arena import run_arena  # noqa: E402
 from benchmarks.stress_arena.analyzer import (  # noqa: E402
+    _deduplicate_bug_candidates,
     analyze_arena,
     analyze_session,
     attribute_repair_turns,
     classify_error_record,
     compute_latency_stats,
+    extract_bug_candidates,
 )
 from benchmarks.stress_arena.matrix import (  # noqa: E402
     DEFAULT_ARENA_ROOT,
@@ -64,6 +66,7 @@ from benchmarks.stress_arena.oracles import (  # noqa: E402
 )
 from benchmarks.stress_arena.preflight import (  # noqa: E402
     DEFAULT_REPO_ROOT,
+    PreflightTargetStatus,
     check_target_toolchain,
     clean_arena_root,
     ensure_arena_root,
@@ -74,23 +77,15 @@ from benchmarks.stress_arena.session_driver import (  # noqa: E402
     _extract_conversation_id_from_stream,
     build_isolated_subprocess_env,
     extract_tool_latencies_from_stream,
+    find_host_telemetry_leaks,
     init_arena_git_repo,
+    run_program_session,
+    snapshot_telemetry_offsets,
     validate_conversation_id,
 )
 from benchmarks.stress_arena.specs import SPECS, get_spec  # noqa: E402
 
 RUN_ARENA_SCRIPT = _REPO_ROOT / "benchmarks" / "stress_arena" / "run_arena.py"
-
-
-def _snapshot_dir(root: Path) -> dict[str, tuple[int, int]]:
-    if not root.is_dir():
-        return {}
-    snap: dict[str, tuple[int, int]] = {}
-    for p in sorted(root.rglob("*")):
-        if p.is_file():
-            st = p.stat()
-            snap[str(p.relative_to(root))] = (st.st_size, st.st_mtime_ns)
-    return snap
 
 
 # ===========================================================================
@@ -2089,7 +2084,7 @@ class TestSessionUniquenessAndLatency:
     def test_init_git_repo_and_provision_arm_isolation(self, tmp_path: Path) -> None:
         aice_bin = resolve_aice_bin()
         host_tel = Path.home() / ".aice" / "telemetry"
-        host_before = _snapshot_dir(host_tel)
+        host_before = snapshot_telemetry_offsets(host_tel)
 
         program_dir = tmp_path / "prog_iso"
         meta_dir = tmp_path / "meta_iso"
@@ -2114,7 +2109,196 @@ class TestSessionUniquenessAndLatency:
         env = build_isolated_subprocess_env(arm_prov, aice_bin)
         assert Path(env["AICE_TELEMETRY_DIR"]).resolve().is_relative_to(meta_dir.resolve())
         assert Path(env["AICE_AGENT_HOME"]).resolve().is_relative_to(meta_dir.resolve())
-        assert _snapshot_dir(host_tel) == host_before
+        assert find_host_telemetry_leaks(host_tel, host_before, [program_dir, meta_dir]) == []
+
+    def test_telemetry_offset_leak_detector_tolerates_concurrent_writes_and_catches_leaks(
+        self, tmp_path: Path
+    ) -> None:
+        fake_host_tel = tmp_path / "host_telemetry"
+        fake_host_tel.mkdir(parents=True, exist_ok=True)
+        isolated_ws = tmp_path / "isolated_probe_ws"
+        isolated_ws.mkdir(parents=True, exist_ok=True)
+
+        # Pre-existing records BEFORE snapshot (even mentioning isolated_ws) must NOT trigger a leak
+        (fake_host_tel / "routing.jsonl").write_text(
+            json.dumps({"projectRoot": str(isolated_ws), "routing": "fallback"}) + "\n",
+            encoding="utf-8",
+        )
+        (fake_host_tel / "gains.jsonl").write_text(
+            json.dumps({"r": "/unrelated/prior", "f": "a.py"}) + "\n",
+            encoding="utf-8",
+        )
+        (fake_host_tel / "errors.jsonl").write_text(
+            json.dumps({"projectRoot": "/unrelated/prior", "errorMessage": "old"}) + "\n",
+            encoding="utf-8",
+        )
+
+        before = snapshot_telemetry_offsets(fake_host_tel)
+
+        # Concurrent unrelated writes (plus a sibling prefix dir) MUST be ignored
+        with (fake_host_tel / "routing.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"projectRoot": "/concurrent/agy/session", "tool": "read_file"}) + "\n")
+            f.write(json.dumps({"projectRoot": f"{isolated_ws}_sibling", "tool": "read_file"}) + "\n")
+        with (fake_host_tel / "gains.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"r": "/concurrent/agy/session", "f": "x.rs"}) + "\n")
+        assert find_host_telemetry_leaks(fake_host_tel, before, [isolated_ws]) == []
+
+        # Leak in routing.jsonl MUST be caught
+        with (fake_host_tel / "routing.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"projectRoot": str(isolated_ws), "tool": "run_command"}) + "\n")
+        routing_leaks = find_host_telemetry_leaks(fake_host_tel, before, [isolated_ws])
+        assert len(routing_leaks) == 1
+        assert "routing.jsonl" in routing_leaks[0]
+
+        # Leak in gains.jsonl ("r" field) MUST be caught
+        before_gains = snapshot_telemetry_offsets(fake_host_tel)
+        with (fake_host_tel / "gains.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"r": str(isolated_ws), "f": "src/app.py", "o": "read"}) + "\n")
+        gains_leaks = find_host_telemetry_leaks(fake_host_tel, before_gains, [isolated_ws])
+        assert len(gains_leaks) == 1
+        assert "gains.jsonl" in gains_leaks[0]
+
+        # Leak in errors.jsonl ("projectRoot" field) MUST be caught
+        before_errors = snapshot_telemetry_offsets(fake_host_tel)
+        with (fake_host_tel / "errors.jsonl").open("a", encoding="utf-8") as f:
+            f.write(
+                json.dumps({"projectRoot": str(isolated_ws), "filePath": "app.py", "errorMessage": "boom"}) + "\n"
+            )
+        errors_leaks = find_host_telemetry_leaks(fake_host_tel, before_errors, [isolated_ws])
+        assert len(errors_leaks) == 1
+        assert "errors.jsonl" in errors_leaks[0]
+
+        # Newly created .jsonl file referencing isolated_ws MUST be caught
+        before_new = snapshot_telemetry_offsets(fake_host_tel)
+        (fake_host_tel / "extra.jsonl").write_text(
+            json.dumps({"path": str(isolated_ws / "main.py")}) + "\n",
+            encoding="utf-8",
+        )
+        new_leaks = find_host_telemetry_leaks(fake_host_tel, before_new, [isolated_ws])
+        assert len(new_leaks) == 1
+        assert "extra.jsonl" in new_leaks[0]
+
+    def test_init_git_repo_excludes_build_artifacts_and_session_finalizes_on_unexpected_exception(
+        self, tmp_path: Path
+    ) -> None:
+        # 1. Verify .git/info/exclude blocks standard build artifacts and is idempotent
+        program_dir = tmp_path / "prog_excludes"
+        init_arena_git_repo(program_dir)
+        init_arena_git_repo(program_dir)  # second call must not duplicate exclude lines
+
+        exclude_file = program_dir / ".git" / "info" / "exclude"
+        exclude_lines = [ln.strip() for ln in exclude_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        expected_ignores = (
+            "target/",
+            "bin/",
+            "obj/",
+            "build/",
+            "dist/",
+            "node_modules/",
+            "__pycache__/",
+            "*.o",
+            "*.class",
+            ".pytest_cache/",
+        )
+        for pat in expected_ignores:
+            assert exclude_lines.count(pat) == 1, f"expected exact single {pat!r} in .git/info/exclude"
+
+        # Create real source files + every ignored artifact pattern
+        (program_dir / "src").mkdir(parents=True, exist_ok=True)
+        (program_dir / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+        (program_dir / "Cargo.toml").write_text('[package]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
+        ignored_artifacts = [
+            program_dir / "target" / "release" / "app",
+            program_dir / "bin" / "app",
+            program_dir / "obj" / "Debug" / "app.dll",
+            program_dir / "build" / "app.jar",
+            program_dir / "dist" / "bundle.js",
+            program_dir / "node_modules" / "pkg" / "index.js",
+            program_dir / "__pycache__" / "mod.cpython-312.pyc",
+            program_dir / ".pytest_cache" / "v" / "cache",
+            program_dir / "src" / "helper.o",
+            program_dir / "Main.class",
+        ]
+        for art in ignored_artifacts:
+            art.parent.mkdir(parents=True, exist_ok=True)
+            art.write_bytes(b"\x7fELF" + b"\x00" * 1024)
+
+        subprocess.run(["git", "add", "-A"], cwd=program_dir, check=True, capture_output=True, text=True)
+        subprocess.run(
+            ["git", "commit", "--allow-empty", "-m", "phase1-verified"],
+            cwd=program_dir,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        p1_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=program_dir, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        tracked = set(
+            subprocess.run(
+                ["git", "ls-tree", "-r", "--name-only", "HEAD"],
+                cwd=program_dir,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.splitlines()
+        )
+        assert tracked == {"Cargo.toml", "src/main.rs"}
+
+        # Phase 2 mutates both ignored binaries and src/main.rs -> diff --stat must only list src/main.rs
+        (program_dir / "target" / "release" / "app").write_bytes(b"\x7fELF" + b"\x01" * 2048)
+        (program_dir / "bin" / "app").write_bytes(b"\x7fELF" + b"\x02" * 2048)
+        (program_dir / "src" / "main.rs").write_text('fn main() { println!("v2"); }\n', encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=program_dir, check=True, capture_output=True, text=True)
+        subprocess.run(
+            ["git", "commit", "--allow-empty", "-m", "phase2-verified"],
+            cwd=program_dir,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        diff_stat = subprocess.run(
+            ["git", "diff", "--stat", f"{p1_sha}..HEAD"],
+            cwd=program_dir,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        assert "src/main.rs" in diff_stat
+        assert "target/" not in diff_stat
+        assert "bin/" not in diff_stat
+
+        # 2. Verify unexpected non-SessionInvariantError exception still calls _finalize_and_save
+        aice_bin = resolve_aice_bin()
+        host_tel = Path.home() / ".aice" / "telemetry"
+        host_before = snapshot_telemetry_offsets(host_tel)
+        crash_prog = tmp_path / "crash_prog"
+        crash_meta = tmp_path / "crash_meta"
+        missing_agy = str(tmp_path / "nonexistent_agy_binary_xyz")
+        with pytest.raises(FileNotFoundError):
+            run_program_session(
+                program_dir=crash_prog,
+                meta_dir=crash_meta,
+                spec=get_spec("ledger"),
+                target=get_target("python"),
+                arm="gemini_aice_cli",
+                model=PINNED_MODEL,
+                aice_bin=aice_bin,
+                seen_conversation_ids=set(),
+                max_repair_turns=0,
+                turn_timeout_s=10,
+                backend="conversation_resume",
+                manage_mcp_guard=False,
+                agy_bin=missing_agy,
+            )
+        result_file = crash_meta / "session_result.json"
+        assert result_file.is_file()
+        assert (crash_meta / "combined_stream.jsonl").is_file()
+        saved = json.loads(result_file.read_text(encoding="utf-8"))
+        assert saved["phase1_passed"] is False
+        assert saved["phase2_passed"] is False
+        assert saved["error"] and missing_agy in saved["error"]
+        assert find_host_telemetry_leaks(host_tel, host_before, [crash_prog, crash_meta]) == []
 
 
 # ===========================================================================
@@ -2126,7 +2310,7 @@ class TestIsolatedTelemetryAndParity:
     def test_real_aice_ops_isolated_telemetry_and_parity_positive_and_negative(self, tmp_path: Path) -> None:
         aice_bin = resolve_aice_bin()
         host_tel = Path.home() / ".aice" / "telemetry"
-        host_before = _snapshot_dir(host_tel)
+        host_before = snapshot_telemetry_offsets(host_tel)
 
         arena = ensure_arena_root(tmp_path / "parity_arena")
         run_id = "python__ledger__gemini_aice_cli"
@@ -2176,9 +2360,10 @@ class TestIsolatedTelemetryAndParity:
         assert s_proc.returncode == 0, s_proc.stderr
         assert "return (a + b)" in app_py.read_text(encoding="utf-8")
 
-        # Verify real isolated telemetry was written ONLY in tmp telemetry_dir, ZERO writes to host ~/.aice/telemetry/
+        # Verify real isolated telemetry was written ONLY in tmp telemetry_dir, ZERO leaks to host ~/.aice/telemetry/
         assert (telemetry_dir / "gains.jsonl").is_file()
-        assert _snapshot_dir(host_tel) == host_before
+        assert (telemetry_dir / "gains.jsonl").stat().st_size > 0
+        assert find_host_telemetry_leaks(host_tel, host_before, [arena, program_dir, meta_dir]) == []
 
         # Build aligned stream matching the exact 2 direct `aice` CLI ops
         conv_id = "11111111-2222-4333-8444-555555555551"
@@ -2214,12 +2399,11 @@ class TestIsolatedTelemetryAndParity:
                 "event": "result",
                 "result": {
                     "conversation_id": conv_id,
-                    "stats": {
-                        "usage": {
-                            "input_tokens": 1200,
-                            "cache_read_input_tokens": 800,
-                            "output_tokens": 250,
-                        }
+                    "usage": {
+                        "input_tokens": 1200,
+                        "cache_read_tokens": 800,
+                        "output_tokens": 250,
+                        "total_tokens": 2250,
                     },
                 },
             }),
@@ -2234,6 +2418,9 @@ class TestIsolatedTelemetryAndParity:
             arm_prov.mcp_schema_bpe_cl100k,
             routing_log_path=routing_path,
         )
+        assert combined_parsed["provider_usage"]["uncached_input_tokens"] == 1200
+        assert combined_parsed["provider_usage"]["cache_read_tokens"] == 800
+        assert combined_parsed["provider_usage"]["output_tokens"] == 250
 
         session_dict = {
             "run_id": run_id,
@@ -2280,7 +2467,7 @@ class TestIsolatedTelemetryAndParity:
         assert analyzed_ok["cli_audits"]["analyze"]["ok"] is True
         assert analyzed_ok["parity"]["parity_ok"] is True, analyzed_ok["parity"]["mismatches"]
         assert analyzed_ok["parity"]["mismatches"] == []
-        assert _snapshot_dir(host_tel) == host_before
+        assert find_host_telemetry_leaks(host_tel, host_before, [arena, program_dir, meta_dir]) == []
 
         # Also verify an actual failing `aice splice` logs to isolated errors.jsonl, not host ~/.aice/telemetry/
         bad_splice = subprocess.run(
@@ -2294,7 +2481,8 @@ class TestIsolatedTelemetryAndParity:
         )
         assert bad_splice.returncode != 0
         assert (telemetry_dir / "errors.jsonl").is_file()
-        assert _snapshot_dir(host_tel) == host_before
+        assert (telemetry_dir / "errors.jsonl").stat().st_size > 0
+        assert find_host_telemetry_leaks(host_tel, host_before, [arena, program_dir, meta_dir]) == []
 
         # NEGATIVE parity check: unlogged extra real `aice read` + failing splice NOT reflected in combined_parsed_stream!
         extra_read = subprocess.run(
@@ -2310,7 +2498,7 @@ class TestIsolatedTelemetryAndParity:
         assert analyzed_mismatch["parity"]["parity_ok"] is False
         assert len(analyzed_mismatch["parity"]["mismatches"]) >= 1
         assert any("directOps" in m for m in analyzed_mismatch["parity"]["mismatches"])
-        assert _snapshot_dir(host_tel) == host_before
+        assert find_host_telemetry_leaks(host_tel, host_before, [arena, program_dir, meta_dir]) == []
 
 
 # ===========================================================================
@@ -2646,7 +2834,7 @@ class TestLatencyRepairAndBugMining:
     def test_error_classification_and_repair_attribution_and_dedup_reports(self, tmp_path: Path) -> None:
         aice_bin = resolve_aice_bin()
         host_tel = Path.home() / ".aice" / "telemetry"
-        host_before = _snapshot_dir(host_tel)
+        host_before = snapshot_telemetry_offsets(host_tel)
 
         assert classify_error_record({"errorMessage": "SyntaxFirewall rejected edit"}) == "syntax_firewall"
         assert classify_error_record({"errorMessage": "hunk #1/1 search block did not match"}) == "hunk_mismatch"
@@ -2654,7 +2842,7 @@ class TestLatencyRepairAndBugMining:
 
         arena = _populate_fixture_arena(tmp_path / "fixture_arena", aice_bin)
         summary = analyze_arena(arena, aice_bin)
-        assert _snapshot_dir(host_tel) == host_before
+        assert find_host_telemetry_leaks(host_tel, host_before, [arena]) == []
 
         by_rid = {s["run_id"]: s for s in summary["sessions"]}
         bad = by_rid["rust__ledger__gemini_aice_cli"]
@@ -2686,12 +2874,16 @@ class TestLatencyRepairAndBugMining:
         assert worst["highest_aice_caused_repair_turns"]["run_id"] == "rust__ledger__gemini_aice_cli"
         assert summary["ranked_run_ids"][0] == "rust__ledger__gemini_aice_cli"
 
-        # Verify deduplicated bug candidates collapse duplicate SyntaxFirewall records
+        # Verify deduplicated bug candidates collapse duplicate SyntaxFirewall records without cross-source double count
         deduped = summary["deduplicated_bug_candidates"]
         cats = {c["category"]: c for c in deduped}
         assert "syntax_firewall" in cats
-        assert cats["syntax_firewall"]["count"] >= 2  # L5 + L9 + stream collapsed into one signature
+        # Fixture has L5 + L9 in errors.jsonl and L5 mirrored in combined_stream.jsonl -> exact count=2, NOT 3
+        assert cats["syntax_firewall"]["count"] == 2
+        assert cats["syntax_firewall"]["sources"] == ["errors.jsonl", "combined_stream.jsonl"]
         assert "hunk_mismatch" in cats
+        assert cats["hunk_mismatch"]["count"] == 1
+        assert cats["hunk_mismatch"]["sources"] == ["errors.jsonl"]
         assert "hunk_ambiguous" in cats
         assert "output_spill" in cats
         assert "pub fn post_entry" in cats["syntax_firewall"]["file_snippet"]
@@ -2706,6 +2898,127 @@ class TestLatencyRepairAndBugMining:
         assert "hunk_mismatch" in candidates_md
         assert "hunk_ambiguous" in candidates_md
         assert "output_spill" in candidates_md
+
+    def test_bug_candidate_cross_source_dedup_same_run_vs_cross_run(self, tmp_path: Path) -> None:
+        # 1. Single failure in BOTH errors.jsonl and combined_stream.jsonl within one run -> count=1, merged sources
+        err1 = tmp_path / "errors_1.jsonl"
+        err1.write_text(
+            json.dumps({
+                "operation": "splice",
+                "surface": "cli",
+                "filePath": "src/app.rs",
+                "errorMessage": "SyntaxFirewall rejected edit on src/app.rs:L12: unclosed brace",
+            })
+            + "\n",
+            encoding="utf-8",
+        )
+        triage1 = {
+            "aice_failures": [
+                {
+                    "tool": "aice_cli_splice",
+                    "file_path": "src/app.rs",
+                    "command": "aice splice src/app.rs",
+                    "error": "SyntaxFirewall rejected edit on src/app.rs:L12: unclosed brace",
+                }
+            ],
+            "spills": [],
+        }
+        cands1 = extract_bug_candidates("run_1", "rust", "ledger", "gemini_aice_cli", err1, triage1)
+        assert len(cands1) == 1
+        assert cands1[0]["sources"] == ["errors.jsonl", "combined_stream.jsonl"]
+        dedup1 = _deduplicate_bug_candidates(cands1)
+        assert len(dedup1) == 1
+        assert dedup1[0]["count"] == 1
+        assert dedup1[0]["sources"] == ["errors.jsonl", "combined_stream.jsonl"]
+
+        # 2. 1 errors.jsonl + 2 stream failures in same run -> count=2 (never under-counts extra stream failures)
+        triage_two = {
+            "aice_failures": [
+                {
+                    "tool": "aice_cli_splice",
+                    "file_path": "src/app.rs",
+                    "error": "SyntaxFirewall rejected edit on src/app.rs:L12: unclosed brace",
+                },
+                {
+                    "tool": "aice_cli_splice",
+                    "file_path": "src/app.rs",
+                    "error": "SyntaxFirewall rejected edit on src/app.rs:L20: unclosed brace",
+                },
+            ],
+            "spills": [],
+        }
+        cands2 = extract_bug_candidates("run_1", "rust", "ledger", "gemini_aice_cli", err1, triage_two)
+        assert len(cands2) == 2
+        dedup2 = _deduplicate_bug_candidates(cands2)
+        assert dedup2[0]["count"] == 2
+        assert dedup2[0]["sources"] == ["errors.jsonl", "combined_stream.jsonl"]
+
+        # 3. Same signature across TWO distinct run_ids (one errors.jsonl, one combined_stream.jsonl) -> count=2
+        err_empty = tmp_path / "errors_empty.jsonl"
+        err_empty.write_text("", encoding="utf-8")
+        c_run_a = extract_bug_candidates("run_a", "rust", "ledger", "gemini_aice_cli", err1, {"aice_failures": [], "spills": []})
+        c_run_b = extract_bug_candidates("run_b", "rust", "ledger", "gemini_aice_cli", err_empty, triage1)
+        dedup_cross = _deduplicate_bug_candidates(c_run_a + c_run_b)
+        assert len(dedup_cross) == 1
+        assert dedup_cross[0]["count"] == 2
+        assert dedup_cross[0]["affected_runs"] == ["run_a", "run_b"]
+        assert dedup_cross[0]["sources"] == ["errors.jsonl", "combined_stream.jsonl"]
+
+        # 4. Direct call to _deduplicate_bug_candidates with raw unmerged same-run entries -> count=1
+        raw_pair = [
+            {
+                "run_id": "run_raw",
+                "target_id": "rust",
+                "source": "errors.jsonl",
+                "category": "hunk_mismatch",
+                "file_ext": ".rs",
+                "normalized_signature": "hunk mismatch on src/app.rs",
+                "command_or_selector": "aice splice src/app.rs",
+                "error": "hunk mismatch",
+                "file_path": "src/app.rs",
+            },
+            {
+                "run_id": "run_raw",
+                "target_id": "rust",
+                "source": "combined_stream.jsonl",
+                "category": "hunk_mismatch",
+                "file_ext": ".rs",
+                "normalized_signature": "hunk mismatch on src/app.rs",
+                "command_or_selector": "aice splice src/app.rs",
+                "error": "hunk mismatch",
+                "file_path": "src/app.rs",
+            },
+        ]
+        dedup_raw = _deduplicate_bug_candidates(raw_pair)
+        assert len(dedup_raw) == 1
+        assert dedup_raw[0]["count"] == 1
+        assert dedup_raw[0]["sources"] == ["errors.jsonl", "combined_stream.jsonl"]
+
+        # 5. Real triage.py shape (no file_path in aice_failures -> file_ext="unknown") merges with errors.jsonl filePath
+        err_hunk = tmp_path / "errors_hunk.jsonl"
+        err_hunk.write_text(
+            json.dumps({
+                "operation": "splice",
+                "surface": "cli",
+                "filePath": "src/ledger.rs",
+                "errorMessage": "hunk #1/1 search block did not match target scope (first mismatch (disk L6))",
+            })
+            + "\n",
+            encoding="utf-8",
+        )
+        triage_no_fp = {
+            "aice_failures": [
+                {
+                    "tool": "aice_cli_splice",
+                    "error": "hunk #1/1 search block did not match target scope (first mismatch (disk L6))",
+                }
+            ],
+            "spills": [],
+        }
+        cands_hunk = extract_bug_candidates("run_hunk", "rust", "ledger", "gemini_aice_cli", err_hunk, triage_no_fp)
+        assert len(cands_hunk) == 1
+        assert cands_hunk[0]["file_ext"] == ".rs"
+        assert cands_hunk[0]["sources"] == ["errors.jsonl", "combined_stream.jsonl"]
 
 
 # ===========================================================================
@@ -2886,3 +3199,111 @@ class TestRunArenaCliIntegration:
             "conversation_id_audit": {"integrity_ok": False},
         }
         assert run_arena._evaluate_run_exit_code(dup_summary, ["go__ledger__gemini_aice_cli"], {}) == 1
+
+    def test_resume_requires_zero_error_and_merges_skipped_targets(self, tmp_path: Path) -> None:
+        meta_root = tmp_path / "arena_resume_meta"
+        # 1. Both phases passed + error=None -> eligible for --resume skip
+        ok_dir = meta_root / "python__ledger__gemini_aice_cli"
+        ok_dir.mkdir(parents=True, exist_ok=True)
+        (ok_dir / "session_result.json").write_text(
+            json.dumps({
+                "run_id": "python__ledger__gemini_aice_cli",
+                "conversation_id": "11111111-1111-4111-8111-111111111111",
+                "phase1_passed": True,
+                "phase2_passed": True,
+                "error": None,
+            }),
+            encoding="utf-8",
+        )
+        # 2. Both phases passed BUT error is non-empty -> MUST NOT be skipped on --resume!
+        err_dir = meta_root / "rust__ledger__gemini_aice_cli"
+        err_dir.mkdir(parents=True, exist_ok=True)
+        (err_dir / "session_result.json").write_text(
+            json.dumps({
+                "run_id": "rust__ledger__gemini_aice_cli",
+                "conversation_id": "22222222-2222-4222-8222-222222222222",
+                "phase1_passed": True,
+                "phase2_passed": True,
+                "error": "CalledProcessError: git commit failed",
+            }),
+            encoding="utf-8",
+        )
+        # 3. Only Phase 1 passed -> MUST NOT be skipped
+        p1_only_dir = meta_root / "go__ledger__gemini_aice_cli"
+        p1_only_dir.mkdir(parents=True, exist_ok=True)
+        (p1_only_dir / "session_result.json").write_text(
+            json.dumps({
+                "run_id": "go__ledger__gemini_aice_cli",
+                "conversation_id": "33333333-3333-4333-8333-333333333333",
+                "phase1_passed": True,
+                "phase2_passed": False,
+                "error": None,
+            }),
+            encoding="utf-8",
+        )
+
+        seen_cids, completed_rids = run_arena._load_existing_arena_state(meta_root)
+        assert seen_cids == {
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+            "33333333-3333-4333-8333-333333333333",
+        }
+        assert completed_rids == {"python__ledger__gemini_aice_cli"}
+
+        # 4. Subset --resume merges existing skipped_targets.json rather than wiping prior skipped metadata
+        skipped_path = meta_root / "skipped_targets.json"
+        prior_skipped = [
+            {
+                "target_id": "swift",
+                "wave": 2,
+                "available": False,
+                "skip_reason": "missing swiftc",
+                "missing_tools": ["swiftc"],
+                "resolved_tools": {},
+            },
+            {
+                "target_id": "zig",
+                "wave": 2,
+                "available": False,
+                "skip_reason": "missing zig",
+                "missing_tools": ["zig"],
+                "resolved_tools": {},
+            },
+        ]
+        skipped_path.write_text(json.dumps(prior_skipped, indent=2) + "\n", encoding="utf-8")
+
+        # Subset resume targeting ONLY available `python` -> must preserve prior `swift` and `zig`!
+        subset_preflight = [
+            PreflightTargetStatus(
+                target_id="python",
+                wave=1,
+                available=True,
+                resolved_tools={"python3": "/usr/bin/python3"},
+                missing_tools=[],
+                skip_reason=None,
+            ),
+        ]
+        merged = run_arena._merge_skipped_targets(skipped_path, subset_preflight, merge_existing=True)
+        assert {item["target_id"] for item in merged} == {"swift", "zig"}
+
+        # Subset resume where `zig` became available and `kotlin` is unavailable -> removes `zig`, adds `kotlin`, keeps `swift`
+        updated_preflight = [
+            PreflightTargetStatus(
+                target_id="zig",
+                wave=2,
+                available=True,
+                resolved_tools={"zig": "/usr/bin/zig"},
+                missing_tools=[],
+                skip_reason=None,
+            ),
+            PreflightTargetStatus(
+                target_id="kotlin",
+                wave=2,
+                available=False,
+                resolved_tools={},
+                missing_tools=["kotlinc"],
+                skip_reason="missing kotlinc",
+            ),
+        ]
+        merged2 = run_arena._merge_skipped_targets(skipped_path, updated_preflight, merge_existing=True)
+        assert {item["target_id"] for item in merged2} == {"swift", "kotlin"}

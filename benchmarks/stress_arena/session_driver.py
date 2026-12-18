@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import secrets
 import selectors
 import signal
@@ -68,11 +69,26 @@ __all__ = [
     "StreamJsonPersistentBackend",
     "build_isolated_subprocess_env",
     "extract_tool_latencies_from_stream",
+    "find_host_telemetry_leaks",
     "init_arena_git_repo",
     "probe_conversation_resume",
     "run_program_session",
+    "snapshot_telemetry_offsets",
     "validate_conversation_id",
 ]
+
+_ARENA_GIT_EXCLUDE_PATTERNS: tuple[str, ...] = (
+    "target/",
+    "bin/",
+    "obj/",
+    "build/",
+    "dist/",
+    "node_modules/",
+    "__pycache__/",
+    "*.o",
+    "*.class",
+    ".pytest_cache/",
+)
 
 _TERMINAL_TOOL_STATES = frozenset({"DONE", "ERROR", "INVALID", "FAILED", "CANCELLED", "CANCELED"})
 _FAILED_TOOL_STATES = frozenset({"ERROR", "INVALID", "FAILED"})
@@ -983,11 +999,30 @@ def _run_git(cwd: Path, args: list[str], *, check: bool = True) -> subprocess.Co
     )
 
 
+def _ensure_arena_git_excludes(program_dir: Path) -> None:
+    """Append standard build-artifact ignores idempotently to `.git/info/exclude`."""
+    exclude_path = program_dir / ".git" / "info" / "exclude"
+    exclude_path.parent.mkdir(parents=True, exist_ok=True)
+    existing_text = exclude_path.read_text(encoding="utf-8") if exclude_path.is_file() else ""
+    existing_lines = {ln.strip() for ln in existing_text.splitlines() if ln.strip()}
+    missing = [pat for pat in _ARENA_GIT_EXCLUDE_PATTERNS if pat not in existing_lines]
+    if not missing:
+        return
+    prefix = existing_text
+    if prefix and not prefix.endswith("\n"):
+        prefix += "\n"
+    header = "# AICE Stress Arena build-artifact excludes\n"
+    if header.strip() in existing_lines:
+        header = ""
+    exclude_path.write_text(prefix + header + "\n".join(missing) + "\n", encoding="utf-8")
+
+
 def init_arena_git_repo(program_dir: Path) -> str:
-    """Initialize a fresh git repo in `program_dir` with local author config and empty initial commit."""
+    """Initialize a fresh git repo in `program_dir` with build excludes, author config, and empty commit."""
     program_dir.mkdir(parents=True, exist_ok=True)
     if not (program_dir / ".git").exists():
         _run_git(program_dir, ["init"])
+    _ensure_arena_git_excludes(program_dir)
     _run_git(program_dir, ["config", "user.name", "AICE Stress Arena"])
     _run_git(program_dir, ["config", "user.email", "arena@aice.local"])
     head_check = _run_git(program_dir, ["rev-parse", "--verify", "HEAD"], check=False)
@@ -996,18 +1031,107 @@ def init_arena_git_repo(program_dir: Path) -> str:
     return _run_git(program_dir, ["rev-parse", "HEAD"]).stdout.strip()
 
 
-def _snapshot_dir_state(root: Path) -> dict[str, tuple[int, int]]:
+def snapshot_telemetry_offsets(root: Path) -> dict[str, int]:
+    """Snapshot current byte sizes of all `.jsonl` files under `root` before a probe/test."""
     if not root.is_dir():
         return {}
-    snap: dict[str, tuple[int, int]] = {}
-    for p in sorted(root.rglob("*")):
+    offsets: dict[str, int] = {}
+    for p in sorted(root.rglob("*.jsonl")):
         if p.is_file():
             try:
-                st = p.stat()
-                snap[str(p.relative_to(root))] = (st.st_size, st.st_mtime_ns)
+                offsets[str(p.relative_to(root))] = p.stat().st_size
             except OSError:
                 continue
-    return snap
+    return offsets
+
+
+def _collect_json_strings(obj: Any, out: list[str]) -> None:
+    if isinstance(obj, str):
+        if obj:
+            out.append(obj)
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            _collect_json_strings(v, out)
+    elif isinstance(obj, list):
+        for item in obj:
+            _collect_json_strings(item, out)
+
+
+def find_host_telemetry_leaks(
+    root: Path,
+    before_offsets: dict[str, int],
+    isolated_paths: list[Path | str] | tuple[Path | str, ...],
+) -> list[str]:
+    """Inspect ONLY newly appended bytes in `root/**/*.jsonl` since `before_offsets`.
+
+    Tolerates concurrent unrelated `agy` sessions writing to host `routing.jsonl`,
+    while failing if ANY newly appended line in `routing.jsonl`, `gains.jsonl`,
+    `errors.jsonl`, or any other `.jsonl` references any isolated workspace path.
+    """
+    needles_set: set[str] = set()
+    for raw_p in isolated_paths:
+        s = str(raw_p).strip()
+        if not s:
+            continue
+        p = Path(s)
+        for cand in (s, str(p), str(p.resolve())):
+            cleaned = cand.rstrip("/\\") if cand not in ("/", "\\") else cand
+            if cleaned:
+                needles_set.add(cleaned)
+    if not needles_set:
+        raise ValueError("isolated_paths must contain at least one non-empty path")
+
+    if not root.is_dir():
+        return []
+
+    compiled = [
+        (needle, re.compile(r"(?<![A-Za-z0-9_.-])" + re.escape(needle) + r"(?=$|[/\\'\"\s,:;\]\)\}])"))
+        for needle in sorted(needles_set, key=len, reverse=True)
+    ]
+
+    leaks: list[str] = []
+    for p in sorted(root.rglob("*.jsonl")):
+        if not p.is_file():
+            continue
+        rel = str(p.relative_to(root))
+        try:
+            current_size = p.stat().st_size
+        except OSError:
+            continue
+        prev_size = before_offsets.get(rel, 0)
+        if current_size == prev_size and rel in before_offsets:
+            continue
+        start_offset = prev_size if current_size >= prev_size else 0
+        try:
+            with p.open("rb") as fh:
+                fh.seek(start_offset)
+                new_bytes = fh.read()
+        except OSError:
+            continue
+        if not new_bytes:
+            continue
+
+        for raw_line in new_bytes.decode("utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            strings_to_check: list[str] = [line]
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                parsed = None
+            if parsed is not None:
+                _collect_json_strings(parsed, strings_to_check)
+
+            matched_needle: str | None = None
+            for needle, pattern in compiled:
+                if any(pattern.search(text) for text in strings_to_check):
+                    matched_needle = needle
+                    break
+            if matched_needle is not None:
+                leaks.append(f"{rel}: leaked record referencing {matched_needle}: {line[:240]}")
+
+    return leaks
 
 
 def probe_conversation_resume(
@@ -1042,7 +1166,7 @@ def probe_conversation_resume(
     env["AICE_AGENT_HOME"] = str(iso_home)
 
     host_tel_dir = Path.home() / ".aice" / "telemetry"
-    host_tel_before = _snapshot_dir_state(host_tel_dir)
+    host_tel_before = snapshot_telemetry_offsets(host_tel_dir)
 
     secret_token = f"ARENA_PROBE_{secrets.token_hex(6).upper()}"
     cid_t1 = ""
@@ -1094,14 +1218,17 @@ def probe_conversation_resume(
             if not remembered:
                 details.append(f"t2_response_snippet={resp2.strip()[:160]!r}")
 
-    host_tel_after = _snapshot_dir_state(host_tel_dir)
+    host_tel_leaks = find_host_telemetry_leaks(host_tel_dir, host_tel_before, [probe_root, ws])
     telemetry_isolated = (
         env.get("AICE_TELEMETRY_DIR") == str(tel_dir)
         and tel_dir.is_dir()
-        and host_tel_before == host_tel_after
+        and not host_tel_leaks
     )
     if not telemetry_isolated:
-        details.append("host_telemetry_mutated_or_unisolated")
+        if host_tel_leaks:
+            details.append(f"host_telemetry_leaked({len(host_tel_leaks)}): {host_tel_leaks[0]}")
+        else:
+            details.append("host_telemetry_mutated_or_unisolated")
 
     same_id = bool(cid_t1 and cid_t2 and cid_t1 == cid_t2)
     supported = same_id and remembered and telemetry_isolated and ("timed_out" not in " ".join(details))
@@ -1265,6 +1392,7 @@ def run_program_session(
     manage_mcp_guard: bool = False,
     seen_lock: threading.Lock | None = None,
     bpe_meter: ExactBpeMeter | None = None,
+    agy_bin: str = "agy",
 ) -> ProgramSessionResult:
     """Execute one complete Phase 1 + Phase 2 program lifecycle under one unique conversation_id."""
     if backend not in _VALID_BACKENDS:
@@ -1358,81 +1486,81 @@ def run_program_session(
         result.save(meta_dir / "session_result.json")
         return result
 
-    with contextlib.ExitStack() as stack:
-        if manage_mcp_guard:
-            guard = stack.enter_context(McpStateGuard(aice_bin=aice_bin))
-            guard.set_aice_mcp(arm in _MCP_ENABLED_ARMS)
+    try:
+        with contextlib.ExitStack() as stack:
+            if manage_mcp_guard:
+                guard = stack.enter_context(McpStateGuard(aice_bin=aice_bin))
+                guard.set_aice_mcp(arm in _MCP_ENABLED_ARMS)
 
-        if backend == "conversation_resume":
-            session_backend: ConversationResumeBackend | StreamJsonPersistentBackend = stack.enter_context(
-                ConversationResumeBackend(program_dir, env, model=model)
-            )
-        else:
-            session_backend = stack.enter_context(
-                StreamJsonPersistentBackend(program_dir, env, model=model)
-            )
-
-        def _execute_turn(phase: int, prompt: str) -> tuple[OracleVerdict, bool]:
-            nonlocal active_conv_id, last_turn_timed_out
-            turn_index = len(turns) + 1
-            raw = session_backend.run_turn(
-                prompt,
-                conversation_id=active_conv_id,
-                timeout_s=turn_timeout_s,
-            )
-            last_turn_timed_out = raw.timed_out
-
-            stream_path = turns_dir / f"turn_{turn_index:02d}_p{phase}.stream.jsonl"
-            stream_path.write_text(
-                "\n".join(raw.lines) + ("\n" if raw.lines else ""),
-                encoding="utf-8",
-            )
-            if raw.stderr_text.strip():
-                stream_path.with_suffix(".stderr.txt").write_text(raw.stderr_text, encoding="utf-8")
-
-            observed_cid = _extract_conversation_id_from_stream(raw.lines)
-            validated_cid = validate_conversation_id(
-                observed_cid,
-                expected_id=active_conv_id,
-                seen_conversation_ids=seen_conversation_ids,
-                lock=seen_lock,
-            )
-            active_conv_id = validated_cid
-
-            fresh_events = _filter_replayed_steps(raw.events_with_ts, prior_completed_fingerprints)
-            fresh_lines = [ln for _, ln in fresh_events]
-            combined_lines.extend(fresh_lines)
-
-            tool_latencies = extract_tool_latencies_from_stream(fresh_events)
-            turn_parsed = parse_stream_and_audit(
-                fresh_lines,
-                arm_prov.arm,
-                arm_prov.audit_log_path,
-                arm_prov.rule_card_bpe_cl100k,
-                arm_prov.mcp_schema_bpe_cl100k,
-                routing_log_path=routing_path,
-                transcript_jsonl_path=find_real_agy_transcript(active_conv_id),
-            )
-            if raw.timed_out:
-                turn_parsed["runner_status"] = "TIMEOUT"
-
-            verdict = oracle_fn(spec.spec_id, target.target_id, program_dir, phase)
-            turns.append(
-                SessionTurnRecord(
-                    turn_index=turn_index,
-                    phase=phase,
-                    conversation_id=active_conv_id,
-                    wall_ms=raw.wall_ms,
-                    timed_out=raw.timed_out,
-                    stream_path=str(stream_path),
-                    parsed_stream=turn_parsed,
-                    tool_latencies=tool_latencies,
-                    oracle_verdict=verdict.to_dict(),
+            if backend == "conversation_resume":
+                session_backend: ConversationResumeBackend | StreamJsonPersistentBackend = stack.enter_context(
+                    ConversationResumeBackend(program_dir, env, model=model, agy_bin=agy_bin)
                 )
-            )
-            return verdict, raw.timed_out
+            else:
+                session_backend = stack.enter_context(
+                    StreamJsonPersistentBackend(program_dir, env, model=model, agy_bin=agy_bin)
+                )
 
-        try:
+            def _execute_turn(phase: int, prompt: str) -> tuple[OracleVerdict, bool]:
+                nonlocal active_conv_id, last_turn_timed_out
+                turn_index = len(turns) + 1
+                raw = session_backend.run_turn(
+                    prompt,
+                    conversation_id=active_conv_id,
+                    timeout_s=turn_timeout_s,
+                )
+                last_turn_timed_out = raw.timed_out
+
+                stream_path = turns_dir / f"turn_{turn_index:02d}_p{phase}.stream.jsonl"
+                stream_path.write_text(
+                    "\n".join(raw.lines) + ("\n" if raw.lines else ""),
+                    encoding="utf-8",
+                )
+                if raw.stderr_text.strip():
+                    stream_path.with_suffix(".stderr.txt").write_text(raw.stderr_text, encoding="utf-8")
+
+                observed_cid = _extract_conversation_id_from_stream(raw.lines)
+                validated_cid = validate_conversation_id(
+                    observed_cid,
+                    expected_id=active_conv_id,
+                    seen_conversation_ids=seen_conversation_ids,
+                    lock=seen_lock,
+                )
+                active_conv_id = validated_cid
+
+                fresh_events = _filter_replayed_steps(raw.events_with_ts, prior_completed_fingerprints)
+                fresh_lines = [ln for _, ln in fresh_events]
+                combined_lines.extend(fresh_lines)
+
+                tool_latencies = extract_tool_latencies_from_stream(fresh_events)
+                turn_parsed = parse_stream_and_audit(
+                    fresh_lines,
+                    arm_prov.arm,
+                    arm_prov.audit_log_path,
+                    arm_prov.rule_card_bpe_cl100k,
+                    arm_prov.mcp_schema_bpe_cl100k,
+                    routing_log_path=routing_path,
+                    transcript_jsonl_path=find_real_agy_transcript(active_conv_id),
+                )
+                if raw.timed_out:
+                    turn_parsed["runner_status"] = "TIMEOUT"
+
+                verdict = oracle_fn(spec.spec_id, target.target_id, program_dir, phase)
+                turns.append(
+                    SessionTurnRecord(
+                        turn_index=turn_index,
+                        phase=phase,
+                        conversation_id=active_conv_id,
+                        wall_ms=raw.wall_ms,
+                        timed_out=raw.timed_out,
+                        stream_path=str(stream_path),
+                        parsed_stream=turn_parsed,
+                        tool_latencies=tool_latencies,
+                        oracle_verdict=verdict.to_dict(),
+                    )
+                )
+                return verdict, raw.timed_out
+
             # Phase 1: Initial build + up to max_repair_turns repairs on ONE unique conversation_id
             p1_verdict, p1_timed_out = _execute_turn(phase=1, prompt=spec.render_phase1_prompt(target))
             phase1_passed = bool(p1_verdict.passed)
@@ -1467,9 +1595,10 @@ def run_program_session(
                     program_dir,
                     ["diff", "--stat", f"{phase1_commit}..HEAD"],
                 ).stdout.strip()
-        except SessionInvariantError as exc:
-            session_error = str(exc)
+    except Exception as exc:
+        session_error = str(exc) or type(exc).__name__
+        with contextlib.suppress(Exception):
             _finalize_and_save(session_error)
-            raise
+        raise
 
     return _finalize_and_save(session_error)

@@ -113,10 +113,55 @@ def _load_existing_arena_state(meta_root: Path) -> tuple[set[str], set[str]]:
                     seen_cids.add(pcid)
 
         run_id = str(data.get("run_id") or result_file.parent.name).strip()
-        if run_id and data.get("phase1_passed") is True and data.get("phase2_passed") is True:
+        raw_error = data.get("error")
+        has_error = bool(raw_error.strip() if isinstance(raw_error, str) else raw_error)
+        if (
+            run_id
+            and data.get("phase1_passed") is True
+            and data.get("phase2_passed") is True
+            and not has_error
+        ):
             completed_run_ids.add(run_id)
 
     return seen_cids, completed_run_ids
+
+
+def _merge_skipped_targets(
+    existing_path: Path,
+    current_preflight: list[PreflightTargetStatus],
+    *,
+    merge_existing: bool,
+) -> list[dict[str, Any]]:
+    """Build updated skipped_targets metadata, preserving prior entries on subset `--resume`."""
+    merged_by_id: dict[str, dict[str, Any]] = {}
+    if merge_existing and existing_path.is_file():
+        try:
+            loaded = json.loads(existing_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"WARNING: ignoring unreadable skipped_targets file {existing_path}: {exc}", file=sys.stderr)
+            loaded = []
+        if isinstance(loaded, dict) and isinstance(loaded.get("skipped_targets"), list):
+            prior_items = loaded["skipped_targets"]
+        elif isinstance(loaded, list):
+            prior_items = loaded
+        else:
+            prior_items = []
+        for entry in prior_items:
+            if isinstance(entry, dict):
+                tid = str(entry.get("target_id") or "").strip()
+                if tid:
+                    merged_by_id[tid] = dict(entry)
+
+    for st in current_preflight:
+        if st.available:
+            merged_by_id.pop(st.target_id, None)
+        else:
+            merged_by_id[st.target_id] = st.to_dict()
+
+    return sorted(
+        merged_by_id.values(),
+        key=lambda item: (int(item.get("wave", 99) or 99), str(item.get("target_id") or "")),
+    )
 
 
 def _format_dry_run_report(
@@ -594,7 +639,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     meta_root = arena_root / "meta"
-    _atomic_write_json(meta_root / "skipped_targets.json", skipped_targets)
+    skipped_targets_path = meta_root / "skipped_targets.json"
+    skipped_targets = _merge_skipped_targets(
+        skipped_targets_path,
+        preflight_results,
+        merge_existing=args.resume,
+    )
+    _atomic_write_json(skipped_targets_path, skipped_targets)
 
     # Preload all existing conversation_ids (and passed run_ids for --resume) BEFORE launching new sessions
     seen_conversation_ids, completed_run_ids = _load_existing_arena_state(meta_root)

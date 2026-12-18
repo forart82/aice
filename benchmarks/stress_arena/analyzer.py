@@ -721,6 +721,27 @@ def _load_jsonl(path: Path) -> tuple[list[dict[str, Any]], int]:
     return rows, malformed
 
 
+_SOURCE_ORDER: dict[str, int] = {
+    "errors.jsonl": 0,
+    "combined_stream.jsonl": 1,
+    "stream_spill": 2,
+}
+
+
+def _normalize_candidate_source(src: str) -> str:
+    s = str(src or "").strip()
+    if s == "errors_jsonl":
+        return "errors.jsonl"
+    if s == "stream_aice_failure":
+        return "combined_stream.jsonl"
+    return s
+
+
+def _sort_candidate_sources(sources: set[str] | list[str]) -> list[str]:
+    cleaned = {_normalize_candidate_source(s) for s in sources if str(s or "").strip()}
+    return sorted(cleaned, key=lambda s: (_SOURCE_ORDER.get(s, 99), s))
+
+
 def extract_bug_candidates(
     run_id: str,
     target_id: str,
@@ -734,10 +755,13 @@ def extract_bug_candidates(
 
     Combines:
       - `errors.jsonl` telemetry error rows (skipping benign non-errors)
-      - `triage_data.get("aice_failures", [])` from `_analyze_stream`
+      - `triage_data.get("aice_failures", [])` from `_analyze_stream` (`combined_stream.jsonl`),
+        merged with matching unmatched `errors.jsonl` entries in the same `run_id` to prevent
+        cross-source double-counting
       - `triage_data.get("spills", [])` from `_analyze_stream` (`>8.8 KB` or `output.txt`)
     """
     candidates: list[dict[str, Any]] = []
+    unmatched_err_by_key: dict[tuple[str, str, str], list[int]] = {}
     err_path = Path(errors_jsonl)
     prog_path = Path(program_dir) if program_dir is not None else None
     triage = triage_data if isinstance(triage_data, dict) else {}
@@ -764,12 +788,14 @@ def extract_bug_candidates(
         cmd_sel = _build_command_or_selector(operation, raw_fp or clean_fp, msg, rec)
         snippet = _read_source_snippet(prog_path, clean_fp, _extract_line_hint(msg))
 
+        cand_idx = len(candidates)
         candidates.append({
             "run_id": run_id,
             "target_id": target_id,
             "spec_id": spec_id,
             "arm": arm,
-            "source": "errors_jsonl",
+            "source": "errors.jsonl",
+            "sources": ["errors.jsonl"],
             "category": category,
             "file_ext": file_ext,
             "file_path": clean_fp,
@@ -780,8 +806,9 @@ def extract_bug_candidates(
             "error": msg[:600],
             "file_snippet": snippet,
         })
+        unmatched_err_by_key.setdefault((category, file_ext, sig), []).append(cand_idx)
 
-    # 2. Stream AICE tool failures from _analyze_stream
+    # 2. Stream AICE tool failures from _analyze_stream (`combined_stream.jsonl`)
     for fail in triage.get("aice_failures") or []:
         if not isinstance(fail, dict):
             continue
@@ -805,13 +832,53 @@ def extract_bug_candidates(
         sig = normalize_error_signature(msg)
         cmd_sel = _build_command_or_selector(operation, raw_fp or clean_fp, msg, fail)
         snippet = _read_source_snippet(prog_path, clean_fp, _extract_line_hint(msg))
+        trimmed_msg = msg[:600]
+
+        key = (category, file_ext, sig)
+        unmatched = unmatched_err_by_key.get(key)
+        if not unmatched and file_ext == "unknown":
+            # triage.py aice_failures omits file_path; match same (category, sig) in this run_id
+            for (u_cat, _u_ext, u_sig), u_indices in unmatched_err_by_key.items():
+                if u_cat == category and u_sig == sig and u_indices:
+                    unmatched = u_indices
+                    break
+        if unmatched:
+            # Pair with an unmatched errors.jsonl record in the same run_id rather than double-counting
+            chosen_pos = 0
+            for pos, cand_idx in enumerate(unmatched):
+                if candidates[cand_idx]["error"].strip() == trimmed_msg.strip():
+                    chosen_pos = pos
+                    break
+            else:
+                if clean_fp:
+                    for pos, cand_idx in enumerate(unmatched):
+                        if candidates[cand_idx]["file_path"] == clean_fp:
+                            chosen_pos = pos
+                            break
+            matched_idx = unmatched.pop(chosen_pos)
+            existing = candidates[matched_idx]
+            merged_sources = _sort_candidate_sources(
+                list(existing.get("sources") or [existing.get("source") or ""]) + ["combined_stream.jsonl"]
+            )
+            existing["sources"] = merged_sources
+            existing["source"] = "+".join(merged_sources)
+            if cmd_sel and len(cmd_sel) > len(str(existing.get("command_or_selector") or "")):
+                existing["command_or_selector"] = cmd_sel
+            if trimmed_msg and len(trimmed_msg) > len(str(existing.get("error") or "")):
+                existing["error"] = trimmed_msg
+            if snippet and not existing.get("file_snippet"):
+                existing["file_snippet"] = snippet
+            if clean_fp and not existing.get("file_path"):
+                existing["file_path"] = clean_fp
+            continue
 
         candidates.append({
             "run_id": run_id,
             "target_id": target_id,
             "spec_id": spec_id,
             "arm": arm,
-            "source": "stream_aice_failure",
+            "source": "combined_stream.jsonl",
+            "sources": ["combined_stream.jsonl"],
             "category": category,
             "file_ext": file_ext,
             "file_path": clean_fp,
@@ -819,7 +886,7 @@ def extract_bug_candidates(
             "surface": surface,
             "normalized_signature": sig,
             "command_or_selector": cmd_sel,
-            "error": msg[:600],
+            "error": trimmed_msg,
             "file_snippet": snippet,
         })
 
@@ -842,6 +909,7 @@ def extract_bug_candidates(
             "spec_id": spec_id,
             "arm": arm,
             "source": "stream_spill",
+            "sources": ["stream_spill"],
             "category": "output_spill",
             "file_ext": "unknown",
             "file_path": "",
@@ -1579,7 +1647,7 @@ def _deduplicate_bug_candidates(candidates: list[dict[str, Any]]) -> list[dict[s
                 "category": cat,
                 "file_ext": ext,
                 "normalized_signature": sig,
-                "count": 0,
+                "run_source_counts": {},
                 "affected_targets": set(),
                 "affected_runs": set(),
                 "sources": set(),
@@ -1590,13 +1658,39 @@ def _deduplicate_bug_candidates(candidates: list[dict[str, Any]]) -> list[dict[s
             }
             grouped[key] = bucket
 
-        bucket["count"] += 1
+        cand_srcs: set[str] = set()
+        raw_sources = cand.get("sources")
+        if isinstance(raw_sources, list) and raw_sources:
+            for s in raw_sources:
+                ns = _normalize_candidate_source(str(s))
+                if ns:
+                    cand_srcs.add(ns)
+        elif cand.get("source"):
+            for part in str(cand["source"]).split("+"):
+                ns = _normalize_candidate_source(part)
+                if ns:
+                    cand_srcs.add(ns)
+
+        rid = str(cand.get("run_id") or "")
+        rc = bucket["run_source_counts"].setdefault(
+            rid,
+            {"both": 0, "errors_only": 0, "stream_only": 0, "other": 0},
+        )
+        if "errors.jsonl" in cand_srcs and "combined_stream.jsonl" in cand_srcs:
+            rc["both"] += 1
+        elif "errors.jsonl" in cand_srcs:
+            rc["errors_only"] += 1
+        elif "combined_stream.jsonl" in cand_srcs:
+            rc["stream_only"] += 1
+        else:
+            rc["other"] += 1
+
         if cand.get("target_id"):
             bucket["affected_targets"].add(str(cand["target_id"]))
-        if cand.get("run_id"):
-            bucket["affected_runs"].add(str(cand["run_id"]))
-        if cand.get("source"):
-            bucket["sources"].add(str(cand["source"]))
+        if rid:
+            bucket["affected_runs"].add(rid)
+        for src in cand_srcs:
+            bucket["sources"].add(src)
 
         cmd = str(cand.get("command_or_selector") or "").strip()
         err = str(cand.get("error") or "").strip()
@@ -1610,10 +1704,11 @@ def _deduplicate_bug_candidates(candidates: list[dict[str, Any]]) -> list[dict[s
             bucket["file_snippet"] = snip
 
         if len(bucket["example_occurrences"]) < 5:
+            occ_source = "+".join(_sort_candidate_sources(cand_srcs)) if cand_srcs else str(cand.get("source") or "")
             occ = {
-                "run_id": str(cand.get("run_id") or ""),
+                "run_id": rid,
                 "target_id": str(cand.get("target_id") or ""),
-                "source": str(cand.get("source") or ""),
+                "source": occ_source,
                 "file_path": str(cand.get("file_path") or ""),
                 "command_or_selector": cmd,
                 "error": err[:300],
@@ -1623,14 +1718,18 @@ def _deduplicate_bug_candidates(candidates: list[dict[str, Any]]) -> list[dict[s
 
     deduped: list[dict[str, Any]] = []
     for bucket in grouped.values():
+        total_count = sum(
+            rc["both"] + max(rc["errors_only"], rc["stream_only"]) + rc["other"]
+            for rc in bucket["run_source_counts"].values()
+        )
         deduped.append({
             "category": bucket["category"],
             "file_ext": bucket["file_ext"],
             "normalized_signature": bucket["normalized_signature"],
-            "count": bucket["count"],
+            "count": total_count,
             "affected_targets": sorted(bucket["affected_targets"]),
             "affected_runs": sorted(bucket["affected_runs"]),
-            "sources": sorted(bucket["sources"]),
+            "sources": _sort_candidate_sources(bucket["sources"]),
             "example_command_or_selector": bucket["example_command_or_selector"],
             "example_error": bucket["example_error"],
             "file_snippet": bucket["file_snippet"],
