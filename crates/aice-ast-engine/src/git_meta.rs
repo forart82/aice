@@ -76,6 +76,7 @@ enum CacheVal {
     Blame(Option<GitCommitSummary>),
     Churn(Option<GitMetaReport>),
     History(Vec<GitCommitSummary>),
+    Dirty(bool),
 }
 
 thread_local! {
@@ -175,6 +176,22 @@ pub fn symbol_line_history(
         cache_put(key, CacheVal::History(res.clone()));
     }
     res
+}
+
+pub fn is_file_dirty(root: &Path, rel_path: &str, budget: &GitBudget) -> bool {
+    let Some(git_root) = has_git_root(root) else { return false; };
+    let Some(rel) = normalize_git_rel(root, &git_root, rel_path) else { return false; };
+    let head_key = format!("{}|{}", resolve_head_oid(&git_root), file_wt_stamp(&git_root, &rel));
+    let key = (git_root.clone(), head_key, rel.clone(), (0, 0), 1usize);
+    if let Some(CacheVal::Dirty(v)) = cache_get(&key) {
+        return v;
+    }
+    let out = run_git_readonly(&git_root, &["status", "--porcelain", "--", &rel], budget);
+    let dirty = out.as_deref().is_some_and(|txt| !txt.trim().is_empty());
+    if out.is_some() {
+        cache_put(key, CacheVal::Dirty(dirty));
+    }
+    dirty
 }
 
 pub fn focused_symbol_git_meta(

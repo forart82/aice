@@ -297,6 +297,25 @@ fn linked_git_worktree_invalidates_cache_on_new_commit() {
 }
 
 #[test]
+fn is_file_dirty_detects_clean_unstaged_staged_and_non_git() {
+    clear_git_meta_cache();
+    let repo = setup_repo_with_history();
+    let budget = GitBudget::new(Duration::from_millis(1500), Duration::from_millis(3000));
+    assert!(!aice_ast_engine::git_meta::is_file_dirty(&repo, "src/low.rs", &budget));
+    fs::write(repo.join("src/low.rs"), "pub fn low() -> i32 {\n    99\n}\n").unwrap();
+    clear_git_meta_cache();
+    assert!(aice_ast_engine::git_meta::is_file_dirty(&repo, "src/low.rs", &budget));
+    run_git_at(&repo, &["add", "src/low.rs"], "alice", 1);
+    clear_git_meta_cache();
+    assert!(aice_ast_engine::git_meta::is_file_dirty(&repo, "src/low.rs", &budget));
+    let _ = fs::remove_dir_all(&repo);
+    let nongit = temp_dir("dirty_nongit");
+    fs::write(nongit.join("a.rs"), "fn a() {}\n").unwrap();
+    assert!(!aice_ast_engine::git_meta::is_file_dirty(&nongit, "a.rs", &budget));
+    let _ = fs::remove_dir_all(&nongit);
+}
+
+#[test]
 fn git_meta_source_respects_audit_constraints() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/git_meta.rs");
     let src = fs::read_to_string(&path).expect("read src/git_meta.rs");

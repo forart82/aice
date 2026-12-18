@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use aice_ast_engine::git_meta::{
-    GitMetaReport, HIGH_CHURN_THRESHOLD, blame_line_span, file_churn_and_latest,
-    focused_symbol_git_meta,
+    GitCommitSummary, GitMetaReport, HIGH_CHURN_THRESHOLD, blame_line_span, file_churn_and_latest,
+    focused_symbol_git_meta, is_file_dirty,
 };
 use aice_find_engine::{FindWalkOpts, walk_governed_with_opts};
 use aice_governance::{Governed, ReadOp};
@@ -176,15 +176,19 @@ fn query_read_git(
         return (report.filter(read_git_worth_showing), expand);
     }
     let mut report = file_churn_and_latest(&enrich.project_root, rel_path, &enrich.git_budget);
-    // Quiet (< 2 commits) files: one whole-file blame detects uncommitted edits (Rule 6 `dirty`).
-    let dirty_blame = if report.as_ref().is_some_and(read_git_worth_showing) || total_lines == 0 {
-        None
-    } else {
-        blame_line_span(&enrich.project_root, rel_path, 1, total_lines, &enrich.git_budget).filter(|b| b.dirty)
-    };
-    let file_dirty = dirty_blame.is_some();
-    if !is_line_sel && let (Some(r), Some(b)) = (report.as_mut(), dirty_blame) {
-        r.latest = b;
+    // Quiet (< 2 commits) files: fast `git status --porcelain -- <rel>` (~2ms, 0B on clean)
+    // avoids whole-file `git blame` unless the working tree is actually dirty.
+    let file_dirty = !report.as_ref().is_some_and(read_git_worth_showing)
+        && is_file_dirty(&enrich.project_root, rel_path, &enrich.git_budget);
+    if file_dirty && !is_line_sel && let Some(r) = report.as_mut() {
+        let dirty_blame = (total_lines > 0)
+            .then(|| blame_line_span(&enrich.project_root, rel_path, 1, total_lines, &enrich.git_budget))
+            .flatten()
+            .filter(|b| b.dirty);
+        r.latest = dirty_blame.unwrap_or_else(|| GitCommitSummary {
+            hash: "dirty".into(), age: "uncommitted".into(), author: "local".into(),
+            subject: "uncommitted changes".into(), line: None, dirty: true,
+        });
     }
     if is_line_sel && let Some((s, e)) = line_range
         && let Some(blame) = blame_line_span(&enrich.project_root, rel_path, s, e, &enrich.git_budget)
