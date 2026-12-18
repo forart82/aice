@@ -298,6 +298,7 @@ fn linked_git_worktree_invalidates_cache_on_new_commit() {
 
 #[test]
 fn is_file_dirty_detects_clean_unstaged_staged_and_non_git() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_git_meta_cache();
     let repo = setup_repo_with_history();
     let budget = GitBudget::new(Duration::from_millis(1500), Duration::from_millis(3000));
