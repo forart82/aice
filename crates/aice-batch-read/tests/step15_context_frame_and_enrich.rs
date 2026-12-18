@@ -329,12 +329,14 @@ fn hybrid_git_meta_blame_high_churn_raw_zero_git_and_non_git() {
         ws.git(&["commit", "-q", "-m", msg]);
     }
 
-    // 1. Search shows 1-line `// git:` blame + churn, subject truncated <= 52 chars
+    // 1. Search #1 top hit with churn>=3 auto-expands bounded `// git (L..., churn:)` history,
+    //    keeping subjects truncated <= 52 chars (Step 23_05 Rule 06 parity).
     let s_res = ws.run_search(base_search("rate", vec!["src/tax.rs"]));
     assert_eq!(s_res.exit_code, 0, "stderr: {}", s_res.stderr_output);
     assert!(
-        s_res.emitted_output.contains("// git:") && s_res.emitted_output.contains("churn:"),
-        "missing 1-line git blame+churn on search:\n{}",
+        (s_res.emitted_output.contains("// git (") || s_res.emitted_output.contains("// git:"))
+            && s_res.emitted_output.contains("churn:"),
+        "missing git blame+churn on search:\n{}",
         s_res.emitted_output
     );
     assert!(

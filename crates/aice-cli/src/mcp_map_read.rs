@@ -33,7 +33,11 @@ pub(crate) fn suggest_read_key_hint(k: &str) -> Option<&'static str> {
         "ext" | "extension" | "filter" | "include" | "filesOnly" | "files_only" | "find" => {
             Some("use 'glob' (e.g. \"*.rs\") or bare dir 'path'")
         }
-        "outline" | "full" | "raw" => Some("use 'path' selector like \"file:outline\" or \"file:L1-L80\""),
+        "raw" => Some("omit \"raw\" — valid keys: path, paths, search, glob, lines, symbol"),
+        "outline" | "full" => Some("use 'path' selector like \"file:outline\" or \"file:L1-L80\""),
+        "ServerName" | "ToolName" | "Arguments" => {
+            Some("pass path/paths/search/glob/lines/symbol directly inside Arguments — do not nest ServerName/ToolName")
+        }
         _ => None,
     }
 }

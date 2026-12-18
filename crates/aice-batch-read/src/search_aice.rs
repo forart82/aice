@@ -28,7 +28,7 @@ struct FullAiceCtx {
     multiline_literals: Vec<(usize, usize)>,
 }
 
-pub(crate) fn render_search_hit_body(
+pub(crate) fn render_search_hit_body_detailed(
     hit: &SearchHit,
     src: &str,
     registry: &EngineRegistry,
@@ -36,10 +36,11 @@ pub(crate) fn render_search_hit_body(
     line_numbers: bool,
     full_mode: bool,
     compiled: Option<&CompiledPattern>,
-) -> String {
+) -> (String, bool) {
     let lines: Vec<&str> = src.lines().collect();
     let mut out = String::new();
-    if lines.is_empty() { return out; }
+    let mut emitted_ir = false;
+    if lines.is_empty() { return (out, false); }
 
     if matches!(hit.lang, LanguageId::PlainText | LanguageId::Markdown) {
         for (wi, &(ws, we)) in hit.windows.iter().enumerate() {
@@ -52,7 +53,7 @@ pub(crate) fn render_search_hit_body(
                 }
             }
         }
-        return out;
+        return (out, false);
     }
 
     let opts = TranspileOpts {
@@ -83,6 +84,7 @@ pub(crate) fn render_search_hit_body(
                 && preserves_matched_lines(hit, &lines, s, e, &printed, compiled)
             {
                 push_window_aice_anchored(&mut out, s, e, &printed, hit, &lines, line_numbers, compiled);
+                emitted_ir = true;
                 continue;
             }
         }
@@ -129,6 +131,7 @@ pub(crate) fn render_search_hit_body(
                     && preserves_matched_lines(hit, &lines, s, e, &printed, compiled)
                 {
                     push_window_aice_anchored(&mut out, s, e, &printed, hit, &lines, line_numbers, compiled);
+                    emitted_ir = true;
                     continue;
                 }
             }
@@ -145,6 +148,7 @@ pub(crate) fn render_search_hit_body(
                     && preserves_matched_lines(hit, &lines, s, e, &cleaned, compiled)
                 {
                     push_window_aice_anchored(&mut out, s, e, &cleaned, hit, &lines, line_numbers, compiled);
+                    emitted_ir = true;
                     continue;
                 }
             }
@@ -152,7 +156,7 @@ pub(crate) fn render_search_hit_body(
 
         emit_fallback_lines(&mut out, &lines, s, e, true);
     }
-    out
+    (out, emitted_ir)
 }
 
 fn emit_comment_window(out: &mut String, lines: &[&str], s: usize, e: usize) {

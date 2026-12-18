@@ -7,7 +7,7 @@ use aice_lang_registry::{LanguageId, detect_language};
 
 use crate::regex_compile::CompiledPattern;
 use crate::render_large_stream::{LineReadStop, for_each_utf8_line};
-use crate::search_aice::render_search_hit_body;
+use crate::search_aice::render_search_hit_body_detailed;
 use crate::search_rank::{
     SearchHit, build_rg_baseline, build_windows, finalize_file_score, is_identifier_query,
     is_test_or_mock_path, score_single_line,
@@ -34,7 +34,7 @@ impl SearchSource {
         }
     }
 
-    pub(crate) fn render_body(
+    pub(crate) fn render_body_detailed(
         &self,
         hit: &SearchHit,
         registry: &EngineRegistry,
@@ -42,9 +42,9 @@ impl SearchSource {
         line_numbers: bool,
         full_mode: bool,
         compiled: Option<&CompiledPattern>,
-    ) -> String {
+    ) -> (String, bool) {
         match self {
-            Self::Full(src) => render_search_hit_body(
+            Self::Full(src) => render_search_hit_body_detailed(
                 hit, src, registry, transpiler, line_numbers, full_mode, compiled,
             ),
             Self::Sparse { lines, .. } => {
@@ -59,7 +59,7 @@ impl SearchSource {
                         }
                     }
                 }
-                out
+                (out, false)
             }
         }
     }

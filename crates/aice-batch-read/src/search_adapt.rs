@@ -85,7 +85,7 @@ pub(crate) fn render_compact_hits(
         let frame = if idx < TOP_COMPACT_ENRICH_HITS {
             let primary = hit.matched_lines.first().copied().unwrap_or(1);
             let sym = find_hit_enclosing_symbol(hit, src, registry, enrich, primary);
-            let git = query_search_git(enrich, hit, idx, primary);
+            let git = query_search_git(enrich, hit, idx, primary, None);
             let rels = enrich.query_relations_and_siblings(&hit.rel_path, hit.lang, sym.as_ref(), query_ident, &[], line_range);
             ContextFrameData {
                 path: hit.rel_path.clone(), line_range, lang: lang_frame_name(hit.lang),

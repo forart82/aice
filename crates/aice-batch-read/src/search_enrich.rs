@@ -1,7 +1,8 @@
 use aice_aice_ir::DefaultAiceTranspiler;
 use aice_ast_engine::EngineRegistry;
 use aice_ast_engine::git_meta::{
-    GitCommitSummary, GitMetaReport, blame_line_span, file_churn_and_latest, is_file_dirty,
+    GitCommitSummary, GitMetaReport, HIGH_CHURN_THRESHOLD, blame_line_span, file_churn_and_latest,
+    is_file_dirty, symbol_line_history,
 };
 use aice_governance::Governed;
 use aice_idioms::IdiomSet;
@@ -16,7 +17,7 @@ use crate::enrich_ctx::{WorkspaceEnrichCtx, find_enclosing_symbol};
 use crate::idiom_fold::fold_search_hit_with_idioms;
 use crate::regex_compile::CompiledPattern;
 use crate::search::SearchParams;
-use crate::search_aice::render_search_hit_body;
+use crate::search_aice::render_search_hit_body_detailed;
 use crate::search_large::SearchSource;
 use crate::search_rank::{SearchHit, is_identifier_query};
 
@@ -99,11 +100,19 @@ pub(crate) fn enrich_search_hit(
     let enclosing_sym = find_hit_enclosing_symbol(hit, src, registry, enrich, primary_line);
     let query_ident = is_identifier_query(params.pattern).then_some(params.pattern);
 
-    let (code, legend_line, folded_idioms) = render_hit_code_with_idioms(
+    let (code, legend_line, folded_idioms, used_ir) = render_hit_code_with_idioms(
         hit, src, registry, transpiler, params, compiled, &enrich.idioms, session_seen,
     );
 
-    let git = query_search_git(enrich, hit, hit_idx, primary_line);
+    let hist_span = enclosing_sym
+        .as_ref()
+        .map(|s| (s.start_line, s.end_line))
+        .or(line_range);
+    let git = query_search_git(enrich, hit, hit_idx, primary_line, hist_span);
+    let expand_git_history = hit_idx == 0
+        && git
+            .as_ref()
+            .is_some_and(|r| r.file_churn_30d >= HIGH_CHURN_THRESHOLD && !r.history.is_empty());
     let rels = enrich.query_relations_and_siblings(
         &hit.rel_path,
         hit.lang,
@@ -118,7 +127,7 @@ pub(crate) fn enrich_search_hit(
         lang: lang_frame_name(hit.lang),
         symbol: enclosing_sym.as_ref().map(format_symbol_label),
         git,
-        expand_git_history: false,
+        expand_git_history,
         uses: rels.uses,
         uses_overflow: rels.uses_overflow,
         used_by: rels.used_by,
@@ -126,7 +135,7 @@ pub(crate) fn enrich_search_hit(
         also_in: rels.also_in,
         also_in_overflow: rels.also_in_overflow,
         idioms_legend: legend_line,
-        ir_shorthand: false,
+        ir_shorthand: used_ir,
     };
     let header = render_context_frame_header(&frame, FrameHeaderKind::SearchHit { rank, score });
     let rendered = format!("{header}{code}");
@@ -161,6 +170,7 @@ pub(crate) fn query_search_git(
     hit: &SearchHit,
     hit_idx: usize,
     primary_line: usize,
+    hist_span: Option<(usize, usize)>,
 ) -> Option<GitMetaReport> {
     if !enrich.has_git {
         return None;
@@ -191,6 +201,13 @@ pub(crate) fn query_search_git(
             }
         }
     }
+    if hit_idx == 0
+        && let Some((s, e)) = hist_span
+        && let Some(r) = report.as_mut()
+        && r.file_churn_30d >= HIGH_CHURN_THRESHOLD
+    {
+        r.history = symbol_line_history(&enrich.project_root, &hit.rel_path, s, e, 5, &enrich.git_budget);
+    }
     if report.is_none() && is_file_dirty(&enrich.project_root, &hit.rel_path, &enrich.git_budget) {
         report = Some(GitMetaReport {
             latest: GitCommitSummary {
@@ -214,14 +231,16 @@ fn render_hit_code_with_idioms(
     compiled: Option<&CompiledPattern>,
     idioms: &IdiomSet,
     session_seen: Option<&mut SeenIdiomsMap>,
-) -> (String, Option<String>, Vec<String>) {
+) -> (String, Option<String>, Vec<String>, bool) {
     if !idioms.enabled || idioms.idioms.is_empty() {
-        let code = src.render_body(hit, registry, transpiler, params.line_numbers, params.full, compiled);
-        return (code, None, Vec::new());
+        let (code, used_ir) =
+            src.render_body_detailed(hit, registry, transpiler, params.line_numbers, params.full, compiled);
+        return (code, None, Vec::new(), used_ir);
     }
     let SearchSource::Full(full_src) = src else {
-        let code = src.render_body(hit, registry, transpiler, params.line_numbers, params.full, compiled);
-        return (code, None, Vec::new());
+        let (code, used_ir) =
+            src.render_body_detailed(hit, registry, transpiler, params.line_numbers, params.full, compiled);
+        return (code, None, Vec::new(), used_ir);
     };
     let total = full_src.lines().count().max(1);
     let mut protected: Vec<(usize, usize)> = hit.matched_lines.iter().map(|&l| (l, l)).collect();
@@ -235,6 +254,7 @@ fn render_hit_code_with_idioms(
     if cursor <= total {
         protected.push((cursor, total));
     }
+    let mut used_ir = false;
     let folded = fold_search_hit_with_idioms(
         full_src,
         hit.lang,
@@ -243,10 +263,12 @@ fn render_hit_code_with_idioms(
         idioms,
         session_seen,
         |sentinel_src| {
-            render_search_hit_body(
+            let (body, ir) = render_search_hit_body_detailed(
                 hit, sentinel_src, registry, transpiler, params.line_numbers, params.full, compiled,
-            )
+            );
+            used_ir = ir;
+            body
         },
     );
-    (folded.text, folded.legend_line, folded.folded_idioms)
+    (folded.text, folded.legend_line, folded.folded_idioms, used_ir)
 }

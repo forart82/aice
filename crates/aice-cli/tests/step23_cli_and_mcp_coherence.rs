@@ -156,3 +156,38 @@ fn s23_mcp_server_discover_is_silent_in_error_log_while_preserving_surface_lock(
     assert!(errs.contains("bogus/method"), "genuine unknown method must log: {errs}");
     assert!(!errs.contains("server/discover"), "server/discover must never appear in errors.jsonl: {errs}");
 }
+
+#[test]
+fn s23_mcp_unknown_arg_hints_for_raw_and_nested_wrapper_keys() {
+    let dir = TempDir::new("mcp_hints");
+    dir.write("aice.config.json", "{\"enabled\": true}\n");
+    dir.write("src/a.rs", "pub fn ok() -> i32 { 1 }\n");
+
+    let (code, frames) = run_mcp(
+        dir.path(),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/a.rs","raw":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_splice","arguments":{"ServerName":"aice","ToolName":"aice_splice","filePath":"src/a.rs"}}}"#,
+        ],
+        &[],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(frames.len(), 2);
+
+    let err1 = frames[0].as_object().and_then(|o| o.get("error")).and_then(JsonValue::as_object).unwrap();
+    assert_eq!(err1.get("code").and_then(JsonValue::as_i64), Some(-32602));
+    let msg1 = err1.get("message").and_then(JsonValue::as_str).unwrap();
+    assert!(
+        msg1.contains("omit \"raw\""),
+        "aice_read raw=true hint must direct to omit \"raw\": {msg1}"
+    );
+
+    let err2 = frames[1].as_object().and_then(|o| o.get("error")).and_then(JsonValue::as_object).unwrap();
+    assert_eq!(err2.get("code").and_then(JsonValue::as_i64), Some(-32602));
+    let msg2 = err2.get("message").and_then(JsonValue::as_str).unwrap();
+    assert!(
+        msg2.contains("do not nest ServerName/ToolName"),
+        "aice_splice nested ServerName/ToolName hint missing: {msg2}"
+    );
+    assert_eq!(CANONICAL_MCP_TOOLS_JSON.len(), 659);
+}

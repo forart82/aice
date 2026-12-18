@@ -36,6 +36,9 @@ fn suggest_splice_key_hint(k: &str) -> Option<&'static str> {
             Some("use 'code' with '=== file:overwrite ===' or ':eof' header")
         }
         "remove" | "rm" => Some("use 'delete'"),
+        "ServerName" | "ToolName" | "Arguments" => {
+            Some("pass filePath/symbol/code/diff/delete/dryRun directly inside Arguments — do not nest ServerName/ToolName")
+        }
         _ => None,
     }
 }
