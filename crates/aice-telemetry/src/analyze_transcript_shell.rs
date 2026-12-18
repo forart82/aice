@@ -1,4 +1,8 @@
 use crate::analyze_transcript_formats::unwrap_json_str;
+use crate::analyze_transcript_shell_lex::{shell_tokens, split_segments};
+
+/// Bound on nested `$(...)` / backtick / `sh -c` recursion so hostile nesting cannot exhaust the stack.
+const MAX_SUBST_DEPTH: usize = 16;
 
 pub(crate) fn strip_heredoc_bodies(cmd: &str) -> String {
     let mut out = String::with_capacity(cmd.len());
@@ -59,51 +63,6 @@ fn find_heredoc_operator(line: &str) -> Option<(String, bool)> {
     None
 }
 
-pub(crate) fn split_shell_segments(cmd: &str) -> Vec<(String, bool)> {
-    let (mut segs, mut cur, mut next_piped) = (Vec::new(), String::new(), false);
-    let chars: Vec<char> = cmd.chars().collect();
-    let (mut i, mut quote) = (0usize, None::<char>);
-    while i < chars.len() {
-        let ch = chars[i];
-        if let Some(q) = quote {
-            cur.push(ch);
-            if ch == '\\' && q == '"' && i + 1 < chars.len() { i += 1; cur.push(chars[i]); }
-            else if ch == q { quote = None; }
-            i += 1;
-            continue;
-        }
-        if ch == '\'' || ch == '"' { quote = Some(ch); cur.push(ch); i += 1; }
-        else if ch == ';' || ch == '|' || ch == '\n' || (ch == '&' && chars.get(i + 1) == Some(&'&')) {
-            let is_double = (ch == '&' || ch == '|') && chars.get(i + 1) == Some(&ch);
-            let is_pipe = ch == '|' && !is_double;
-            if !cur.trim().is_empty() { segs.push((std::mem::take(&mut cur), next_piped)); }
-            next_piped = is_pipe;
-            i += if is_double { 2 } else { 1 };
-        } else { cur.push(ch); i += 1; }
-    }
-    if !cur.trim().is_empty() { segs.push((cur, next_piped)); }
-    segs
-}
-
-pub(crate) fn shell_tokens(seg: &str) -> Vec<String> {
-    let (mut out, mut cur, mut quote) = (Vec::new(), String::new(), None::<char>);
-    let chars: Vec<char> = seg.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if let Some(q) = quote {
-            if ch == '\\' && q == '"' && i + 1 < chars.len() { i += 1; cur.push(chars[i]); }
-            else if ch == q { quote = None; }
-            else { cur.push(ch); }
-        } else if ch == '\'' || ch == '"' { quote = Some(ch); }
-        else if ch.is_whitespace() { if !cur.is_empty() { out.push(std::mem::take(&mut cur)); } }
-        else { cur.push(ch); }
-        i += 1;
-    }
-    if !cur.is_empty() { out.push(cur); }
-    out
-}
-
 fn is_env_assign(tok: &str) -> bool {
     let Some((k, _)) = tok.split_once('=') else { return false };
     !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -154,16 +113,30 @@ fn skip_wrappers(toks: &[String]) -> usize {
 }
 
 pub(crate) fn classify_bash_commands_detailed(cmd: &str) -> Vec<(String, bool)> {
-    let stripped = strip_heredoc_bodies(cmd);
     let mut out = Vec::new();
-    for (seg, is_piped) in split_shell_segments(&stripped) {
-        let clean_seg = seg.trim().trim_start_matches(['(', '{']).trim_end_matches([')', '}']).trim();
-        let toks = shell_tokens(clean_seg);
+    classify_into(cmd, 0, true, &mut out);
+    out
+}
+
+/// Classifies every executed command in `cmd`. Substitution bodies run before their segment's
+/// own command word; `as_cmd == false` (arithmetic `$((...))` bodies) only yields substitutions.
+fn classify_into(cmd: &str, depth: usize, as_cmd: bool, out: &mut Vec<(String, bool)>) {
+    if depth > MAX_SUBST_DEPTH { return; }
+    let stripped = strip_heredoc_bodies(cmd);
+    for seg in split_segments(&stripped) {
+        for (body, is_cmd) in &seg.subs { classify_into(body, depth + 1, *is_cmd, out); }
+        if !as_cmd { continue; }
+        let clean_seg = seg.text.trim().trim_start_matches(['(', '{']).trim_end_matches([')', '}']).trim();
+        let all_toks = shell_tokens(clean_seg);
+        let kw = all_toks.iter().take_while(|t| matches!(t.as_str(), "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!")).count();
+        // `for x in ...` / `select x in ...` headers name a variable and a word list, never a command.
+        if matches!(all_toks.get(kw).map(String::as_str), Some("for" | "select")) { continue; }
+        let toks = &all_toks[kw..];
         let hook_routed = toks
             .iter()
             .take_while(|t| is_env_assign(t) || *t == "env")
             .any(|t| t == "AICE_HOOK_ROUTED=1" || t.eq_ignore_ascii_case("AICE_HOOK_ROUTED=true"));
-        let idx = skip_wrappers(&toks);
+        let idx = skip_wrappers(toks);
         let Some(first) = toks.get(idx) else { continue };
         let bin = first.rsplit('/').next().unwrap_or(first);
         if bin == "aice" {
@@ -176,21 +149,22 @@ pub(crate) fn classify_bash_commands_detailed(cmd: &str) -> Vec<(String, bool)> 
             while j < toks.len() {
                 if toks[j] == "-c" || (toks[j].starts_with('-') && toks[j].contains('c') && !toks[j].starts_with("--")) {
                     if let Some(inner) = toks.get(j + 1) {
-                        for (c, hr) in classify_bash_commands_detailed(inner) { out.push((c, hr || hook_routed)); }
+                        let mut found = Vec::new();
+                        classify_into(inner, depth + 1, true, &mut found);
+                        out.extend(found.into_iter().map(|(c, hr)| (c, hr || hook_routed)));
                     }
                     break;
                 }
                 j += 1;
             }
         } else if matches!(bin, "cat" | "head" | "tail" | "nl" | "awk" | "sed" | "grep" | "rg") {
-            if !is_piped || filter_has_file_operand(bin, &toks[idx + 1..]) {
+            if !seg.piped || filter_has_file_operand(bin, &toks[idx + 1..]) {
                 out.push((bin.to_string(), false));
             }
         } else if matches!(bin, "find" | "tee") {
             out.push((bin.to_string(), false));
         }
     }
-    out
 }
 
 fn filter_has_file_operand(bin: &str, args: &[String]) -> bool {

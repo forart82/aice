@@ -7,6 +7,7 @@ mod analyze_transcript_extract;
 mod analyze_transcript_formats;
 mod analyze_transcript_scan;
 mod analyze_transcript_shell;
+mod analyze_transcript_shell_lex;
 mod bpe;
 pub mod economics;
 pub mod economics_reconcile;
