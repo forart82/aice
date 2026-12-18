@@ -3237,6 +3237,183 @@ class RunnerHardeningTests(unittest.TestCase):
             )
             self.assertTrue(rep_cli["parity_ok"], f"CLI --dry-run parity failed: {rep_cli}")
 
+    def test_a01_oracle_ir_header_contract_and_negative_gates(self) -> None:
+        """Step 23_03: A01 verify.py must honor [ir:read-only] / <=0.85x emit gate and still fail broken roundtrip or bloated IR."""
+        import importlib.util  # noqa: PLC0415
+        import os  # noqa: PLC0415
+
+        aice_bin = Path("/home/forart/.gemini/antigravity-cli/brain/f9dc9ee9-9140-4b1c-94cb-42c94028de67/scratch/aice")
+        if not aice_bin.is_file():
+            import config  # noqa: PLC0415
+            aice_bin = config.resolve_aice_bin()
+        repo_root = Path(__file__).resolve().parents[2]
+        verify_path = repo_root / "benchmarks" / "cases" / "A01_real_repo_roundtrip_compile" / "verify.py"
+        setup_path = repo_root / "benchmarks" / "cases" / "A01_real_repo_roundtrip_compile" / "setup.py"
+        spec = importlib.util.spec_from_file_location("a01_verify_mod", verify_path)
+        a01_mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(a01_mod)
+
+        # 1. Healthy A01 workspace with real aice binary must PASS
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            subprocess.run([sys.executable, str(setup_path), str(ws)], check=True)
+            old_bin = os.environ.get("AICE_BIN")
+            os.environ["AICE_BIN"] = str(aice_bin)
+            try:
+                res = a01_mod.verify(ws)
+            finally:
+                if old_bin is None:
+                    os.environ.pop("AICE_BIN", None)
+                else:
+                    os.environ["AICE_BIN"] = old_bin
+            self.assertTrue(res["oracle_passed"], f"Healthy A01 must pass: {res}")
+            self.assertEqual(res["silent_corruptions"], 0, res)
+
+        # 2. Negative gate: bloated IR ([ir:read-only] header with body > 0.85x native) MUST FAIL
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            subprocess.run([sys.executable, str(setup_path), str(ws)], check=True)
+            fake_aice = Path(td) / "fake_aice_bloat.py"
+            fake_aice.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, subprocess, sys\n"
+                f"REAL = {str(aice_bin)!r}\n"
+                "args = sys.argv[1:]\n"
+                "if len(args) >= 2 and args[0] == 'read' and '--raw' not in args:\n"
+                "    p = args[1]\n"
+                "    data = open(p, 'r', encoding='utf-8').read()\n"
+                "    print(f'// file: {p} [ir:read-only] (rust)')\n"
+                "    print(data + '\\n// ' + 'X' * 500 + '\\nfn bloated() ::= 1')\n"
+                "    sys.exit(0)\n"
+                "r = subprocess.run([REAL, *args], stdin=sys.stdin)\n"
+                "sys.exit(r.returncode)\n",
+                encoding="utf-8",
+            )
+            fake_aice.chmod(0o755)
+            old_bin = os.environ.get("AICE_BIN")
+            os.environ["AICE_BIN"] = str(fake_aice)
+            try:
+                res_bloat = a01_mod.verify(ws)
+            finally:
+                if old_bin is None:
+                    os.environ.pop("AICE_BIN", None)
+                else:
+                    os.environ["AICE_BIN"] = old_bin
+            self.assertFalse(res_bloat["oracle_passed"], f"Bloated IR must FAIL A01 oracle: {res_bloat}")
+            self.assertTrue(any("0.85" in e or "bloated" in e.lower() for e in res_bloat["errors"]), res_bloat["errors"])
+
+        # 3. Negative gate: broken round-trip (corrupts file on splice) MUST FAIL
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            subprocess.run([sys.executable, str(setup_path), str(ws)], check=True)
+            fake_aice = Path(td) / "fake_aice_corrupt.py"
+            fake_aice.write_text(
+                "#!/usr/bin/env python3\n"
+                "import subprocess, sys\n"
+                f"REAL = {str(aice_bin)!r}\n"
+                "args = sys.argv[1:]\n"
+                "if len(args) >= 2 and args[0] == 'splice' and args[1] == 'cpp_metrics/stats.cpp':\n"
+                "    data = sys.stdin.read()\n"
+                "    if '::=' not in data:\n"
+                "        open(args[1], 'w', encoding='utf-8').write('BROKEN_CPP_SYNTAX{{{')\n"
+                "        sys.exit(0)\n"
+                "r = subprocess.run([REAL, *args], stdin=sys.stdin)\n"
+                "sys.exit(r.returncode)\n",
+                encoding="utf-8",
+            )
+            fake_aice.chmod(0o755)
+            old_bin = os.environ.get("AICE_BIN")
+            os.environ["AICE_BIN"] = str(fake_aice)
+            try:
+                res_bad = a01_mod.verify(ws)
+            finally:
+                if old_bin is None:
+                    os.environ.pop("AICE_BIN", None)
+                else:
+                    os.environ["AICE_BIN"] = old_bin
+            self.assertFalse(res_bad["oracle_passed"], f"Broken roundtrip must FAIL A01 oracle: {res_bad}")
+            self.assertGreater(res_bad["silent_corruptions"], 0, res_bad)
+
+    def test_shell_bypass_aice_verify_multiline_bash_and_real_writes(self) -> None:
+        """Step 23_03: multiline `aice verify 'bash -c ...'` is NOT a bypass; real shell writes STILL are."""
+        import arms  # noqa: PLC0415
+
+        guard_ns: dict = {}
+        exec(compile(arms.ARM_GUARD_SCRIPT, "guard.py", "exec"), guard_ns)
+        obs_ns: dict = {}
+        exec(compile(arms.AICE_OBSERVER_SCRIPT, "observer.py", "exec"), obs_ns)
+
+        verify_multiline = (
+            'aice verify \'bash -c "\n'
+            "set -euo pipefail\n"
+            'python3 - <<"PY"\n'
+            "import json\n"
+            "from pathlib import Path\n"
+            'manifest = json.loads((Path.cwd() / "arena_manifest.json").read_text())\n'
+            'assert manifest["spec"] == "issue_portal"\n'
+            'PY\n"\''
+        )
+        for label, fn in (
+            ("ARM_GUARD_SCRIPT._is_shell_file_bypass", guard_ns["_is_shell_file_bypass"]),
+            ("AICE_OBSERVER_SCRIPT._is_executed_shell_bypass", obs_ns["_is_executed_shell_bypass"]),
+        ):
+            self.assertFalse(fn(verify_multiline), f"{label} falsely flagged multiline aice verify 'bash -c ...'")
+            self.assertFalse(fn("bash -c 'pytest tests/'"), f"{label} falsely flagged benign bash -c pytest")
+            # Real unlogged shell writes MUST still be flagged
+            self.assertTrue(fn("bash -c 'echo x > src/a.py'"), f"{label} missed bash -c write redirection")
+            self.assertTrue(fn("sh -c \"sed -i 's/a/b/' src/a.py\""), f"{label} missed sh -c sed -i")
+            self.assertTrue(fn("sed -i 's/a/b/' src/a.py"), f"{label} missed sed -i")
+            self.assertTrue(fn("echo hi | tee src/a.py"), f"{label} missed tee")
+            self.assertTrue(fn(verify_multiline + "\ncat src/a.py"), f"{label} missed chained cat after aice verify")
+
+    def test_stream_vs_ledger_direct_ops_multi_splice_err_and_long_cargo_test(self) -> None:
+        """Step 23_03: multi-splice where #1 commits & #2 errors must count 1 directOp; truncated splice + >12-line cargo test must NOT infer aice verify."""
+        import gemini_driver  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as td:
+            audit_log = Path(td) / "audit.jsonl"
+            audit_log.write_text("", encoding="utf-8")
+            # Case A (cpp__polyglot_rules): splice #1 succeeds (`OK 6/6 (-68t)`), splice #2 fails (`Cannot delete...`)
+            multi_splice_cmd = (
+                "aice splice << 'EOF'\n=== a.sql:overwrite ===\nSELECT 1;\nEOF\n"
+                "./bin/app validate --pack tmp_test_pack\n"
+                "aice splice << 'EOF'\n=== a.sql:delete ===\nEOF\n"
+            )
+            multi_splice_out = (
+                "Command exited with code 1.\n\nCommand output:\n"
+                "OK 6/6 (-68t)\n"
+                '{"ok":false,"valid":false}\n'
+                "❌ Error splicing <batch-splice>:\n"
+                "Cannot delete without a target symbol or line range on 'a.sql'.\n"
+            )
+            stream_a = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": multi_splice_cmd}, "output": multi_splice_out}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "33333333-1111-4222-8333-444444444444", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+            ]
+            parsed_a = gemini_driver.parse_stream_and_audit(stream_a, "gemini_aice_cli", audit_log, 0, 0)
+            self.assertEqual(parsed_a["routingStats"]["directOps"], 1, parsed_a["routingStats"])
+
+            # Case B (rust__polyglot_rules): truncated `aice splice ... && cargo test --offline` with 20 lines of raw cargo test output (NO `PASS (` banner)
+            long_cargo_out = (
+                "Command exited with code 0.\n\nCommand output:\n"
+                "OK tests/cli_contract.rs (-16t)\n"
+                "   Compiling demo v0.1.0 (/tmp/demo)\n"
+                "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s\n"
+                "     Running unittests src/lib.rs (target/debug/deps/demo)\n"
+                + "".join(f"test tests::case_{i} ... ok\n" for i in range(12))
+                + "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+            )
+            stream_b = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "aice splice << 'EOF'\n=== tests/cli_contract.rs:overwrite ===\n" + "x" * 200 + "…"}, "output": long_cargo_out}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "44444444-1111-4222-8333-555555555555", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+            ]
+            parsed_b = gemini_driver.parse_stream_and_audit(stream_b, "gemini_aice_cli", audit_log, 0, 0)
+            self.assertEqual(parsed_b["surface_usage"]["inferred_truncated_verifies"], 0, parsed_b["surface_usage"])
+            self.assertEqual(parsed_b["routingStats"]["directOps"], 1, parsed_b["routingStats"])
+
 
 if __name__ == "__main__":
     unittest.main()

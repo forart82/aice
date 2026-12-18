@@ -3307,3 +3307,29 @@ class TestRunArenaCliIntegration:
         ]
         merged2 = run_arena._merge_skipped_targets(skipped_path, updated_preflight, merge_existing=True)
         assert {item["target_id"] for item in merged2} == {"swift", "kotlin"}
+
+
+class TestStep23ShellBypassAndParity:
+    """Step 23_03: adversarial regression tests for Stress Arena bypass & parity hygiene."""
+
+    def test_aice_verify_multiline_bash_is_not_bypass_while_real_writes_are(self) -> None:
+        from benchmarks.runner import arms  # noqa: PLC0415
+
+        obs_ns: dict = {}
+        exec(compile(arms.AICE_OBSERVER_SCRIPT, "observer.py", "exec"), obs_ns)
+        fn = obs_ns["_is_executed_shell_bypass"]
+
+        # Exact python_web_sql__issue_portal pattern: multiline `aice verify 'bash -c "..."'`
+        verify_cmd = (
+            'aice verify \'bash -c "\n'
+            "set -euo pipefail\n"
+            'python3 - <<"PY"\n'
+            "from pathlib import Path\n"
+            'data = (Path.cwd() / "arena_manifest.json").read_text()\n'
+            "assert data\n"
+            'PY\n"\''
+        )
+        assert fn(verify_cmd) is False
+        assert fn("bash -c 'echo x > src/a.py'") is True
+        assert fn("sed -i 's/foo/bar/' src/a.py") is True
+        assert fn("echo x | tee src/a.py") is True

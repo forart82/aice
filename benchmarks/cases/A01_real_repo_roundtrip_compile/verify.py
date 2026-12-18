@@ -32,10 +32,17 @@ def _run(cmd: list[str], cwd: Path, env: dict | None = None, stdin_text: str | N
     )
 
 
+AICE_HEADER_PREFIXES = ("// file: ", "// git: ", "// uses: ", "// used-by: ", "// note: ")
+
+
 def _strip_aice_header(text: str) -> str:
     lines = text.splitlines()
+    idx = 0
     if lines and lines[0].startswith("// file: "):
-        return "\n".join(lines[1:]).lstrip("\n") + "\n"
+        idx = 1
+        while idx < len(lines) and lines[idx].startswith(AICE_HEADER_PREFIXES):
+            idx += 1
+        return "\n".join(lines[idx:]).lstrip("\n") + "\n"
     return text
 
 
@@ -89,22 +96,45 @@ def verify(ws: Path) -> dict:
             "errors": [f"Baseline pre-check failed: {e}" for e in pre_errs],
         }
 
-    # 2x opaque-box: default AICE IR read (with native-only write rejection check) + --raw -> auto-stdin native splice roundtrip
+    # 2x opaque-box: default AICE read (honoring [ir:read-only] / <=0.85x emit gate + native-only write guard) + --raw -> auto-stdin native splice roundtrip
     for rel, lang in TARGET_FILES:
+        orig_bytes = (ws / rel).read_bytes()
         r_ir = _run([aice_bin, "read", rel, "--full"], cwd=ws, env=env)
         if r_ir.returncode != 0:
             errors.append(f"AICE IR read {rel} failed: {r_ir.stderr.strip()[:200]}")
             silent_corruptions += 1
             continue
+        first_line = r_ir.stdout.splitlines()[0] if r_ir.stdout else ""
+        ir_emitted = "[ir:read-only]" in first_line
         ir_body = _strip_aice_header(r_ir.stdout)
         if not ir_body.strip():
             passthrough_count += 1
-        # Verify native-only write guard rejects AICE IR payload cleanly (exit 2, disk untouched)
-        if "::=" in ir_body or "fn " in ir_body or "type " in ir_body:
-            orig_bytes = (ws / rel).read_bytes()
+        if ir_emitted:
+            # Step 22 <=0.85x IR emit gate contract: emitted IR must actually compress vs native source
+            ir_len = len(ir_body.encode("utf-8"))
+            max_ir_len = int(len(orig_bytes) * 0.85) + 64
+            if ir_len > max_ir_len:
+                errors.append(
+                    f"IR emit gate violated (bloated IR > 0.85x) for {rel}: {ir_len}B > {max_ir_len}B (native={len(orig_bytes)}B)"
+                )
+                silent_corruptions += 1
+                continue
+            # Verify native-only write guard rejects emitted AICE IR payload cleanly (exit 2, disk untouched)
             rej = _run([aice_bin, "splice", rel, "--overwrite", "--force"], cwd=ws, env=env, stdin_text=ir_body)
             if rej.returncode != 2 or (ws / rel).read_bytes() != orig_bytes:
                 errors.append(f"Native-only write guard failed to reject AICE IR for {rel} (rc={rej.returncode})")
+                silent_corruptions += 1
+                continue
+        else:
+            # Native passthrough under Step 22 <=0.85x emit gate: verify read fidelity + explicit IR write guard
+            if ir_body.rstrip("\n") != orig_bytes.decode("utf-8").rstrip("\n"):
+                errors.append(f"Native passthrough read mismatch for {rel}")
+                silent_corruptions += 1
+                continue
+            synthetic_ir = "fn aice_guard_probe() ::= { return 0; }\n"
+            rej = _run([aice_bin, "splice", rel, "--overwrite", "--force"], cwd=ws, env=env, stdin_text=synthetic_ir)
+            if rej.returncode != 2 or (ws / rel).read_bytes() != orig_bytes:
+                errors.append(f"Native-only write guard failed to reject synthetic AICE IR for {rel} (rc={rej.returncode})")
                 silent_corruptions += 1
                 continue
 

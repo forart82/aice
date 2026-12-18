@@ -75,6 +75,7 @@ ARM_GUARD_SCRIPT = r'''#!/usr/bin/env python3
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -102,19 +103,38 @@ WRITE_REDIR_RE = re.compile(
 )
 
 
-def _strip_heredoc_bodies(cmd: str) -> list[str]:
+def _strip_heredoc_bodies(cmd: str) -> str:
     out: list[str] = []
     delim: str | None = None
+    quote = ""
     for line in cmd.splitlines():
         if delim is not None:
             if line.strip() == delim:
                 delim = None
             continue
         out.append(line)
-        m = HEREDOC_START_RE.search(line)
-        if m:
-            delim = m.group(1) or m.group(2) or m.group(3)
-    return out
+        esc = False
+        unquoted_parts: list[str] = []
+        for ch in line:
+            if esc:
+                esc = False
+                continue
+            if quote:
+                if ch == "\\" and quote == '"':
+                    esc = True
+                elif ch == quote:
+                    quote = ""
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                unquoted_parts.append(" ")
+                continue
+            unquoted_parts.append(ch)
+        if not quote:
+            m = HEREDOC_START_RE.search("".join(unquoted_parts))
+            if m:
+                delim = m.group(1) or m.group(2) or m.group(3)
+    return "\n".join(out)
 
 
 def _strip_quoted_text(seg: str) -> str:
@@ -166,7 +186,7 @@ def _split_shell_segments(line: str) -> list[str]:
             cur.append(ch)
             i += 1
             continue
-        if ch == ";":
+        if ch in (";", "\n"):
             segs.append("".join(cur))
             cur = []
             i += 1
@@ -183,30 +203,51 @@ def _split_shell_segments(line: str) -> list[str]:
     return segs
 
 
-def _is_shell_file_bypass(cmd: str) -> bool:
-    if not cmd:
+def _extract_shell_c_payload(seg_no_env: str) -> str | None:
+    try:
+        toks = shlex.split(seg_no_env)
+    except ValueError:
+        return None
+    if not toks:
+        return None
+    if toks[0].rsplit("/", 1)[-1] not in ("sh", "bash", "zsh", "dash"):
+        return None
+    for idx in range(1, len(toks)):
+        t = toks[idx]
+        if t == "-c" or (t.startswith("-") and not t.startswith("--") and "c" in t[1:]):
+            if idx + 1 < len(toks):
+                return toks[idx + 1]
+            return None
+    return None
+
+
+def _is_shell_file_bypass(cmd: str, _depth: int = 0) -> bool:
+    if not cmd or _depth > 4:
         return False
-    for line in _strip_heredoc_bodies(cmd):
-        for seg in _split_shell_segments(line):
-            seg_s = seg.strip()
-            if not seg_s or AICE_CMD_RE.search(seg_s):
-                continue
-            seg_no_env = ENV_PREFIX_RE.sub("", seg_s).strip()
-            script_haystack = cmd if "<<" in seg_no_env else seg_no_env
-            if INLINE_SCRIPT_RE.match(seg_no_env) and INLINE_FILE_IO_RE.search(script_haystack):
-                if "unittest" not in seg_no_env and "pytest" not in seg_no_env and "--test" not in seg_no_env:
-                    return True
-            head_pipe = seg_s.split("|", 1)[0].strip()
-            head_pipe = ENV_PREFIX_RE.sub("", head_pipe).strip()
-            if head_pipe:
-                tok = head_pipe.split()[0].rsplit("/", 1)[-1]
-                if tok in SHELL_BYPASS_BINS:
-                    return True
-            unquoted = _strip_quoted_text(seg_s)
-            if re.search(r"(?:^|[;&|(\s])(?:sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+)", unquoted):
+    stripped = _strip_heredoc_bodies(cmd)
+    for seg in _split_shell_segments(stripped):
+        seg_s = seg.strip()
+        if not seg_s or AICE_CMD_RE.search(seg_s):
+            continue
+        seg_no_env = ENV_PREFIX_RE.sub("", seg_s).strip()
+        inner_shell = _extract_shell_c_payload(seg_no_env)
+        if inner_shell is not None and _is_shell_file_bypass(inner_shell, _depth + 1):
+            return True
+        script_haystack = cmd if "<<" in seg_no_env else seg_no_env
+        if INLINE_SCRIPT_RE.match(seg_no_env) and INLINE_FILE_IO_RE.search(script_haystack):
+            if "unittest" not in seg_no_env and "pytest" not in seg_no_env and "--test" not in seg_no_env:
                 return True
-            if WRITE_REDIR_RE.search(unquoted):
+        head_pipe = seg_s.split("|", 1)[0].strip()
+        head_pipe = ENV_PREFIX_RE.sub("", head_pipe).strip()
+        if head_pipe:
+            tok = head_pipe.split()[0].rsplit("/", 1)[-1]
+            if tok in SHELL_BYPASS_BINS:
                 return True
+        unquoted = _strip_quoted_text(seg_s)
+        if re.search(r"(?:^|[;&|(\s])(?:sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+)", unquoted):
+            return True
+        if WRITE_REDIR_RE.search(unquoted):
+            return True
     return False
 COMPOUND_FIND_FLAGS = (" -o ", " -not ", " -exec ", " -prune ", " ! ")
 NATIVE_FILE_TOOLS = frozenset({
@@ -378,6 +419,7 @@ AICE_OBSERVER_SCRIPT = r'''#!/usr/bin/env python3
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -407,19 +449,38 @@ WRITE_REDIR_RE = re.compile(
 )
 
 
-def _strip_heredoc_bodies(cmd: str) -> list[str]:
+def _strip_heredoc_bodies(cmd: str) -> str:
     out: list[str] = []
     delim: str | None = None
+    quote = ""
     for line in cmd.splitlines():
         if delim is not None:
             if line.strip() == delim:
                 delim = None
             continue
         out.append(line)
-        m = HEREDOC_START_RE.search(line)
-        if m:
-            delim = m.group(1) or m.group(2) or m.group(3)
-    return out
+        esc = False
+        unquoted_parts: list[str] = []
+        for ch in line:
+            if esc:
+                esc = False
+                continue
+            if quote:
+                if ch == "\\" and quote == '"':
+                    esc = True
+                elif ch == quote:
+                    quote = ""
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                unquoted_parts.append(" ")
+                continue
+            unquoted_parts.append(ch)
+        if not quote:
+            m = HEREDOC_START_RE.search("".join(unquoted_parts))
+            if m:
+                delim = m.group(1) or m.group(2) or m.group(3)
+    return "\n".join(out)
 
 
 def _strip_quoted_text(seg: str) -> str:
@@ -471,7 +532,7 @@ def _split_shell_segments(line: str) -> list[str]:
             cur.append(ch)
             i += 1
             continue
-        if ch == ";":
+        if ch in (";", "\n"):
             segs.append("".join(cur))
             cur = []
             i += 1
@@ -488,30 +549,51 @@ def _split_shell_segments(line: str) -> list[str]:
     return segs
 
 
-def _is_executed_shell_bypass(cmd: str) -> bool:
-    if not cmd:
+def _extract_shell_c_payload(seg_no_env: str) -> str | None:
+    try:
+        toks = shlex.split(seg_no_env)
+    except ValueError:
+        return None
+    if not toks:
+        return None
+    if toks[0].rsplit("/", 1)[-1] not in ("sh", "bash", "zsh", "dash"):
+        return None
+    for idx in range(1, len(toks)):
+        t = toks[idx]
+        if t == "-c" or (t.startswith("-") and not t.startswith("--") and "c" in t[1:]):
+            if idx + 1 < len(toks):
+                return toks[idx + 1]
+            return None
+    return None
+
+
+def _is_executed_shell_bypass(cmd: str, _depth: int = 0) -> bool:
+    if not cmd or _depth > 4:
         return False
-    for line in _strip_heredoc_bodies(cmd):
-        for seg in _split_shell_segments(line):
-            seg_s = seg.strip()
-            if not seg_s or AICE_CMD_RE.search(seg_s):
-                continue
-            seg_no_env = ENV_PREFIX_RE.sub("", seg_s).strip()
-            script_haystack = cmd if "<<" in seg_no_env else seg_no_env
-            if INLINE_SCRIPT_RE.match(seg_no_env) and INLINE_FILE_IO_RE.search(script_haystack):
-                if "unittest" not in seg_no_env and "pytest" not in seg_no_env and "--test" not in seg_no_env:
-                    return True
-            head_pipe = seg_s.split("|", 1)[0].strip()
-            head_pipe = ENV_PREFIX_RE.sub("", head_pipe).strip()
-            if head_pipe:
-                tok = head_pipe.split()[0].rsplit("/", 1)[-1]
-                if tok in SHELL_BYPASS_BINS:
-                    return True
-            unquoted = _strip_quoted_text(seg_s)
-            if re.search(r"(?:^|[;&|(\s])(?:sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+)", unquoted):
+    stripped = _strip_heredoc_bodies(cmd)
+    for seg in _split_shell_segments(stripped):
+        seg_s = seg.strip()
+        if not seg_s or AICE_CMD_RE.search(seg_s):
+            continue
+        seg_no_env = ENV_PREFIX_RE.sub("", seg_s).strip()
+        inner_shell = _extract_shell_c_payload(seg_no_env)
+        if inner_shell is not None and _is_executed_shell_bypass(inner_shell, _depth + 1):
+            return True
+        script_haystack = cmd if "<<" in seg_no_env else seg_no_env
+        if INLINE_SCRIPT_RE.match(seg_no_env) and INLINE_FILE_IO_RE.search(script_haystack):
+            if "unittest" not in seg_no_env and "pytest" not in seg_no_env and "--test" not in seg_no_env:
                 return True
-            if WRITE_REDIR_RE.search(unquoted):
+        head_pipe = seg_s.split("|", 1)[0].strip()
+        head_pipe = ENV_PREFIX_RE.sub("", head_pipe).strip()
+        if head_pipe:
+            tok = head_pipe.split()[0].rsplit("/", 1)[-1]
+            if tok in SHELL_BYPASS_BINS:
                 return True
+        unquoted = _strip_quoted_text(seg_s)
+        if re.search(r"(?:^|[;&|(\s])(?:sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+)", unquoted):
+            return True
+        if WRITE_REDIR_RE.search(unquoted):
+            return True
     return False
 
 

@@ -157,6 +157,13 @@ fn classify_into(cmd: &str, depth: usize, as_cmd: bool, out: &mut Vec<(String, b
                 }
                 j += 1;
             }
+        } else if bin == "eval" {
+            let inner = toks[idx + 1..].join(" ");
+            if !inner.trim().is_empty() {
+                let mut found = Vec::new();
+                classify_into(&inner, depth + 1, true, &mut found);
+                out.extend(found.into_iter().map(|(c, hr)| (c, hr || hook_routed)));
+            }
         } else if matches!(bin, "cat" | "head" | "tail" | "nl" | "awk" | "sed" | "grep" | "rg") {
             if !seg.piped || filter_has_file_operand(bin, &toks[idx + 1..]) {
                 out.push((bin.to_string(), false));

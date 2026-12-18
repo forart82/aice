@@ -236,6 +236,7 @@ def verify_post_hoc_parity(
         + shell_read_passthrough_ops
         + hook_routed_ops
         + hook_blocked_ops
+        + int(su.get("hook_blocked_extra_bypasses", 0))
     )
     if actual_native_bypasses > max_expected_transcript_native:
         mismatches.append(

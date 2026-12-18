@@ -529,6 +529,7 @@ def parse_stream_and_audit(
     fallback_file_calls = 0
     native_shell_calls = 0
     inferred_truncated_verifies = 0
+    hook_blocked_extra_bypasses = 0
     stream_direct_ops = 0
     stream_hook_routed_ops = 0
 
@@ -726,7 +727,19 @@ def parse_stream_and_audit(
                                 AICE_VERIFY_FAIL_RE.findall(out_txt)
                             )
                             if inferred_v == 0 and not failed and AICE_VERIFY_RAW_PASS_RE.search(out_txt):
-                                inferred_v = 1
+                                # `aice verify` only omits the `PASS (...)` banner for <=10-line raw pass-through;
+                                # longer raw `cargo test` / `pytest` output without `PASS (` came from a direct shell test runner.
+                                out_lines = [ln for ln in out_txt.splitlines() if ln.strip()]
+                                splice_cut = 0
+                                for li, ln in enumerate(out_lines):
+                                    if (
+                                        ln.startswith(("Command exited with code ", "Command output:", "❌ ", "ERR ", "Hint:", "💡"))
+                                        or SPLICE_OK_RE.match("\n" + ln)
+                                    ):
+                                        splice_cut = li + 1
+                                post_splice_lines = out_lines[splice_cut:]
+                                if len(post_splice_lines) <= 12:
+                                    inferred_v = 1
                             if inferred_v > existing_v:
                                 delta_v = inferred_v - existing_v
                                 aice_subs.extend(["verify"] * delta_v)
@@ -873,7 +886,16 @@ def parse_stream_and_audit(
                                 else:
                                     non_verify_ok = len(non_verify_candidates)
                             else:
-                                non_verify_ok = 0
+                                # Even when a later splice in a compound command fails with a genuine AICE error
+                                # (e.g. splice #1 succeeded `OK 6/6 (-68t)` then splice #2 failed `:delete`),
+                                # any earlier committed splice already emitted a `gains.jsonl` record.
+                                splice_sub_count = sum(1 for s in telemetry_subs if s == "splice")
+                                committed_splices = (
+                                    min(splice_sub_count, len(SPLICE_OK_RE.findall(combined_err)))
+                                    if splice_sub_count > 0
+                                    else 0
+                                )
+                                non_verify_ok = committed_splices
                             verify_total = sum(1 for s in telemetry_subs if s == "verify")
                             verify_ok = 0
                             if verify_total > 0:
@@ -906,6 +928,17 @@ def parse_stream_and_audit(
                             native_shell_calls += 1
                         if failed:
                             shell_cmd_failed += 1
+                            if "denied by pre-tool hook" in err_txt.lower():
+                                # A single hook-blocked shell script may contain multiple `cat`/`tee`/etc. segments
+                                # that `aice analyze` counts individually from the transcript even though 0 executed.
+                                blocked_hits = len(
+                                    re.findall(
+                                        r"(?:^|[;&|\n]\s*)(?:cat|head|tail|nl|awk|sed|grep|rg|find|tee)(?:\s|$)",
+                                        _strip_heredocs(cmd),
+                                    )
+                                )
+                                if blocked_hits > 1:
+                                    hook_blocked_extra_bypasses += blocked_hits - 1
                         if VERIFY_CMD_RE.search(cmd):
                             verify_cmds_total += 1
                             if failed:
@@ -1046,6 +1079,7 @@ def parse_stream_and_audit(
             "hook_blocked_calls": hook_blocked_calls,
             "shell_file_bypasses": shell_file_bypasses,
             "inferred_truncated_verifies": inferred_truncated_verifies,
+            "hook_blocked_extra_bypasses": hook_blocked_extra_bypasses,
             "aice_mcp_share_pct": mcp_share,
             "aice_cli_share_pct": cli_share,
         },
