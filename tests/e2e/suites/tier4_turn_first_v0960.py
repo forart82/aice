@@ -214,11 +214,12 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
                 ),
             )
 
-            # Search: 1-line blame + churn + dirty indicator
+            # Search (high-churn >= 3 top-1 hit): git history header + churn + commit entries
             srch = self.adapter.search(sb, "computeInvoice")
             assert_exit_code(srch, 0, "git search")
-            assert_stdout_contains(srch, "// git:")
+            assert_stdout_contains(srch, "// git (L")
             assert_stdout_contains(srch, "churn:")
+            self.assertIn("//   1. ", srch.stdout, srch.stdout)
 
             # High-churn single-symbol read: automatic 3-5 line git history block
             rd_sym = self.adapter.read_file(sb, "src/billing.ts", selector="computeInvoice")
