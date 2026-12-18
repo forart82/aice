@@ -1,0 +1,13 @@
+# Step 23_01: Firewall, Blank PHP, Rule 05 `:imports` Idiom Expand & Splice Friction Hardening
+- **Type:** Child (Parent: 23)
+- **Owner:** `rust-fixer-a` (`crates/aice-ast-engine/`, `crates/aice-batch-write/`, `crates/aice-lang-registry/`)
+- **SSOT Target:** `SPEC.md` §2 & §2.1 Rules 05 & 07 (`SyntaxFirewall` across 32 AST langs, `:imports` idiom expansion before firewall, splice friction reduction)
+- **TDD (No Mocking Data):**
+  - Adversarial PL/pgSQL `$body$` / `$$` / `$tag$` dollar-quoted `BEGIN ... END;` tests (valid functions/triggers MUST pass `SyntaxFirewall`; genuinely unclosed `BEGIN` MUST still FAIL loudly).
+  - Adversarial empty/whitespace/comment-only PHP payload tests (`php_only` grammar MUST NOT return `None` or crash; genuinely broken PHP syntax MUST still FAIL loudly).
+  - Adversarial `:imports` splice test with `$idiom(...)` expansion proving expansion runs before `apply_imports_splice` and `SyntaxFirewall`, and invalid expanded syntax is rejected cleanly.
+  - Adversarial whole-file `:delete` / splice diagnostic tests proving safer, clearer single-turn recovery without weakening safety guards or allowing silent corruption.
+- **BDD / HEBAR (No Mocking Data):** Verified via `tests/e2e/run_e2e.py --tier all`, live Stress Arena (`python__polyglot_rules`, `php_twig_web__issue_portal`), and Tier C suites.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Pending execution; must verify no weakening of PL/pgSQL `r6` detection, PHP firewall strictness, or `SyntaxFirewall` unbypassability.
+- **Verified Result:** `Pending`

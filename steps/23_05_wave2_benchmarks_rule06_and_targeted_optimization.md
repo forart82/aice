@@ -1,0 +1,11 @@
+# Step 23_05: Wave 2+ Live Stress Arena, Rule 06 Empirical Eval & Targeted Reliability/Quota Optimization
+- **Type:** Child (Parent: 23)
+- **Owner:** `bench-runner` + `rust-fixer-a` + `rust-fixer-b` + `auditor`
+- **SSOT Target:** `SPEC.md` §2.1 Rules 01, 06, 12 & Goal 2 (Claims 1, 3, 6 reliability + `1st-try verify`, `HO26`/tiny-control MCP overhead, Stress Arena live sweep, Rule 06 `search` `git log -L` empirical test)
+- **TDD (No Mocking Data):**
+  - Rule 06 experiment: test bounded `git log -L` history on `#1` top hit of `aice search` when `file_churn_30d >= 3` inside `350ms` git budget & `8,800 B` MCP metadata-shedding cap — keep in code ONLY if empirical Tier C + Stress Arena show neutral/better `Q(S)`, turns, and latency; otherwise revert cleanly and align Rule 06 docs 1:1.
+  - Targeted optimization tests for every root cause surfaced by `triage.py` / `analyzer.py` on `HO26`, `RW05`, `HO10`, `HO13`, `1st-try verify`, MCP schema hallucinations, and fresh Wave 2 Stress Arena runs — strictly avoiding any overfit to locked holdouts.
+- **BDD / HEBAR (No Mocking Data):** Live Polyglot Stress Arena (`--wave all` CLI & MCP in fresh `/home/forart/dev/aice-stress-arena-step23-{cli,mcp}`) and controlled Tier C sweeps on clean commits with `auditor` sign-off per batch.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Pending execution; 3-Attempt Circuit Breaker active — revert cleanly on any gate/benchmark regression and log root cause.
+- **Verified Result:** `Pending`

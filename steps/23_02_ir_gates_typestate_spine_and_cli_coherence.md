@@ -1,0 +1,14 @@
+# Step 23_02: Rule 04 IR Gates, Rule 08 Type-State Spine, Rule 01/02 Coherence & Telemetry Fixes
+- **Type:** Child (Parent: 23)
+- **Owner:** `rust-fixer-b` (`crates/aice-aice-ir/`, `crates/aice-batch-read/`, `crates/aice-idioms/`, `crates/aice-telemetry/`, `crates/aice-governance/`, `crates/aice-pipeline/`, `crates/aice-cli/`, `tests/`)
+- **SSOT Target:** `SPEC.md` §2 & §2.1 Rules 01, 02, 04, 06, 08, 09, 11 (zero unguarded IR read paths, zero type-state spine bypasses, explicit `--manifest` rejection, cross-language `Q(S)` parity, clean `server/discover` handling, untracked `// git:` & shell lexer parity)
+- **TDD (No Mocking Data):**
+  - Rule 04: Adversarial bloat tests on `@block` (`intra_transpile.rs:88-135`) and `:imports` (`transpile.rs:196-219`) proving `ir_emit_gate_with` (`<= 0.85x` inside `<= 1.10x` ceiling) falls back cleanly to `1.00x` verbatim native when exceeded, plus static audit proving zero unguarded `print_aice_with_opts` read paths remain.
+  - Rule 08: Unit + `anti_bypass_audit.rs` negative-gate tests proving `cmd_verify.rs` (`AdminAction::Verify`), `cmd_doctor.rs` (`AdminAction::Doctor`), and `hook_flow.rs` (`run_agents_hook`) authorize BEFORE execution and emit exclusively through `PipelineResult<Executed> -> MeteredOutput -> StdoutWriter::emit`, forbidding dummy `AdminAction::Version` misuse.
+  - Rule 02: Explicit `--manifest` rejection test with piped heredoc / `aice_splice` remediation hint; caller/test audit of `--edits`/`--batch`.
+  - Rule 01: Deterministic parity test verifying Rust `crates/aice-telemetry/src/economics.rs` and Python `benchmarks/runner/config.py` agree on exact `Q(S)` weights (`1.0 / 0.1 / 4.0`) and outputs on identical synthetic sessions.
+  - Goal 1 #4 & #6: `server/discover` non-error-log handling preserving strict 2-tool `659B` MCP surface + `-32602` for unknown tool args; untracked 0-commit explicit `:L`/single-symbol `// git:` emission; `analyze_transcript_shell_lex.rs` (`case`/`<(...)`/`eval`) and `directOps` drift tests.
+- **BDD / HEBAR (No Mocking Data):** Verified via `cargo test --workspace --release`, `anti_bypass_audit`, `modularity_gate`, `check_line_limits.py`, strict Clippy, `tests/e2e/run_e2e.py --tier all`, and live Stress Arena / Tier C parity.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Pending execution; must prove `<= 300L` across 100% of `crates/*/src/**/*.rs`, `0` latency regression on `agents hook`, and `659B` `6+6` MCP schema byte-exactness.
+- **Verified Result:** `Pending`

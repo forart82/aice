@@ -1,0 +1,11 @@
+# Step 23_04: Fresh Untouched Out-of-Sample Real-Project Holdouts (`HO27–HO29`)
+- **Type:** Child (Parent: 23)
+- **Owner:** `oos-author` (`benchmarks/cases/HO27_*`, `HO28_*`, `HO29_*` ONLY — strictly walled off from `rust-fixer-a/b` until Hard Freeze)
+- **SSOT Target:** `SPEC.md` §2 Rule 12 & `AGENTS.md` Pillar 6 (Zero Hindsight Proof — untouched out-of-sample real-project holdouts)
+- **TDD (No Mocking Data):**
+  - Author 3 fresh multi-file realistic holdouts (`HO27`, `HO28`, `HO29`) with real compilers/linters/test suites and non-mocked black-box `verify.py` oracles (e.g., PostgreSQL PL/pgSQL + Python migration/service, PHP/Twig/JS or Go/Rust/TS cross-file refactor).
+  - Verify each case's `setup.py` builds a real repo where initial state FAILS `verify.py` (negative gate) and a genuine reference fix PASSES `verify.py`, and passes `python3 benchmarks/runner/run_bench.py --validate`.
+- **BDD / HEBAR (No Mocking Data):** Locked into `benchmarks/HOLDOUT_LOCK.sha256` (`sha256sum -c`) BEFORE any live LLM execution during Hard Freeze, then executed blind across all 5 arms (`Native`, `Coached`, `RTK`, `AICE CLI`, `AICE MCP`).
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Pending execution; strict information barrier enforced between `oos-author` and `rust-fixer-a/b` until Hard Freeze so `HO27–HO29` remain 100% untouched OOS.
+- **Verified Result:** `Pending`

@@ -1,0 +1,11 @@
+# Step 23_03: Tier A `A01` Oracle Alignment & Stress Arena CLI Parity Fixes
+- **Type:** Child (Parent: 23)
+- **Owner:** `rust-fixer-b` (`benchmarks/cases/A01_real_repo_roundtrip_compile/verify.py`, `benchmarks/stress_arena/`, `benchmarks/runner/`)
+- **SSOT Target:** `SPEC.md` §4 Step 22 open findings (`A01` `FAIL_ORACLE` `2/3 -> 3/3`, Stress Arena CLI parity `17/21 -> 21/21`)
+- **TDD (No Mocking Data):**
+  - `A01` oracle check: inspect `[ir:read-only]` header honestly before asserting IR-compressed syntax tokens, while still asserting native compile/test round-trip + rollback + valid IR blocks where IR IS emitted (never weakening oracle assertions; add negative test proving broken round-trip or bloated IR still fails).
+  - Stress Arena parity: adversarial pytest in `benchmarks/stress_arena/tests/test_stress_arena.py` and `benchmarks/runner/test_runner_hardening.py` proving `aice verify 'bash ...'` is NOT misclassified as `is_shell_file_bypass`, while real unlogged shell file bypasses (`bash -c 'echo x > src/a.py'`) STILL trigger `is_shell_file_bypass = True`, plus stream-vs-ledger `directOps` parity verification.
+- **BDD / HEBAR (No Mocking Data):** `run_bench.py --tier A --require-clean-proof` (`3/3 PASS`), `test_runner_hardening.py`, `test_stress_arena.py`, and live Stress Arena `--wave all`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Pending execution; must never touch any file locked in `benchmarks/HOLDOUT_LOCK.sha256` (`HO01–HO26`, `RW01–RW05`).
+- **Verified Result:** `Pending`
