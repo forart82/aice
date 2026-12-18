@@ -183,11 +183,11 @@ fn assert_rejected(rep: &BatchWriteReport, needle: &str) {
 fn ho16_cpp_const_auto_ref_ir_search_resolves_native_span() {
     let ws = Ws::new("ho16");
     ws.write("src/store.cpp", STORE_CPP);
-    // `<<< old` copied from the IR projection (no `const auto&`, no braces, `?.` for `->`).
+    // `<<< old` copied from the Step 22_02 edit-transparent IR projection (preserves `const auto&` / `const`, no braces, `?.` for `->`).
     let rep = ws.stream(concat!(
         "=== src/store.cpp ===\n<<<\n",
-        "  for rule in rules_:\n",
-        "    start_ms:TimestampMs := now_ms - rule?.window_ms()\n",
+        "  for rule:\"const auto&\" in rules_:\n",
+        "    start_ms:\"const TimestampMs\" := now_ms - rule?.window_ms()\n",
         "===\n",
         "    for (const auto& rule : rules_) {\n",
         "        if (!rule) { continue; }\n",
@@ -209,7 +209,7 @@ fn ho16_cpp_whole_loop_ir_search_includes_native_closing_braces() {
     ws.write("src/store.cpp", STORE_CPP);
     let rep = ws.stream(concat!(
         "=== src/store.cpp ===\n<<<\n",
-        "  for kv in series_:\n",
+        "  for kv:\"const auto&\" in series_:\n",
         "    names.push_back(kv.first)\n",
         "===\n",
         "    for (const auto& kv : series_) {\n",

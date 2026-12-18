@@ -568,18 +568,34 @@ pub fn gamma() { {{{
 #[test]
 fn step17_default_ir_on_cli_and_mcp_with_raw_escape_hatch() {
     let env = TestEnv::new("default_ir_cli_mcp");
-    let src = "export function computeTotal(price: number, taxRate: number): number {\n  if (price <= 0) {\n    return 0;\n  }\n  const subtotal = price * (1 + taxRate);\n  return subtotal;\n}\n";
-    env.write("src/calc.ts", src);
+    // Step 22_02: genuinely compressible TS module (<= 0.85x cl100k incl. `[ir:read-only]`) emits
+    // default AICE IR on both CLI and MCP, while `--raw` returns verbatim native; a tiny terse file
+    // falls back cleanly to 1.00x native with no `[ir:read-only]`.
+    let mut src = String::new();
+    for k in 0..3 {
+        let name = if k == 0 { "computeTotal".to_string() } else { format!("computeTotal_{k}") };
+        src.push_str(&format!(
+            "export function {name}(price: number, taxRate: number, discount: number): number {{\n  if (price <= 0) {{\n    if (taxRate <= 0) {{\n      return 0;\n    }}\n    return 0;\n  }}\n  if (discount > 0) {{\n    if (discount >= price) {{\n      return 0;\n    }}\n  }}\n  const subtotal = (price - discount) * (1 + taxRate);\n  return subtotal;\n}}\n\n"
+        ));
+    }
+    env.write("src/calc.ts", &src);
+    env.write("src/terse.ts", "export const RATE = 0.2;\nexport function id(x: number): number { return x; }\n");
 
-    // CLI default read emits AICE IR (ret / fn) without passing --ir
+    // CLI default read emits AICE IR (ret / fn + [ir:read-only]) without passing --ir
     let cli_def = env.run(&["read", "src/calc.ts"], None);
     assert_eq!(cli_def.status.code(), Some(0));
     let cli_ir = String::from_utf8_lossy(&cli_def.stdout);
-    assert!(cli_ir.contains("// file: src/calc.ts"), "missing 4Q file header:\n{cli_ir}");
+    assert!(cli_ir.contains("// file: src/calc.ts") && cli_ir.contains("[ir:read-only]"), "missing 4Q IR header:\n{cli_ir}");
     assert!(
-        cli_ir.contains("pub fn computeTotal") || cli_ir.contains("ret "),
+        cli_ir.contains("pub fn computeTotal") && cli_ir.contains("ret "),
         "expected default AICE IR on CLI read:\n{cli_ir}"
     );
+
+    // Terse file in (0.85x..∞) cleanly emits 1.00x native without [ir:read-only]
+    let cli_terse = env.run(&["read", "src/terse.ts"], None);
+    assert_eq!(cli_terse.status.code(), Some(0));
+    let terse_out = String::from_utf8_lossy(&cli_terse.stdout);
+    assert!(!terse_out.contains("[ir:read-only]") && terse_out.contains("export function id("), "{terse_out}");
 
     // CLI --raw returns verbatim native disk source
     let cli_raw = env.run(&["read", "--raw", "src/calc.ts"], None);
@@ -597,7 +613,7 @@ fn step17_default_ir_on_cli_and_mcp_with_raw_escape_hatch() {
     assert!(!mcp_is_error(&mcp[1]));
     let mcp_ir = mcp_text(&mcp[1]);
     assert!(
-        mcp_ir.contains("pub fn computeTotal") || mcp_ir.contains("ret "),
+        mcp_ir.contains("pub fn computeTotal") && mcp_ir.contains("ret "),
         "expected default AICE IR on MCP aice_read:\n{mcp_ir}"
     );
     assert!(mcp[2].as_object().and_then(|o| o.get("error")).is_some(), "pruned MCP raw key must return -32602: {:?}", mcp[2]);

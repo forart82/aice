@@ -96,6 +96,196 @@ class TestTier4Step22(unittest.TestCase):
     def setUp(self) -> None:
         self.adapter = AiceAdapter()
 
+    # ------------------------------------------------- 22_01 + 22_02 read/cap/git ----
+
+    @e2e_case(
+        case_id="T4-S22-01",
+        tier=4,
+        feature="F07",
+        title="read: <=300L delivers full file while >300L auto-outlines; selective <=0.85x IR omits [ir:read-only] on terse files",
+        tags=("step22", "auto-outline", "ir-gate"),
+    )
+    def test_s22_01_auto_outline_300l_and_selective_ir_gate(self) -> None:
+        def _rs_exact_lines(n: int) -> str:
+            out: list[str] = []
+            i = 0
+            while len(out) + 6 <= n - 1:
+                out.extend([
+                    f"pub fn step_{i}(x: i64) -> i64 {{",
+                    f"    let a = x * {i};",
+                    f"    let b = a + {i};",
+                    "    let c = b - 1;",
+                    "    c",
+                    "}",
+                ])
+                i += 1
+            while len(out) < n:
+                out.append(f"// pad line {len(out)}")
+            return "\n".join(out) + "\n"
+
+        with Sandbox() as sb:
+            sb.seed_config("enabled")
+            for n in (121, 300, 301):
+                sb.seed_file(f"src/m{n}.rs", _rs_exact_lines(n))
+
+            # 121L and 300L MUST be delivered in full (no Auto-outlined).
+            for n in (121, 300):
+                r = self.adapter.read_file(sb, f"src/m{n}.rs")
+                assert_exit_code(r, 0, f"read {n}L")
+                self.assertNotIn("Auto-outlined", r.stdout)
+                last = (n - 1) // 6 - 1
+                self.assertIn(f"step_{last}(", r.stdout)
+
+            # 301L MUST auto-outline cleanly, while --full overrides it.
+            r301 = self.adapter.read_file(sb, "src/m301.rs")
+            assert_exit_code(r301, 0, "read 301L")
+            self.assertIn("Auto-outlined src/m301.rs (301L)", r301.stdout)
+            r301_full = self.adapter.read_file(sb, "src/m301.rs", full=True)
+            assert_exit_code(r301_full, 0, "read 301L --full")
+            self.assertNotIn("Auto-outlined", r301_full.stdout)
+            self.assertIn("let c = b - 1;", r301_full.stdout)
+
+            # Selective <= 0.85x IR emit gate: terse file stays 1.00x native with NO [ir:read-only];
+            # verbose brace-heavy file emits [ir:read-only] IR.
+            sb.seed_file("src/terse.rs", "use std::fs;\npub fn a() -> i32 { 1 }\npub fn b() -> i32 { 2 }\n")
+            rt = self.adapter.read_file(sb, "src/terse.rs")
+            assert_exit_code(rt, 0, "terse read")
+            self.assertNotIn("[ir:read-only]", rt.stdout)
+            self.assertIn("pub fn a() -> i32 { 1 }", rt.stdout)
+
+            verbose = "".join(
+                f"/// Handler {i}.\npub fn process_{i}(\n    seed: i64,\n) -> i64 {{\n"
+                + "".join(
+                    f"    let mut v{j}: i64 = seed.wrapping_mul({j}).wrapping_add(seed).rotate_left(3);\n"
+                    f"    if v{j} > seed.wrapping_add({j}) {{\n"
+                    f"        if v{j} < seed.wrapping_mul({j}) {{\n"
+                    f"            if v{j} != seed.rotate_left({j}) {{\n"
+                    f"                return v{j};\n"
+                    "            }\n"
+                    "        }\n"
+                    "    }\n"
+                    for j in range(1, 4)
+                )
+                + "    seed\n}\n\n"
+                for i in range(4)
+            )
+            sb.seed_file("src/verbose.rs", verbose)
+            rv = self.adapter.read_file(sb, "src/verbose.rs")
+            assert_exit_code(rv, 0, "verbose read")
+            self.assertIn("(rust) [ir:read-only]", rv.stdout)
+            self.assertIn("ret v1", rv.stdout)
+            self.assertTrue(_no_aice_files(sb.ws))
+
+    @e2e_case(
+        case_id="T4-S22-02",
+        tier=4,
+        feature="F13",
+        title="MCP read: 8,800 B multi-file cap + single-file explicit-slice exemption + honest next: cursor",
+        tags=("step22", "mcp", "inline-cap"),
+    )
+    def test_s22_02_mcp_inline_cap_and_explicit_slice_exemption(self) -> None:
+        big_lines = ["pub mod big_router {"]
+        for i in range(40):
+            big_lines.extend([
+                f"    pub fn route_handler_{i}(req: &str, tenant: &str) -> String {{",
+                "        let norm_req = req.trim();",
+                "        let norm_tenant = tenant.trim();",
+                f'        if norm_req.is_empty() {{ return format!("empty:{i}"); }}',
+                "        let mut out = String::with_capacity(norm_req.len() + norm_tenant.len() + 16);",
+                "        out.push_str(norm_tenant);",
+                "        out.push_str(norm_req);",
+                "        out",
+                "    }",
+            ])
+        big_lines.append("}")
+        big_src = "\n".join(big_lines) + "\n"
+
+        with Sandbox() as sb:
+            sb.seed_config("enabled")
+            sb.seed_file("src/big.rs", big_src)
+            sb.seed_file("src/small.rs", "pub fn tiny() -> i32 {\n    7\n}\n")
+
+            resps = _mcp(self.adapter, sb, [
+                {"name": "aice_read", "arguments": {"path": "src/big.rs", "lines": "1-260"}},
+                {"name": "aice_read", "arguments": {"path": "src/big.rs:big_router"}},
+                {"name": "aice_read", "arguments": {"paths": ["src/big.rs:L1-L260", "src/small.rs:L1-L3"]}},
+                {"name": "aice_read", "arguments": {"paths": ["src/big.rs:L1-L150", "src/big.rs:L170-L362"]}},
+            ])
+            t_slice, t_sym, t_multi, t_pair = (_mcp_text(r) for r in resps)
+            # Single-file explicit :L1-L260 and :Symbol > 8,800 B are exempt from the multi-file cap.
+            self.assertGreater(len(t_slice.encode("utf-8")), 8800, f"explicit slice capped: {len(t_slice)}B")
+            self.assertNotIn("capped at inline limit", t_slice)
+            self.assertIn("route_handler_28(", t_slice)
+            self.assertGreater(len(t_sym.encode("utf-8")), 8800, f"explicit symbol capped: {len(t_sym)}B")
+            self.assertNotIn("capped at inline limit", t_sym)
+            # Negative gates: 2-file batch and non-adjacent multi-slice batch MUST stay <= 8,800 B.
+            self.assertLessEqual(len(t_multi.encode("utf-8")), 8800, f"multi batch exceeded 8800B: {len(t_multi)}B")
+            self.assertLessEqual(len(t_pair.encode("utf-8")), 8800, f"multi-slice pair exceeded 8800B: {len(t_pair)}B")
+            # Honest disk-line cursor: if `next: src/big.rs:Lx-Ly` is emitted, re-reading it succeeds.
+            m = re.search(r"next: src/big\.rs:L(\d+)-L(\d+)", t_multi)
+            self.assertIsNotNone(m, f"expected continuation cursor in capped multi-file read:\n{t_multi}")
+            assert m is not None
+            ns, ne = int(m.group(1)), int(m.group(2))
+            self.assertGreater(ns, 1)
+            self.assertLessEqual(ns, ne)
+            rr = self.adapter.read_file(sb, f"src/big.rs:L{ns}-L{ne}")
+            assert_exit_code(rr, 0, "cursor continuation read")
+            self.assertIn(big_lines[ns - 1].strip(), rr.stdout)
+
+    @e2e_case(
+        case_id="T4-S22-03",
+        tier=4,
+        feature="F07",
+        title="Hybrid Git (Rule 6): // git: absent on 1-commit clean read, present on search, dirty read, and >=2-commit read",
+        tags=("step22", "git", "hybrid-git"),
+    )
+    def test_s22_03_hybrid_git_parity(self) -> None:
+        with Sandbox() as sb:
+            sb.seed_config("enabled")
+            sb.seed_file("src/quiet.rs", "pub fn quiet_rate(sub: i64) -> i64 {\n    sub * 7\n}\n")
+            sb.seed_file("src/dirty.rs", "pub fn dirty_rate(sub: i64) -> i64 {\n    sub * 8\n}\n")
+            sb.seed_file("src/hot.rs", "pub fn hot_rate(sub: i64) -> i64 {\n    sub * 9\n}\n")
+            _git(sb.ws, "init", "-q")
+            _git(sb.ws, "config", "commit.gpgsign", "false")
+            _git(sb.ws, "add", "-A")
+            _git(sb.ws, "commit", "-q", "-m", "initial import")
+
+            # Bump hot.rs to 2 commits; leave quiet.rs at 1 clean commit; modify dirty.rs uncommitted.
+            sb.seed_file("src/hot.rs", "pub fn hot_rate(sub: i64) -> i64 {\n    sub * 10\n}\n")
+            _git(sb.ws, "add", "src/hot.rs")
+            _git(sb.ws, "commit", "-q", "-m", "update hot rate")
+            sb.seed_file("src/dirty.rs", "pub fn dirty_rate(sub: i64) -> i64 {\n    sub * 80\n}\n")
+
+            # 1. 1-commit clean read omits `// git:`, while `search` on the exact same file keeps `// git:`.
+            rq = self.adapter.read_file(sb, "src/quiet.rs")
+            assert_exit_code(rq, 0, "1-commit clean read")
+            self.assertNotIn("// git", rq.stdout)
+
+            sq = self.adapter.search(sb, "quiet_rate", ["src/quiet.rs"])
+            assert_exit_code(sq, 0, "1-commit clean search")
+            self.assertIn("// git:", sq.stdout)
+
+            # 2. 1-commit dirty working-tree read emits `// git: dirty`.
+            rd = self.adapter.read_file(sb, "src/dirty.rs")
+            assert_exit_code(rd, 0, "dirty read")
+            self.assertIn("// git: dirty", rd.stdout)
+
+            # 3. 2-commit high-churn read emits `// git:`.
+            rh = self.adapter.read_file(sb, "src/hot.rs")
+            assert_exit_code(rh, 0, "2-commit hot read")
+            self.assertIn("// git:", rh.stdout)
+
+        # 4. Non-git workspace: zero `// git:` lines on both read and search, exit 0.
+        with Sandbox() as sb_ng:
+            sb_ng.seed_config("enabled")
+            sb_ng.seed_file("src/plain.rs", "pub fn ping() -> i32 { 7 }\n")
+            r_ng = self.adapter.read_file(sb_ng, "src/plain.rs")
+            assert_exit_code(r_ng, 0, "non-git read")
+            self.assertNotIn("// git", r_ng.stdout)
+            s_ng = self.adapter.search(sb_ng, "ping", ["src/plain.rs"])
+            assert_exit_code(s_ng, 0, "non-git search")
+            self.assertNotIn("// git", s_ng.stdout)
+
     # ------------------------------------------------------------------ 22_03 Tier-9 ----
 
     @e2e_case(

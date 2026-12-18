@@ -405,20 +405,32 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
     def test_tf_04_default_ir_quality_guard_and_raw_escape(self) -> None:
         with Sandbox() as sb:
             sb.seed_config("enabled")
-            rs_src = (
-                "pub fn sum_range(opt: Option<usize>, n: usize) -> usize {\n"
-                "    let Some(base) = opt else {\n"
-                "        return 0;\n"
-                "    };\n"
-                "    let mut acc = base;\n"
-                "    for i in 0..n {\n"
-                "        acc += i;\n"
-                "    }\n"
-                "    let tag = 'k';\n"
-                "    let _ = tag;\n"
-                "    acc\n"
-                "}\n"
-            )
+            # Step 22_02: genuinely compressible Rust module (<= 0.85x cl100k incl. `[ir:read-only]`)
+            # exercises default CLI + MCP IR emission and `--raw` verbatim escape hatch.
+            rs_blocks = []
+            for k in range(4):
+                nm = "sum_range" if k == 0 else f"sum_range_{k}"
+                inner = "".join(
+                    f"    let mut v{j}: i64 = seed.wrapping_mul({j}).wrapping_add(seed).rotate_left(3);\n"
+                    f"    if v{j} > seed.wrapping_add({j}) {{\n"
+                    f"        if v{j} < seed.wrapping_mul({j}) {{\n"
+                    f"            if v{j} != seed.rotate_left({j}) {{\n"
+                    f"                return v{j};\n"
+                    "            }\n"
+                    "        }\n"
+                    "    }\n"
+                    for j in range(1, 4)
+                )
+                rs_blocks.append(
+                    f"/// Handler {k}.\n"
+                    f"pub fn {nm}(\n"
+                    "    seed: i64,\n"
+                    ") -> i64 {\n"
+                    + inner
+                    + "    seed\n"
+                    "}\n"
+                )
+            rs_src = "\n".join(rs_blocks)
             php_src = (
                 "<?php\n"
                 "function mapDoubled(array $items): array {\n"
@@ -475,8 +487,8 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
             # 3. CLI --raw emits exact verbatim native source
             rd_raw = self.adapter.read_file(sb, "src/ranges.rs", raw=True)
             assert_exit_code(rd_raw, 0, "read --raw rust")
-            self.assertIn("return 0;", rd_raw.stdout)
-            self.assertIn("let Some(base) = opt else {", rd_raw.stdout)
+            self.assertIn("return v1;", rd_raw.stdout)
+            self.assertIn("let mut v1: i64 =", rd_raw.stdout)
 
             # 4. MCP aice_read defaults to IR; exact lines escape hatch works; removed `raw` key rejected (-32602)
             resp_ir, sess1 = self.adapter.mcp_call(sb, "aice_read", {"path": "src/ranges.rs"})
@@ -938,18 +950,34 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
     def test_s20_01_rule4_per_block_bpe_fallback_and_compact_sibling(self) -> None:
         with Sandbox() as sb:
             sb.seed_config("enabled")
-            sb.seed_file(
-                "src/worker.py",
-                "from dataclasses import dataclass\n\n\n"
-                "@dataclass\n"
-                "class TaskJob:\n"
-                "    job_id: str\n"
-                "    retries: int = 0\n\n\n"
-                "def run_job(job: TaskJob) -> str:\n"
-                "    if job.retries > 3:\n"
-                "        return f'aborted:{job.job_id}'\n"
-                "    return f'ok:{job.job_id}'\n",
-            )
+            # Step 22_02: mixed Rust file with genuinely compressible functions (<= 0.85x cl100k
+            # incl. `[ir:read-only]`) + bloated `use std::fs;` (> 1.10x BPE, native fallback).
+            mixed_rs = "".join(
+                f"pub fn {'compute_job' if k == 0 else f'compute_job_{k}'}(\n"
+                "    alpha: i32,\n"
+                "    beta: i32,\n"
+                "    gamma: i32,\n"
+                ") -> i32 {\n"
+                "                 let mut total: i32 = alpha + beta;\n\n"
+                "                 if total > gamma {\n"
+                "                     if total > 10 {\n"
+                "                         if total > 20 {\n"
+                "                             return total - gamma;\n"
+                "                         }\n"
+                "                     }\n"
+                "                 }\n\n"
+                "                 if alpha > beta {\n"
+                "                     if beta > gamma {\n"
+                "                         if gamma > 0 {\n"
+                "                             return total + gamma;\n"
+                "                         }\n"
+                "                     }\n"
+                "                 }\n\n"
+                "                 return total;\n"
+                "             }\n\n"
+                for k in range(4)
+            ) + "use std::fs;\n"
+            sb.seed_file("src/mixed.rs", mixed_rs)
             sb.seed_file(
                 "src/schema.sql",
                 "CREATE TABLE accounts (\n"
@@ -970,13 +998,13 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
                 "}\n",
             )
 
-            # 1. Mixed file: bloated @dataclass TaskJob falls back to native, compact sibling run_job stays IR
-            rd_py = self.adapter.read_file(sb, "src/worker.py")
-            assert_exit_code(rd_py, 0, "Rule 4 mixed python read")
-            assert_stdout_contains(rd_py, "(python) [ir:read-only]")
-            assert_stdout_contains(rd_py, "class TaskJob:")
-            assert_stdout_contains(rd_py, "pub fn run_job(")
-            assert_stdout_not_contains(rd_py, "def run_job(")
+            # 1. Mixed file: bloated `use std::fs;` falls back to verbatim native while compact sibling stays IR
+            rd_mix = self.adapter.read_file(sb, "src/mixed.rs")
+            assert_exit_code(rd_mix, 0, "Rule 4 mixed rust read")
+            assert_stdout_contains(rd_mix, "(rust) [ir:read-only]")
+            assert_stdout_contains(rd_mix, "use std::fs;")
+            assert_stdout_contains(rd_mix, "ret total - gamma")
+            assert_stdout_not_contains(rd_mix, "return total - gamma;")
 
             # 2. Full fallback SQL: verbatim native with NO [ir:read-only]
             rd_sql = self.adapter.read_file(sb, "src/schema.sql")

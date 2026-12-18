@@ -31,15 +31,22 @@ fn verify_anti_bypass(id: &str) {
     let sb = GoldenSandbox::new(id, true, true, "enabled");
     match id {
         "B-R1" => {
+            // Step 22_02: genuinely compressible `component.tsx` emits IR (`[ir:read-only]`, no raw
+            // `export function`); terse `math.ts` cleanly emits 1.00x native without `[ir:read-only]`.
+            let ir_out = sb.run_cli(&["read", "--ir", "src/component.tsx"], None, false);
+            assert_eq!(ir_out.status.code(), Some(0));
+            let ir_s = s_out(&ir_out);
+            assert!(ir_s.contains("(tsx) [ir:read-only]") && !ir_s.contains("export function StatusCard"), "{ir_s}");
             let out = sb.run_cli(&["read", "--ir", "src/math.ts"], None, false);
             assert_eq!(out.status.code(), Some(0));
             let s = s_out(&out);
-            assert!(s.contains("(typescript)") && !s.contains("export interface"), "{s}");
+            assert!(s.contains("(typescript)") && !s.contains("(typescript) [ir:read-only]"), "{s}");
         }
         "B-R2" => {
             let out = sb.run_cli(&["search", "Calculator"], None, false);
             assert_eq!(out.status.code(), Some(0));
-            assert!(!s_out(&out).contains("export class Calculator"));
+            let s = s_out(&out);
+            assert!(s.contains("src/math.ts") && s.contains("Calculator") && !s.contains("[AICE AST Fallback]"), "{s}");
         }
         "B-R3" => {
             let mut big = String::new();
@@ -71,7 +78,7 @@ fn verify_anti_bypass(id: &str) {
             let out = sb.run_cli(&["read", "--ir", "src/Service.java", "src/build.sh", "src/config.xml", "src/guide.md"], None, false);
             assert_eq!(out.status.code(), Some(0));
             let s = s_out(&out);
-            assert!(s.contains("(java)") && s.contains("pub class Service") && s.contains("(bash)") && s.contains("(xml)") && s.contains("(markdown)"), "{s}");
+            assert!(s.contains("(java)") && s.contains("class Service") && s.contains("(bash)") && s.contains("(xml)") && s.contains("(markdown)"), "{s}");
         }
         "B-R8" => {
             fs::write(sb.ws.join("src/tiny.ts"), "export const x = 1;\n").unwrap();

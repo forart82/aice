@@ -417,10 +417,20 @@ class TestTier4RealWorldScenarios(unittest.TestCase):
             assert_exit_code(s_res, 0, "search lateTarget")
             assert_stdout_contains(s_res, "src/huge.ts")
 
-            out_res = self.adapter.read_file(sb, "src/monolith.ts")
-            assert_exit_code(out_res, 0, "auto-outline monolith.ts")
-            assert_stdout_contains(out_res, "processBatchMonolith")
-            assert_stdout_not_contains(out_res, "const stepZ = stepY + 67;")
+            # Step 22_01: 129L monolith.ts (<= 300L) is delivered in full; >300L huge.ts auto-outlines.
+            mono_res = self.adapter.read_file(sb, "src/monolith.ts")
+            assert_exit_code(mono_res, 0, "full read monolith.ts (129L <= 300L)")
+            assert_stdout_contains(mono_res, "processBatchMonolith")
+            assert_stdout_contains(mono_res, "const stepZ = stepY + 67;")
+
+            out_res = self.adapter.read_file(sb, "src/huge.ts")
+            assert_exit_code(out_res, 0, "outline huge.ts (>300L / >50KB)")
+            self.assertTrue(
+                "Auto-outlined" in out_res.stdout or "compacted to :outline" in out_res.stdout,
+                out_res.stdout[:300],
+            )
+            assert_stdout_contains(out_res, "computeChunk000")
+            assert_stdout_not_contains(out_res, "return x * 42;")
 
             b_res = self.adapter.batch_read(
                 sb,

@@ -59,7 +59,12 @@ class TestTier1F01Governance(unittest.TestCase):
 
             rd = self.adapter.read_file(sb, "src/math.ts", ir=True)
             assert_exit_code(rd, 0, "read with default enabled")
-            assert_is_aice_transformed(rd.stdout, "ts", raw, "default enabled read")
+            # Step 22_02: 20L math.ts IR sits in (0.85x..∞), so AICE emits 4Q header + 1.00x native.
+            assert_stdout_contains(rd, "// file: src/math.ts", "default enabled 4Q header")
+            assert_stdout_contains(rd, "(typescript)", "default enabled lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "native fallback omits [ir:read-only]")
+            assert_stdout_contains(rd, "class Calculator", "default enabled body")
+            assert_no_ast_fallback_marker(rd, "default enabled read")
 
     @e2e_case(
         case_id="T1-F01-02",
@@ -141,7 +146,11 @@ class TestTier1F01Governance(unittest.TestCase):
 
             rd = self.adapter.read_file(sb, "src/sample.ts", ir=True)
             assert_exit_code(rd, 0, "read with .aicerc")
-            assert_is_aice_transformed(rd.stdout, "ts", raw, ".aicerc read")
+            assert_stdout_contains(rd, "// file: src/sample.ts", ".aicerc 4Q header")
+            assert_stdout_contains(rd, "(typescript)", ".aicerc lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", ".aicerc native fallback header")
+            assert_stdout_contains(rd, "applyCredit", ".aicerc body")
+            assert_no_ast_fallback_marker(rd, ".aicerc read")
 
     @e2e_case(
         case_id="T1-F01-05",
@@ -163,7 +172,11 @@ class TestTier1F01Governance(unittest.TestCase):
 
             rd = self.adapter.read_file(sb, "src/sample.ts", ir=True)
             assert_exit_code(rd, 0, "read with package.json#aice")
-            assert_is_aice_transformed(rd.stdout, "ts", raw, "package.json read")
+            assert_stdout_contains(rd, "// file: src/sample.ts", "package.json 4Q header")
+            assert_stdout_contains(rd, "(typescript)", "package.json lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "package.json native fallback header")
+            assert_stdout_contains(rd, "applyCredit", "package.json body")
+            assert_no_ast_fallback_marker(rd, "package.json read")
 
     @e2e_case(
         case_id="T1-F01-06",
@@ -180,7 +193,10 @@ class TestTier1F01Governance(unittest.TestCase):
 
             rd = self.adapter.read_file(sb, "../outside/shared/helper.ts", ir=True)
             assert_exit_code(rd, 0, "read inside allowedReadRoots")
-            assert_is_aice_transformed(rd.stdout, "ts", raw, "allowedReadRoots read")
+            assert_stdout_contains(rd, "(typescript)", "allowedReadRoots lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "allowedReadRoots native fallback header")
+            assert_stdout_contains(rd, "applyCredit", "allowedReadRoots body")
+            assert_no_ast_fallback_marker(rd, "allowedReadRoots read")
 
 
 class TestTier1F02PipelineAndPlainText(unittest.TestCase):
@@ -572,6 +588,7 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
             ),
             expected_disk_substr="delta * 2",
             preserved_substr="pub struct LedgerStats",
+            rule4_native_header="(rust)",
         )
 
     @e2e_case(
@@ -596,6 +613,7 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
             ),
             expected_disk_substr="(int64_t)value * 2",
             preserved_substr="LedgerWindow",
+            rule4_native_header="(c)",
         )
 
     @e2e_case(
@@ -619,6 +637,7 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
             ),
             expected_disk_substr="delta * 2",
             preserved_substr="class LedgerCounter",
+            rule4_native_header="(cpp)",
         )
 
     @e2e_case(
@@ -668,6 +687,7 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
             ),
             expected_disk_substr="total := 1",
             preserved_substr="type Entry struct",
+            rule4_native_header="(go)",
         )
 
     @e2e_case(
@@ -691,6 +711,7 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
             ),
             expected_disk_substr="next < 0 ? 0 : next",
             preserved_substr="package dev.aice.ledger;",
+            rule4_native_header="(java)",
         )
 
     @e2e_case(
@@ -713,6 +734,7 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
             ),
             expected_disk_substr="amount + 1L",
             preserved_substr="data class AccountState",
+            rule4_native_header="(kotlin)",
         )
 
     @e2e_case(
@@ -760,6 +782,7 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
             ),
             expected_disk_substr="$left + $right + 1",
             preserved_substr="public function clamp",
+            rule4_native_header="(php)",
         )
 
     @e2e_case(
@@ -783,6 +806,7 @@ class TestTier1F04SystemsAndOopLanguages(unittest.TestCase):
             ),
             expected_disk_substr="amount < 0",
             preserved_substr="attr_reader :balance",
+            rule4_native_header="(ruby)",
         )
 
 
@@ -806,7 +830,10 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             raw = sb.read_text("src/sample.ts")
             rd = self.adapter.read_file(sb, "src/sample.ts", ir=True)
             assert_exit_code(rd, 0, "ts read")
-            assert_is_aice_transformed(rd.stdout, "ts", raw, "ts read")
+            assert_stdout_contains(rd, "(typescript)", "ts lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "ts native fallback header")
+            assert_stdout_contains(rd, "applyCredit", "ts content")
+            assert_no_ast_fallback_marker(rd, "ts read")
 
             sp = self.adapter.splice_single(
                 sb,
@@ -836,7 +863,10 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             raw = sb.read_text("src/sample.js")
             rd = self.adapter.read_file(sb, "src/sample.js", ir=True)
             assert_exit_code(rd, 0, "js read")
-            assert_is_aice_transformed(rd.stdout, "js", raw, "js read")
+            assert_stdout_contains(rd, "(javascript)", "js lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "js native fallback header")
+            assert_stdout_contains(rd, "BalanceTracker", "js content")
+            assert_no_ast_fallback_marker(rd, "js read")
 
             sp = self.adapter.splice_single(
                 sb,
@@ -867,7 +897,10 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             raw = sb.read_text("src/sample.tsx")
             rd = self.adapter.read_file(sb, "src/sample.tsx", ir=True)
             assert_exit_code(rd, 0, "tsx read")
-            assert_is_aice_transformed(rd.stdout, "tsx", raw, "tsx read")
+            assert_stdout_contains(rd, "(tsx)", "tsx lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "tsx native fallback header")
+            assert_stdout_contains(rd, "StatusCard", "tsx content")
+            assert_no_ast_fallback_marker(rd, "tsx read")
 
             sp = self.adapter.splice_single(
                 sb,
@@ -901,12 +934,13 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             raw = sb.read_text("src/sample.py")
             rd = self.adapter.read_file(sb, "src/sample.py", ir=True, env_overrides={"PATH": ""})
             assert_exit_code(rd, 0, "python read PATH=''")
-            # Rule 4 per-block BPE <= 1.10x guard: bloated `@dataclass class LedgerEntry` falls back
-            # to verbatim native while compact sibling `apply_delta` stays in AICE IR (`[ir:read-only]`).
-            assert_stdout_contains(rd, "(python) [ir:read-only]", "python mixed IR header")
-            assert_stdout_contains(rd, "class LedgerEntry:", "bloated dataclass native fallback")
-            assert_stdout_contains(rd, "pub fn apply_delta(", "compact sibling stays AICE IR")
-            assert_stdout_not_contains(rd, "def apply_delta(", "compact sibling must not emit raw def")
+            # Step 22_02: 13L sample.py IR sits in (0.85x..∞), so in-process read cleanly emits
+            # 1.00x native Python with honest `(python)` header (no `[ir:read-only]`, no PATH needed).
+            assert_stdout_contains(rd, "(python)", "python lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "python native fallback omits [ir:read-only]")
+            assert_stdout_contains(rd, "class LedgerEntry:", "dataclass preserved")
+            assert_stdout_contains(rd, "def apply_delta(", "function preserved")
+            assert_no_ast_fallback_marker(rd, "python read PATH=''")
 
             sp = self.adapter.splice_single(
                 sb,
@@ -936,7 +970,10 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             raw = sb.read_text("scripts/sample.sh")
             rd = self.adapter.read_file(sb, "scripts/sample.sh", ir=True, env_overrides={"PATH": ""})
             assert_exit_code(rd, 0, "bash read PATH=''")
-            assert_is_aice_transformed(rd.stdout, "bash", raw, "bash read")
+            assert_stdout_contains(rd, "(bash)", "bash lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "bash native fallback header")
+            assert_stdout_contains(rd, "summarize_logs", "bash content")
+            assert_no_ast_fallback_marker(rd, "bash read PATH=''")
 
             sp = self.adapter.splice_single(
                 sb,
@@ -992,7 +1029,10 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             raw = sb.read_text("cfg/sample.yaml")
             rd = self.adapter.read_file(sb, "cfg/sample.yaml", ir=True)
             assert_exit_code(rd, 0, "yaml read")
-            assert_is_aice_transformed(rd.stdout, "yaml", raw, "yaml read")
+            assert_stdout_contains(rd, "(yaml)", "yaml lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "yaml native fallback header")
+            assert_stdout_contains(rd, "replicas: 3", "yaml content")
+            assert_no_ast_fallback_marker(rd, "yaml read")
 
             sp = self.adapter.splice_heredoc(
                 sb,
@@ -1016,7 +1056,10 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             raw = sb.read_text("Cargo.toml")
             rd = self.adapter.read_file(sb, "Cargo.toml", ir=True)
             assert_exit_code(rd, 0, "toml read")
-            assert_is_aice_transformed(rd.stdout, "toml", raw, "toml read")
+            assert_stdout_contains(rd, "(toml)", "toml lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "toml native fallback header")
+            assert_stdout_contains(rd, 'version = "0.1.0"', "toml content")
+            assert_no_ast_fallback_marker(rd, "toml read")
 
             sp = self.adapter.splice_heredoc(
                 sb,
@@ -1093,7 +1136,10 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             raw = sb.read_text("web/styles.css")
             rd = self.adapter.read_file(sb, "web/styles.css", ir=True)
             assert_exit_code(rd, 0, "css read")
-            assert_is_aice_transformed(rd.stdout, "css", raw, "css read")
+            assert_stdout_contains(rd, "(css)", "css lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "css native fallback header")
+            assert_stdout_contains(rd, "gap: 12px;", "css content")
+            assert_no_ast_fallback_marker(rd, "css read")
 
             sp = self.adapter.splice_heredoc(
                 sb,
@@ -1118,15 +1164,17 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
 
             rd_xml = self.adapter.read_file(sb, "cfg/catalog.xml", ir=True)
             assert_exit_code(rd_xml, 0, "xml read")
-            assert_is_aice_transformed(
-                rd_xml.stdout, "xml", sb.read_text("cfg/catalog.xml"), "xml read"
-            )
+            assert_stdout_contains(rd_xml, "(xml)", "xml lang header")
+            assert_stdout_not_contains(rd_xml, "[ir:read-only]", "xml native fallback header")
+            assert_stdout_contains(rd_xml, "<port>8080</port>", "xml content")
+            assert_no_ast_fallback_marker(rd_xml, "xml read")
 
             rd_svg = self.adapter.read_file(sb, "assets/icon.svg", ir=True)
             assert_exit_code(rd_svg, 0, "svg read")
-            assert_is_aice_transformed(
-                rd_svg.stdout, "svg", sb.read_text("assets/icon.svg"), "svg read"
-            )
+            assert_stdout_contains(rd_svg, "(xml)", "svg lang header")
+            assert_stdout_not_contains(rd_svg, "[ir:read-only]", "svg native fallback header")
+            assert_stdout_contains(rd_svg, "<circle", "svg content")
+            assert_no_ast_fallback_marker(rd_svg, "svg read")
 
             sp_xml = self.adapter.splice_heredoc(
                 sb,
@@ -1160,7 +1208,10 @@ class TestTier1F05WebScriptDataTwig(unittest.TestCase):
             raw = sb.read_text("templates/card.twig")
             rd = self.adapter.read_file(sb, "templates/card.twig", ir=True)
             assert_exit_code(rd, 0, "twig read")
-            assert_is_aice_transformed(rd.stdout, "twig", raw, "twig read")
+            assert_stdout_contains(rd, "(twig)", "twig lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "twig native fallback header")
+            assert_stdout_contains(rd, "{{ title|upper }}", "twig content")
+            assert_no_ast_fallback_marker(rd, "twig read")
 
             sp = self.adapter.splice_heredoc(
                 sb,
@@ -1246,6 +1297,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
             search_block="    RETURN -1;",
             replace_block="    RETURN -2;",
             expected_disk_substr="RETURN -2;",
+            rule4_native_header="(postgresql)",
         )
 
     @e2e_case(
@@ -1281,6 +1333,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
             search_block="WHERE seq > 0",
             replace_block="WHERE seq >= 1",
             expected_disk_substr="WHERE seq >= 1",
+            rule4_native_header="(sqlite)",
         )
 
     @e2e_case(
@@ -1298,6 +1351,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
             search_block="    SET Balance = Balance + @Delta",
             replace_block="    SET Balance = Balance + @Delta * 2",
             expected_disk_substr="Balance + @Delta * 2",
+            rule4_native_header="(tsql)",
         )
 
     @e2e_case(
@@ -1315,6 +1369,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
             search_block="model Entry {\n  id        Int      @id @default(autoincrement())\n  amount    Int",
             replace_block="model Entry {\n  id        Int      @id @default(autoincrement())\n  amount    Int\n  note      String?",
             expected_disk_substr="note      String?",
+            rule4_native_header="(prisma)",
         )
 
     @e2e_case(
@@ -1368,6 +1423,7 @@ class TestTier1F06DatabaseDialects(unittest.TestCase):
             search_block="  delta NUMERIC(12, 2) NOT NULL,",
             replace_block="  delta NUMERIC(12, 2) NOT NULL,\n  note TEXT,",
             expected_disk_substr="note TEXT,",
+            rule4_native_header="(migration)",
         )
 
 
@@ -1381,20 +1437,30 @@ class TestTier1F07AstAndIntraAstSlicing(unittest.TestCase):
         case_id="T1-F07-01",
         tier=1,
         feature="F07",
-        title="Bare >120L file triggers auto-outline with symbol landmarks (READ-03)",
+        title="Bare >300L file triggers auto-outline with symbol landmarks while <=300L emits full (Step 22_01)",
         tags=("ast", "auto-outline"),
     )
     def test_over_120_lines_triggers_auto_outline(self) -> None:
         with Sandbox() as sb:
             sb.seed_config("enabled")
             sb.seed_fixture("graph/monolith.ts", "src/monolith.ts")
+            # Step 22_01: 129L monolith.ts (<= 300L) is delivered in full without auto-outline.
+            rd_129 = self.adapter.read_file(sb, "src/monolith.ts")
+            assert_exit_code(rd_129, 0, "129L full read")
+            assert_stdout_contains(rd_129, "const stepZ = stepY + 67;")
+            assert_stdout_not_contains(rd_129, "Auto-outlined")
 
-            rd = self.adapter.read_file(sb, "src/monolith.ts")
-            assert_exit_code(rd, 0, "auto-outline read")
+            # > 300L multi-symbol module triggers auto-outline with landmarks and omits deep body.
+            lines = ["export interface MonolithReport { total: number; }", "export function processBatchMonolith(n: number): MonolithReport {"]
+            lines.extend(f"  const step_{i} = n + {i};" for i in range(1, 305))
+            lines.extend(["  const sentinelBodyMarker = step_304 + 67;", "  return { total: sentinelBodyMarker };", "}", "export function formatMonolithSummary(r: MonolithReport): string { return String(r.total); }"])
+            sb.seed_file("src/monolith_310.ts", "\n".join(lines) + "\n")
+            rd = self.adapter.read_file(sb, "src/monolith_310.ts")
+            assert_exit_code(rd, 0, "auto-outline >300L read")
             assert_stdout_contains(rd, "MonolithReport")
             assert_stdout_contains(rd, "processBatchMonolith")
             assert_stdout_contains(rd, "formatMonolithSummary")
-            assert_stdout_not_contains(rd, "const stepZ = stepY + 67;")
+            assert_stdout_not_contains(rd, "const sentinelBodyMarker = step_304 + 67;")
 
     @e2e_case(
         case_id="T1-F07-02",
@@ -2659,7 +2725,11 @@ class TestTier1F14UxCompatPortability(unittest.TestCase):
 
             rd = self.adapter.read_file(sb, "src/math.ts", ir=True, env_overrides={"PATH": ""})
             assert_exit_code(rd, 0, "read with PATH=''")
-            assert_is_aice_transformed(rd.stdout, "ts", raw, "zero-node read")
+            assert_stdout_contains(rd, "// file: src/math.ts", "zero-node 4Q header")
+            assert_stdout_contains(rd, "(typescript)", "zero-node lang header")
+            assert_stdout_not_contains(rd, "[ir:read-only]", "zero-node native fallback header")
+            assert_stdout_contains(rd, "class Calculator", "zero-node body")
+            assert_no_ast_fallback_marker(rd, "zero-node read")
 
             sp = self.adapter.splice_single(
                 sb,

@@ -440,7 +440,12 @@ class TestTier2F02PipelineAndBinaryBoundaries(unittest.TestCase):
             sb.seed_config("enabled")
             r_full = adapter.read_file(sb, "src/sample.ts", full=True, ir=True)
             assert_exit_code(r_full, 0, "enabled --full read")
-            assert_is_aice_transformed(r_full.stdout, "ts", raw_ts, "enabled --full read")
+            # Step 22_02: 11L sample.ts emits 4Q header + 1.00x native (no `[ir:read-only]`, no fallback).
+            assert_stdout_contains(r_full, "// file: src/sample.ts", "enabled --full 4Q header")
+            assert_stdout_contains(r_full, "(typescript)", "enabled --full lang header")
+            assert_stdout_not_contains(r_full, "[ir:read-only]", "enabled --full native fallback header")
+            assert_stdout_contains(r_full, "applyCredit", "enabled --full body")
+            assert_no_ast_fallback_marker(r_full, "enabled --full read")
 
             r_json = adapter.read_file(sb, "src/sample.ts", json_mode=True)
             assert_exit_code(r_json, 0, "enabled --json read")
@@ -1111,33 +1116,57 @@ class TestTier2F07AstSlicingBoundaries(unittest.TestCase):
         case_id="T2-F07-01",
         tier=2,
         feature="F07",
-        title="120L vs 121L threshold: 120L emits full AICE IR while 121L auto-outlines",
+        title="300L vs 301L threshold (Step 22_01): 300L emits full file while 301L auto-outlines",
         tags=("ast", "outline", "boundary", "READ-03"),
     )
     def test_120l_vs_121l_auto_outline_boundary(self) -> None:
+        def _build_300l_ts(line_count: int, marker: str, leaf: str) -> str:
+            lines: list[str] = []
+            idx = 0
+            while len(lines) + 6 <= line_count - 4:
+                lines.extend([
+                    f"export function step_{idx}(x: number): number {{",
+                    f"  const a = x + {idx};",
+                    "  const b = a * 2;",
+                    "  return b;",
+                    "}",
+                    "",
+                ])
+                idx += 1
+            while len(lines) < line_count - 4:
+                lines.append(f"// pad {len(lines)}")
+            lines.extend([
+                f"export function {leaf}(): number {{",
+                f"  const {marker} = 300;",
+                f"  return {marker};",
+                "}",
+            ])
+            assert len(lines) == line_count, f"got {len(lines)} != {line_count}"
+            return "\n".join(lines) + "\n"
+
         adapter = AiceAdapter()
         with Sandbox() as sb:
             sb.seed_config("enabled")
-            src_120 = _build_numbered_ts_file(120, "marker_120_body", "leaf120")
-            src_121 = _build_numbered_ts_file(121, "marker_121_body", "leaf121")
-            sb.seed_file("src/exact_120.ts", src_120)
-            sb.seed_file("src/over_121.ts", src_121)
+            src_300 = _build_300l_ts(300, "marker_300_body", "leaf300")
+            src_301 = _build_300l_ts(301, "marker_301_body", "leaf301")
+            sb.seed_file("src/exact_300.ts", src_300)
+            sb.seed_file("src/over_301.ts", src_301)
 
-            r_120 = adapter.read_file(sb, "src/exact_120.ts", ir=True)
-            assert_exit_code(r_120, 0, "120L read")
-            assert_is_aice_transformed(r_120.stdout, "ts", src_120, "120L read")
-            assert_stdout_contains(r_120, "marker_120_body", "120L must include body")
+            r_300 = adapter.read_file(sb, "src/exact_300.ts", ir=True)
+            assert_exit_code(r_300, 0, "300L read")
+            assert_stdout_not_contains(r_300, "Auto-outlined", "300L must not auto-outline")
+            assert_stdout_contains(r_300, "marker_300_body", "300L must include body")
 
-            r_121 = adapter.read_file(sb, "src/over_121.ts")
-            assert_exit_code(r_121, 0, "121L read")
-            assert_stdout_contains(r_121, "leaf121", "121L outline must list symbol")
+            r_301 = adapter.read_file(sb, "src/over_301.ts")
+            assert_exit_code(r_301, 0, "301L read")
+            assert_stdout_contains(r_301, "leaf301", "301L outline must list symbol")
             assert_stdout_not_contains(
-                r_121, "marker_121_body", "121L auto-outline must omit body details"
+                r_301, "marker_301_body", "301L auto-outline must omit body details"
             )
 
-            r_121_full = adapter.read_file(sb, "src/over_121.ts", full=True)
-            assert_exit_code(r_121_full, 0, "121L --full")
-            assert_stdout_contains(r_121_full, "marker_121_body", "121L --full shows body")
+            r_301_full = adapter.read_file(sb, "src/over_301.ts", full=True)
+            assert_exit_code(r_301_full, 0, "301L --full")
+            assert_stdout_contains(r_301_full, "marker_301_body", "301L --full shows body")
 
     @e2e_case(
         case_id="T2-F07-02",

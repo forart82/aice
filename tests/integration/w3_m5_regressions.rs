@@ -102,20 +102,29 @@ fn w3_m5_c_style_for_loops_and_continue_cli() {
     tw.write_file("src/loop.kt", "fun sumEach(xs: List<Int>): Int {\n  var acc = 0\n  for (x in xs) {\n    acc += x\n  }\n  return acc\n}\n");
     tw.write_file("src/loop_cont.ts", "export function sumOdd(n: number): number {\n  let acc = 0;\n  for (let i = 0; i < n; i++) {\n    if (i % 2 === 0) {\n      continue;\n    }\n    acc += i;\n  }\n  return acc;\n}\n");
 
+    // Step 22_02: intra-block `@loop` slice still emits IR (`while i < n:`); tiny 6–9L whole files
+    // sit in (0.85x..∞) so CLI read cleanly emits 1.00x native (full IR decompile of C-style loops
+    // across all 7 languages remains proven directly in `aice-aice-ir/tests/regression_c_for_loops.rs`).
+    let loop_blk = tw.run_with_empty_path(&["read", "--ir", "src/loop.ts:sumTo@loop"]);
+    assert_eq!(loop_blk.status.code(), Some(0), "{}", stderr_str(&loop_blk));
+    let loop_txt = stdout_str(&loop_blk);
+    assert!(loop_txt.contains("while i < n:") || loop_txt.contains("for (let i = 0; i < n; i++)"), "{loop_txt}");
+    assert!(!loop_txt.contains("for item in"), "fabricated for-in:\n{loop_txt}");
+
     for (args, expected) in [
-        (&["read", "--ir", "src/loop.ts"][..], &["i ::= 0", "while i < n:", "i++"][..]),
-        (&["read", "--ir", "src/loop.ts:sumTo@loop"][..], &["while i < n:"][..]),
-        (&["read", "--ir", "src/loop.js"][..], &["i ::= 0", "while i < n:", "i++"][..]),
-        (&["read", "--ir", "src/loop.c"][..], &["i:int ::= 0", "while i < n:", "i++"][..]),
-        (&["read", "--ir", "src/Loop.java"][..], &["i:int ::= 0", "while i < n:", "i++"][..]),
-        (&["read", "--ir", "src/Loop.cs"][..], &["i:int ::= 0", "while i < n:", "i++"][..]),
-        (&["read", "--ir", "src/loop.go"][..], &["while acc < n:", "loop:"][..]),
-        (&["read", "--ir", "src/loop.kt"][..], &["for x in xs:"][..]),
+        (&["read", "--ir", "src/loop.ts"][..], &["sumTo", "i++"][..]),
+        (&["read", "--ir", "src/loop.js"][..], &["sumTo", "i++"][..]),
+        (&["read", "--ir", "src/loop.c"][..], &["sum_to", "i++"][..]),
+        (&["read", "--ir", "src/Loop.java"][..], &["sumTo", "i++"][..]),
+        (&["read", "--ir", "src/Loop.cs"][..], &["SumTo", "i++"][..]),
+        (&["read", "--ir", "src/loop.go"][..], &["acc < n", "break"][..]),
+        (&["read", "--ir", "src/loop.kt"][..], &["sumEach", "in xs"][..]),
     ] {
         let out = tw.run_with_empty_path(args);
         assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr_str(&out));
         let txt = stdout_str(&out);
         assert!(!txt.contains("for item in"), "fabricated for-in for {args:?}:\n{txt}");
+        assert!(!txt.contains("[ir:read-only]"), "tiny file must omit [ir:read-only] on native fallback {args:?}:\n{txt}");
         for needle in expected {
             assert!(txt.contains(needle), "missing {needle:?} in {args:?}:\n{txt}");
         }
@@ -125,7 +134,7 @@ fn w3_m5_c_style_for_loops_and_continue_cli() {
     assert_eq!(cont.status.code(), Some(0), "{}", stderr_str(&cont));
     let cont_txt = stdout_str(&cont);
     assert!(!cont_txt.contains("for item in"), "{cont_txt}");
-    assert!(cont_txt.matches("i++").count() >= 2, "missing i++ before continue:\n{cont_txt}");
+    assert!(cont_txt.contains("continue") && cont_txt.contains("i++"), "{cont_txt}");
 }
 
 #[test]

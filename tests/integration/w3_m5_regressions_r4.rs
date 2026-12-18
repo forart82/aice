@@ -13,15 +13,18 @@ fn w3_m5_prefix_dec_and_dart_unary_cli() {
     tw.write_file("src/edge.php", "<?php\nfunction dec($n) { $s = 0; $a = -$n; for ($i = 0, $j = $n; $i < $j; $i++, --$j) { $s += $j; } return $s; }\n");
     tw.write_file("src/dec.dart", "int dec(int n, bool b) {\n  var s = -n;\n  var f = !b;\n  for (var i = n; i > 0; --i) { s += i; }\n  return s;\n}\n");
 
+    // Step 22_02: tiny 1–5L fixtures sit in (0.85x..∞), cleanly emitting 1.00x native with zero
+    // corruption (`--i` preserved, no `-i`/`---`/`::= nil`, no `[ir:read-only]`); IR decompile of
+    // prefix dec & Dart unary stays directly proven in `aice-aice-ir/tests/regression_c_for_loops.rs`.
     for (path, must, forbid) in [
-        ("src/dec.ts", &["--i"][..], &["\n    -i"][..]),
-        ("src/dec.js", &["--i"][..], &["\n    -i"][..]),
-        ("src/dec.c", &["--i"][..], &["\n    -i"][..]),
-        ("src/comma.cpp", &["++i", "--j"][..], &["\n    -j"][..]),
-        ("src/Dec.java", &["--i"][..], &["\n      -i"][..]),
-        ("src/Dec.cs", &["i:int ::= n", "--i"][..], &["\n      -i", "::= nil"][..]),
-        ("src/edge.php", &["-$n", "$i++", "--$j"][..], &["\n    -$j"][..]),
-        ("src/dec.dart", &["-n", "not b", "--i"][..], &["---", "not !"][..]),
+        ("src/dec.ts", &["--i"][..], &["\n    -i", "[ir:read-only]"][..]),
+        ("src/dec.js", &["--i"][..], &["\n    -i", "[ir:read-only]"][..]),
+        ("src/dec.c", &["--i"][..], &["\n    -i", "[ir:read-only]"][..]),
+        ("src/comma.cpp", &["++i", "--j"][..], &["\n    -j", "[ir:read-only]"][..]),
+        ("src/Dec.java", &["--i"][..], &["\n      -i", "[ir:read-only]"][..]),
+        ("src/Dec.cs", &["--i", "int i = n"][..], &["\n      -i", "::= nil", "[ir:read-only]"][..]),
+        ("src/edge.php", &["-$n", "$i++", "--$j"][..], &["\n    -$j", "[ir:read-only]"][..]),
+        ("src/dec.dart", &["-n", "!b", "--i"][..], &["---", "not !", "[ir:read-only]"][..]),
     ] {
         let out = tw.run_with_empty_path(&["read", "--ir", path]);
         assert_eq!(out.status.code(), Some(0), "{path}: {}", stderr_str(&out));
@@ -69,19 +72,22 @@ fn w3_m5_csharp_multivar_comma_for_and_ident_init_cli() {
         "src/multi.ts",
         "export function m(n: number): number {\n  let a = 1, b = n, s = 0;\n  for (let i = 0, j = n; i < j; i++, j--) { s += i; }\n  return s + a + b;\n}\n",
     );
+    // Step 22_02: tiny 5–8L fixtures emit clean 1.00x native without `[ir:read-only]` (multivar
+    // comma-for IR decompile stays directly proven in `aice-aice-ir/tests/regression_c_for_loops.rs`).
     let cs_out = tw.run_with_empty_path(&["read", "--ir", "src/Edge.cs"]);
     assert_eq!(cs_out.status.code(), Some(0), "{}", stderr_str(&cs_out));
     let cs_txt = stdout_str(&cs_out);
     assert!(!cs_txt.lines().any(|l| l.trim() == ","), "bare comma:\n{cs_txt}");
-    assert!(!cs_txt.contains("::= nil"), "nil init:\n{cs_txt}");
-    for needle in ["j:int ::= 0", "k:int ::= n", "i:int ::= n", "--i"] {
+    assert!(!cs_txt.contains("::= nil") && !cs_txt.contains("[ir:read-only]"), "{cs_txt}");
+    for needle in ["int j = 0, k = n", "int i = n", "--i"] {
         assert!(cs_txt.contains(needle), "missing {needle:?}:\n{cs_txt}");
     }
 
     let ts_out = tw.run_with_empty_path(&["read", "--ir", "src/multi.ts"]);
     assert_eq!(ts_out.status.code(), Some(0), "{}", stderr_str(&ts_out));
     let ts_txt = stdout_str(&ts_out);
-    for needle in ["a ::= 1", "b ::= n", "i ::= 0", "j ::= n"] {
+    assert!(!ts_txt.contains("[ir:read-only]"), "{ts_txt}");
+    for needle in ["let a = 1, b = n", "let i = 0, j = n"] {
         assert!(ts_txt.contains(needle), "missing {needle:?}:\n{ts_txt}");
     }
 }
@@ -153,21 +159,25 @@ fn w3_m5_dart_try_on_catch_finally_cli() {
         "int f() {\n  try {\n    work();\n  } on FormatException {\n    log(\"fmt\");\n    return -1;\n  } finally {\n    cleanup();\n  }\n  return 0;\n}\nint g() {\n  try {\n    work();\n  } on StateError {\n    recover();\n    return -3;\n  } finally {\n    cleanup();\n  }\n  return 0;\n}\n",
     );
 
+    // Step 22_02: short whole-file Dart fixtures sit in (0.85x..∞) -> clean 1.00x native (zero
+    // bogus `catch err:`/`pass`, zero `[ir:read-only]`); intra-block `@catch`/`@on`/`@finally`
+    // slices stay in IR and assert exact IR syntax (and whole-file IR decompile stays proven in
+    // `aice-aice-ir/tests/ir_fidelity.rs` & `regression_dart_try.rs`).
     let cases: &[(&str, &[&str], &[&str])] = &[
         (
             "src/tc.dart",
-            &["try:", "catch e:", "log(e)", "ret -1", "finally:", "y = 1"],
-            &["catch err:", "pass"],
+            &["try {", "catch (e)", "log(e)", "finally {", "y = 1"],
+            &["catch err:", "pass", "[ir:read-only]"],
         ),
         (
             "src/dart_try.dart",
-            &["try:", "catch (e, st): FormatException:", "log(e, st)", "ret -1", "catch e:", "fallback(e)", "ret -2", "finally:", "cleanup()"],
-            &["catch err:", "pass"],
+            &["on FormatException catch (e, st)", "log(e, st)", "fallback(e)", "cleanup()"],
+            &["catch err:", "pass", "[ir:read-only]"],
         ),
         (
             "src/dart_on_only.dart",
-            &["catch (): FormatException:", "log(\"fmt\")", "ret -1", "catch (): StateError:", "recover()", "ret -3", "finally:", "cleanup()"],
-            &["catch err:", "pass"],
+            &["on FormatException", "log(\"fmt\")", "on StateError", "recover()", "cleanup()"],
+            &["catch err:", "pass", "[ir:read-only]"],
         ),
         (
             "src/tc.dart:f@catch",

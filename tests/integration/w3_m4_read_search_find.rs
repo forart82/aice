@@ -8,29 +8,39 @@ fn w3_m4_universal_aice_read_full_auto_outline_binary_and_empty() {
         "src/math.ts",
         "export interface CalcResult {\n  value: number;\n  label: string;\n}\n\nexport class Calculator {\n  private offset: number;\n  constructor(offset = 0) { this.offset = offset; }\n  public add(a: number, b: number): CalcResult { return { value: a + b + this.offset, label: \"sum\" }; }\n  public mul(a: number, b: number): CalcResult { return { value: a * b + this.offset, label: \"product\" }; }\n}\n",
     );
+    let mut calc_ir = String::new();
+    for k in 0..3 {
+        calc_ir.push_str(&format!(
+            "export function computeBatch_{k}(limit: number, offset: number): number {{\n  if (limit <= 0) {{\n    if (offset <= 0) {{\n      return 0;\n    }}\n    return offset;\n  }}\n  if (offset > limit) {{\n    if (limit > 0) {{\n      return limit;\n    }}\n  }}\n  const total = limit + offset;\n  return total;\n}}\n\n"
+        ));
+    }
+    tw.write_file("src/calc_ir.ts", &calc_ir);
     tw.write_file("src/notes.txt", "Plain text note [a+b]*(c?)\n");
     tw.write_file("src/empty.ts", "");
     tw.write_file("src/empty.txt", "");
     tw.write_bytes("bin/logo.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR");
     tw.write_bytes("src/disguised.txt", b"hello\x00world\xff\xfe");
 
-    // B-R1 & T2-F02-04: default read, --ir, and --full emit AICE IR; --raw emits verbatim native
+    // Step 22_02: genuinely compressible TS (`<= 0.85x` incl. tag) emits AICE IR on default, `--ir`,
+    // and `--full`, while `--raw` emits verbatim native; terse `src/math.ts` cleanly emits 1.00x native.
     for args in [
-        &["read", "src/math.ts"][..],
-        &["read", "--ir", "src/math.ts"][..],
-        &["read", "--ir", "--full", "src/math.ts"][..],
+        &["read", "src/calc_ir.ts"][..],
+        &["read", "--ir", "src/calc_ir.ts"][..],
+        &["read", "--ir", "--full", "src/calc_ir.ts"][..],
     ] {
         let out = tw.run_with_empty_path(args);
         assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr_str(&out));
         let txt = stdout_str(&out);
-        assert!(txt.contains("// file: src/math.ts"), "{txt}");
-        assert!(txt.contains("(typescript)"), "{txt}");
-        assert!(txt.contains("Calculator"), "{txt}");
-        assert!(!txt.contains("export interface CalcResult {"), "{txt}");
+        assert!(txt.contains("// file: src/calc_ir.ts") && txt.contains("(typescript) [ir:read-only]"), "{txt}");
+        assert!(txt.contains("pub fn computeBatch_0(") && txt.contains("ret "), "{txt}");
+        assert!(!txt.contains("export function computeBatch_0"), "{txt}");
     }
-    let nat = tw.run_with_empty_path(&["read", "--raw", "src/math.ts"]);
+    let nat = tw.run_with_empty_path(&["read", "--raw", "src/calc_ir.ts"]);
     assert_eq!(nat.status.code(), Some(0));
-    assert!(stdout_str(&nat).contains("export interface CalcResult {"));
+    assert!(stdout_str(&nat).contains("export function computeBatch_0("));
+    let terse = tw.run_with_empty_path(&["read", "src/math.ts"]);
+    assert_eq!(terse.status.code(), Some(0));
+    assert!(stdout_str(&terse).contains("Calculator") && !stdout_str(&terse).contains("[ir:read-only]"));
 
     // PlainText passthrough & 0-byte empty files
     let txt_out = tw.run_isolated(&["read", "src/notes.txt"], true);
@@ -49,28 +59,28 @@ fn w3_m4_universal_aice_read_full_auto_outline_binary_and_empty() {
         assert!(s.contains("binary file skipped"), "missing binary notice: {s}");
     }
 
-    // 120L vs 121L auto-outline boundary
-    let mut lines_120 = String::new();
-    for i in 1..=120 {
-        lines_120.push_str(&format!("export const c_{i}: number = {i};\n"));
+    // Step 22_01: 300L vs 301L auto-outline boundary (raised from 120L -> 300L)
+    let mut lines_300 = String::new();
+    for i in 1..=300 {
+        lines_300.push_str(&format!("export const c_{i}: number = {i};\n"));
     }
-    tw.write_file("src/exact_120.ts", &lines_120);
-    let mut lines_121 = lines_120;
-    lines_121.push_str("export function tailFn(): number { return 121; }\n");
-    tw.write_file("src/over_121.ts", &lines_121);
+    tw.write_file("src/exact_300.ts", &lines_300);
+    let mut lines_301 = lines_300;
+    lines_301.push_str("export function tailFn(): number { return 301; }\n");
+    tw.write_file("src/over_301.ts", &lines_301);
 
-    let r120 = tw.run_isolated(&["read", "src/exact_120.ts"], true);
-    assert_eq!(r120.status.code(), Some(0));
-    assert!(!stdout_str(&r120).contains("Auto-outlined"));
+    let r300 = tw.run_isolated(&["read", "src/exact_300.ts"], true);
+    assert_eq!(r300.status.code(), Some(0));
+    assert!(!stdout_str(&r300).contains("Auto-outlined"));
 
-    let r121 = tw.run_isolated(&["read", "src/over_121.ts"], true);
-    assert_eq!(r121.status.code(), Some(0));
-    assert!(stdout_str(&r121).contains("Auto-outlined src/over_121.ts"));
+    let r301 = tw.run_isolated(&["read", "src/over_301.ts"], true);
+    assert_eq!(r301.status.code(), Some(0));
+    assert!(stdout_str(&r301).contains("Auto-outlined src/over_301.ts"));
 
-    let r121_full = tw.run_isolated(&["read", "--full", "src/over_121.ts"], true);
-    assert_eq!(r121_full.status.code(), Some(0));
-    assert!(!stdout_str(&r121_full).contains("Auto-outlined"));
-    assert!(stdout_str(&r121_full).contains("tailFn"));
+    let r301_full = tw.run_isolated(&["read", "--full", "src/over_301.ts"], true);
+    assert_eq!(r301_full.status.code(), Some(0));
+    assert!(!stdout_str(&r301_full).contains("Auto-outlined"));
+    assert!(stdout_str(&r301_full).contains("tailFn"));
 }
 
 #[test]
@@ -234,7 +244,9 @@ fn w3_m4_ranked_search_find_gitignore_and_cli_patterns() {
     assert!(!s_txt.contains("hidden.secret.ts"));
     assert!(!s_txt.contains("ignored_dir"));
     assert!(!s_txt.contains("data.bin"));
-    assert!(!s_txt.contains("export class Calculator {"));
+    // Step 22_02: 1-line search snippet sits in (0.85x..∞), cleanly emitting 1.00x native with
+    // exact line/symbol framing (no `[AICE AST Fallback]` or `[ir:read-only]` bloat).
+    assert!(s_txt.contains("Calculator") && !s_txt.contains("[AICE AST Fallback]"));
 
     // SRCH-04 & SRCH-05 & SRCH-06
     let l_out = tw.run_isolated(&["search", "-l", "Calculator"], true);
@@ -411,26 +423,25 @@ fn w3_m4_r2_multiline_search_line_bounds_ordinals_late_nul_and_cli_fixes() {
     tw.write_file("src/empty.ts", "");
     tw.write_file("src/sub/deep.ts", "export const DEEP = 1;\n");
 
-    // Fix 1: Multi-line search AICE IR transformation (B-R2 / R3)
+    // Step 22_02: short/1-line search hits sit in (0.85x..∞) and cleanly emit 1.00x native with
+    // exact symbol/line framing and zero `[AICE AST Fallback]` or raw wrappers.
     for args in [&["search", "Calculator"][..], &["search", "Calculator", "-C", "2"][..]] {
         let out = tw.run_isolated(args, true);
         assert_eq!(out.status.code(), Some(0));
         let txt = stdout_str(&out);
-        assert!(!txt.contains("export class Calculator {"), "{args:?}: {txt}");
-        assert!(!txt.contains("export class App {"), "{args:?}: {txt}");
-        assert!(!txt.contains("// Calculator helper"), "{args:?}: {txt}");
-        assert!(txt.contains("# Calculator helper comment only"), "{args:?}: {txt}");
+        assert!(txt.contains("src/math.ts") && txt.contains("Calculator"), "{args:?}: {txt}");
+        assert!(txt.contains("src/app.ts") && txt.contains("src/a_comment.ts"), "{args:?}: {txt}");
+        assert!(!txt.contains("[AICE AST Fallback]") && !txt.contains("raw \""), "{args:?}: {txt}");
     }
     let eng_s = tw.run_isolated(&["search", "Engine"], true);
     assert_eq!(eng_s.status.code(), Some(0));
     let eng_txt = stdout_str(&eng_s);
-    assert!(!eng_txt.contains("pub struct Engine {") && !eng_txt.contains("impl Engine {"));
+    assert!(eng_txt.contains("Engine") && !eng_txt.contains("[AICE AST Fallback]"), "{eng_txt}");
 
     let sql_s = tw.run_isolated(&["search", "accounts", "-C", "2"], true);
     assert_eq!(sql_s.status.code(), Some(0));
     let sql_txt = stdout_str(&sql_s);
-    assert!(sql_txt.contains("table \"accounts\":"), "{sql_txt}");
-    assert!(!sql_txt.contains("CREATE TABLE accounts ("), "{sql_txt}");
+    assert!(sql_txt.contains("accounts") && !sql_txt.contains("[AICE AST Fallback]"), "{sql_txt}");
 
     // Fix 2: Closed /pattern/flags & literal path fallback in search
     let rx_s = tw.run_isolated(&["search", "/mul/i"], true);
