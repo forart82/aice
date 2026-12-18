@@ -945,16 +945,18 @@ fn mcp_inline_size_advisory_appends_only_on_large_non_json_mcp_reads_with_zero_d
         ws.path(),
         &[
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/small.txt"}}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/large.txt"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/large.txt","lines":"1-200"}}}"#,
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/large.txt","json":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/large.txt"}}}"#,
         ],
     );
     assert_eq!(code, 0, "stderr: {stderr}");
-    assert_eq!(msgs.len(), 3);
+    assert_eq!(msgs.len(), 4);
 
     let small_txt = resp_text(&msgs[0]);
     assert!(!small_txt.contains("// [aice-tip]"), "small MCP read must not emit tip: {small_txt}");
 
+    // Step 22_01 / Rule 11: explicit single-file slice >9KB delivers all lines (zero data loss) + >9KB advisory tip.
     let large_txt = resp_text(&msgs[1]);
     assert!(large_txt.contains("record_000:"), "first line missing");
     assert!(large_txt.contains("record_199:"), "last line missing (zero data loss violated)");
@@ -962,6 +964,11 @@ fn mcp_inline_size_advisory_appends_only_on_large_non_json_mcp_reads_with_zero_d
         large_txt.contains("// [aice-tip] >9KB output may spill to output.txt"),
         "expected >9KB MCP inline advisory footer"
     );
+
+    // Audit B2 / Rule 11: bare un-sliced single-file MCP read >8.8KB MUST stay capped <= 8,800 B with continuation cursor.
+    let bare_txt = resp_text(&msgs[3]);
+    assert!(bare_txt.len() <= 8_800, "bare single-file MCP read bypassed 8,800 B cap: {}B", bare_txt.len());
+    assert!(bare_txt.contains("next: src/large.txt:L"), "missing continuation cursor:\n{bare_txt}");
 
     // Removed `json` key in slim 6-key aice_read must return -32602; verify removed keys on both tools
     assert_eq!(err_code(&msgs[2]), -32602, "expected -32602 for removed MCP key json: {:?}", msgs[2]);
