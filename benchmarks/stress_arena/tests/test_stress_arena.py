@@ -3393,3 +3393,58 @@ class TestStep23ShellBypassAndParity:
         assert parsed["routingStats"]["directOps"] == 0
         assert parsed["turns_and_tools"]["aice_splice_failed"] == 1
         assert parsed["turns_and_tools"]["aice_tool_failed"] == 1
+
+    def test_posix_quote_escape_in_aice_verify_and_failed_splice_plus_search(self, tmp_path: Path) -> None:
+        from benchmarks.runner import arms, gemini_driver  # noqa: PLC0415
+
+        guard_ns: dict = {}
+        exec(compile(arms.ARM_GUARD_SCRIPT, "guard.py", "exec"), guard_ns)
+        obs_ns: dict = {}
+        exec(compile(arms.AICE_OBSERVER_SCRIPT, "observer.py", "exec"), obs_ns)
+
+        verify_posix = (
+            "aice verify 'bash -c '\\''\n"
+            "set -e\n"
+            'python3 -c "from pathlib import Path; print(Path(\\"a.txt\\").read_text())"\n'
+            "'\\'''"
+        )
+        for fn in (guard_ns["_is_shell_file_bypass"], obs_ns["_is_executed_shell_bypass"]):
+            assert fn(verify_posix) is False
+            assert fn(verify_posix + "\nsed -i 's/a/b/' src/a.py") is True
+            assert fn("bash -c 'echo x > src/a.py'") is True
+
+        audit_log = tmp_path / "arm_audit.jsonl"
+        audit_log.write_text("", encoding="utf-8")
+        stream = [
+            json.dumps({
+                "event": "step_update",
+                "step_update": {
+                    "step_type": "tool",
+                    "state": "DONE",
+                    "tool_name": "run_command",
+                    "tool_info": {
+                        "name": "run_command",
+                        "parameters": {
+                            "CommandLine": "aice splice << 'EOF'\n=== tmp_batch.jsonl :delete ===\nEOF\naice search \"\\bPosting\\b\"",
+                        },
+                        "output": (
+                            "Command exited with code 0.\n\nCommand output:\n"
+                            "❌ Error splicing <batch-splice>:\r\n"
+                            "ERR tmp_batch.jsonl:1:1 - Cannot delete without a target symbol or line range on 'tmp_batch.jsonl'.\r\n"
+                            "// #1 src/model.hpp [L12-L12]\r\n"
+                        ),
+                    },
+                },
+            }),
+            json.dumps({
+                "event": "result",
+                "result": {
+                    "status": "SUCCESS",
+                    "conversation_id": "aaaa1111-1111-4222-8333-bbbb22222222",
+                    "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10},
+                },
+            }),
+        ]
+        parsed = gemini_driver.parse_stream_and_audit(stream, "gemini_aice_cli", audit_log, 0, 0)
+        assert parsed["routingStats"]["directOps"] == 1
+        assert parsed["turns_and_tools"]["aice_splice_failed"] == 1

@@ -163,6 +163,9 @@ def _strip_quoted_text(seg: str) -> str:
             elif ch == quote:
                 quote = ""
             continue
+        if ch == "\\":
+            esc = True
+            continue
         if ch in ("'", '"'):
             quote = ch
             res.append(" ")
@@ -191,6 +194,11 @@ def _split_shell_segments(line: str) -> list[str]:
                 esc = True
             elif ch == quote:
                 quote = ""
+            i += 1
+            continue
+        if ch == "\\":
+            esc = True
+            cur.append(ch)
             i += 1
             continue
         if ch in ("'", '"'):
@@ -521,6 +529,9 @@ def _strip_quoted_text(seg: str) -> str:
             elif ch == quote:
                 quote = ""
             continue
+        if ch == "\\":
+            esc = True
+            continue
         if ch in ("'", '"'):
             quote = ch
             res.append(" ")
@@ -549,6 +560,11 @@ def _split_shell_segments(line: str) -> list[str]:
                 esc = True
             elif ch == quote:
                 quote = ""
+            i += 1
+            continue
+        if ch == "\\":
+            esc = True
+            cur.append(ch)
             i += 1
             continue
         if ch in ("'", '"'):

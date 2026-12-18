@@ -890,16 +890,31 @@ def parse_stream_and_audit(
                                 else:
                                     non_verify_ok = len(non_verify_candidates)
                             else:
-                                # Even when a later splice in a compound command fails with a genuine AICE error
-                                # (e.g. splice #1 succeeded `OK 6/6 (-68t)` then splice #2 failed `:delete`),
-                                # any earlier committed splice already emitted a `gains.jsonl` record.
-                                splice_sub_count = sum(1 for s in telemetry_subs if s == "splice")
+                                # Even when a splice in a compound command fails with a genuine AICE error
+                                # (e.g. splice #1 succeeded `OK 6/6 (-68t)` then splice #2 failed `:delete`,
+                                # or a failed splice is chained with `aice search` on the next line),
+                                # any committed splice and any executed non-splice AICE op already emitted `gains.jsonl`.
+                                non_verify_subs = [s for s in telemetry_subs if s != "verify"]
+                                splice_sub_count = sum(1 for s in non_verify_subs if s == "splice")
                                 committed_splices = (
                                     min(splice_sub_count, len(SPLICE_OK_RE.findall(combined_err)))
                                     if splice_sub_count > 0
                                     else 0
                                 )
-                                non_verify_ok = committed_splices
+                                if splice_errored:
+                                    if not failed:
+                                        non_splice_ok = sum(1 for s in non_verify_subs if s != "splice")
+                                    else:
+                                        first_splice_idx = next(
+                                            (idx for idx, s in enumerate(non_verify_subs) if s == "splice"),
+                                            0,
+                                        )
+                                        non_splice_ok = sum(
+                                            1 for s in non_verify_subs[:first_splice_idx] if s != "splice"
+                                        )
+                                else:
+                                    non_splice_ok = 0
+                                non_verify_ok = committed_splices + non_splice_ok
                             verify_total = sum(1 for s in telemetry_subs if s == "verify")
                             verify_ok = 0
                             if verify_total > 0:

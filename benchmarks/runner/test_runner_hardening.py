@@ -3506,6 +3506,76 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(parsed_b["routingStats"]["directOps"], 1, parsed_b["routingStats"])
             self.assertEqual(parsed_b["turns_and_tools"]["aice_splice_failed"], 1, parsed_b["turns_and_tools"])
 
+    def test_posix_single_quote_escape_in_aice_verify_and_failed_splice_plus_search_parity(self) -> None:
+        """Wave 4a: POSIX `'\\''` inside `aice verify 'bash -c '\\''...'` must NOT split into bypass segments; failed splice chained with `aice search` must count `search`."""
+        import arms  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+
+        guard_ns: dict = {}
+        exec(compile(arms.ARM_GUARD_SCRIPT, "guard.py", "exec"), guard_ns)
+        obs_ns: dict = {}
+        exec(compile(arms.AICE_OBSERVER_SCRIPT, "observer.py", "exec"), obs_ns)
+
+        # Exact bash__polyglot_rules arm_audit[26]/[35]/[36] pattern
+        verify_posix_esc = (
+            "aice search RuleFinding && aice verify 'bash -c '\\''\n"
+            "set -e\n"
+            'TMP_DIR="/tmp/test_polyglot_p2_$$"\n'
+            'python3 -c "\n'
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            'd = json.loads(Path("rules_pack/policies.jsonc").read_text())\n'
+            "assert d[\\\"ok\\\"] is True\n"
+            "\" \"$OUT\"\n'\\'''"
+        )
+        chained_real_bypass = verify_posix_esc + "\ncat src/main.sh"
+        for label, fn in (
+            ("ARM_GUARD_SCRIPT._is_shell_file_bypass", guard_ns["_is_shell_file_bypass"]),
+            ("AICE_OBSERVER_SCRIPT._is_executed_shell_bypass", obs_ns["_is_executed_shell_bypass"]),
+        ):
+            self.assertFalse(fn(verify_posix_esc), f"{label} falsely split POSIX '\\'' inside aice verify")
+            self.assertTrue(fn(chained_real_bypass), f"{label} missed chained cat after POSIX '\\'' aice verify")
+            self.assertTrue(fn("bash -c 'echo x > src/a.py'"), f"{label} missed bash -c write redirection")
+
+        # Exact cpp__ledger stream[246]: failed `aice splice :delete` followed by `aice search` (exit 0) -> 1 directOp
+        with tempfile.TemporaryDirectory() as td:
+            audit_log = Path(td) / "audit.jsonl"
+            audit_log.write_text("", encoding="utf-8")
+            cmd_ok_search = (
+                "aice splice << 'EOF'\n=== tmp_batch.jsonl :delete ===\nEOF\n"
+                'aice search "\\bPosting\\b"'
+            )
+            out_ok_search = (
+                "Command exited with code 0.\n\nCommand output:\n"
+                "❌ Error splicing <batch-splice>:\r\n"
+                "ERR tmp_batch.jsonl:1:1 - Cannot delete without a target symbol or line range on 'tmp_batch.jsonl'.\r\n"
+                "// #1 src/model.hpp [L12-L12]\r\n"
+            )
+            stream_ok = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": cmd_ok_search}, "output": out_ok_search}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "88888888-1111-4222-8333-999999999999", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+            ]
+            parsed_ok = gemini_driver.parse_stream_and_audit(stream_ok, "gemini_aice_cli", audit_log, 0, 0)
+            self.assertEqual(parsed_ok["routingStats"]["directOps"], 1, parsed_ok["routingStats"])
+            self.assertEqual(parsed_ok["turns_and_tools"]["aice_splice_failed"], 1, parsed_ok["turns_and_tools"])
+
+            # Adversarial negative gate: `&&` short-circuit (exit 2) must NOT count unexecuted `aice search`
+            cmd_short = (
+                "aice splice << 'EOF' && aice search \"\\bPosting\\b\"\n"
+                "=== tmp_batch.jsonl :delete ===\nEOF"
+            )
+            out_short = (
+                "Command exited with code 2.\n\nCommand output:\n"
+                "❌ Error splicing <batch-splice>:\r\n"
+                "ERR tmp_batch.jsonl:1:1 - Cannot delete without a target symbol or line range on 'tmp_batch.jsonl'.\r\n"
+            )
+            stream_short = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": cmd_short}, "output": out_short}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "99999999-1111-4222-8333-000000000000", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+            ]
+            parsed_short = gemini_driver.parse_stream_and_audit(stream_short, "gemini_aice_cli", audit_log, 0, 0)
+            self.assertEqual(parsed_short["routingStats"]["directOps"], 0, parsed_short["routingStats"])
+
 
 if __name__ == "__main__":
     unittest.main()
