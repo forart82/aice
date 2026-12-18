@@ -210,6 +210,8 @@ fn validate_inner_sql_impl(
         }
         if idx == 0 && replace_first_with_select {
             cleaned.push_str("SELECT ");
+        } else if matches!(t.kind, SqlTokKind::DollarQuote { .. }) {
+            cleaned.push_str("' ' ");
         } else {
             cleaned.push_str(t.slice(body));
             cleaned.push(' ');
@@ -235,6 +237,17 @@ fn validate_inner_sql_impl(
 
 pub(super) fn validate_sql_block(toks: &[SqlTok], body: &str, pool: &mut ParserPool, errs: &mut Vec<ErrorSpan>) {
     let mut masked = body.as_bytes().to_vec();
+    for tok in toks {
+        if let SqlTokKind::DollarQuote { .. } = tok.kind
+            && tok.end >= tok.start + 4
+        {
+            masked[tok.start] = b'\'';
+            for b in &mut masked[tok.start + 1..tok.end - 1] {
+                if *b != b'\n' { *b = b' '; }
+            }
+            masked[tok.end - 1] = b'\'';
+        }
+    }
     for stmt in split_statements_semi(toks) {
         errs.extend(check_sql_stmt_completeness(stmt, body));
         for (s, e) in check_pg_casts(stmt, body, errs) {

@@ -157,6 +157,12 @@ pub(crate) fn collect_r5_with_base_edit(
     path: &Path,
     pool: &mut ParserPool,
 ) -> (Vec<ErrorSpan>, Option<tree_sitter::Tree>) {
+    if crate::r5::snippet_cst::resolve_slot(lang, base, path)
+        != crate::r5::snippet_cst::resolve_slot(lang, cand, path)
+    {
+        return collect_r5_error_spans_with_old(lang, cand, None, path, pool)
+            .unwrap_or_else(|e| (vec![e], None));
+    }
     let mut edited = base_tree.clone();
     if lang == LanguageId::Json && is_jsonc_path(path) {
         let sb = sanitize_jsonc_trailing_commas(base);
@@ -185,7 +191,7 @@ pub(crate) fn collect_r5_error_spans_with_old(
     }
     let slot = match lang {
         LanguageId::Xml if is_dtd_path(path) => GrammarSlot::Dtd,
-        LanguageId::Php if !src.contains("<?") => GrammarSlot::PhpOnly,
+        LanguageId::Php if !src.contains("<?") && !src.trim().is_empty() => GrammarSlot::PhpOnly,
         _ => crate::ts_pool::slot_for_language(lang).ok_or_else(|| ErrorSpan {
             line: 1,
             column: 1,

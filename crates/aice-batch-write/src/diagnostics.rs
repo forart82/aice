@@ -176,7 +176,7 @@ pub fn format_range_rejected(
 pub fn format_delete_target_required(display_path: &Path) -> String {
     let p = display_path.display();
     format!(
-        "Cannot delete without a target symbol or line range on '{p}'. Use --delete <symbol|Lstart-Lend> or === {p}:<symbol>:delete === to remove symbols/lines, or pass :overwrite --force with empty content to truncate the file."
+        "Cannot delete without a target symbol or line range on '{p}'. Use --delete <symbol|Lstart-Lend> or === {p}:<symbol>:delete === to remove symbols/lines, or pass === {p}:delete --force === (or :overwrite --force with empty content) to truncate the file."
     )
 }
 

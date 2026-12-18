@@ -21,7 +21,7 @@ pub(crate) struct CstDefectProfile {
 pub(crate) fn resolve_slot(lang: LanguageId, src: &str, path: &Path) -> Option<GrammarSlot> {
     match lang {
         LanguageId::Xml if is_dtd_path(path) => Some(GrammarSlot::Dtd),
-        LanguageId::Php if !src.contains("<?") => Some(GrammarSlot::PhpOnly),
+        LanguageId::Php if !src.contains("<?") && !src.trim().is_empty() => Some(GrammarSlot::PhpOnly),
         _ => slot_for_language(lang),
     }
 }

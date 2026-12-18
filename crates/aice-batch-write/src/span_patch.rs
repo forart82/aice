@@ -179,10 +179,12 @@ pub(crate) fn apply_item_to_vfs_with_idioms(
 
     if is_imports_sel(sym_str) {
         if !vf.existed_on_disk { return Err(format!("Source file not found: {}", item.requested_display)); }
-        let (next, orig, sl, el) = apply_imports_splice(&vf.current, lang, eol, &item.payload);
+        let expanded = expand_project_idioms(&item.payload, lang, idioms);
+        reject_aice_ir_if_detected(&expanded, lang, item.force_aice_ir, false, disp)?;
+        let (next, orig, sl, el) = apply_imports_splice(&vf.current, lang, eol, &expanded);
         vf.current = next;
         vf.replaced_baselines.push(orig.clone());
-        return Ok(mk_summary(vf, "imports".into(), "Spliced", sl, el, orig, item.payload.clone()));
+        return Ok(mk_summary(vf, "imports".into(), "Spliced", sl, el, orig, expanded));
     }
 
     if let Some(lr) = parse_line_range_selector(sym_str) {

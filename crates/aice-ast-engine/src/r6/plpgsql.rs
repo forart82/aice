@@ -150,19 +150,43 @@ pub(crate) fn verify_pg_spans(src: &str, pool: &mut ParserPool) -> Vec<ErrorSpan
     }
     for (idx, tok) in clean.iter().enumerate() {
         if let SqlTokKind::DollarQuote { body_start, body_end } = tok.kind {
+            let prev_is_lang_lit = idx > 0
+                && clean[idx - 1].kind == SqlTokKind::StringLit
+                && matches!(
+                    clean[idx - 1].slice(src).trim_matches('\'').to_ascii_lowercase().as_str(),
+                    "plpgsql" | "sql"
+                );
             let is_body = idx > 0
                 && (clean[idx - 1].is_kw(src, "AS")
                     || clean[idx - 1].is_kw(src, "DO")
                     || clean[idx - 1].is_kw(src, "PLPGSQL")
-                    || clean[idx - 1].is_kw(src, "SQL"));
+                    || clean[idx - 1].is_kw(src, "SQL")
+                    || prev_is_lang_lit);
             if is_body {
                 let (bl, bc) = li.line_col(body_start);
                 let body = &src[body_start..body_end];
-                errs.extend(verify_plpgsql_body(body, bl, bc, pool));
+                let mut body_errs = verify_plpgsql_body(body, bl, bc, pool);
+                if !body_errs.is_empty() && closed_inside_line_comment(src, body_start, body_end) {
+                    let tag = &src[tok.start..body_start];
+                    let (cl, cc) = li.line_col(body_end);
+                    for e in &mut body_errs {
+                        e.message.push_str(&format!(
+                            " (dollar-quote '{tag}' closed at L{cl}:{cc} inside a '--' comment; use a distinct tag like $body$ if the body mentions '{tag}')"
+                        ));
+                    }
+                }
+                errs.extend(body_errs);
             }
         }
     }
     errs
+}
+
+fn closed_inside_line_comment(src: &str, body_start: usize, body_end: usize) -> bool {
+    let line_start = src[body_start..body_end]
+        .rfind('\n')
+        .map_or(body_start, |r| body_start + r + 1);
+    src[line_start..body_end].contains("--")
 }
 
 fn mask_do_blocks(src: &str, clean: &[SqlTok], mut errs: Option<&mut Vec<ErrorSpan>>) -> String {

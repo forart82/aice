@@ -17,7 +17,7 @@ pub(crate) fn is_atom_tok(t: &SqlTok, src: &str) -> bool {
         t.kind,
         SqlTokKind::Word | SqlTokKind::QuotedIdent | SqlTokKind::BracketIdent
             | SqlTokKind::BacktickIdent | SqlTokKind::Number | SqlTokKind::StringLit
-            | SqlTokKind::Var | SqlTokKind::Param
+            | SqlTokKind::DollarQuote { .. } | SqlTokKind::Var | SqlTokKind::Param
     ) || t.is_op(src, "*")
 }
 

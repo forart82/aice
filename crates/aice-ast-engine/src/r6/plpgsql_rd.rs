@@ -11,7 +11,7 @@ pub(super) fn verify_plpgsql_body(
     base_col: usize,
     pool: &mut ParserPool,
 ) -> Vec<ErrorSpan> {
-    let opts = LexOpts { nested_block_comments: true, ..LexOpts::default() };
+    let opts = LexOpts { allow_dollar: true, nested_block_comments: true, ..LexOpts::default() };
     let (toks, mut errs, _) = lex_sql(body, opts);
     let clean = strip_comments(&toks);
     errs.extend(check_delimiters(&clean));

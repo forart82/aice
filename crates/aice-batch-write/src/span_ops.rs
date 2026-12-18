@@ -140,14 +140,20 @@ pub(crate) fn apply_delete_item(
     let eol = vf.eol;
     let disp = Path::new(&item.requested_display);
     check_delete_payload_firewall(item, vf, lang)?;
+    if !vf.existed_on_disk {
+        return Err(format!("Source file not found: {}", item.requested_display));
+    }
     let Some(ref sym_raw) = item.symbol else {
+        if item.force && item.payload.trim().is_empty() {
+            let orig = std::mem::take(&mut vf.current);
+            let el = orig.lines().count().max(1);
+            vf.replaced_baselines.push(orig.clone());
+            return Ok(mk_summary(vf, ":delete".into(), "Deleted", 1, el, orig, String::new()));
+        }
         return Err(format_delete_target_required(disp));
     };
     if is_eof {
         return Err(format!("Cannot delete 'eof' in {}", item.requested_display));
-    }
-    if !vf.existed_on_disk {
-        return Err(format!("Source file not found: {}", item.requested_display));
     }
     let parts: Vec<&str> = sym_raw
         .split(',')

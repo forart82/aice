@@ -18,7 +18,7 @@ impl LanguageAdapter for PhpAdapter {
     }
 
     fn parse_cst(&self, src: &str) -> Result<ParsedTree, ParseError> {
-        if src.contains("<?") {
+        if src.contains("<?") || src.trim().is_empty() {
             parse_tree_sitter(LanguageId::Php, src)
         } else {
             parse_php_only(src)
