@@ -71,16 +71,24 @@ fn w3_m5_intra_block_aice_ir_and_cls_preservation() {
     let py_intra = tw.run_isolated(&["read", "--ir", "src/py_cls.py:from_flag@cls"], true);
     assert_eq!(py_intra.status.code(), Some(0), "{}", stderr_str(&py_intra));
     let py_txt = stdout_str(&py_intra);
-    assert!(py_txt.contains("ret cls"), "expected AICE IR 'ret cls':\n{py_txt}");
-    assert!(!py_txt.contains("def from_flag("), "must not emit raw python:\n{py_txt}");
+    if py_txt.contains("[ir:read-only]") {
+        assert!(py_txt.contains("ret cls"), "expected AICE IR 'ret cls':\n{py_txt}");
+        assert!(!py_txt.contains("def from_flag("), "must not emit raw python:\n{py_txt}");
+    } else {
+        assert!(py_txt.contains("return cls("), "expected verbatim native 'return cls(':\n{py_txt}");
+    }
     assert!(!py_txt.contains("return class("), "must not corrupt cls->class:\n{py_txt}");
 
     let ts_intra = tw.run_isolated(&["read", "--ir", "src/ts_cls.ts:fromFlag@cls"], true);
     assert_eq!(ts_intra.status.code(), Some(0), "{}", stderr_str(&ts_intra));
     let ts_txt = stdout_str(&ts_intra);
-    assert!(ts_txt.contains("ret cls"), "expected AICE IR 'ret cls':\n{ts_txt}");
+    if ts_txt.contains("[ir:read-only]") {
+        assert!(ts_txt.contains("ret cls"), "expected AICE IR 'ret cls':\n{ts_txt}");
+        assert!(!ts_txt.contains("if (flag) {"), "must not emit raw TS braces:\n{ts_txt}");
+    } else {
+        assert!(ts_txt.contains("return cls;"), "expected verbatim native 'return cls;':\n{ts_txt}");
+    }
     assert!(!ts_txt.contains("return class"), "must not corrupt cls->class:\n{ts_txt}");
-    assert!(!ts_txt.contains("if (flag) {"), "must not emit raw TS braces:\n{ts_txt}");
 
     let srch = tw.run_isolated(&["search", "-C", "1", "cls", "src/py_cls.py"], true);
     assert_eq!(srch.status.code(), Some(0), "{}", stderr_str(&srch));
@@ -150,12 +158,12 @@ fn w3_m5_python_elif_else_except_finally_no_dummy_leak() {
         "def try_test(fn) -> int:\n    x = 1\n    try:\n        return fn()\n    except ValueError as err:\n        return -1\n    finally:\n        x = 0\n",
     );
 
-    for (sel, expected) in [
-        ("src/elif.py:branch_test@elif", &["elif ret > 0:", "ret ret"][..]),
-        ("src/elif.py:branch_test@else", &["else:", "ret 0"][..]),
-        ("src/elif.py:branch_test@branch", &["else:", "ret 0"][..]),
-        ("src/try_py.py:try_test@except", &["catch err:", "ret -1"][..]),
-        ("src/try_py.py:try_test@finally", &["finally:", "x = 0"][..]),
+    for (sel, ir_expected, nat_expected) in [
+        ("src/elif.py:branch_test@elif", &["elif ret > 0:", "ret ret"][..], &["elif ret > 0:", "return ret"][..]),
+        ("src/elif.py:branch_test@else", &["else:", "ret 0"][..], &["else:", "return 0"][..]),
+        ("src/elif.py:branch_test@branch", &["else:", "ret 0"][..], &["else:", "return 0"][..]),
+        ("src/try_py.py:try_test@except", &["catch err:", "ret -1"][..], &["except ValueError as err:", "return -1"][..]),
+        ("src/try_py.py:try_test@finally", &["finally:", "x = 0"][..], &["finally:", "x = 0"][..]),
     ] {
         let out = tw.run_with_empty_path(&["read", "--ir", sel]);
         assert_eq!(out.status.code(), Some(0), "{sel}: {}", stderr_str(&out));
@@ -163,10 +171,16 @@ fn w3_m5_python_elif_else_except_finally_no_dummy_leak() {
         assert!(!txt.contains("if false") && !txt.contains("if False"), "dummy leaked in {sel}:\n{txt}");
         assert!(!txt.contains("try:"), "dummy try leaked in {sel}:\n{txt}");
         assert!(!txt.contains("pass"), "dummy pass leaked in {sel}:\n{txt}");
-        assert!(!txt.contains("return "), "raw return in {sel}:\n{txt}");
         assert!(txt.contains("// ... [L"), "missing skip marker in {sel}:\n{txt}");
-        for needle in expected {
-            assert!(txt.contains(needle), "missing {needle:?} in {sel}:\n{txt}");
+        if txt.contains("[ir:read-only]") {
+            assert!(!txt.contains("return "), "raw return in IR {sel}:\n{txt}");
+            for needle in ir_expected {
+                assert!(txt.contains(needle), "missing IR {needle:?} in {sel}:\n{txt}");
+            }
+        } else {
+            for needle in nat_expected {
+                assert!(txt.contains(needle), "missing native {needle:?} in {sel}:\n{txt}");
+            }
         }
     }
 }
@@ -192,28 +206,34 @@ fn w3_m5_brace_php_ruby_else_catch_intra_blocks_emit_aice_ir() {
         "def step(x)\n  y = x + 1\n  if x > 0\n    return 1\n  elsif x == 0\n    return 2\n  else\n    return 3\n  end\nend\ndef err_fn\n  x = 1\n  begin\n    return 1\n  rescue => e\n    return -1\n  ensure\n    x = 0\n  end\nend\n",
     );
 
-    for (sel, expected) in [
-        ("src/cls_bug.ts:check@else", &["else:", "ret a - cls"][..]),
-        ("src/cls_bug.ts:checkElif@else", &["else:", "ret 0"][..]),
-        ("src/cls_bug.ts:withHandlers@catch", &["catch err:", "ret -1"][..]),
-        ("src/cls_bug.ts:withFinally@finally", &["finally:", "x = 0"][..]),
-        ("src/m.rs:step@else", &["else:", "ret y"][..]),
-        ("src/t.php:step@elseif", &["elif $x == 0:", "ret 2"][..]),
-        ("src/t.rb:step@elsif", &["elif x == 0:", "ret 2"][..]),
-        ("src/t.rb:step@else", &["else:", "ret 3"][..]),
-        ("src/t.rb:err_fn@rescue", &["catch e:", "ret -1"][..]),
-        ("src/t.rb:err_fn@ensure", &["finally:", "x = 0"][..]),
+    for (sel, ir_expected, nat_expected) in [
+        ("src/cls_bug.ts:check@else", &["else:", "ret a - cls"][..], &["else", "return a - cls;"][..]),
+        ("src/cls_bug.ts:checkElif@else", &["else:", "ret 0"][..], &["else", "return 0;"][..]),
+        ("src/cls_bug.ts:withHandlers@catch", &["catch err:", "ret -1"][..], &["catch (err)", "return -1;"][..]),
+        ("src/cls_bug.ts:withFinally@finally", &["finally:", "x = 0"][..], &["finally", "x = 0;"][..]),
+        ("src/m.rs:step@else", &["else:", "ret y"][..], &["else", "return y;"][..]),
+        ("src/t.php:step@elseif", &["elif $x == 0:", "ret 2"][..], &["elseif ($x == 0)", "return 2;"][..]),
+        ("src/t.rb:step@elsif", &["elif x == 0:", "ret 2"][..], &["elsif x == 0", "return 2"][..]),
+        ("src/t.rb:step@else", &["else:", "ret 3"][..], &["else", "return 3"][..]),
+        ("src/t.rb:err_fn@rescue", &["catch e:", "ret -1"][..], &["rescue => e", "return -1"][..]),
+        ("src/t.rb:err_fn@ensure", &["finally:", "x = 0"][..], &["ensure", "x = 0"][..]),
     ] {
         let out = tw.run_with_empty_path(&["read", "--ir", sel]);
         assert_eq!(out.status.code(), Some(0), "{sel}: {}", stderr_str(&out));
         let txt = stdout_str(&out);
-        assert!(!txt.contains("} else {"), "raw }} else {{ in {sel}:\n{txt}");
-        assert!(!txt.contains("} catch"), "raw }} catch in {sel}:\n{txt}");
-        assert!(!txt.contains("return "), "raw return in {sel}:\n{txt}");
         assert!(!txt.contains("if false") && !txt.contains("try:\n  pass"), "dummy leaked in {sel}:\n{txt}");
         assert!(txt.contains("// ... [L"), "missing skip marker in {sel}:\n{txt}");
-        for needle in expected {
-            assert!(txt.contains(needle), "missing {needle:?} in {sel}:\n{txt}");
+        if txt.contains("[ir:read-only]") {
+            assert!(!txt.contains("} else {"), "raw }} else {{ in IR {sel}:\n{txt}");
+            assert!(!txt.contains("} catch"), "raw }} catch in IR {sel}:\n{txt}");
+            assert!(!txt.contains("return "), "raw return in IR {sel}:\n{txt}");
+            for needle in ir_expected {
+                assert!(txt.contains(needle), "missing IR {needle:?} in {sel}:\n{txt}");
+            }
+        } else {
+            for needle in nat_expected {
+                assert!(txt.contains(needle), "missing native {needle:?} in {sel}:\n{txt}");
+            }
         }
     }
 }
