@@ -1,0 +1,20 @@
+# Step 21_03: Unique-Session Multi-Turn `agy` Driver & Latency Extractor
+- **Type:** Child (Parent: 21)
+- **SSOT Target:** `SPEC.md` §4 (Unique `conversation_id` start-to-end multi-turn session driver reusing `benchmarks/runner/*` primitives verbatim)
+- **Scope (Disjoint File Ownership):**
+  - `benchmarks/stress_arena/session_driver.py`
+- **Requirements:**
+  - Reuse verbatim `provision_arm_workspace`, `McpStateGuard`, `parse_stream_and_audit`, `find_real_agy_transcript`, `prepare_session_transcripts_dir`, `ExactBpeMeter`, `PINNED_MODEL`, and `resolve_aice_bin` without editing `benchmarks/runner/*`.
+  - Initialize fresh `git init` + initial empty commit in `program_dir`, run `provision_arm_workspace`, and enforce one unique `conversation_id` from Turn 1 through Phase 1 build/repair -> `phase1-verified` git checkpoint -> Phase 2 refactor/evolution + repair.
+  - Hard-fail immediately (`SessionInvariantError`) on empty, duplicate (in `seen_conversation_ids`), or mid-session drifting `conversation_id`.
+  - Measure per-tool wall-clock latency externally via line-streaming `subprocess.Popen` on `stream.jsonl` (zero Rust crate edits).
+  - Support primary `--conversation <id>` resume backend + persistent `--input-format stream-json --output-format stream-json` fallback backend + `probe_conversation_resume` live 2-turn probe.
+- **TDD (No Mocking Data):**
+  - Negative gates: empty, duplicate, and mid-session drifting `conversation_id`s hard-fail with `SessionInvariantError`.
+  - Latency extraction tested on real multi-step `stream.jsonl` fixtures with exact `duration_ms`, `failed`, `out_bytes`, and tool/subcmd attribution.
+  - Isolated workspace provisioning + `phase1-verified` git checkpoint tested in real temp git repos with real `aice` binary.
+- **BDD / HEBAR (No Mocking Data):** Live 2-turn `agy --conversation` probe + live 3-target smoke slice in `21_05`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - External tool latency from `stream.jsonl` captures wall-clock span including agent/MCP IPC overhead in addition to `aice` CPU time because `crates/*` remain untouched.
+- **Verified Result:** `🚧 In Progress`

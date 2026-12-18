@@ -1,0 +1,17 @@
+# Step 21_04: Bottleneck, Parity, Latency & Bug-Reproducer Analyzer
+- **Type:** Child (Parent: 21)
+- **SSOT Target:** `SPEC.md` §4 (Post-session and cross-arena AICE bottleneck/error mining, 1:1 parity gate, and deduplicated bug-reproducer reports)
+- **Scope (Disjoint File Ownership):**
+  - `benchmarks/stress_arena/analyzer.py`
+- **Requirements:**
+  - Reuse verbatim `verify_post_hoc_parity` (`benchmarks/runner/parity.py`), `_analyze_stream` (`benchmarks/runner/triage.py`), and `compute_billable_quota` (`benchmarks/runner/config.py`).
+  - Combine `aice doctor/gain/analyze --json`, `verify_post_hoc_parity`, `_analyze_stream` (spills `>8.8 KB`, `output.txt`, duplicate reads, post-read outlines, uncached spikes), raw `errors.jsonl` + `routing.jsonl` taxonomy, AICE-caused repair-turn attribution, and latency `p50`/`p95`/`max` ms.
+  - Emit `<arena_root>/reports/{summary.json, bottleneck_heatmap.md, aice_bug_candidates.md}` always surfacing worst individual targets and concrete deduplicated reproducers (never hiding individual failures behind averages).
+- **TDD (No Mocking Data):**
+  - Run real `aice read` / `aice splice` / `aice gain` / `aice analyze` / `aice doctor` inside isolated temp arena dirs; assert zero writes to `~/.aice/telemetry/` and verify injected parity mismatches fail loudly.
+  - Feed real `stream.jsonl` + `errors.jsonl` + `routing.jsonl` fixtures with `SyntaxFirewall`, hunk mismatch/ambiguity, spills, and latency records; assert exact `p50`/`p95`/`max`, repair-turn attribution, worst-target exposure, and deduplicated bug-candidate output.
+- **BDD / HEBAR (No Mocking Data):** Executed over live 3-target smoke slice outputs in `21_05`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Deduplication groups by normalized error signature and file extension; distinct root causes sharing identical error wording may cluster into one candidate entry with example occurrences listed.
+- **Verified Result:** `🚧 In Progress`

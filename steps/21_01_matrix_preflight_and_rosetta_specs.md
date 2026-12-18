@@ -1,0 +1,23 @@
+# Step 21_01: Target Matrix, Preflight Detector, Sentinel Guard & Rosetta Specs
+- **Type:** Child (Parent: 21)
+- **SSOT Target:** `SPEC.md` §4 (Polyglot Stress Arena target registry, toolchain preflight, removable arena-root sentinel guard, and 3 dense Rosetta specs)
+- **Scope (Disjoint File Ownership):**
+  - `benchmarks/stress_arena/__init__.py`
+  - `benchmarks/stress_arena/matrix.py`
+  - `benchmarks/stress_arena/preflight.py`
+  - `benchmarks/stress_arena/specs/__init__.py`
+  - `benchmarks/stress_arena/specs/ledger.py`
+  - `benchmarks/stress_arena/specs/polyglot_rules.py`
+  - `benchmarks/stress_arena/specs/issue_portal.py`
+- **Requirements:**
+  - Define all 19 targets (`14` Wave 1 + `5` Wave 2) with exact required tools, `any_of_tools` (e.g., `mvn|gradle`), applicable specs, `expected_ast_exts`, `expected_sfc_firewall_exts` (`.vue` on `php_symfony_vue` post-Step-20 SFC `SyntaxFirewall`), and `expected_plain_text_exts` (`.scss`, `.blade.php`).
+  - Implement host toolchain preflight returning explicit skip reasons for unavailable Wave 2 targets without installing system packages.
+  - Implement `ensure_arena_root` (writes `.aice_stress_arena_root` sentinel; refuses paths inside `/home/forart/dev/aice`) and `clean_arena_root` (requires `yes=True` AND sentinel file; refuses unsafe paths).
+  - Author dense Phase 1 + Phase 2 Rosetta specs (`ledger`, `polyglot_rules`, `issue_portal`; ~450–1,200 LOC, 8–15 files, `>= 2` files `> 140L`, explicit `arena_manifest.json` and CLI/HTTP contracts matching the external black-box oracles).
+- **TDD (No Mocking Data):**
+  - Verify all 19 targets, Wave 1 (`14`) vs Wave 2 (`5`) partitioning, `.vue` SFC probe vs `.scss`/`.blade.php` PlainText probe classifications, real `shutil.which` preflight detection, sentinel create/clean allow vs refusal on non-sentinel/repo paths, and Phase 1/2 prompt rendering.
+- **BDD / HEBAR (No Mocking Data):** Executed via `run_arena.py --dry-run --wave all` and live 3-target smoke slice in `21_05`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Preflight verifies binary presence on `PATH` (`shutil.which`), not version compatibility or offline package cache availability (e.g. Maven/Composer/npm registries).
+- **Verified Result:** `🚧 In Progress`

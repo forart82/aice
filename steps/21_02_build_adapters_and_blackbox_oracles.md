@@ -1,0 +1,21 @@
+# Step 21_02: External Build Adapters & Black-Box Contract Oracles
+- **Type:** Child (Parent: 21)
+- **SSOT Target:** `SPEC.md` §4 (Non-mocked external build adapters and independent language-agnostic Phase 1 + Phase 2 black-box oracles)
+- **Scope (Disjoint File Ownership):**
+  - `benchmarks/stress_arena/oracles/__init__.py`
+  - `benchmarks/stress_arena/oracles/build_adapters.py`
+  - `benchmarks/stress_arena/oracles/ledger_oracle.py`
+  - `benchmarks/stress_arena/oracles/polyglot_oracle.py`
+  - `benchmarks/stress_arena/oracles/portal_oracle.py`
+- **Requirements:**
+  - Standardized `arena_manifest.json` loader + convention fallbacks (`make`, `cargo`, `go`, `dotnet`, `javac`, `kotlinc`, `bun`, `python3`, `php`), `120s` build timeout, clean stdout/stderr capture, ephemeral-port HTTP server lifecycle manager with clean process-group teardown.
+  - Three independent external black-box oracles (`ledger_oracle`, `polyglot_oracle`, `portal_oracle`) running `>= 20` deterministic checks per phase (happy paths, boundary/invalid payloads, persistence across process restart, idempotency/concurrency, Phase 2 regressions + new features).
+  - Never read internal source code or run agent-authored tests; return structured `OracleVerdict` with compact `format_feedback_prompt()` repair diff.
+- **TDD (No Mocking Data):**
+  - Positive proofs: real minimal reference apps pass Phase 1 and Phase 2 for all 3 oracles.
+  - Negative gates: intentionally broken/stubbed apps (wrong balance conservation, broken overdraft/idempotency, ignored invalid SQL/JSONC/YAML/TOML/MD, illegal HTTP state transition returning `200`, missing restart persistence, invalid JSON) MUST hard-fail every oracle with actionable diagnostics.
+- **BDD / HEBAR (No Mocking Data):** Executed end-to-end against real agent-generated programs in `21_05`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Oracles validate external black-box CLI/HTTP behavior and persistence, not internal algorithmic complexity or security beyond contract assertions.
+- **Verified Result:** `🚧 In Progress`

@@ -1,0 +1,25 @@
+# Step 21_05: Arena CLI Orchestrator, Adversarial TDD, Live Smoke Proof & SSOT Sync
+- **Type:** Child (Parent: 21)
+- **SSOT Target:** `SPEC.md` §§1–4 (`run_arena.py` CLI, full adversarial TDD suite, automated regression gates, live 2-turn `agy` probe, live 3-target smoke slice, clean removal verification, and SSOT sync)
+- **Scope:**
+  - `benchmarks/stress_arena/run_arena.py`
+  - `benchmarks/stress_arena/tests/test_stress_arena.py`
+  - Post-proof sync of `steps/21*.md` and `SPEC.md`
+- **Requirements:**
+  - Single CLI entrypoint supporting `--dry-run`, `--arena-root`, `--targets`, `--specs`, `--wave`, `--arm`, `--model`, `--max-repair-turns`, `--workers`, `--resume`, `--analyze-only`, `--clean --yes`, and `--bin`.
+  - Enforce shared-arm single `McpStateGuard` across parallel `--workers` and strict `seen_conversation_ids` uniqueness across the entire arena run.
+  - Full adversarial TDD suite (`test_stress_arena.py`) covering positive/negative oracle gates, conversation_id uniqueness/drift hard-fail, isolated telemetry + parity mismatch detection, latency + bug-candidate extraction, and sentinel `--clean --yes` allow vs refusal.
+  - Automated gates + independent `auditor` pass + live 2-turn `agy --conversation` probe + live 3-target smoke slice (`cpp`, `rust`, `ts_tsx_bun`; `ledger`, `issue_portal`; `gemini_aice_cli`) + `--clean --yes` test removal.
+- **TDD (No Mocking Data):**
+  - `python3 -m pytest benchmarks/stress_arena/tests/test_stress_arena.py -v`
+  - `python3 -m pytest benchmarks/runner/test_runner_hardening.py -v`
+  - `python3 tools/check_line_limits.py`
+  - `LC_ALL=C sha256sum -c benchmarks/HOLDOUT_LOCK.sha256` (`124/124 OK`)
+- **BDD / HEBAR (No Mocking Data):**
+  - `python3 benchmarks/stress_arena/run_arena.py --dry-run --wave all`
+  - Live 2-turn `agy --conversation` probe on tiny temp workspace.
+  - Live 3-target smoke slice under `/home/forart/dev/aice-stress-arena` verifying 3 distinct constant `conversation_id`s, Phase 1 + Phase 2 oracle PASS, zero `parity.py` mismatches, actionable `bottleneck_heatmap.md` + `aice_bug_candidates.md`, and clean `--clean --yes` test removal leaving `/home/forart/dev/aice` untouched.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - *Populated verbatim after live smoke slice and auditor review; full 14-target Wave 1 and Wave 2 matrices are NOT executed in Step 21 without explicit user go-ahead.*
+- **Verified Result:** `🚧 In Progress`
