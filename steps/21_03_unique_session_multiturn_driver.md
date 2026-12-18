@@ -16,5 +16,6 @@
 - **BDD / HEBAR (No Mocking Data):** Live 2-turn `agy --conversation` probe + live 3-target smoke slice in `21_05`.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:**
-  - External tool latency from `stream.jsonl` captures wall-clock span including agent/MCP IPC overhead in addition to `aice` CPU time because `crates/*` remain untouched.
-- **Verified Result:** `🚧 In Progress`
+  - External tool latency from `stream.jsonl` captures wall-clock span including agent/MCP IPC and host scheduling overhead in addition to `aice` CPU time because `crates/*` remain untouched.
+  - `_ARENA_GIT_EXCLUDE_PATTERNS` includes `bin/` to prevent compiled C++/Go binary pollution in `phase1-verified` commits, which would also exclude `bin/serve.sh`/`bin/main.dart` from `phase2_diff_stat` on future targets (on-disk files and oracles remain unaffected).
+- **Verified Result:** `✅ Verified` on `b99134d` / `7ae4179`: verbatim reuse of `benchmarks/runner/*` (`0` edits), empty/duplicate/drifting `conversation_id` negative gates PASS (`test_stress_arena.py` `28/28`), live 2-turn probes PASS on BOTH `ConversationResumeBackend` (`2c82dfc5...`, `remembered=true`, `0` host telemetry leaks) and `StreamJsonPersistentBackend` (`b8db4577...`, `remembered=true`), and live 3-target smoke slice preserved `3/3` distinct constant `conversation_id`s across Phase 1 -> `phase1-verified` -> Phase 2 with `3/3` `parity_ok=true`.

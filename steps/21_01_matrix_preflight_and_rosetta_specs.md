@@ -19,5 +19,6 @@
 - **BDD / HEBAR (No Mocking Data):** Executed via `run_arena.py --dry-run --wave all` and live 3-target smoke slice in `21_05`.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:**
-  - Preflight verifies binary presence on `PATH` (`shutil.which`), not version compatibility or offline package cache availability (e.g. Maven/Composer/npm registries).
-- **Verified Result:** `🚧 In Progress`
+  - Preflight verifies binary presence on `PATH` (`shutil.which`), not compiler version compatibility or offline package cache availability (e.g. Maven/Composer/npm registries).
+  - `crates/aice-lang-registry/src/detect.rs` classifies `*.blade.php` by final extension `.php`, while `.scss` is a true `PlainText` gap probe and `.vue`/`.svelte`/`.astro` are SFC `SyntaxFirewall` probes (`firewall_sfc.rs`).
+- **Verified Result:** `✅ Verified` on `0cebf99` / `7ae4179`: `19` targets (`14` Wave 1 available on host, `5` Wave 2 explicitly skipped), `3` dense Rosetta specs (`27` matrix pairs × `2` phases rendered with zero stray placeholders), `.aice_stress_arena_root` sentinel + refusal guards verified in `pytest benchmarks/stress_arena/tests/test_stress_arena.py` (`28/28` PASS) and `run_arena.py --dry-run --wave all` (exit `0`).

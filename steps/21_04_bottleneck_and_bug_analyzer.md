@@ -13,5 +13,5 @@
 - **BDD / HEBAR (No Mocking Data):** Executed over live 3-target smoke slice outputs in `21_05`.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:**
-  - Deduplication groups by normalized error signature and file extension; distinct root causes sharing identical error wording may cluster into one candidate entry with example occurrences listed.
-- **Verified Result:** `🚧 In Progress`
+  - Deduplication groups by `(category, file_ext, normalized_signature)`: distinct root causes sharing identical first-line wording may cluster into one card (up to 5 concrete samples preserved), while cross-source `aice verify` compiler failures whose `errors.jsonl` entry lacks file extension/prefix can still split across an `errors.jsonl` (`unknown` ext) card and a `combined_stream.jsonl` (`.cpp`/`.rs`) card (observed on 2 compiler failures in the live smoke slice).
+- **Verified Result:** `✅ Verified` on `a6c3a1b` / `7ae4179`: real `aice doctor/gain/analyze --json` + verbatim `verify_post_hoc_parity` + `_analyze_stream` + `p50`/`p95`/`max` latency + AICE-caused repair attribution + worst-target `bottleneck_heatmap.md` + deduplicated `aice_bug_candidates.md` verified in `test_stress_arena.py` (`28/28`, incl. injected parity failure gate and zero `~/.aice/telemetry/` leaks) and live 3-target smoke slice (`3/3` `parity_ok=true`, surfacing real `aice mcp` `Method not found: server/discover` `6x` bug candidate).

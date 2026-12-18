@@ -17,5 +17,5 @@
 - **BDD / HEBAR (No Mocking Data):** Executed end-to-end against real agent-generated programs in `21_05`.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:**
-  - Oracles validate external black-box CLI/HTTP behavior and persistence, not internal algorithmic complexity or security beyond contract assertions.
-- **Verified Result:** `🚧 In Progress`
+  - Oracles validate external black-box CLI/HTTP behavior and persistence across restarts, not internal algorithmic complexity or non-contract security; `portal_oracle` checks `sla_hours`/`sla_breached` presence without forcing an `SLA_HOURS=0` breach injection, and `ledger_oracle` uses exact integer FX products without fractional half-away-from-zero stress vectors.
+- **Verified Result:** `✅ Verified` on `cc3ed23` / `7ae4179`: `ledger` (`44` Ph1 / `77` Ph2 checks), `polyglot_rules` (`23` Ph1 / `38` Ph2 checks), and `issue_portal` (`37` Ph1 / `62` Ph2 checks) all passed against real minimal reference apps AND hard-failed intentionally broken/stubbed apps in `test_stress_arena.py` (`28/28` PASS), then verified 3 live LLM-built programs (`cpp`, `rust`, `ts_tsx_bun`) across both phases (`3/3` Ph1 & Ph2 PASS).
