@@ -1,0 +1,39 @@
+{
+  "id": "HO29_go_multimodule_rate_limiter",
+  "title": "Go multi-package token-bucket, race-safe sliding-window quota broker, and CSV audit bugfix",
+  "tier": "C",
+  "split": "sealed",
+  "category": "bugfix_and_test",
+  "hypothesis": "Across a multi-package Go quota broker containing interdependent defects in policy overrides, fractional token-bucket refill and rollback, concurrent sliding-window data races, broker admission ordering and retry-after math, and deterministic CSV audit export, symbol-level navigation and surgical multi-file edits should pass go vet and go test -race with fewer turns and lower quota.",
+  "expected_direction": "aice_favored",
+  "languages": ["go"],
+  "required_toolchains": ["go", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 420,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": [
+      "internal/**/*.go",
+      "cmd/**/*.go"
+    ]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 4
+  }
+}

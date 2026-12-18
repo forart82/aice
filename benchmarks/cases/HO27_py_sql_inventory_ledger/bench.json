@@ -1,0 +1,41 @@
+{
+  "id": "HO27_py_sql_inventory_ledger",
+  "title": "Polyglot Python + SQLite SQL migrations, views, and inventory reservation ledger bugfix",
+  "tier": "C",
+  "split": "sealed",
+  "category": "bugfix_and_test",
+  "hypothesis": "Across a polyglot Python 3 + SQLite SQL repository with versioned DDL migrations, views, named SQL queries, and 6 interdependent Python service modules, cross-language symbol/SQL navigation and surgical multi-file edits should fix reservation availability, expiry boundary, idempotent ledger commits, and reconciliation defects in fewer turns with zero ruff warnings.",
+  "expected_direction": "aice_favored",
+  "languages": ["python", "sql"],
+  "required_toolchains": ["python3", "ruff", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 420,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": [
+      "migrations/**",
+      "sql/**",
+      "src/**",
+      "tests/**"
+    ]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 4
+  }
+}
