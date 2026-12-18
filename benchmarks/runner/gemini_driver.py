@@ -718,7 +718,9 @@ def parse_stream_and_audit(
                         combined_pre = out_txt + "\n" + err_txt
                         splice_ok_in_out = bool(SPLICE_OK_RE.search(combined_pre))
                         splice_dry_run_in_out = bool(SPLICE_DRY_RUN_OUT_RE.search(combined_pre))
-                        genuine_pre_err = bool(AICE_GENUINE_ERR_RE.search(combined_pre))
+                        genuine_pre_err = bool(AICE_GENUINE_ERR_RE.search(combined_pre)) or (
+                            "splice" in aice_subs and bool(AICE_SPLICE_ERR_RE.search(combined_pre))
+                        )
                         if cmd_is_truncated and "splice" in aice_subs and (
                             splice_ok_in_out or splice_dry_run_in_out or genuine_pre_err
                         ):
@@ -758,8 +760,10 @@ def parse_stream_and_audit(
                         non_hd = _strip_heredocs(effective_cmd)
                         has_aice_verify = "verify" in aice_subs
                         combined_err = out_txt + "\n" + err_txt
-                        genuine_aice_err = bool(AICE_GENUINE_ERR_RE.search(combined_err)) or (
-                            failed and _has_cli_fail_only_aice_err(out_txt, err_txt)
+                        genuine_aice_err = (
+                            bool(AICE_GENUINE_ERR_RE.search(combined_err))
+                            or (failed and _has_cli_fail_only_aice_err(out_txt, err_txt))
+                            or ("splice" in aice_subs and bool(AICE_SPLICE_ERR_RE.search(combined_err)))
                         )
                         splice_succeeded = (
                             "splice" in aice_subs

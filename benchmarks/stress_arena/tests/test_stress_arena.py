@@ -3333,3 +3333,63 @@ class TestStep23ShellBypassAndParity:
         assert fn("bash -c 'echo x > src/a.py'") is True
         assert fn("sed -i 's/foo/bar/' src/a.py") is True
         assert fn("echo x | tee src/a.py") is True
+
+    def test_quoted_heredoc_aice_splice_not_bypass_and_chained_write_still_bypass(self) -> None:
+        from benchmarks.runner import arms  # noqa: PLC0415
+
+        guard_ns: dict = {}
+        exec(compile(arms.ARM_GUARD_SCRIPT, "guard.py", "exec"), guard_ns)
+        obs_ns: dict = {}
+        exec(compile(arms.AICE_OBSERVER_SCRIPT, "observer.py", "exec"), obs_ns)
+
+        for fn in (guard_ns["_is_shell_file_bypass"], obs_ns["_is_executed_shell_bypass"]):
+            assert fn("aice splice << 'EOF'\n=== src/a.hpp:overwrite ===\n#include <vector>\nif (a > b) find(x);\nEOF") is False
+            assert fn('aice splice << "EOF"\n=== src/a.py:overwrite ===\n# cat a > b\nEOF') is False
+            assert fn("aice splice <<- 'EOF'\n\t=== src/a.py:overwrite ===\n\t# x >> y\n\tEOF") is False
+            assert fn("aice splice <<\\EOF\n=== src/a.py:overwrite ===\n# tee out.txt\nEOF") is False
+            assert fn("aice splice << 'EOF'\n=== src/a.py:overwrite ===\nx = 1\nEOF\nsed -i 's/1/2/' src/a.py") is True
+            assert fn("echo \"<< 'FAKE'\" && cat src/a.py") is True
+
+    def test_failed_splice_err_exit0_direct_ops_parity(self, tmp_path: Path) -> None:
+        from benchmarks.runner import gemini_driver  # noqa: PLC0415
+
+        audit_log = tmp_path / "arm_audit.jsonl"
+        audit_log.write_text("", encoding="utf-8")
+        stream = [
+            json.dumps({
+                "event": "step_update",
+                "step_update": {
+                    "step_type": "tool",
+                    "state": "DONE",
+                    "tool_name": "run_command",
+                    "tool_info": {
+                        "name": "run_command",
+                        "parameters": {
+                            "CommandLine": (
+                                "aice splice << 'EOF'\n"
+                                "=== /tmp/polyglot_broken_test/migrations/V1__init.sql:overwrite ===\n"
+                                "CREATE TABLE accounts (id INT);\n…"
+                            ),
+                        },
+                        "output": (
+                            "Command exited with code 0.\n\nCommand output:\n"
+                            "ERR /tmp/polyglot_broken_test/migrations/V1__init.sql:1:1 - Path outside allowed project roots: /tmp/polyglot_broken_test/migrations/V1__init.sql\r\n"
+                            '{"ok": false, "valid": false}\r\n'
+                            "exit=1\r\n"
+                        ),
+                    },
+                },
+            }),
+            json.dumps({
+                "event": "result",
+                "result": {
+                    "status": "SUCCESS",
+                    "conversation_id": "77777777-1111-4222-8333-888888888888",
+                    "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10},
+                },
+            }),
+        ]
+        parsed = gemini_driver.parse_stream_and_audit(stream, "gemini_aice_cli", audit_log, 0, 0)
+        assert parsed["routingStats"]["directOps"] == 0
+        assert parsed["turns_and_tools"]["aice_splice_failed"] == 1
+        assert parsed["turns_and_tools"]["aice_tool_failed"] == 1

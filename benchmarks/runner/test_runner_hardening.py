@@ -3414,6 +3414,98 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(parsed_b["surface_usage"]["inferred_truncated_verifies"], 0, parsed_b["surface_usage"])
             self.assertEqual(parsed_b["routingStats"]["directOps"], 1, parsed_b["routingStats"])
 
+    def test_strip_heredoc_bodies_quoted_delimiters_and_adversarial_bypasses(self) -> None:
+        """Wave 3b: quoted heredoc delimiters (<< 'EOF', << \"EOF\", <<- 'EOF', <<\\EOF) are stripped cleanly without weakening bypass detection."""
+        import arms  # noqa: PLC0415
+
+        guard_ns: dict = {}
+        exec(compile(arms.ARM_GUARD_SCRIPT, "guard.py", "exec"), guard_ns)
+        obs_ns: dict = {}
+        exec(compile(arms.AICE_OBSERVER_SCRIPT, "observer.py", "exec"), obs_ns)
+
+        safe_heredocs = [
+            "aice splice << 'EOF'\n=== src/models.hpp:overwrite ===\n#include <vector>\nif (a > b) find(x); cat(y);\nEOF",
+            'aice splice << "EOF"\n=== src/app.py:overwrite ===\n# cat src/x.py > out.txt\nx = 1 > 0\nEOF',
+            "aice splice <<- 'EOF'\n\t=== src/app.py:overwrite ===\n\t# sed -i foo >> bar\n\tEOF",
+            "aice splice <<\\EOF\n=== src/app.py:overwrite ===\n# find . | tee out.txt\nEOF",
+            # Truncated 400-char audit preview (no closing EOF) with C++ angle brackets & `>`
+            "aice splice << 'EOF'\n=== src/models.hpp:overwrite ===\n#include <algorithm>\nstd::vector<int> v;\nif (a > b) return;",
+            # Multiline aice verify 'bash -c ...' with inner <<"PY" must stay unsplit
+            'aice verify \'bash -c "\nset -e\npython3 - <<"PY"\nprint(1 > 0)\nPY\n"\'',
+        ]
+        hostile_bypasses = [
+            # Chained real bypass AFTER valid heredoc close
+            "aice splice << 'EOF'\n=== src/a.py:overwrite ===\nx = 1\nEOF\nsed -i 's/1/2/' src/a.py",
+            # Quoted `<< 'FAKE'` inside echo must NOT swallow subsequent `cat`
+            "echo \"not << 'FAKE'\" && cat src/a.py",
+            # Real cat heredoc write
+            "cat << 'EOF' > src/a.py\nhello\nEOF",
+            # Inline python heredoc file write
+            "python3 - << 'PY'\nopen('src/a.py', 'w').write('x')\nPY",
+            "bash -c 'echo x > src/a.py'",
+            "sed -i 's/a/b/' src/a.py",
+            "echo x | tee src/a.py",
+        ]
+        for label, fn in (
+            ("ARM_GUARD_SCRIPT._is_shell_file_bypass", guard_ns["_is_shell_file_bypass"]),
+            ("AICE_OBSERVER_SCRIPT._is_executed_shell_bypass", obs_ns["_is_executed_shell_bypass"]),
+        ):
+            for cmd in safe_heredocs:
+                self.assertFalse(fn(cmd), f"{label} falsely flagged safe heredoc/verify: {cmd!r}")
+            for cmd in hostile_bypasses:
+                self.assertTrue(fn(cmd), f"{label} missed hostile bypass: {cmd!r}")
+
+    def test_failed_aice_splice_err_exit0_counts_zero_direct_ops(self) -> None:
+        """Wave 3b: failed `aice splice` emitting `ERR ... Path outside allowed project roots` with 0 OK hits in exit-0 chained shell must count 0 directOps."""
+        import gemini_driver  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as td:
+            audit_log = Path(td) / "audit.jsonl"
+            audit_log.write_text("", encoding="utf-8")
+            # Exact cpp__polyglot_rules Step-23 CLI stream[54] repro
+            failed_splice_cmd = (
+                "aice splice << 'EOF'\n"
+                "=== /tmp/polyglot_broken_test/migrations/V1__init.sql:overwrite ===\n"
+                "CREATE TABLE accounts (id INT);\n"
+                "…"
+            )
+            failed_splice_out = (
+                "Command exited with code 0.\n\nCommand output:\n"
+                "ERR /tmp/polyglot_broken_test/migrations/V1__init.sql:1:1 - Path outside allowed project roots: /tmp/polyglot_broken_test/migrations/V1__init.sql\r\n"
+                '{"ok": false, "valid": false, "pack": "/tmp/polyglot_broken_test"}\r\n'
+                "exit=1\r\n"
+            )
+            stream_a = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": failed_splice_cmd}, "output": failed_splice_out}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "55555555-1111-4222-8333-666666666666", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+            ]
+            parsed_a = gemini_driver.parse_stream_and_audit(stream_a, "gemini_aice_cli", audit_log, 0, 0)
+            self.assertEqual(parsed_a["routingStats"]["directOps"], 0, parsed_a["routingStats"])
+            self.assertEqual(parsed_a["turns_and_tools"]["aice_splice_failed"], 1, parsed_a["turns_and_tools"])
+            self.assertEqual(parsed_a["turns_and_tools"]["aice_tool_failed"], 1, parsed_a["turns_and_tools"])
+
+            # Multi-splice with exit 0 where splice #1 commits (`OK ...`) and splice #2 fails (`ERR ...`) -> counts 1 directOp
+            multi_cmd = (
+                "aice splice << 'EOF'\n=== src/a.sql:overwrite ===\nSELECT 1;\nEOF\n"
+                "aice splice << 'EOF'\n=== /tmp/out.sql:overwrite ===\nSELECT 2;\nEOF\n"
+                "echo done"
+            )
+            multi_out = (
+                "Command exited with code 0.\n\nCommand output:\n"
+                "OK src/a.sql (-10t)\n"
+                "ERR /tmp/out.sql:1:1 - Path outside allowed project roots: /tmp/out.sql\n"
+                "done\n"
+            )
+            stream_b = [
+                json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": multi_cmd}, "output": multi_out}}}),
+                json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+                json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "66666666-1111-4222-8333-777777777777", "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10}}}),
+            ]
+            parsed_b = gemini_driver.parse_stream_and_audit(stream_b, "gemini_aice_cli", audit_log, 0, 0)
+            self.assertEqual(parsed_b["routingStats"]["directOps"], 1, parsed_b["routingStats"])
+            self.assertEqual(parsed_b["turns_and_tools"]["aice_splice_failed"], 1, parsed_b["turns_and_tools"])
+
 
 if __name__ == "__main__":
     unittest.main()

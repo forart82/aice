@@ -97,7 +97,7 @@ INLINE_FILE_IO_RE = re.compile(
 )
 INLINE_SCRIPT_RE = re.compile(r"^\s*(?:python3?|node)\s+(?:-[ce]\b|-\s*<<|<<)")
 ENV_PREFIX_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)+")
-HEREDOC_START_RE = re.compile(r"<<-?\s*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_]*))")
+HEREDOC_START_RE = re.compile(r"<<-?\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
 WRITE_REDIR_RE = re.compile(
     r"(?:^|[\s;&|()]|[0-9])(?:>>?|>\||&>)\s*(?![&\s=]|/dev/null\b|/tmp/|/var/tmp/)(?:'[^']+'|\"[^\"]+\"|[^\s;&|()<>]+)"
 )
@@ -105,35 +105,47 @@ WRITE_REDIR_RE = re.compile(
 
 def _strip_heredoc_bodies(cmd: str) -> str:
     out: list[str] = []
-    delim: str | None = None
+    pending_delims: list[str] = []
     quote = ""
     for line in cmd.splitlines():
-        if delim is not None:
-            if line.strip() == delim:
-                delim = None
+        if pending_delims and not quote:
+            if line.strip() == pending_delims[0]:
+                pending_delims.pop(0)
             continue
         out.append(line)
         esc = False
-        unquoted_parts: list[str] = []
-        for ch in line:
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
             if esc:
                 esc = False
+                i += 1
                 continue
             if quote:
                 if ch == "\\" and quote == '"':
                     esc = True
                 elif ch == quote:
                     quote = ""
+                i += 1
+                continue
+            if ch == "\\":
+                esc = True
+                i += 1
                 continue
             if ch in ("'", '"'):
                 quote = ch
-                unquoted_parts.append(" ")
+                i += 1
                 continue
-            unquoted_parts.append(ch)
-        if not quote:
-            m = HEREDOC_START_RE.search("".join(unquoted_parts))
-            if m:
-                delim = m.group(1) or m.group(2) or m.group(3)
+            if ch == "<" and i + 1 < n and line[i + 1] == "<" and not (i + 2 < n and line[i + 2] == "<"):
+                m = HEREDOC_START_RE.match(line, i)
+                if m:
+                    delim = m.group(1) or m.group(2) or m.group(3)
+                    if delim:
+                        pending_delims.append(delim)
+                    i = m.end()
+                    continue
+            i += 1
     return "\n".join(out)
 
 
@@ -443,7 +455,7 @@ INLINE_FILE_IO_RE = re.compile(
 )
 INLINE_SCRIPT_RE = re.compile(r"^\s*(?:python3?|node)\s+(?:-[ce]\b|-\s*<<|<<)")
 ENV_PREFIX_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)+")
-HEREDOC_START_RE = re.compile(r"<<-?\s*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_]*))")
+HEREDOC_START_RE = re.compile(r"<<-?\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
 WRITE_REDIR_RE = re.compile(
     r"(?:^|[\s;&|()]|[0-9])(?:>>?|>\||&>)\s*(?![&\s=]|/dev/null\b|/tmp/|/var/tmp/)(?:'[^']+'|\"[^\"]+\"|[^\s;&|()<>]+)"
 )
@@ -451,35 +463,47 @@ WRITE_REDIR_RE = re.compile(
 
 def _strip_heredoc_bodies(cmd: str) -> str:
     out: list[str] = []
-    delim: str | None = None
+    pending_delims: list[str] = []
     quote = ""
     for line in cmd.splitlines():
-        if delim is not None:
-            if line.strip() == delim:
-                delim = None
+        if pending_delims and not quote:
+            if line.strip() == pending_delims[0]:
+                pending_delims.pop(0)
             continue
         out.append(line)
         esc = False
-        unquoted_parts: list[str] = []
-        for ch in line:
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
             if esc:
                 esc = False
+                i += 1
                 continue
             if quote:
                 if ch == "\\" and quote == '"':
                     esc = True
                 elif ch == quote:
                     quote = ""
+                i += 1
+                continue
+            if ch == "\\":
+                esc = True
+                i += 1
                 continue
             if ch in ("'", '"'):
                 quote = ch
-                unquoted_parts.append(" ")
+                i += 1
                 continue
-            unquoted_parts.append(ch)
-        if not quote:
-            m = HEREDOC_START_RE.search("".join(unquoted_parts))
-            if m:
-                delim = m.group(1) or m.group(2) or m.group(3)
+            if ch == "<" and i + 1 < n and line[i + 1] == "<" and not (i + 2 < n and line[i + 2] == "<"):
+                m = HEREDOC_START_RE.match(line, i)
+                if m:
+                    delim = m.group(1) or m.group(2) or m.group(3)
+                    if delim:
+                        pending_delims.append(delim)
+                    i = m.end()
+                    continue
+            i += 1
     return "\n".join(out)
 
 
