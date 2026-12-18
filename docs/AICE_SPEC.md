@@ -1,6 +1,6 @@
 # AICE Language & IR Specification (BPE-Tuned Pure-Rust Standard)
 
-> **Status**: Official Normative Specification (`v0.9.60`, verified 1:1 on `ddb53a1`)  
+> **Status**: Official Normative Specification (`v0.9.60`, verified 1:1 on `607ab60`)  
 > **Implementation**: 100% Pure Rust (`crates/aice-aice-ir`, `crates/aice-ast-engine`, `crates/aice-idioms`, `crates/aice-batch-read`, `crates/aice-batch-write`)  
 > **Supported Languages**: 32 AST-Parsed Languages & Database Dialects (23 R5 + 9 R6) + `.aice` Structural Firewall + Zero-Dep `.vue`/`.svelte`/`.astro` SFC `SyntaxFirewall` + Universal UTF-8 `PlainText` Passthrough (`[PlainText: binary/size checked; no AST grammar]`)  
 > **1:1 KISS Alignment**: See [`SPEC.md`](../SPEC.md) §2.1 and [`README.md`](../README.md) for the verified **12 Rules (KISS Edition)** & **5 Main Pillars**, including all **5 Locked Decisions** and **3 Honest Physical Boundaries**.  
@@ -98,7 +98,7 @@ MatchStmt           ::= "match" Expr ":" NEWLINE INDENT (MatchCase)+ DEDENT
 MatchCase           ::= Pattern "=>" (Expr NEWLINE | NEWLINE Block)
 Pattern             ::= Literal | IDENT | IDENT "(" (Pattern ("," Pattern)*)? ")" | "_"
 
-ForStmt             ::= "for" IDENT "in" Expr ":" NEWLINE Block
+ForStmt             ::= "for" IDENT (":" (TypeExpr | STRING))? "in" Expr ":" NEWLINE Block
 WhileStmt           ::= "while" Expr ":" NEWLINE Block
 
 (* Expressions *)
@@ -160,6 +160,7 @@ AICE IR normalizes verbose target syntax into single-token BPE primitives (`docs
 - **Colon compaction**: `x:str`, `id:int` avoid whitespace between identifier, colon, and type token.
 - **Zero-token dedent**: Off-side indentation replaces closing brace cascades (`}\n`) while preserving line-range anchors (`[Lstart-Lend]`).
 - **Scope resolution (`::`)**: Preserves native namespaces across Rust (`std::cmp::min`), C++ (`std::string`), and PHP (`Enum::Case`).
+- **Edit-transparent C++ qualifiers (Step 22)**: Range-for bindings (`decompile/iter_stmt_fin.rs`, `parser_iter.rs`) preserve `const`/`volatile`/`&`/`&&`/`*` qualifiers as `for item:"const auto&" in items:`, and non-pointer C/C++ variable declarations (`decompile/stmt_vars.rs`) preserve `const` qualifiers so agents writing native `<<< old >>>` hunks do not suffer qualifier drift.
 - **Header elision**: When the read frame already declares `// file: <path> (<lang>)`, `emit_module_header: false` avoids duplicating a redundant `module` header.
 
 ---
@@ -167,8 +168,8 @@ AICE IR normalizes verbose target syntax into single-token BPE primitives (`docs
 ## 3. Asymmetric Codec & Doc-Preserving AST Splice Lens
 
 AICE operates strictly as an **Asymmetric Codec** — **100% on-the-fly in memory with zero `.aice` files or sidecars on disk**:
-- **Read path (`Native -> AICE IR`)**: `crates/aice-aice-ir` decompiles native CSTs to compact AICE IR by default, guarded universally per top-level `AiceItem` block (and on final assembled output) by dep-free `ir_quality_guard_with` + `printer_guard.rs` (`print_aice_guarded_items`, `print_aice_guarded_detailed`) supplied with exact `cl100k_base` BPE token counting from `crates/aice-batch-read/src/transpile_guard.rs` (**Locked Decision #1**, keeping `aice-aice-ir` dep-free). Any block or assembled output exceeding `1.10x` native `cl100k_base` tokens (zero `has_wrapper` bypass) automatically falls back to verbatim native code with `// [Lstart-Lend]` line anchors while compact sibling blocks stay in AICE IR; files with CST parse errors (such as JSONC trailing commas/comments) fall back losslessly to native source. The `// file:` header emits `[ir:read-only]` ONLY when IR was actually emitted, and `--raw` provides an explicit verbatim native (zero-IR, zero-git) escape hatch.
-- **Write path (`Native -> Native`, 100% Native-Only)**: `crates/aice-batch-write` accepts **native target syntax only** (rejecting full AICE IR payloads with native-only guidance while expanding opt-in `$idiom(...)` macros before `SyntaxFirewall`). All pre-tx & tx splice errors (CLI & MCP) emit uniformly as `ERR <file>:<line>:<col> - <reason>`.
+- **Read path (`Native -> AICE IR`)**: `crates/aice-aice-ir` decompiles native CSTs to compact, edit-transparent AICE IR, guarded universally per top-level `AiceItem` block (including `MergedClass`) and on final assembled output by dep-free `ir_emit_gate_with` / `ir_emit_gate_assembled_with` (`IR_EMIT_PCT = 85`, `IR_CEILING_PCT = 110`, honestly charging `IR_READ_ONLY_TAG = " [ir:read-only]"`) + `printer_guard.rs` / `printer_guard_span.rs` (`print_aice_guarded_items`, `print_aice_guarded_detailed`) supplied with exact `cl100k_base` BPE token counting from `crates/aice-batch-read/src/transpile_guard.rs` (**Locked Decision #1 + Step 22**, keeping `aice-aice-ir` dep-free and closing the `mid_slice_comparable_body` fallback loophole). Any block or assembled output that fails to genuinely compress to `<= 0.85x` native `cl100k_base` tokens (inside the hard `<= 1.10x` ceiling) automatically falls back to clean `1.00x` verbatim native code with `// [Lstart-Lend]` line anchors while genuinely compact sibling blocks stay in AICE IR; files with CST parse errors (such as JSONC trailing commas/comments) fall back losslessly to native source. The `// file:` header emits `[ir:read-only]` ONLY when IR was actually emitted, and `--raw` provides an explicit verbatim native (zero-IR, zero-git) escape hatch.
+- **Write path (`Native -> Native`, 100% Native-Only + Tier-9 RAM-Only IR Search Bridge)**: `crates/aice-batch-write` accepts **native target syntax only** in replacements (rejecting full AICE IR payloads in `=== new >>>` at `aice_lower.rs:77` with native-only guidance while expanding opt-in `$idiom(...)` macros before `SyntaxFirewall`). When native Tiers 1–8 fail to match a `<<< old >>>` search block, **Tier-9** (`crates/aice-batch-write/src/hunk_ir.rs`, strictly RAM-only) projects the target file to IR in memory, aligns IR lines to native spans via monotone token DP (`>= 50%` token overlap + `canon_tok` normalizing `ret`/`return` & `nil`/`null`/`none`/`nullptr`, `8M`-cell cap), accepts ONLY strictly unique matches mapping to exact native spans (rejecting ambiguous matches loudly), applies the strictly native replacement, and gates the result through unbypassable `SyntaxFirewall`. Heredoc/CLI/JSON target parsing protects `::delete`/`::eof`/`::overwrite`/`::create` in lockstep (`heredoc_targets.rs` & `stream_header.rs`) and routes attached `:delete`/`:eof`/`:overwrite`/`:create` (including PascalCase Go/C# symbols) to matching AST symbols when a replacement body is present (space-separated ` :eof` / empty delete retain file-mode). All pre-tx & tx splice errors (CLI & MCP) emit uniformly as `ERR <file>:<line>:<col> - <reason>`.
 - **Doc-Preserving Surgical AST Lens**: Rather than regenerating entire files from an abstract tree (which risks wiping comments, SPDX license banners, or local indentation), `aice splice` performs **byte-span surgical replacement** on only the targeted AST declaration, line range, or contextual hunk (`<<< === >>>`), preserving 100% of surrounding comments, blank lines, and formatting byte-for-byte. When an agent splices a declaration and omits its leading doc comment (JSDoc `/** ... */`, Rust `///` / `//!`, C# XML docs, or Python docstrings), `ast_splice.rs` automatically extracts and re-attaches the original doc comment with matching indentation; if the replacement supplies updated documentation or specifies `@replace-docs`, the old doc block is replaced cleanly without duplication.
 
 ---
@@ -190,9 +191,9 @@ AICE operates strictly as an **Asymmetric Codec** — **100% on-the-fly in memor
 
 ### 5.1 Unified 4-Question Context Frame (`crates/aice-batch-read`)
 Every `aice search` and `aice read` answers all four Turn-First questions in one call:
-- **Q1 (Location & History)**: Ranked match/symbol location, enclosing AST symbol, and (inside git repos) automatic read-only Hybrid Git metadata (`// git:` 1-line blame+churn on search; 3–5 line history on high-churn single-symbol read; omitted on `--raw` and zero spawns outside git repos).
+- **Q1 (Location & History)**: Ranked match/symbol location, enclosing AST symbol, and (inside git repos) automatic read-only Hybrid Git metadata (`// git:` 1-line blame+churn always on `search`, and on `read` ONLY for high-churn `>= 2`-commit or dirty/untracked/staged files via cached `is_file_dirty` with `:(literal)` & `.git/index` stamp; `>= 3` commits expands 3–5 line history on focused single-symbol reads; omitted on `--raw` and zero spawns outside git repos).
 - **Q2 (Cross-Language Bridges)**: `// uses:` / `used-by:` edges including Symfony PHP<->Twig (`[symfony-twig:$var]`, `[symfony-render]`, `[twig-extends]`), Prisma (`[prisma-client]`), inline SQL (`[sql-query]`), and GraphQL (`[graphql]`).
-- **Q3 (Compact Context)**: Default AICE IR guarded per block at `<= 1.10x` exact `cl100k_base` BPE tokens (`ir_quality_guard_with`), `> 120L` auto-outline (bypassed on focused 1–2 entry files `<= 250L` or `< 1,000 B` savings) with unconditional `file:Lstart-Lend` & `file:Symbol` exact-source escape hatch, and greedy `8.8 KB` inline budgeting.
+- **Q3 (Compact Context)**: Selective edit-transparent AICE IR emitted per block ONLY when exact `cl100k_base` BPE compression reaches `<= 0.85x` inside the hard `<= 1.10x` ceiling (`ir_emit_gate_with` / `ir_emit_gate_assembled_with`), **`> 300L` auto-outline** (`<= 300L` delivered in full; multi-line signatures joined cleanly up to 12 lines / 72 chars) with unconditional `file:Lstart-Lend` & `file:Symbol` exact-source escape hatch, and strict `8,800 B` MCP inline budgeting (`inline_cap.rs` + `inline_cap_meta.rs`, exempting ONLY single-file single-explicit-selector `:L`/`:Symbol` slices when `!op.full`, shedding optional metadata in exact order `// git:` -> `// also-in:` -> `// uses:`/`// used-by:` before code truncation, and emitting exact disk-line continuation cursors `next: <file>:Lx-Ly` via `native_alt`).
 - **Q4 (Workspace Siblings & Compact Search Parity)**: `// also-in (N):` sibling index (`ElementIndex`, capped top-5 + `(+N more)`). In `Compact` (`6–20` files) search (`search_adapt.rs`), top `5` ranked hits also receive compact 1-line `// git:`, `// uses:`/`used-by:`, and `// also-in:` metadata inside `8,800 B` / `5,000` tokens with 5-stage metadata-first shedding (zero git spawns outside git repos).
 
 ### 5.2 Opt-In Cost-Reducing Project Idioms (`.aice-idioms.json`, `crates/aice-idioms`) *(Locked Decision #2)*
@@ -231,7 +232,7 @@ aice mcp [--generate-schemas [DIR]]             # Strict slim 2-tool MCP server 
 aice benchmark [--markdown | --json]            # In-process multi-language guarded IR & BPE benchmark
 ```
 
-### 6.2 Quality Gates & Benchmark Verification
+### 6.2 Quality Gates & Benchmark Verification (`607ab60`)
 ```bash
 python3 tools/check_line_limits.py
 cargo clippy --workspace --all-targets -- -D warnings -W dead_code -W unreachable_pub
@@ -240,5 +241,8 @@ python3 tests/e2e/run_e2e.py --bin target/release/aice --tier all
 LC_ALL=C sha256sum -c benchmarks/HOLDOUT_LOCK.sha256
 python3 benchmarks/runner/run_bench.py --validate
 ```
+
+- **Verified on Frozen Audited Commit `607ab60` (binary SHA-256 `3a664200a0a9403a...`):** `629/629 <= 300L`, `0` strict Clippy warnings, `901/901` Rust tests (`900` `--release` + `walker_perf` dbg), `237/237` E2E (`T4-S22-01..09`), `124/124` `HOLDOUT_LOCK.sha256`, `307` live LLM sessions (`HO16–HO26` `N=3` CLI `+28.6%` vs Nat `p=0.0010` / `+14.1%` vs Coach `p=0.0215`, `-74.5T`; MCP `+21.8%` vs Nat `p=0.0020`, `-71.0T`; `HO01–HO15 + RW01–RW05` `N=1` CLI `+24.8%` / MCP `+20.0%`; Stress Arena `21/21` Phase 1+2 CLI & MCP, `21/21` MCP parity / `17/21` CLI parity).
+- **Disproof & Limitations (see [`SPEC.md`](../SPEC.md) §4 Step 22 verbatim):** `HO16–HO26` and `HO01–HO15`/`RW01–RW05` are non-untouched-OOS; cross-release comparisons include `agy 1.5.32 -> 1.6.0`; Tier A `A01` failed (`verify.py:103` heuristic drift despite `5/5` native suites passing); Suite 3 Claims 1/3/6 remain `NOT PROVEN`; Suite 5 CLI exposed a PostgreSQL PL/pgSQL `$body$` `SyntaxFirewall` false rejection; `5` Wave 2 Stress Arena targets (`dart`, `java_spring_web`, `php_symfony_twig`, `php_symfony_vue`, `ruby`), non-Gemini models, `gemini_aice_both`, non-Linux/WSL2, and untouched `HO27+` are `NOT RUN` / `UNVERIFIED`.
 
 See [`docs/RUST_ARCHITECTURE.md`](RUST_ARCHITECTURE.md) for the exact 11-crate DAG, parser routing table, and wire schemas, and [`docs/RESEARCH_SYNTHESIS.md`](RESEARCH_SYNTHESIS.md) for BPE pre-tokenization theory and the §5.4 Symmetric Billable Quota Equation.
