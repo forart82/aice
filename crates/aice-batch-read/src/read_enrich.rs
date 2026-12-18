@@ -157,6 +157,17 @@ fn with_fuzzy_note(mut hdr: String, target: &ResolvedTarget) -> String {
     hdr
 }
 
+fn uncommitted_dirty_report() -> GitMetaReport {
+    GitMetaReport {
+        latest: GitCommitSummary {
+            hash: "dirty".into(), age: "uncommitted".into(), author: "local".into(),
+            subject: "uncommitted changes".into(), line: None, dirty: true,
+        },
+        file_churn_30d: 0,
+        history: Vec::new(),
+    }
+}
+
 fn query_read_git(
     enrich: &WorkspaceEnrichCtx,
     rel_path: &str,
@@ -169,7 +180,10 @@ fn query_read_git(
         return (None, false);
     }
     if focused_single_symbol && let Some((s, e)) = line_range {
-        let report = focused_symbol_git_meta(&enrich.project_root, rel_path, s, e, &enrich.git_budget);
+        let mut report = focused_symbol_git_meta(&enrich.project_root, rel_path, s, e, &enrich.git_budget);
+        if report.is_none() && is_file_dirty(&enrich.project_root, rel_path, &enrich.git_budget) {
+            report = Some(uncommitted_dirty_report());
+        }
         let expand = report
             .as_ref()
             .is_some_and(|r| r.file_churn_30d >= HIGH_CHURN_THRESHOLD && !r.history.is_empty());
@@ -185,23 +199,19 @@ fn query_read_git(
             .then(|| blame_line_span(&enrich.project_root, rel_path, 1, total_lines, &enrich.git_budget))
             .flatten()
             .filter(|b| b.dirty);
-        let latest = dirty_blame.unwrap_or_else(|| GitCommitSummary {
-            hash: "dirty".into(), age: "uncommitted".into(), author: "local".into(),
-            subject: "uncommitted changes".into(), line: None, dirty: true,
-        });
+        let latest = dirty_blame.unwrap_or_else(|| uncommitted_dirty_report().latest);
         match report.as_mut() {
             Some(r) => r.latest = latest,
             None => report = Some(GitMetaReport { latest, file_churn_30d: 0, history: Vec::new() }),
         }
     }
-    if is_line_sel && let Some((s, e)) = line_range
-        && let Some(blame) = blame_line_span(&enrich.project_root, rel_path, s, e, &enrich.git_budget)
-    {
-        match report.as_mut() {
-            Some(r) => r.latest = blame,
-            None => {
-                report = Some(GitMetaReport { latest: blame, file_churn_30d: 0, history: Vec::new() });
+    if is_line_sel && let Some((s, e)) = line_range {
+        if let Some(r) = report.as_mut() {
+            if let Some(blame) = blame_line_span(&enrich.project_root, rel_path, s, e, &enrich.git_budget) {
+                r.latest = blame;
             }
+        } else if file_dirty {
+            report = Some(uncommitted_dirty_report());
         }
     }
     (report.filter(|r| file_dirty || read_git_worth_showing(r)), false)

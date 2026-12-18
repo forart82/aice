@@ -11,6 +11,20 @@ pub(crate) const PARALLEL_SLICE_GAP_MS: u64 = 12_000;
 const REPEAT_READ_WINDOW_MS: u64 = 90_000;
 pub(crate) const HEALTHY_SPLICE_ERR_PCT_MAX: f64 = 5.0;
 
+/// Canonical Rule 01 billable quota weights (parity-locked with `benchmarks/runner/config.py`).
+pub const QUOTA_W_UNCACHED_IN: f64 = 1.0;
+pub const QUOTA_W_CACHE_READ: f64 = 0.1;
+pub const QUOTA_W_OUTPUT: f64 = 4.0;
+
+/// Compute symmetric billable quota `Q(S) = 1.0*T_uncached_in + 0.1*T_cache_read + 4.0*T_out`,
+/// rounded to 2 decimal places (identical to `benchmarks/runner/config.py::compute_billable_quota`).
+pub fn compute_billable_quota(uncached_input: usize, cache_read: usize, output: usize) -> f64 {
+    let raw = QUOTA_W_UNCACHED_IN * (uncached_input as f64)
+        + QUOTA_W_CACHE_READ * (cache_read as f64)
+        + QUOTA_W_OUTPUT * (output as f64);
+    (raw * 100.0).round() / 100.0
+}
+
 pub const CANONICAL_MCP_TOOLS_JSON: &str = r#"[{"description":"Read/outline/search/find (2-4 <8KB or parallel SAME turn).","inputSchema":{"properties":{"glob":{"type":"string"},"lines":{"type":"string"},"path":{"type":"string"},"paths":{"type":"array"},"search":{"type":"string"},"symbol":{"type":"string"}},"required":[],"type":"object"},"name":"aice_read"},{"description":"Edit/create/delete via === file === (2-4/call): <<<>>> hunks,:sym,:eof,:overwrite.","inputSchema":{"properties":{"code":{"type":"string"},"delete":{"type":"boolean"},"diff":{"type":"boolean"},"dryRun":{"type":"boolean"},"filePath":{"type":"string"},"symbol":{"type":"string"}},"required":[],"type":"object"},"name":"aice_splice"}]"#;
 
 static RULE_BUDGET_CACHE: OnceLock<usize> = OnceLock::new();

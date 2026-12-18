@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 
-use aice_aice_ir::DefaultAiceTranspiler;
+use aice_aice_ir::{DefaultAiceTranspiler, IR_READ_ONLY_TAG};
 use aice_aice_ir::ir::TranspileOpts;
 use aice_ast_engine::EngineRegistry;
 use aice_governance::ReadOp;
@@ -17,7 +17,7 @@ use crate::render_large_outline::{stream_bounded_prefix, stream_outline_or_ast_t
 use crate::render_large_stream::stream_regex_target;
 use crate::render_single::{SingleRenderResult, binary_skip_result, err_result};
 use crate::selector::TargetSelector;
-use crate::transpile::{SliceTranspileReq, transpile_slice_aice};
+use crate::transpile::{SliceTranspileReq, transpile_slice_aice_detailed};
 
 pub(crate) const MAX_STREAM_LINE_BYTES: usize = 512 * 1024;
 
@@ -158,15 +158,16 @@ pub(crate) fn render_oversized_target(
     if let Some(note) = &target.fuzzy_note {
         header.push_str(note);
     }
-    let mut emitted = header.clone();
+    let mut body = String::new();
     let mut realistic_parts = Vec::new();
+    let mut emitted_ir = false;
     for sel in &target.spec.selectors {
         if let TargetSelector::LineRange { start, end } = sel {
             let slice = slice_streamed_lines(&window, *start, *end);
             realistic_parts.push(slice.content.clone());
-            emitted.push_str(&format!("// slice: L{}-L{}\n", slice.start_line, slice.end_line));
+            body.push_str(&format!("// slice: L{}-L{}\n", slice.start_line, slice.end_line));
             if op.ir && !op.raw {
-                emitted.push_str(&transpile_slice_aice(&SliceTranspileReq {
+                let (txt, used_ir) = transpile_slice_aice_detailed(&SliceTranspileReq {
                     registry,
                     transpiler,
                     tree: None,
@@ -175,15 +176,21 @@ pub(crate) fn render_oversized_target(
                     slice: &slice,
                     sym_hint: None,
                     opts: &opts,
-                }));
+                });
+                emitted_ir |= used_ir;
+                body.push_str(&txt);
             } else {
-                emitted.push_str(&slice.content);
+                body.push_str(&slice.content);
             }
-            if !emitted.ends_with('\n') {
-                emitted.push('\n');
+            if !body.ends_with('\n') {
+                body.push('\n');
             }
         }
     }
+    if emitted_ir && let Some(nl) = header.find('\n') {
+        header.insert_str(nl, IR_READ_ONLY_TAG);
+    }
+    let emitted = format!("{header}{body}");
     let joined = realistic_parts.join("\n");
     SingleRenderResult {
         header,

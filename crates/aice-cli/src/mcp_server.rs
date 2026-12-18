@@ -175,6 +175,10 @@ fn handle_message(msg: &JsonValue, state: &mut McpSessionState, framed: bool, em
             *emitted = true;
             dispatch_tools_call(obj.get("params"), &req_id, state, framed);
         }
+        "server/discover" => {
+            *emitted = true;
+            StdoutWriter::emit_mcp_error(&req_id, -32601, "Method not found: server/discover", framed);
+        }
         other => {
             *emitted = true;
             let msg = format!("Method not found: {other}");

@@ -1,7 +1,10 @@
 use aice_aice_ir::ir::{AiceItem, AiceModule, TranspileOpts};
 use aice_aice_ir::ir_code::{ClassDecl, FnBody, FnDecl, MethodDecl};
 use aice_aice_ir::printer::print_aice_with_opts;
-use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome};
+use aice_aice_ir::{
+    AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome, ir_emit_gate_assembled_with,
+    ir_emit_gate_with,
+};
 use aice_ast_engine::EngineRegistry;
 use aice_lang_registry::{AdapterLookup, LanguageId, SymbolSelector};
 
@@ -9,21 +12,22 @@ use crate::aice_project::{ProjectWindowArgs, project_module_window};
 use crate::aice_project_util::{
     balance_closers_for_lang, compute_line_starts, wrap_method_for_lang,
 };
+use crate::budget::count_cl100k_exact;
 use crate::intra_wrap::{
     strip_dummy_ast_trivia_and_body, strip_printed_dummy_prefix, wrap_intra_block_for_lang,
 };
-use crate::transpile::{SliceTranspileReq, transpile_slice_aice};
+use crate::transpile::{SliceTranspileReq, transpile_slice_aice_detailed};
+use crate::transpile_guard::strip_opt_module_hdr;
 use crate::transpile_helpers::{
-    dedent_block, is_imperative_lang, normalize_fragment_comments, parse_clean_module,
-    try_clean_aice,
+    dedent_block, is_imperative_lang, parse_clean_module, try_clean_aice,
 };
 
-pub(crate) fn transpile_intra_block_aice(req: &SliceTranspileReq<'_>) -> String {
+pub(crate) fn transpile_intra_block_aice_detailed(req: &SliceTranspileReq<'_>) -> (String, bool) {
     if req.lang == LanguageId::PlainText {
-        return req.slice.content.clone();
+        return (req.slice.content.clone(), false);
     }
     if !req.slice.content.contains("// ... [L") {
-        return transpile_slice_aice(req);
+        return transpile_slice_aice_detailed(req);
     }
 
     let mut chunks: Vec<String> = Vec::new();
@@ -40,17 +44,20 @@ pub(crate) fn transpile_intra_block_aice(req: &SliceTranspileReq<'_>) -> String 
     }
 
     if markers.is_empty() {
-        return transpile_slice_aice(req);
+        return transpile_slice_aice_detailed(req);
     }
     if markers.len() == 1 && cur.trim().is_empty() {
         let combined = chunks.into_iter().next().unwrap_or_default();
-        let mut out = transpile_combined_head_block(req, &combined);
+        let (mut out, used_ir) = transpile_combined_head_block(req, &combined);
         if !out.ends_with('\n') {
             out.push('\n');
         }
         out.push_str(&markers[0]);
         out.push('\n');
-        return out;
+        if used_ir && ir_emit_gate_assembled_with(req.slice.content.trim_end(), out.trim_end(), count_cl100k_exact) {
+            return (out, true);
+        }
+        return (req.slice.content.clone(), false);
     }
 
     let header_chunk = chunks.first().map(String::as_str).unwrap_or("");
@@ -65,8 +72,8 @@ pub(crate) fn transpile_intra_block_aice(req: &SliceTranspileReq<'_>) -> String 
         .map(|n| n + 1)
         .unwrap_or(req.slice.start_line);
 
-    let header_aice = render_intra_header_aice(req, header_chunk);
-    let block_aice = render_intra_block_body_aice(req, block_chunk, block_start);
+    let (header_aice, hdr_ir) = render_intra_header_aice(req, header_chunk);
+    let (block_aice, blk_ir) = render_intra_block_body_aice(req, block_chunk, block_start);
 
     let mut out = String::new();
     out.push_str(header_aice.trim_end_matches('\n'));
@@ -79,14 +86,27 @@ pub(crate) fn transpile_intra_block_aice(req: &SliceTranspileReq<'_>) -> String 
         out.push_str(s2);
         out.push('\n');
     }
-    out
+    if (hdr_ir || blk_ir)
+        && ir_emit_gate_assembled_with(req.slice.content.trim_end(), out.trim_end(), count_cl100k_exact)
+    {
+        (out, true)
+    } else {
+        (req.slice.content.clone(), false)
+    }
 }
 
-fn transpile_combined_head_block(req: &SliceTranspileReq<'_>, combined: &str) -> String {
+fn passes_gate(native: &str, printed: &str, opts: &TranspileOpts) -> bool {
+    let body = strip_opt_module_hdr(printed, opts).trim_end();
+    !body.is_empty() && ir_emit_gate_with(native.trim_end(), body, count_cl100k_exact)
+}
+
+fn transpile_combined_head_block(req: &SliceTranspileReq<'_>, combined: &str) -> (String, bool) {
     let ded = dedent_block(combined);
     let bal = balance_closers_for_lang(req.lang, &ded);
-    if let Some(printed) = try_clean_aice(req.lang, &bal, req.registry, req.transpiler, req.opts) {
-        return printed;
+    if let Some(printed) = try_clean_aice(req.lang, &bal, req.registry, req.transpiler, req.opts)
+        && passes_gate(combined, &printed, req.opts)
+    {
+        return (printed, true);
     }
     if is_imperative_lang(req.lang) {
         let wrapped = wrap_method_for_lang(req.lang, &bal);
@@ -95,28 +115,23 @@ fn transpile_combined_head_block(req: &SliceTranspileReq<'_>, combined: &str) ->
         {
             rename_wrapper_class(&mut m, req.sym_hint);
             let printed = print_aice_with_opts(&m, req.opts);
-            if !printed.trim().is_empty() {
-                return printed;
+            if passes_gate(combined, &printed, req.opts) {
+                return (printed, true);
             }
         }
     }
-    let norm = normalize_fragment_comments(combined);
-    if req.opts.emit_module_header {
-        format!("module {}\n{norm}", req.lang.canonical_name())
-    } else {
-        norm
-    }
+    (combined.to_string(), false)
 }
 
-fn render_intra_header_aice(req: &SliceTranspileReq<'_>, header_chunk: &str) -> String {
+fn render_intra_header_aice(req: &SliceTranspileReq<'_>, header_chunk: &str) -> (String, bool) {
     let short_hint = req.sym_hint.map(|s| s.rsplit(['.', ':']).next().unwrap_or(s));
     if let Some(t) = req.tree
         && let Ok(TranspileOutcome::Transpiled(module)) = req.transpiler.to_aice(t, req.full_src, req.opts)
         && let Some(sig_mod) = extract_sig_only_module(&module, short_hint, req.slice.start_line)
     {
         let printed = print_aice_with_opts(&sig_mod, req.opts);
-        if !printed.trim().is_empty() {
-            return printed;
+        if passes_gate(header_chunk, &printed, req.opts) {
+            return (printed, true);
         }
     }
     if let Some(sym_name) = req.sym_hint
@@ -128,17 +143,12 @@ fn render_intra_header_aice(req: &SliceTranspileReq<'_>, header_chunk: &str) -> 
             && let Some(sig_mod) = extract_sig_only_module(&sub_mod, short_hint, 1)
         {
             let printed = print_aice_with_opts(&sig_mod, req.opts);
-            if !printed.trim().is_empty() {
-                return printed;
+            if passes_gate(header_chunk, &printed, req.opts) {
+                return (printed, true);
             }
         }
     }
-    let norm = normalize_fragment_comments(header_chunk);
-    if req.opts.emit_module_header {
-        format!("module {}\n{norm}", req.lang.canonical_name())
-    } else {
-        norm
-    }
+    (header_chunk.to_string(), false)
 }
 
 fn extract_sig_only_module(module: &AiceModule, short_hint: Option<&str>, start_line: usize) -> Option<AiceModule> {
@@ -182,7 +192,7 @@ fn extract_sig_only_module(module: &AiceModule, short_hint: Option<&str>, start_
     None
 }
 
-fn render_intra_block_body_aice(req: &SliceTranspileReq<'_>, block_chunk: &str, block_start: usize) -> String {
+fn render_intra_block_body_aice(req: &SliceTranspileReq<'_>, block_chunk: &str, block_start: usize) -> (String, bool) {
     if !is_imperative_lang(req.lang) {
         if let Some(t) = req.tree
             && let Ok(TranspileOutcome::Transpiled(module)) = req.transpiler.to_aice(t, req.full_src, req.opts)
@@ -195,23 +205,32 @@ fn render_intra_block_body_aice(req: &SliceTranspileReq<'_>, block_chunk: &str, 
                 start_line: block_start, end_line: req.slice.end_line, sym_hint: None,
             }) {
                 let printed = strip_module_header(&print_aice_with_opts(&sub, req.opts));
-                if !printed.trim().is_empty() {
-                    return printed;
+                if !printed.trim().is_empty()
+                    && ir_emit_gate_with(block_chunk.trim_end(), printed.trim_end(), count_cl100k_exact)
+                {
+                    return (printed, true);
                 }
             }
         }
         let bal = balance_closers_for_lang(req.lang, &dedent_block(block_chunk));
         if let Some(printed) = try_clean_aice(req.lang, &bal, req.registry, req.transpiler, req.opts) {
-            return strip_module_header(&printed);
+            let stripped = strip_module_header(&printed);
+            if !stripped.trim().is_empty()
+                && ir_emit_gate_with(block_chunk.trim_end(), stripped.trim_end(), count_cl100k_exact)
+            {
+                return (stripped, true);
+            }
         }
-        return normalize_fragment_comments(block_chunk);
+        return (block_chunk.to_string(), false);
     }
 
     let ded = dedent_block(block_chunk);
-    if let Some(body) = try_wrapped_block_aice(req.lang, &ded, req.registry, req.transpiler, req.opts) {
-        return body;
+    if let Some(body) = try_wrapped_block_aice(req.lang, &ded, req.registry, req.transpiler, req.opts)
+        && ir_emit_gate_with(block_chunk.trim_end(), body.trim_end(), count_cl100k_exact)
+    {
+        return (body, true);
     }
-    normalize_fragment_comments(block_chunk)
+    (block_chunk.to_string(), false)
 }
 
 fn try_wrapped_block_aice(

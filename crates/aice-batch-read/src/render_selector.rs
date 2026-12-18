@@ -18,7 +18,7 @@ use crate::search_rank::build_windows;
 use crate::selector::TargetSelector;
 use crate::transpile::{
     SliceTranspileReq, parse_for_read, render_imports_aice_with_raw, render_outline_aice_with_src,
-    sibling_hints, transpile_full_aice_detailed, transpile_intra_block_aice,
+    sibling_hints, transpile_full_aice_detailed, transpile_intra_block_aice_detailed,
     transpile_slice_aice_detailed,
 };
 
@@ -143,9 +143,9 @@ pub(crate) fn render_selector_part_enriched(
             } else { out.emitted.push_str(ctx.src); }
         }
         TargetSelector::Imports => {
-            let (body, raw_imports) = render_imports_aice_with_raw(ctx.transpiler, ctx.tree, ctx.lang, ctx.src, ctx.opts);
-            let txt = if use_ir { &body } else { raw_imports.as_deref().unwrap_or(&body) };
-            out.emitted.push_str(txt);
+            let (body, raw_imports, used_ir) = render_imports_aice_with_raw(ctx.transpiler, ctx.tree, ctx.lang, ctx.src, ctx.opts);
+            out.meta.emitted_ir |= use_ir && used_ir;
+            out.emitted.push_str(if use_ir { &body } else { raw_imports.as_deref().unwrap_or(&body) });
             if let Some(raw) = raw_imports { out.realistic_parts.push(raw); }
         }
         TargetSelector::InvertedLineRange { start, end } => {
@@ -191,11 +191,13 @@ pub(crate) fn render_selector_part_enriched(
                     out.meta.focused_symbol = find_enclosing_symbol(ctx.syms, slice.start_line).cloned();
                     out.realistic_parts.push(slice.content.clone());
                     if use_ir {
-                        out.emitted.push_str(&transpile_intra_block_aice(&SliceTranspileReq {
+                        let (txt, used_ir) = transpile_intra_block_aice_detailed(&SliceTranspileReq {
                             registry: ctx.registry, transpiler: ctx.transpiler, tree: Some(t),
                             lang: ctx.lang, full_src: ctx.src, slice: &slice,
                             sym_hint: Some(&blk_sel.symbol), opts: ctx.opts,
-                        }));
+                        });
+                        out.meta.emitted_ir |= used_ir;
+                        out.emitted.push_str(&txt);
                     } else {
                         out.emitted.push_str(&format!("// [L{}-L{}]\n", slice.start_line, slice.end_line));
                         out.emitted.push_str(&slice.content);

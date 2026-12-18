@@ -31,6 +31,9 @@ pub mod time_hash;
 pub use analyze::{AnalyzeOptions, ProjectAnalyzeReport, analyze_project, analyze_report_to_json};
 pub use analyze_format::format_analyze_report;
 pub use bpe::{BpeCounts, count_both, count_cl100k, count_lines, count_o200k};
+pub use economics_reconcile::{
+    QUOTA_W_CACHE_READ, QUOTA_W_OUTPUT, QUOTA_W_UNCACHED_IN, compute_billable_quota,
+};
 pub use error_log::{
     RecordTelemetryErrorInput, TelemetryErrorEvent, classify_friction_cause,
     is_benign_non_error_message, load_telemetry_errors, record_error_event,

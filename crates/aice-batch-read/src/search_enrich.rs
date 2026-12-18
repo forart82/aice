@@ -1,6 +1,8 @@
 use aice_aice_ir::DefaultAiceTranspiler;
 use aice_ast_engine::EngineRegistry;
-use aice_ast_engine::git_meta::{GitMetaReport, blame_line_span, file_churn_and_latest};
+use aice_ast_engine::git_meta::{
+    GitCommitSummary, GitMetaReport, blame_line_span, file_churn_and_latest, is_file_dirty,
+};
 use aice_governance::Governed;
 use aice_idioms::IdiomSet;
 use aice_lang_registry::{AdapterLookup, LanguageId, SymbolNode};
@@ -188,6 +190,16 @@ pub(crate) fn query_search_git(
                 }
             }
         }
+    }
+    if report.is_none() && is_file_dirty(&enrich.project_root, &hit.rel_path, &enrich.git_budget) {
+        report = Some(GitMetaReport {
+            latest: GitCommitSummary {
+                hash: "dirty".into(), age: "uncommitted".into(), author: "local".into(),
+                subject: "uncommitted changes".into(), line: None, dirty: true,
+            },
+            file_churn_30d: 0,
+            history: Vec::new(),
+        });
     }
     report
 }

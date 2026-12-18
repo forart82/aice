@@ -1,12 +1,14 @@
 use aice_aice_ir::ir::{AiceItem, AiceModule, TranspileOpts};
 use aice_aice_ir::printer::print_aice_with_opts;
-use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome};
+use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome, ir_emit_gate_with};
 use aice_ast_engine::EngineRegistry;
 use aice_lang_registry::{AdapterLookup, LanguageId, ParsedTree};
 
 use crate::aice_project_util::{
     compute_line_starts, slice_lines_range, span_lines, strip_comment_prefix,
 };
+use crate::budget::count_cl100k_exact;
+use crate::transpile_guard::strip_opt_module_hdr;
 
 pub(crate) fn normalize_fragment_comments(src: &str) -> String {
     if src.is_empty() {
@@ -61,7 +63,9 @@ pub(crate) fn try_clean_aice(
 ) -> Option<String> {
     let module = parse_clean_module(lang, src, registry, transpiler, opts)?;
     let printed = print_aice_with_opts(&module, opts);
-    (!printed.trim().is_empty()).then_some(printed)
+    let body = strip_opt_module_hdr(&printed, opts).trim_end();
+    (!body.is_empty() && ir_emit_gate_with(src.trim_end(), body, count_cl100k_exact))
+        .then_some(printed)
 }
 
 pub(crate) fn tree_has_parse_error(tree: &ParsedTree) -> bool {

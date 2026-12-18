@@ -144,11 +144,12 @@ where
                     let v = take_opt_val(args, &mut i, "--batch")?;
                     stage_flag_payload(v, &mut op.batch, &mut batch_stdin, &mut stdin_consumed)?;
                 }
-                _ => {
-                    return Err(CliParseError::Message(format!(
-                        "unknown option '{arg}' for 'splice'"
-                    )));
+                _ if arg == "--manifest" || arg.starts_with("--manifest=") => {
+                    return Err(CliParseError::Message(
+                        "unsupported option '--manifest' for 'splice' (use piped heredoc `<<< old === new >>>` or MCP `aice_splice`)".into(),
+                    ));
                 }
+                _ => return Err(CliParseError::Message(format!("unknown option '{arg}' for 'splice'"))),
             }
         } else if op.path.is_none() {
             op.path = Some(PathBuf::from(arg));

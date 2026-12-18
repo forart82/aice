@@ -2,7 +2,10 @@ use std::path::Path;
 
 use aice_aice_ir::ir::{AiceItem, AiceModule, TranspileOpts};
 use aice_aice_ir::printer::{print_aice_guarded_detailed, print_aice_with_opts};
-use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome, ir_emit_gate_assembled_with};
+use aice_aice_ir::{
+    AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome, ir_emit_gate_assembled_with,
+    ir_emit_gate_with,
+};
 use aice_ast_engine::EngineRegistry;
 use aice_lang_registry::{
     AdapterLookup, AstSlice, LanguageId, OutlineView, ParsedTree, SymbolNode, detect_language,
@@ -14,7 +17,7 @@ use crate::aice_project_util::{
     balance_closers_for_lang, compute_line_starts, wrap_method_for_lang,
 };
 use crate::budget::count_cl100k_exact;
-pub(crate) use crate::intra_transpile::transpile_intra_block_aice;
+pub(crate) use crate::intra_transpile::transpile_intra_block_aice_detailed;
 use crate::outline_fmt::format_outline_entries;
 use crate::transpile_guard::{guard_projected_slice, strip_opt_module_hdr};
 use crate::transpile_helpers::{
@@ -84,10 +87,6 @@ pub(crate) struct SliceTranspileReq<'a> {
     pub slice: &'a AstSlice,
     pub sym_hint: Option<&'a str>,
     pub opts: &'a TranspileOpts,
-}
-
-pub(crate) fn transpile_slice_aice(req: &SliceTranspileReq<'_>) -> String {
-    transpile_slice_aice_detailed(req).0
 }
 
 pub(crate) fn transpile_slice_aice_detailed(req: &SliceTranspileReq<'_>) -> (String, bool) {
@@ -199,7 +198,7 @@ pub(crate) fn render_imports_aice_with_raw(
     lang: LanguageId,
     src: &str,
     opts: &TranspileOpts,
-) -> (String, Option<String>) {
+) -> (String, Option<String>, bool) {
     if let Some(t) = tree
         && let Ok(TranspileOutcome::Transpiled(module)) = transpiler.to_aice(t, src, opts)
     {
@@ -212,10 +211,21 @@ pub(crate) fn render_imports_aice_with_raw(
             let raw = extract_raw_imports_for_rn(src, &imports);
             let mut sub = AiceModule::new(lang, lang.canonical_name());
             sub.items = imports;
-            return (print_aice_with_opts(&sub, opts), raw);
+            let printed = print_aice_with_opts(&sub, opts);
+            if let Some(ref raw_str) = raw {
+                let body = strip_opt_module_hdr(&printed, opts).trim_end();
+                if !body.is_empty()
+                    && ir_emit_gate_with(raw_str.trim_end(), body, count_cl100k_exact)
+                    && ir_emit_gate_assembled_with(raw_str.trim_end(), body, count_cl100k_exact)
+                {
+                    return (printed, raw, true);
+                }
+                return (raw_str.clone(), raw, false);
+            }
+            return ("// (no imports)\n".to_string(), None, false);
         }
     }
-    ("// (no imports)\n".to_string(), None)
+    ("// (no imports)\n".to_string(), None, false)
 }
 
 pub(crate) fn sibling_hints(syms: &[SymbolNode], matched_name: &str) -> Option<String> {

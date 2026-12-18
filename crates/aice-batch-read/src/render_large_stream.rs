@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
-use aice_aice_ir::DefaultAiceTranspiler;
+use aice_aice_ir::{DefaultAiceTranspiler, IR_READ_ONLY_TAG};
 use aice_aice_ir::ir::TranspileOpts;
 use aice_ast_engine::EngineRegistry;
 use aice_governance::ReadOp;
@@ -16,7 +16,7 @@ use crate::render_large::MAX_STREAM_LINE_BYTES;
 use crate::render_single::{SingleRenderResult, binary_skip_result, err_result};
 use crate::search_rank::build_windows;
 use crate::selector::TargetSelector;
-use crate::transpile::{SliceTranspileReq, transpile_slice_aice};
+use crate::transpile::{SliceTranspileReq, transpile_slice_aice_detailed};
 
 const MAX_REGEX_COLLECTED_LINES: usize = 1_000;
 const MAX_REGEX_COLLECTED_BYTES: usize = 256 * 1024;
@@ -152,14 +152,15 @@ pub(crate) fn stream_regex_target(
     if let Some(note) = &target.fuzzy_note {
         header.push_str(note);
     }
-    let mut emitted = header.clone();
+    let mut body_out = String::new();
     let mut realistic_parts = Vec::new();
+    let mut emitted_ir = false;
     let use_ir = op.ir && !op.raw;
 
     for (idx, (raw_rx, _)) in compiled.iter().enumerate() {
         let hits = &matched_by_rx[idx];
         if hits.is_empty() {
-            emitted.push_str(&format!("// [no regex matches for {raw_rx} in {}]\n", target.rel_path));
+            body_out.push_str(&format!("// [no regex matches for {raw_rx} in {}]\n", target.rel_path));
             continue;
         }
         let windows = build_windows(hits, total_lines.max(1), pad);
@@ -179,24 +180,30 @@ pub(crate) fn stream_regex_target(
             let slice = AstSlice { start_line: ws, end_line: act_e, content: body.clone() };
             realistic_parts.push(body);
             if multi {
-                emitted.push_str(&format!("// slice: L{}-L{}\n", slice.start_line, slice.end_line));
+                body_out.push_str(&format!("// slice: L{}-L{}\n", slice.start_line, slice.end_line));
             }
             if use_ir {
-                emitted.push_str(&transpile_slice_aice(&SliceTranspileReq {
+                let (txt, used_ir) = transpile_slice_aice_detailed(&SliceTranspileReq {
                     registry, transpiler, tree: None, lang,
                     full_src: &slice.content, slice: &slice, sym_hint: None, opts: &opts,
-                }));
+                });
+                emitted_ir |= used_ir;
+                body_out.push_str(&txt);
             } else {
-                emitted.push_str(&slice.content);
+                body_out.push_str(&slice.content);
             }
-            if !emitted.ends_with('\n') {
-                emitted.push('\n');
+            if !body_out.ends_with('\n') {
+                body_out.push('\n');
             }
         }
     }
     if capped {
-        emitted.push_str("// ... [capped regex matches on >2 MiB file; narrow regex or use :L<start>-L<end>]\n");
+        body_out.push_str("// ... [capped regex matches on >2 MiB file; narrow regex or use :L<start>-L<end>]\n");
     }
+    if emitted_ir && let Some(nl) = header.find('\n') {
+        header.insert_str(nl, IR_READ_ONLY_TAG);
+    }
+    let emitted = format!("{header}{body_out}");
     let joined = realistic_parts.join("\n");
     SingleRenderResult {
         header,
