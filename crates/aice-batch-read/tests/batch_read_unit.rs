@@ -249,7 +249,7 @@ fn deep_4500_batch_read_succeeds_on_2mib_stack_and_preserves_cls() {
             if ts_pack.emitted_output.contains("[ir:read-only]") {
                 assert!(ts_pack.emitted_output.contains("ret cls"), "ts intra missing 'ret cls':\n{}", ts_pack.emitted_output);
             } else {
-                assert!(ts_pack.emitted_output.contains("return cls("), "ts intra fallback missing 'return cls(':\n{}", ts_pack.emitted_output);
+                assert!(ts_pack.emitted_output.contains("return cls;"), "ts intra fallback missing 'return cls;':\n{}", ts_pack.emitted_output);
             }
             assert!(!ts_pack.emitted_output.contains("return class"), "corrupted ts cls -> class:\n{}", ts_pack.emitted_output);
 
