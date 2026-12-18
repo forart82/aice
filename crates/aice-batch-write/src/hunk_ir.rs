@@ -94,9 +94,17 @@ fn weight(a: &[u32], b: &[u32]) -> u32 {
     (inter * 4).saturating_sub(miss).max(1)
 }
 
+fn canon_tok(w: &str) -> String {
+    match w.to_ascii_lowercase().as_str() {
+        "ret" | "return" => "ret".into(),
+        "nil" | "null" | "none" | "nullptr" => "nil".into(),
+        s => s.into(),
+    }
+}
+
 /// Token ids per native line; a multi-line statement (open parens) is one unit on its first line.
-fn native_tokens<'a>(nat: &[&'a str], lang: LanguageId) -> (HashMap<&'a str, u32>, Vec<Vec<u32>>) {
-    let mut vocab: HashMap<&str, u32> = HashMap::new();
+fn native_tokens(nat: &[&str], lang: LanguageId) -> (HashMap<String, u32>, Vec<Vec<u32>>) {
+    let mut vocab: HashMap<String, u32> = HashMap::new();
     let mut toks: Vec<Vec<u32>> = vec![Vec::new(); nat.len()];
     let (mut unit, mut paren) = (0usize, 0i64);
     for (j, line) in nat.iter().enumerate() {
@@ -106,7 +114,7 @@ fn native_tokens<'a>(nat: &[&'a str], lang: LanguageId) -> (HashMap<&'a str, u32
         paren += depth(line, lang).0;
         for w in words(line) {
             let n = vocab.len() as u32;
-            toks[unit].push(*vocab.entry(w).or_insert(n));
+            toks[unit].push(*vocab.entry(canon_tok(w)).or_insert(n));
         }
     }
     toks.iter_mut().for_each(|t| t.sort_unstable());
@@ -231,7 +239,7 @@ pub(crate) fn find_ir_match(
     let ir_toks: Vec<Vec<u32>> = ir
         .iter()
         .map(|line| {
-            let mut t: Vec<u32> = words(line).filter_map(|w| vocab.get(w).copied()).collect();
+            let mut t: Vec<u32> = words(line).filter_map(|w| vocab.get(&canon_tok(w)).copied()).collect();
             t.sort_unstable();
             t
         })

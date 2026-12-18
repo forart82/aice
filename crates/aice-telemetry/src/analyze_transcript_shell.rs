@@ -227,7 +227,7 @@ pub(crate) fn extract_paths_from_shell_cmd(cmd: &str) -> Vec<String> {
     let stripped = strip_heredoc_bodies(cmd);
     let mut out = Vec::new();
     for tok in stripped.split(|c: char| {
-        c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '&' | '|' | '(' | ')' | '=')
+        c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '&' | '|' | '(' | ')' | '=')
     }) {
         let clean = unwrap_json_str(tok);
         if clean.starts_with('/') && clean.len() > 1 && !clean.starts_with("//") {

@@ -21,9 +21,10 @@ pub(crate) fn resolve_inline_cap(
         return None;
     }
     // A single-file read with exactly ONE explicit `:Lstart-Lend` / `:Symbol` selector is exempt (the
-    // agent asked for exactly that slice); multi-file / multi-slice batches and `full:true` stay capped.
+    // agent asked for exactly that slice); every other MCP read (bare single-file >8.8KB, multi-file,
+    // multi-slice, `full:true`) obeys the hard 8,800 B cap so host caps never spill to output.txt.
     let exempt = cand_count == 1 && single_explicit_slice && !op.full;
-    if surface == OutputSurface::Mcp && !exempt && (cand_count > 1 || has_explicit_selectors || op.full) {
+    if surface == OutputSurface::Mcp && !exempt {
         Some(DEFAULT_MCP_MULTI_BYTE_BUDGET)
     } else if (2..=3).contains(&cand_count) && !has_explicit_selectors {
         Some(DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET)
@@ -232,6 +233,8 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
             break;
         }
         if let Some(ol) = slots[idx].outline.take() {
+            let hdr = shed_header_lines(&slots[idx].header.replacen(IR_READ_ONLY_TAG, "", 1), |l| l.starts_with("// idioms:"));
+            slots[idx].header = hdr;
             slots[idx].current = format!("{}{ol}", slots[idx].header);
             slots[idx].compacted = true;
             outcome.any_compacted = true;
@@ -249,7 +252,7 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
                 let cand = &items[slot.orig_idx];
                 slot.current = match cand.native_alt.as_deref().filter(|_| !slot.compacted) {
                     Some(native) => {
-                        let hdr = slot.header.replacen(IR_READ_ONLY_TAG, "", 1);
+                        let hdr = shed_header_lines(&slot.header.replacen(IR_READ_ONLY_TAG, "", 1), |l| l.starts_with("// idioms:"));
                         trim_slot_to_bytes(&cand.rel_path, &hdr, &format!("{hdr}{native}"), quota)
                     }
                     None => trim_slot_to_bytes(&cand.rel_path, &slot.header, &slot.current, quota),

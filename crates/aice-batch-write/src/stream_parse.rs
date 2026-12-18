@@ -278,7 +278,7 @@ fn build_items(
             overwrite: op.overwrite || explicit_overwrite || mods.overwrite,
             force: op.force || mods.force,
             preserve_docs: mods.preserve_docs,
-            kw_symbol: kw_symbol.map(str::to_string),
+            kw_symbol,
         });
     }
     Ok(items)

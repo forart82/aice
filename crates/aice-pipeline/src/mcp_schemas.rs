@@ -61,7 +61,7 @@ AICE exposes strictly 2 stdio tools: `aice_read` (read/outline/search/find) and 
 ## Turn-First Inline Batching (`aice_read`)
 - Keep each `aice_read` call to `2-4` targets (`< 8 KB`) so host caps never spill to `output.txt`.
 - For `5+` targets, issue `2-4` **parallel** `aice_read` calls in the **SAME turn** (100% inline, zero paging turns).
-- AICE owns output shape: `dir/` or `glob` lists files; `file` emits full AICE IR (`<=120L`) or outline+imports (`>120L`); `file:L1-L80`, `file:Symbol`, `file:outline` obey your selector; `search` adapts by hit density (`1-5` / `6-20` / `>20` files) with smart-case.
+- AICE owns output shape: `dir/` or `glob` lists files; `file` emits full AICE IR (`<=300L`) or outline+imports (`>300L`); `file:L1-L80`, `file:Symbol`, `file:outline` obey your selector; `search` adapts by hit density (`1-5` / `6-20` / `>20` files) with smart-case.
 - Keys (exact): `path`, `paths` (array batch), `search`, `glob`, `lines`, `symbol` (never `f`/`file`). Binary/outside (`../`): native read_file.
 
 ## Partial-Commit Edits (`aice_splice`)

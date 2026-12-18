@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::git_meta_parse::{
-    file_wt_stamp, normalize_git_rel, now_unix_secs, parse_blame_porcelain, parse_log_lines,
-    resolve_head_oid,
+    file_wt_stamp, git_index_stamp, normalize_git_rel, now_unix_secs, parse_blame_porcelain,
+    parse_log_lines, resolve_head_oid,
 };
 
 pub const PER_CALL_TIMEOUT_MS: u64 = 150;
@@ -181,12 +181,13 @@ pub fn symbol_line_history(
 pub fn is_file_dirty(root: &Path, rel_path: &str, budget: &GitBudget) -> bool {
     let Some(git_root) = has_git_root(root) else { return false; };
     let Some(rel) = normalize_git_rel(root, &git_root, rel_path) else { return false; };
-    let head_key = format!("{}|{}", resolve_head_oid(&git_root), file_wt_stamp(&git_root, &rel));
+    let head_key = format!("{}|{}|{}", resolve_head_oid(&git_root), file_wt_stamp(&git_root, &rel), git_index_stamp(&git_root));
     let key = (git_root.clone(), head_key, rel.clone(), (0, 0), 1usize);
     if let Some(CacheVal::Dirty(v)) = cache_get(&key) {
         return v;
     }
-    let out = run_git_readonly(&git_root, &["status", "--porcelain", "--", &rel], budget);
+    let lit = format!(":(literal){rel}");
+    let out = run_git_readonly(&git_root, &["status", "--porcelain", "--", &lit], budget);
     let dirty = out.as_deref().is_some_and(|txt| !txt.trim().is_empty());
     if out.is_some() {
         cache_put(key, CacheVal::Dirty(dirty));

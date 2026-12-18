@@ -516,3 +516,81 @@ fn s22_outline_preserves_multiline_signatures_and_anchors_across_rust_py_go_cpp(
         assert!(out.contains("# [L"), "{file} lost line anchor:\n{out}");
     }
 }
+
+// ───────────────────── Audit B2, B3, NB4 regressions ────────────────────
+
+#[test]
+fn b2_bare_single_file_mcp_over_8800_is_capped() {
+    let ws = TempWs::new("b2_bare_mcp");
+    let mut ts = String::new();
+    for i in 0..295 {
+        ts.push_str(&format!("export const ENTRY_{i}: string = \"payload_value_for_entry_{i:03}\";\n"));
+    }
+    assert!(ts.len() > DEFAULT_MCP_MULTI_BYTE_BUDGET, "ts len={}", ts.len());
+    ws.write("src/f295.ts", &ts);
+    let r_ts = ws.read(read_op(&["src/f295.ts"]), OutputSurface::Mcp);
+    assert_eq!(r_ts.exit_code, 0);
+    assert!(
+        r_ts.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        "bare single-file TS MCP read bypassed 8800B cap: {}B",
+        r_ts.emitted_output.len()
+    );
+
+    let mut log = String::new();
+    for i in 0..400 {
+        log.push_str(&format!("2026-12-18T00:00:{:02}Z INFO worker={} status=ok detail=line_{i}\n", i % 60, i % 8));
+    }
+    assert!(log.len() > 12_000);
+    ws.write("logs/big.txt", &log);
+    let r_txt = ws.read(read_op(&["logs/big.txt"]), OutputSurface::Mcp);
+    assert_eq!(r_txt.exit_code, 0);
+    assert!(
+        r_txt.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        "bare single-file PlainText MCP read bypassed 8800B cap: {}B",
+        r_txt.emitted_output.len()
+    );
+}
+
+#[test]
+fn b3_untracked_staged_new_and_bracket_route_git_parity() {
+    clear_git_meta_cache();
+    let ws = TempWs::new("b3_git");
+    ws.init_git();
+    ws.write("routes/[id]/page.ts", "export function loadPage(id: string) { return id; }\n");
+    ws.write("routes/i/page.ts", "export function loadI() { return 'i'; }\n");
+    ws.commit_all("init routes");
+
+    ws.write("routes/i/page.ts", "export function loadI() { return 'modified'; }\n");
+    ws.write("src/untracked.rs", "pub fn brand_new() -> i32 { 1 }\n");
+    ws.write("src/staged_new.rs", "pub fn staged_only() -> i32 { 2 }\n");
+    ws.git(&["add", "src/staged_new.rs"]);
+    clear_git_meta_cache();
+
+    let r_bracket = ws.read(read_op(&["routes/[id]/page.ts"]), OutputSurface::Cli).emitted_output;
+    assert!(!r_bracket.contains("// git"), "clean [id] route falsely marked dirty:\n{r_bracket}");
+
+    let r_untracked = ws.read(read_op(&["src/untracked.rs"]), OutputSurface::Cli).emitted_output;
+    assert!(r_untracked.contains("// git: dirty"), "untracked file omitted // git: dirty:\n{r_untracked}");
+
+    let r_staged = ws.read(read_op(&["src/staged_new.rs"]), OutputSurface::Cli).emitted_output;
+    assert!(r_staged.contains("// git: dirty"), "staged-new file omitted // git: dirty:\n{r_staged}");
+}
+
+#[test]
+fn nb4_compacted_outline_strips_ir_tag_and_native_alt_strips_idioms_line() {
+    let ws = TempWs::new("nb4_hdr");
+    let big_ir = line_tagged_rust(9);
+    ws.write("src/a.rs", &big_ir);
+    ws.write("src/b.rs", &big_ir);
+    let p = ws.read(read_op(&["src/a.rs", "src/b.rs"]), OutputSurface::Mcp).emitted_output;
+    assert!(p.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET, "len={}", p.len());
+    let mut saw_compacted = false;
+    for section in p.split("// file: ").skip(1) {
+        if section.contains("// [compacted to :outline") {
+            saw_compacted = true;
+            let first = section.lines().next().unwrap_or("");
+            assert!(!first.contains("[ir:read-only]"), "compacted outline kept [ir:read-only]: {first}");
+        }
+    }
+    assert!(saw_compacted, "expected at least one IR file compacted to outline:\n{p}");
+}

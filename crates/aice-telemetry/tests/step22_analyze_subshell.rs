@@ -226,3 +226,23 @@ fn legacy_compound_and_pipe_semantics_are_preserved() {
     assert_eq!(s.native_file_bypasses, map(&[("cat", 1)]), "piped head/grep without file operand are filters");
     assert_eq!(s.hook_routed_calls, 1);
 }
+
+#[test]
+fn nb3_backtick_abs_path_matches_project_root() {
+    let root = fresh_dir("nb3_bt_path");
+    let proj = root.join("Proj_BT");
+    fs::create_dir_all(&proj).unwrap();
+    let tr_dir = root.join("claude_projects").join("other-proj");
+    fs::create_dir_all(&tr_dir).unwrap();
+    let cmd = format!("for f in `aice find {}`; do aice read \"$f\"; done", proj.display());
+    let jsonl = format!(
+        "{{\"type\":\"assistant\",\"message\":{{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{{\"command\":{}}}}}]}}}}\n",
+        json_str(&cmd)
+    );
+    fs::write(tr_dir.join("session-bt.jsonl"), jsonl).unwrap();
+    let files = discover_transcript_files(Some(&root.join("claude_projects")));
+    let sessions = parse_transcript_sessions(&files, &proj);
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(sessions.len(), 1, "backtick path must match project root");
+    assert_eq!(sessions[0].aice_subcommands, map(&[("aice find", 1), ("aice read", 1)]));
+}

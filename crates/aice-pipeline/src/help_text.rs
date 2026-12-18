@@ -14,7 +14,7 @@ pub(crate) fn render_help() -> String {
         "  -V, --version  Print version and exit\n",
         "  -h, --help     Print help and exit\n\n",
         "COMMANDS:\n",
-        "  read       (context, ctx)          Read files, symbols, or ranges (auto-IR + 4Q context; auto-outline >120L)\n",
+        "  read       (context, ctx)          Read files, symbols, or ranges (auto-IR + 4Q context; auto-outline >300L)\n",
         "  search     (grep)                  Density-adaptive smart-case 4-tier ranked search with 4Q context\n",
         "  find       (tree)                  Parallel file discovery\n",
         "  splice     (write)                 Partial-commit native AST/hunk/range splice (auto-stdin; exit 0=ok, 1=partial, 2=none)\n",

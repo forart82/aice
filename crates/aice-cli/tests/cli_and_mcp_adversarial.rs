@@ -738,17 +738,43 @@ fn wave4_cli_f40_f41_f54_f55_f42_end_to_end_ux_and_stderr_newlines() {
         mcp_lines[1]
     );
 
-    // Lever 4: compact canonical rules include Turn-1 inline MCP signatures & <= 300 BPE tokens
+    // Lever 4 + Step 22_05: all 4 canonical rule cards (cli, mcp, both, always_on) stay <= 300 exact cl100k BPE tokens
     for doc in [
+        aice_governance::MANDATORY_AGENT_RULES_CLI_MARKDOWN,
+        aice_governance::MANDATORY_AGENT_RULES_MCP_MARKDOWN,
         aice_governance::MANDATORY_AGENT_RULES_MARKDOWN,
         aice_governance::ALWAYS_ON_AICE_RULE_FILE,
     ] {
         assert!(doc.contains("do NOT read it first"), "missing gate auto-enforce note: {doc}");
-        assert!(doc.contains("aice_read({paths:"), "missing inline MCP read sig: {doc}");
-        assert!(doc.contains("aice_splice({code:"), "missing inline MCP splice sig: {doc}");
-        assert!(doc.contains("NEVER wrap full replacements in `<<< >>>`"), "missing hunk guard rule: {doc}");
+        assert!(doc.contains("Turn-First:"), "missing Turn-First guidance: {doc}");
+        assert!(doc.contains("NEVER wrap full replacements in"), "missing hunk guard rule: {doc}");
         assert!(aice_telemetry::count_cl100k(doc) <= 300, "rule exceeds 300 BPE tokens: {}", aice_telemetry::count_cl100k(doc));
     }
+    for doc in [
+        aice_governance::MANDATORY_AGENT_RULES_MARKDOWN,
+        aice_governance::ALWAYS_ON_AICE_RULE_FILE,
+    ] {
+        assert!(doc.contains("aice_read({paths:"), "missing inline MCP read sig: {doc}");
+        assert!(doc.contains("aice_splice({code:"), "missing inline MCP splice sig: {doc}");
+    }
+
+    // Audit B4: CLI --help, read --help, and MCP instructions.md report >300L (never stale >120L)
+    let bin = env!("CARGO_BIN_EXE_aice");
+    let help_top = std::process::Command::new(bin).arg("--help").current_dir(&dir).output().expect("--help");
+    let help_top_s = String::from_utf8_lossy(&help_top.stdout);
+    assert!(help_top_s.contains(">300L") && !help_top_s.contains("120L"), "stale --help:\n{help_top_s}");
+    let help_rd = std::process::Command::new(bin).args(["read", "--help"]).current_dir(&dir).output().expect("read --help");
+    let help_rd_s = String::from_utf8_lossy(&help_rd.stdout);
+    assert!(help_rd_s.contains(">300L") && !help_rd_s.contains("120L"), "stale read --help:\n{help_rd_s}");
+    let schema_dir = dir.join("schemas_out");
+    let gen_out = std::process::Command::new(bin)
+        .args(["mcp", "--generate-schemas", schema_dir.to_str().unwrap()])
+        .current_dir(&dir)
+        .output()
+        .expect("mcp --generate-schemas");
+    assert_eq!(gen_out.status.code(), Some(0), "generate-schemas failed: {}", String::from_utf8_lossy(&gen_out.stderr));
+    let instr = std::fs::read_to_string(schema_dir.join("instructions.md")).expect("instructions.md");
+    assert!(instr.contains("<=300L") && instr.contains(">300L") && !instr.contains("120L"), "stale MCP instructions.md:\n{instr}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

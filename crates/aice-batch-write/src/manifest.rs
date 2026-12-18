@@ -81,11 +81,11 @@ fn make_single_item(
         && !delete
         && op.insert_after.is_none()
         && op.insert_before.is_none();
-    // Step 22_04: bare `--symbol create|overwrite|eof|delete` + code body may name a real AST
-    // symbol; `:create`/`:eof` (colon-prefixed) or explicit flags force file-mode semantics.
+    // Step 22_04: bare `--symbol create|overwrite|eof|delete` (any case, e.g. Go `Overwrite`) +
+    // code body may name a real AST symbol; `:create`/`:Overwrite` or explicit flags force file-mode.
     let kw_symbol = symbol
         .as_deref()
-        .filter(|s| matches!(*s, "create" | "overwrite" | "eof" | "delete"))
+        .filter(|s| matches!(s.to_ascii_lowercase().as_str(), "create" | "overwrite" | "eof" | "delete"))
         .filter(|_| !delete && !op.create && !op.overwrite && !payload.trim().is_empty())
         .map(str::to_string);
     BatchSpliceItem {

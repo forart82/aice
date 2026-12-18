@@ -15,8 +15,8 @@ pub(crate) struct HeaderMods {
     pub insert_after: Option<String>,
     pub insert_before: Option<String>,
     /// Step 22_04: a `:delete`/`:eof`/`:overwrite`/`:create` modifier glued directly to the
-    /// target (`file.py:delete`, no whitespace) — a symbol literally named so may be meant.
-    pub attached_kw: Option<&'static str>,
+    /// target (`file.py:delete` or `ops.go:Overwrite`, no whitespace) preserving original casing.
+    pub attached_kw: Option<String>,
 }
 
 fn strip_flag_arg(s: &str, flag: &str) -> Option<(String, String)> {
@@ -131,7 +131,7 @@ fn strip_mods(
                         _ => mods.preserve_docs = false,
                     }
                     if is_kw && !prefix.ends_with(|c: char| c.is_whitespace() || c == '=') {
-                        mods.attached_kw = Some(&suf[1..]);
+                        mods.attached_kw = Some(cur[prefix.len() + 1..].to_string());
                     }
                     cur = prefix.trim_end().to_string();
                     break;

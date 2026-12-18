@@ -602,3 +602,83 @@ fn adversarial_crlf_file_tier9_preserves_crlf() {
     assert_ok(&ws.stream("=== agg/total.go ===\n<<<\n  ret acc\n===\n\treturn acc + 1\n>>>\n"));
     assert_eq!(ws.read("agg/total.go"), crlf.replace("\treturn acc\r\n", "\treturn acc + 1\r\n"));
 }
+
+// ─────────────────────── Audit B1 & NB2 regressions ─────────────────────
+
+#[test]
+fn b1_pascal_case_go_and_csharp_overwrite_delete_eof_create_do_not_wipe_files() {
+    let ws = Ws::new("b1_pascal");
+    let mut go = String::from("package ops\n\n");
+    for i in 0..35 {
+        go.push_str(&format!("func Helper{i}() int {{ return {i} }}\n"));
+    }
+    go.push_str("func Overwrite(x int) int {\n\treturn x + 1\n}\n");
+    go.push_str("func Delete(x int) int {\n\treturn x - 1\n}\n");
+    go.push_str("func Eof(x int) bool {\n\treturn x == 0\n}\n");
+    go.push_str("func Create(x int) int {\n\treturn x * 2\n}\n");
+    ws.write("ops.go", &go);
+
+    // 1. Heredoc `=== ops.go:Overwrite ===` must splice ONLY `func Overwrite`, never wipe the file!
+    let rep = ws.stream("=== ops.go:Overwrite ===\nfunc Overwrite(x int) int {\n\treturn x + 10\n}\n");
+    assert_ok(&rep);
+    let after = ws.read("ops.go");
+    assert!(after.contains("package ops") && after.contains("Helper34") && after.contains("return x + 10"), "{after}");
+
+    // 2. Single-target `--symbol Overwrite` must splice ONLY `func Overwrite`, never wipe the file!
+    let rep = ws.single("ops.go", "Overwrite", "func Overwrite(x int) int {\n\treturn x + 20\n}");
+    assert_ok(&rep);
+    let after = ws.read("ops.go");
+    assert!(after.contains("package ops") && after.contains("Helper0") && after.contains("return x + 20"), "{after}");
+
+    // 3. Heredoc `=== ops.go:Eof ===` must replace `func Eof` in place (not append a 2nd copy at EOF).
+    let rep = ws.stream("=== ops.go:Eof ===\nfunc Eof(x int) bool {\n\treturn x <= 0\n}\n");
+    assert_ok(&rep);
+    let after = ws.read("ops.go");
+    assert_eq!(after.matches("func Eof(").count(), 1, "duplicated Eof:\n{after}");
+    assert!(after.contains("return x <= 0"), "{after}");
+
+    // 4. Heredoc `=== ops.go:Delete ===` and `:Create` must splice their AST symbols.
+    let rep = ws.stream(concat!(
+        "=== ops.go:Delete ===\nfunc Delete(x int) int {\n\treturn x - 10\n}\n",
+        "=== ops.go:Create ===\nfunc Create(x int) int {\n\treturn x * 3\n}\n",
+    ));
+    assert_ok(&rep);
+    let after = ws.read("ops.go");
+    assert!(after.contains("return x - 10") && after.contains("return x * 3") && after.contains("Helper34"), "{after}");
+
+    // 5. JSON `--edits` with PascalCase `"symbol":"Overwrite"` must also target the AST symbol.
+    let mut jop = base_op();
+    jop.path = Some(PathBuf::from("ops.go"));
+    jop.target_paths = vec![PathBuf::from("ops.go")];
+    jop.edits = Some(r#"[{"symbol":"Overwrite","code":"func Overwrite(x int) int {\n\treturn x + 30\n}"}]"#.into());
+    let rep = ws.run(jop);
+    assert_ok(&rep);
+    let after = ws.read("ops.go");
+    assert!(after.contains("package ops") && after.contains("return x + 30"), "{after}");
+
+    // 6. C# PascalCase `Delete` method.
+    let cs = "public class Ops {\n    public int Keep() { return 1; }\n    public int Delete(int k) { return k; }\n}\n";
+    ws.write("Ops.cs", cs);
+    let rep = ws.stream("=== Ops.cs:Delete ===\n    public int Delete(int k) { return k + 9; }\n");
+    assert_ok(&rep);
+    assert!(ws.read("Ops.cs").contains("Keep()") && ws.read("Ops.cs").contains("return k + 9;"));
+
+    // 7. Negative guard: colon-prefixed `--symbol :Overwrite` still forces file-mode overwrite.
+    ws.write("tiny.go", "package tiny\nfunc Overwrite() {}\n");
+    let rep = ws.single("tiny.go", ":Overwrite", "package tiny\nfunc Replaced() {}\n");
+    assert_ok(&rep);
+    assert_eq!(ws.read("tiny.go"), "package tiny\nfunc Replaced() {}\n");
+}
+
+#[test]
+fn nb2_tier9_ir_ret_true_false_nil_boundary_lines_resolve() {
+    let ws = Ws::new("nb2_kw");
+    ws.write("src/check.py", "def is_valid(x):\n    if x < 0:\n        return False\n    if x == 0:\n        return None\n    return True\n");
+    let rep = ws.stream("=== src/check.py ===\n<<<\n    ret true\n===\n    return x > 0\n>>>\n");
+    assert_ok(&rep);
+    assert!(ws.read("src/check.py").contains("return x > 0") && ws.read("src/check.py").contains("return False"));
+
+    let rep = ws.stream("=== src/check.py ===\n<<<\n        ret nil\n===\n        return 0\n>>>\n");
+    assert_ok(&rep);
+    assert!(ws.read("src/check.py").contains("return 0"));
+}

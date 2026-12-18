@@ -204,23 +204,26 @@ class TestTier4Step22(unittest.TestCase):
             sb.seed_config("enabled")
             sb.seed_file("src/big.rs", big_src)
             sb.seed_file("src/small.rs", "pub fn tiny() -> i32 {\n    7\n}\n")
+            sb.seed_file("logs/big.txt", "".join(f"2026-12-18T00:00:{i%60:02d}Z INFO worker={i%8} line_{i}\n" for i in range(400)))
 
             resps = _mcp(self.adapter, sb, [
                 {"name": "aice_read", "arguments": {"path": "src/big.rs", "lines": "1-260"}},
                 {"name": "aice_read", "arguments": {"path": "src/big.rs:big_router"}},
                 {"name": "aice_read", "arguments": {"paths": ["src/big.rs:L1-L260", "src/small.rs:L1-L3"]}},
                 {"name": "aice_read", "arguments": {"paths": ["src/big.rs:L1-L150", "src/big.rs:L170-L362"]}},
+                {"name": "aice_read", "arguments": {"path": "logs/big.txt"}},
             ])
-            t_slice, t_sym, t_multi, t_pair = (_mcp_text(r) for r in resps)
+            t_slice, t_sym, t_multi, t_pair, t_bare = (_mcp_text(r) for r in resps)
             # Single-file explicit :L1-L260 and :Symbol > 8,800 B are exempt from the multi-file cap.
             self.assertGreater(len(t_slice.encode("utf-8")), 8800, f"explicit slice capped: {len(t_slice)}B")
             self.assertNotIn("capped at inline limit", t_slice)
             self.assertIn("route_handler_28(", t_slice)
             self.assertGreater(len(t_sym.encode("utf-8")), 8800, f"explicit symbol capped: {len(t_sym)}B")
             self.assertNotIn("capped at inline limit", t_sym)
-            # Negative gates: 2-file batch and non-adjacent multi-slice batch MUST stay <= 8,800 B.
+            # Negative gates: 2-file batch, non-adjacent multi-slice, and bare un-sliced >8.8KB MUST stay <= 8,800 B.
             self.assertLessEqual(len(t_multi.encode("utf-8")), 8800, f"multi batch exceeded 8800B: {len(t_multi)}B")
             self.assertLessEqual(len(t_pair.encode("utf-8")), 8800, f"multi-slice pair exceeded 8800B: {len(t_pair)}B")
+            self.assertLessEqual(len(t_bare.encode("utf-8")), 8800, f"bare single file exceeded 8800B: {len(t_bare)}B")
             # Honest disk-line cursor: if `next: src/big.rs:Lx-Ly` is emitted, re-reading it succeeds.
             m = re.search(r"next: src/big\.rs:L(\d+)-L(\d+)", t_multi)
             self.assertIsNotNone(m, f"expected continuation cursor in capped multi-file read:\n{t_multi}")
@@ -274,6 +277,25 @@ class TestTier4Step22(unittest.TestCase):
             rh = self.adapter.read_file(sb, "src/hot.rs")
             assert_exit_code(rh, 0, "2-commit hot read")
             self.assertIn("// git:", rh.stdout)
+
+            # 3b. Untracked file & staged-new file emit `// git: dirty`; clean `[id]` route is never glob-poisoned.
+            sb.seed_file("routes/[id]/page.ts", "export function loadPage(id: string) { return id; }\n")
+            sb.seed_file("routes/i/page.ts", "export function loadI() { return 'i'; }\n")
+            _git(sb.ws, "add", "routes")
+            _git(sb.ws, "commit", "-q", "-m", "add routes")
+            sb.seed_file("routes/i/page.ts", "export function loadI() { return 'dirty'; }\n")
+            sb.seed_file("src/untracked.rs", "pub fn brand_new() -> i32 { 1 }\n")
+            sb.seed_file("src/staged_new.rs", "pub fn staged_only() -> i32 { 2 }\n")
+            _git(sb.ws, "add", "src/staged_new.rs")
+            r_br = self.adapter.read_file(sb, "routes/[id]/page.ts")
+            assert_exit_code(r_br, 0, "clean [id] route")
+            self.assertNotIn("// git", r_br.stdout)
+            r_un = self.adapter.read_file(sb, "src/untracked.rs")
+            assert_exit_code(r_un, 0, "untracked read")
+            self.assertIn("// git: dirty", r_un.stdout)
+            r_st = self.adapter.read_file(sb, "src/staged_new.rs")
+            assert_exit_code(r_st, 0, "staged-new read")
+            self.assertIn("// git: dirty", r_st.stdout)
 
         # 4. Non-git workspace: zero `// git:` lines on both read and search, exit 0.
         with Sandbox() as sb_ng:
@@ -412,6 +434,28 @@ class TestTier4Step22(unittest.TestCase):
             self.assertNotEqual(r.exit_code, 0, r.stdout + r.stderr)
             self.assertEqual(sb.read_text("escape.py", area="outside"), "def delete():\n    pass\n")
 
+            # Audit B1: PascalCase Go `Overwrite` / `Delete` / `Eof` must splice the AST symbol, never wipe/duplicate.
+            go_src = "package ops\n\n" + "".join(f"func H{i}() int {{ return {i} }}\n" for i in range(30)) + (
+                "func Overwrite(x int) int {\n\treturn x + 1\n}\n"
+                "func Delete(x int) int {\n\treturn x - 1\n}\n"
+                "func Eof(x int) bool {\n\treturn x == 0\n}\n"
+            )
+            sb.seed_file("ops.go", go_src)
+            r = self.adapter.splice_heredoc(
+                sb,
+                "=== ops.go:Overwrite ===\nfunc Overwrite(x int) int {\n\treturn x + 10\n}\n"
+                "=== ops.go:Delete ===\nfunc Delete(x int) int {\n\treturn x - 10\n}\n"
+                "=== ops.go:Eof ===\nfunc Eof(x int) bool {\n\treturn x <= 0\n}\n",
+            )
+            assert_exit_code(r, 0, "PascalCase Go Overwrite/Delete/Eof")
+            go_after = sb.read_text("ops.go")
+            self.assertIn("package ops", go_after)
+            self.assertIn("H29()", go_after)
+            self.assertIn("return x + 10", go_after)
+            self.assertIn("return x - 10", go_after)
+            self.assertEqual(go_after.count("func Eof("), 1)
+            self.assertIn("return x <= 0", go_after)
+
     # ----------------------------------------------------------- 22_05 rule cards ----
 
     @e2e_case(
@@ -430,6 +474,15 @@ class TestTier4Step22(unittest.TestCase):
             self.assertIn("plan all edits upfront", agents)
             self.assertIn("Splice native code", agents)
             self.assertNotIn("[ir:read-only]", agents)
+            # Audit B4: CLI --help and read --help report >300L (never stale >120L).
+            h_top = self.adapter.help(sb)
+            assert_exit_code(h_top, 0, "aice --help")
+            self.assertIn(">300L", h_top.stdout)
+            self.assertNotIn("120L", h_top.stdout)
+            h_rd = self.adapter.help(sb, "read")
+            assert_exit_code(h_rd, 0, "aice read --help")
+            self.assertIn(">300L", h_rd.stdout)
+            self.assertNotIn("120L", h_rd.stdout)
 
     # ------------------------------------------------------- 22_06 telemetry credit ----
 

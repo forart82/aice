@@ -10,7 +10,7 @@ pub(crate) fn render_core_subcommand_help(cmd: &str) -> Option<&'static str> {
 }
 
 const READ_HELP: &str = "\
-aice read - Read files, symbols, intra-blocks, or ranges (auto-IR + 4Q context; auto-outline >120L)
+aice read - Read files, symbols, intra-blocks, or ranges (auto-IR + 4Q context; auto-outline >300L)
 
 USAGE:
   aice read [OPTIONS] <TARGETS>...

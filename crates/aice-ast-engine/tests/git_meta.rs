@@ -317,6 +317,40 @@ fn is_file_dirty_detects_clean_unstaged_staged_and_non_git() {
 }
 
 #[test]
+fn b3_nb5_is_file_dirty_literal_pathspec_and_tracks_git_index_without_cache_clear() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_git_meta_cache();
+    let repo = setup_repo_with_history();
+    let budget = GitBudget::new(Duration::from_millis(1500), Duration::from_millis(3000));
+
+    // B3: literal pathspec — dirty `routes/i/page.ts` must NOT mark clean `routes/[id]/page.ts` dirty.
+    fs::create_dir_all(repo.join("routes/[id]")).unwrap();
+    fs::create_dir_all(repo.join("routes/i")).unwrap();
+    fs::write(repo.join("routes/[id]/page.ts"), "export const x = 1;\n").unwrap();
+    fs::write(repo.join("routes/i/page.ts"), "export const y = 1;\n").unwrap();
+    run_git_at(&repo, &["add", "-A"], "alice", 1);
+    run_git_at(&repo, &["commit", "-q", "-m", "add bracket route"], "alice", 1);
+    fs::write(repo.join("routes/i/page.ts"), "export const y = 2;\n").unwrap();
+    assert!(aice_ast_engine::git_meta::is_file_dirty(&repo, "routes/i/page.ts", &budget));
+    assert!(!aice_ast_engine::git_meta::is_file_dirty(&repo, "routes/[id]/page.ts", &budget));
+
+    // NB5: `.git/index` mutation (`git rm --cached` then `git reset HEAD`) invalidates cache
+    // WITHOUT calling `clear_git_meta_cache()`, even when file mtime/size and HEAD are unchanged.
+    assert!(!aice_ast_engine::git_meta::is_file_dirty(&repo, "src/low.rs", &budget));
+    run_git_at(&repo, &["rm", "--cached", "-q", "src/low.rs"], "alice", 1);
+    assert!(
+        aice_ast_engine::git_meta::is_file_dirty(&repo, "src/low.rs", &budget),
+        "stale GIT_CACHE missed git rm --cached index mutation"
+    );
+    run_git_at(&repo, &["reset", "-q", "HEAD", "--", "src/low.rs"], "alice", 1);
+    assert!(
+        !aice_ast_engine::git_meta::is_file_dirty(&repo, "src/low.rs", &budget),
+        "stale GIT_CACHE missed git reset HEAD index restoration"
+    );
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
 fn git_meta_source_respects_audit_constraints() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/git_meta.rs");
     let src = fs::read_to_string(&path).expect("read src/git_meta.rs");

@@ -102,16 +102,20 @@ pub(crate) fn parse_log_lines(out: &str, now_secs: u64) -> Vec<(GitCommitSummary
     rows
 }
 
-pub(crate) fn resolve_head_oid(git_root: &Path) -> String {
+fn resolve_git_dir(git_root: &Path) -> PathBuf {
     let dot_git = git_root.join(".git");
-    let git_dir = if dot_git.is_file() {
+    if dot_git.is_file() {
         let txt = std::fs::read_to_string(&dot_git).unwrap_or_default();
         let raw = txt.trim().strip_prefix("gitdir:").map(str::trim).unwrap_or("");
         let p = PathBuf::from(raw);
         if p.is_absolute() { p } else { git_root.join(p) }
     } else {
         dot_git
-    };
+    }
+}
+
+pub(crate) fn resolve_head_oid(git_root: &Path) -> String {
+    let git_dir = resolve_git_dir(git_root);
     let head = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
     let head_t = head.trim();
     if let Some(ref_rel) = head_t.strip_prefix("ref:").map(str::trim) {
@@ -145,7 +149,15 @@ pub(crate) fn resolve_head_oid(git_root: &Path) -> String {
 }
 
 pub(crate) fn file_wt_stamp(git_root: &Path, rel: &str) -> String {
-    let Ok(meta) = std::fs::metadata(git_root.join(rel)) else { return String::new(); };
+    path_stamp(&git_root.join(rel))
+}
+
+pub(crate) fn git_index_stamp(git_root: &Path) -> String {
+    path_stamp(&resolve_git_dir(git_root).join("index"))
+}
+
+fn path_stamp(path: &Path) -> String {
+    let Ok(meta) = std::fs::metadata(path) else { return String::new(); };
     let ns = meta
         .modified()
         .ok()

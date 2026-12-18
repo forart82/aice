@@ -180,15 +180,19 @@ fn query_read_git(
     // avoids whole-file `git blame` unless the working tree is actually dirty.
     let file_dirty = !report.as_ref().is_some_and(read_git_worth_showing)
         && is_file_dirty(&enrich.project_root, rel_path, &enrich.git_budget);
-    if file_dirty && !is_line_sel && let Some(r) = report.as_mut() {
-        let dirty_blame = (total_lines > 0)
+    if file_dirty && !is_line_sel {
+        let dirty_blame = (report.is_some() && total_lines > 0)
             .then(|| blame_line_span(&enrich.project_root, rel_path, 1, total_lines, &enrich.git_budget))
             .flatten()
             .filter(|b| b.dirty);
-        r.latest = dirty_blame.unwrap_or_else(|| GitCommitSummary {
+        let latest = dirty_blame.unwrap_or_else(|| GitCommitSummary {
             hash: "dirty".into(), age: "uncommitted".into(), author: "local".into(),
             subject: "uncommitted changes".into(), line: None, dirty: true,
         });
+        match report.as_mut() {
+            Some(r) => r.latest = latest,
+            None => report = Some(GitMetaReport { latest, file_churn_30d: 0, history: Vec::new() }),
+        }
     }
     if is_line_sel && let Some((s, e)) = line_range
         && let Some(blame) = blame_line_span(&enrich.project_root, rel_path, s, e, &enrich.git_budget)
