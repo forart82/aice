@@ -330,6 +330,7 @@ def classify_error_record(err: dict[str, Any]) -> str:
         "hunk_mismatch" in lower
         or "hunk mismatch" in lower
         or "hunk search block did not match" in lower
+        or "search block did not match" in lower
         or "did not match target scope" in lower
         or "hunk not found" in lower
         or "search block not found" in lower
