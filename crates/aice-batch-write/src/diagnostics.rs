@@ -191,11 +191,11 @@ pub fn format_existing_overwrite_rejected(display_path: &Path, line_count: usize
     let p = display_path.display();
     if line_count > 25 {
         format!(
-            "Target file '{p}' already exists (>25 lines); pass --force / force: true (or === {p} --force ===) to overwrite, use --delete / :delete to remove symbols/lines, or splice surgically (=== {p}:<symbol> === or <<<\\nold\\n===\\nnew\\n>>> hunk)"
+            "Target file '{p}' already exists ({line_count} lines, >25L guard); splice surgically with <<<\\n<old>\\n===\\n<new>\\n>>> hunk or === {p}:<symbol> ===, use --delete / :delete to remove symbols/lines, or pass === {p}:overwrite --force === (CLI: --overwrite --force) for a full rewrite."
         )
     } else {
         format!(
-            "Target file '{p}' already exists ({line_count} lines); pass :overwrite / --overwrite (or --force) to replace the whole file, use --delete / :delete to remove symbols/lines, or splice surgically (=== {p}:<symbol> === or <<<\\nold\\n===\\nnew\\n>>> hunk)"
+            "Target file '{p}' already exists ({line_count} lines); splice surgically with <<<\\n<old>\\n===\\n<new>\\n>>> hunk or === {p}:<symbol> ===, use --delete / :delete to remove symbols/lines, or pass === {p}:overwrite === (CLI: --overwrite) for a full rewrite."
         )
     }
 }

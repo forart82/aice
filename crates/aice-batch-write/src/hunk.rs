@@ -13,8 +13,8 @@ pub use crate::hunk_fence::{
 use crate::hunk_mismatch::format_malformed_hunk;
 
 const MISSING_EQ_ERR: &str = "Malformed hunk: missing '===' separator inside <<< ... >>>";
-const MISSING_EQ_HINT: &str = "use <<<\\n<old>\\n===\\n<new>\\n>>> for partial hunks, or omit <<< and >>> for full symbol replacement";
-const MISSING_END_HINT: &str = "expected <<<\\n<old>\\n===\\n<new>\\n>>> — add closing '>>>' after replacement lines";
+const MISSING_EQ_HINT: &str = "put standalone '===' between old and new lines: <<<\\n<old>\\n===\\n<new>\\n>>> (or omit <<< and >>> for full symbol replacement)";
+const MISSING_END_HINT: &str = "close the hunk with a standalone '>>>' line after replacement lines: <<<\\n<old>\\n===\\n<new>\\n>>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HunkBlock {

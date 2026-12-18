@@ -11,7 +11,7 @@ use crate::hunk_adapt::{
     split_hunk_lines, trim_symmetric_blank_edges,
 };
 use crate::hunk_diag::{
-    disambiguate_by_hint, find_inline_collapse_ws_hits, format_ambiguous, leading_ws,
+    disambiguate_by_hint, find_inline_collapse_ws_hits, format_ambiguous_with_ast, leading_ws,
     splice_inline_span, try_multiline_inline_match,
 };
 use crate::hunk_ir::find_ir_match;
@@ -55,19 +55,18 @@ pub(crate) fn check_firewall(
     }
 }
 
+fn err_ambiguous(hits: &[(usize, usize)], scope_lines: &[String], env: &HunkEnv<'_>) -> String {
+    format_ambiguous_with_ast(hits, scope_lines, env.offset, env.path, env.lang, env.ctx.orig_disk)
+}
+
 fn resolve_span_hits(
-    hits: &[(usize, usize)],
-    hint: Option<usize>,
-    scope_lines: &[String],
-    orig_lines: &[Option<usize>],
-    env: &HunkEnv<'_>,
+    hits: &[(usize, usize)], hint: Option<usize>, scope_lines: &[String],
+    orig_lines: &[Option<usize>], env: &HunkEnv<'_>,
 ) -> Result<Option<(usize, usize)>, String> {
-    if hits.is_empty() {
-        return Ok(None);
-    }
+    if hits.is_empty() { return Ok(None); }
     disambiguate_by_hint(hits, hint, orig_lines)
         .map(Some)
-        .ok_or_else(|| format_ambiguous(hits, scope_lines, env.offset, env.path))
+        .ok_or_else(|| err_ambiguous(hits, scope_lines, env))
 }
 
 pub(crate) type HunkMatchLines = (Vec<String>, Vec<Option<usize>>);
@@ -111,7 +110,7 @@ fn try_apply_search(
             if !inline_hits.is_empty() {
                 let Some((i, pos)) = disambiguate_by_hint(&inline_hits, hint_line, orig_lines) else {
                     let spans: Vec<(usize, usize)> = inline_hits.iter().map(|&(i, _)| (i, i + 1)).collect();
-                    return Err(format_ambiguous(&spans, scope_lines, offset, path));
+                    return Err(err_ambiguous(&spans, scope_lines, env));
                 };
                 let line = &scope_lines[i];
                 let is_whole_line =
@@ -174,7 +173,7 @@ fn try_apply_search(
             return Ok(Some(replace_span(scope_lines, orig_lines, s, e, adapted)));
         }
     }
-    if let Some(inline_next) = try_multiline_inline_match(scope_lines, search, repl, offset, path)? {
+    if let Some(inline_next) = try_multiline_inline_match(scope_lines, search, repl, offset, path, env.lang, env.ctx.orig_disk)? {
         let next_orig = vec![None; inline_next.len()];
         return Ok(Some((inline_next, next_orig)));
     }
@@ -204,7 +203,7 @@ fn try_apply_search(
         };
         if hits.len() > 1 {
             let spans: Vec<(usize, usize)> = hits.iter().map(|&(i, _, _)| (i, i + 1)).collect();
-            return Err(format_ambiguous(&spans, scope_lines, offset, path));
+            return Err(err_ambiguous(&spans, scope_lines, env));
         }
         if let Some(&(i, orig_s, orig_e)) = hits.first() {
             let line = &scope_lines[i];
@@ -219,7 +218,7 @@ fn try_apply_search(
         }
     }
     if let Some((s, e)) = find_structural_match(scope_lines, search, env.lang)
-        .map_err(|amb| format_ambiguous(&amb, scope_lines, offset, path))?
+        .map_err(|amb| err_ambiguous(&amb, scope_lines, env))?
     {
         let adapted = adapt_repl_indent(repl, &scope_lines[s..e], search, false);
         let (next_lines, next_orig) = replace_span(scope_lines, orig_lines, s, e, adapted);

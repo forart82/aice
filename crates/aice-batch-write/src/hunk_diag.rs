@@ -1,5 +1,8 @@
 use std::path::Path;
 
+use aice_ast_engine::EngineRegistry;
+use aice_lang_registry::{AdapterLookup, LanguageId, SymbolKind, SymbolNode};
+
 use crate::types::split_lines_keep;
 
 pub(crate) fn short_file_label(path: &Path) -> String {
@@ -71,81 +74,97 @@ fn find_distinguishing_anchors(matches: &[(usize, usize)], lines: &[String], bef
     anchors
 }
 
-pub(crate) fn format_ambiguous(
-    matches: &[(usize, usize)],
-    lines: &[String],
-    offset: usize,
-    path: &Path,
+fn sym_kind_short(k: SymbolKind) -> &'static str {
+    match k {
+        SymbolKind::Function => "fn",
+        SymbolKind::Method => "method",
+        SymbolKind::Class => "class",
+        SymbolKind::Struct => "struct",
+        SymbolKind::Enum => "enum",
+        SymbolKind::Trait => "trait",
+        SymbolKind::Interface => "interface",
+        SymbolKind::Module => "mod",
+        _ => "sym",
+    }
+}
+
+fn enclosing_symbol(syms: &[SymbolNode], line: usize) -> Option<&SymbolNode> {
+    syms.iter().filter(|s| s.start_line <= line && line <= s.end_line)
+        .min_by_key(|s| s.end_line.saturating_sub(s.start_line))
+}
+
+fn extract_ast_symbols(lang: LanguageId, full_src: &str) -> Vec<SymbolNode> {
+    let reg = EngineRegistry::new();
+    let Some(adapter) = reg.adapter(lang) else { return Vec::new(); };
+    let Ok(tree) = adapter.parse_cst(full_src) else { return Vec::new(); };
+    adapter.extract_symbols(&tree, full_src)
+}
+
+pub(crate) fn format_ambiguous(matches: &[(usize, usize)], lines: &[String], offset: usize, path: &Path) -> String {
+    format_ambiguous_with_ast(matches, lines, offset, path, LanguageId::PlainText, None)
+}
+
+pub(crate) fn format_ambiguous_with_ast(
+    matches: &[(usize, usize)], lines: &[String], offset: usize, path: &Path, lang: LanguageId, full_src: Option<&str>,
 ) -> String {
-    let mut out = format!(
-        "Ambiguous hunk matched {} locations in '{}':\n",
-        matches.len(),
-        short_file_label(path)
-    );
+    let label = short_file_label(path);
+    let owned_src;
+    let src_ref = match full_src { Some(s) => s, None => { owned_src = lines.join("\n"); &owned_src } };
+    let syms = extract_ast_symbols(lang, src_ref);
+    let mut cands = Vec::with_capacity(matches.len().min(5));
+    let mut first_sym: Option<&str> = None;
+    for &(s, _) in matches.iter().take(5) {
+        let ln = s + offset;
+        if let Some(sym) = enclosing_symbol(&syms, ln) {
+            first_sym.get_or_insert(sym.qualified_name.as_str());
+            cands.push(format!("L{ln} ({} {})", sym_kind_short(sym.kind), sym.qualified_name));
+        } else {
+            cands.push(format!("L{ln}"));
+        }
+    }
+    let more = if matches.len() > 5 { format!(" (+{} more)", matches.len() - 5) } else { String::new() };
+    let mut out = format!("Ambiguous hunk matched {} locations in '{label}': {}{more}\n", matches.len(), cands.join(", "));
     let (mut before, mut after) = (2usize, 2usize);
-    if matches.len() >= 2
-        && raw_window(lines, matches[0].0, matches[0].1, before, after)
-            == raw_window(lines, matches[1].0, matches[1].1, before, after)
-    {
+    if matches.len() >= 2 && raw_window(lines, matches[0].0, matches[0].1, before, after) == raw_window(lines, matches[1].0, matches[1].1, before, after) {
         before = 4;
         after = 4;
     }
-    let anchors = if matches.len() >= 2
-        && raw_window(lines, matches[0].0, matches[0].1, before, after)
-            == raw_window(lines, matches[1].0, matches[1].1, before, after)
-    {
+    let anchors = if matches.len() >= 2 && raw_window(lines, matches[0].0, matches[0].1, before, after) == raw_window(lines, matches[1].0, matches[1].1, before, after) {
         find_distinguishing_anchors(matches, lines, before)
     } else {
         vec![None; matches.len().min(4)]
     };
     for (idx, &(s, e)) in matches.iter().take(4).enumerate() {
         let preview = render_ambiguous_preview(lines, s, e, before, after, offset, anchors[idx]);
-        out.push_str(&format!(
-            "Match #{} [L{}-L{}]:\n{}\n",
-            idx + 1,
-            s + offset,
-            (e + offset).saturating_sub(1),
-            preview
-        ));
+        let sym_tag = enclosing_symbol(&syms, s + offset)
+            .map(|sym| format!(" ({} {})", sym_kind_short(sym.kind), sym.qualified_name))
+            .unwrap_or_default();
+        out.push_str(&format!("Match #{} [L{}-L{}]{sym_tag}:\n{preview}\n", idx + 1, s + offset, (e + offset).saturating_sub(1)));
     }
-    out.push_str(
-        "Hint: include 1-2 unique surrounding lines in <<< ... ===, or target a line range (file:Lstart-Lend).\n",
-    );
+    if let Some(sym) = first_sym {
+        out.push_str(&format!("Hint: add 1-2 surrounding lines in <<< ... ===, or target {label}:<symbol> (e.g. {label}:{sym}) or {label}:Lstart-Lend.\n"));
+    } else {
+        out.push_str(&format!("Hint: add 1-2 surrounding lines in <<< ... ===, or target {label}:Lstart-Lend.\n"));
+    }
     out
 }
 
-/// Safe, strictly-unique multi-line exact substring match (e.g. a 2-line hunk
-/// starting mid-line and/or ending mid-line). Ambiguous occurrences (>1) fail
-/// cleanly with `Ambiguous hunk matched N locations`.
 pub(crate) fn try_multiline_inline_match(
-    scope_lines: &[String],
-    search_lines: &[String],
-    repl_lines: &[String],
-    offset: usize,
-    path: &Path,
+    scope_lines: &[String], search_lines: &[String], repl_lines: &[String],
+    offset: usize, path: &Path, lang: LanguageId, full_src: Option<&str>,
 ) -> Result<Option<Vec<String>>, String> {
-    if search_lines.len() < 2 {
-        return Ok(None);
-    }
-    let scope_lf = scope_lines.join("\n");
-    let needle = search_lines.join("\n");
-    if needle.trim().is_empty() {
-        return Ok(None);
-    }
+    if search_lines.len() < 2 { return Ok(None); }
+    let (scope_lf, needle) = (scope_lines.join("\n"), search_lines.join("\n"));
+    if needle.trim().is_empty() { return Ok(None); }
     let hits: Vec<usize> = scope_lf.match_indices(&needle).map(|(pos, _)| pos).collect();
-    if hits.is_empty() {
-        return Ok(None);
-    }
+    if hits.is_empty() { return Ok(None); }
     if hits.len() > 1 {
-        let spans: Vec<(usize, usize)> = hits
-            .iter()
-            .map(|&pos| {
-                let start_ln = scope_lf[..pos].bytes().filter(|&b| b == b'\n').count();
-                let end_ln = (start_ln + search_lines.len()).min(scope_lines.len());
-                (start_ln, end_ln.max(start_ln + 1))
-            })
-            .collect();
-        return Err(format_ambiguous(&spans, scope_lines, offset, path));
+        let spans: Vec<(usize, usize)> = hits.iter().map(|&pos| {
+            let start_ln = scope_lf[..pos].bytes().filter(|&b| b == b'\n').count();
+            let end_ln = (start_ln + search_lines.len()).min(scope_lines.len());
+            (start_ln, end_ln.max(start_ln + 1))
+        }).collect();
+        return Err(format_ambiguous_with_ast(&spans, scope_lines, offset, path, lang, full_src));
     }
     let pos = hits[0];
     let repl_lf = repl_lines.join("\n");

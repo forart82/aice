@@ -188,3 +188,72 @@ fn large_php_file_line_delete_and_force_delete_succeed_without_php_only_none() {
     assert_eq!(ws.read("src/IssueStore.php"), "");
     assert_eq!(ws.read("src/WorkflowEngine.php"), "");
 }
+
+#[test]
+fn ambiguous_hunk_reports_capped_lines_and_enclosing_ast_symbols() {
+    let ws = Ws::new("ambig_ast");
+    let src = "\
+pub fn alpha(v: &mut Vec<i32>) {
+    v.push(1);
+}
+pub fn beta(v: &mut Vec<i32>) {
+    v.push(1);
+}
+pub fn gamma(v: &mut Vec<i32>) {
+    v.push(1);
+}
+pub fn delta(v: &mut Vec<i32>) {
+    v.push(1);
+}
+pub fn epsilon(v: &mut Vec<i32>) {
+    v.push(1);
+}
+pub fn zeta(v: &mut Vec<i32>) {
+    v.push(1);
+}
+";
+    ws.write("src/val.rs", src);
+
+    let rep = ws.stream("=== src/val.rs ===\n<<<\n    v.push(1);\n===\n    v.push(2);\n>>>\n");
+    assert_eq!(rep.exit_code, 2, "ambiguous hunk must fail: {}", rep.emitted_output);
+    let out = &rep.emitted_output;
+    assert!(out.contains("Ambiguous hunk matched 6 locations"), "{out}");
+    assert!(out.contains("L2 (fn alpha)"), "expected L2 (fn alpha): {out}");
+    assert!(out.contains("L5 (fn beta)"), "expected L5 (fn beta): {out}");
+    assert!(out.contains("L14 (fn epsilon)"), "expected L14 (fn epsilon): {out}");
+    assert!(out.contains("(+1 more)"), "expected capped +1 more: {out}");
+    assert!(!out.contains("L17 (fn zeta)"), "must cap summary at 5 candidates: {out}");
+    assert!(out.contains("src/val.rs:alpha") || out.contains("src/val.rs:<symbol>"), "expected symbol hint: {out}");
+    assert_eq!(ws.read("src/val.rs"), src, "file must stay byte-untouched");
+}
+
+#[test]
+fn overwrite_25l_guard_and_malformed_hunk_diagnostics_are_crisp_and_strict() {
+    let ws = Ws::new("ow_malformed");
+    let mut big = String::new();
+    for i in 1..=30 {
+        big.push_str(&format!("pub fn f{i}() -> i32 {{ {i} }}\n"));
+    }
+    ws.write("src/big.rs", &big);
+
+    // 1. >25L overwrite without --force stays blocked and never suggests invalid MCP `force: true`
+    let rep_ow = ws.stream("=== src/big.rs ===\npub fn only() -> i32 { 0 }\n");
+    assert_eq!(rep_ow.exit_code, 2, "{}", rep_ow.emitted_output);
+    assert!(!rep_ow.emitted_output.contains("force: true"), "must not suggest invalid MCP key: {}", rep_ow.emitted_output);
+    assert!(rep_ow.emitted_output.contains(":overwrite --force"), "{}", rep_ow.emitted_output);
+    assert!(rep_ow.emitted_output.contains("<<<"), "{}", rep_ow.emitted_output);
+    assert_eq!(ws.read("src/big.rs"), big, "file must stay untouched");
+
+    // 2. Malformed hunk missing closing '>>>' stays blocked with exact delimiter hint
+    let rep_end = ws.stream("=== src/big.rs ===\n<<<\npub fn f1() -> i32 { 1 }\n===\npub fn f1() -> i32 { 9 }\n");
+    assert_eq!(rep_end.exit_code, 2, "{}", rep_end.emitted_output);
+    assert!(rep_end.emitted_output.contains("Malformed hunk: missing closing '>>>' marker"), "{}", rep_end.emitted_output);
+    assert!(rep_end.emitted_output.contains("standalone '>>>'"), "{}", rep_end.emitted_output);
+    assert_eq!(ws.read("src/big.rs"), big);
+
+    // 3. Malformed hunk missing '===' stays blocked with exact separator hint
+    let rep_eq = ws.stream("=== src/big.rs ===\n<<<\npub fn f1() -> i32 { 1 }\n>>>\n");
+    assert_eq!(rep_eq.exit_code, 2, "{}", rep_eq.emitted_output);
+    assert!(rep_eq.emitted_output.contains("Malformed hunk: missing '===' separator"), "{}", rep_eq.emitted_output);
+    assert_eq!(ws.read("src/big.rs"), big);
+}
