@@ -125,7 +125,7 @@ pub(crate) fn build_read_header(
 
     if let Some(ctx) = enrich {
         let (git, expand_hist) =
-            query_read_git(ctx, &target.rel_path, line_range, focused_single_symbol, is_line_sel);
+            query_read_git(ctx, &target.rel_path, line_range, focused_single_symbol, is_line_sel, total_lines);
         frame.git = git;
         frame.expand_git_history = expand_hist;
 
@@ -163,6 +163,7 @@ fn query_read_git(
     line_range: Option<(usize, usize)>,
     focused_single_symbol: bool,
     is_line_sel: bool,
+    total_lines: usize,
 ) -> (Option<GitMetaReport>, bool) {
     if !enrich.has_git {
         return (None, false);
@@ -172,9 +173,19 @@ fn query_read_git(
         let expand = report
             .as_ref()
             .is_some_and(|r| r.file_churn_30d >= HIGH_CHURN_THRESHOLD && !r.history.is_empty());
-        return (report, expand);
+        return (report.filter(read_git_worth_showing), expand);
     }
     let mut report = file_churn_and_latest(&enrich.project_root, rel_path, &enrich.git_budget);
+    // Quiet (< 2 commits) files: one whole-file blame detects uncommitted edits (Rule 6 `dirty`).
+    let dirty_blame = if report.as_ref().is_some_and(read_git_worth_showing) || total_lines == 0 {
+        None
+    } else {
+        blame_line_span(&enrich.project_root, rel_path, 1, total_lines, &enrich.git_budget).filter(|b| b.dirty)
+    };
+    let file_dirty = dirty_blame.is_some();
+    if !is_line_sel && let (Some(r), Some(b)) = (report.as_mut(), dirty_blame) {
+        r.latest = b;
+    }
     if is_line_sel && let Some((s, e)) = line_range
         && let Some(blame) = blame_line_span(&enrich.project_root, rel_path, s, e, &enrich.git_budget)
     {
@@ -185,8 +196,16 @@ fn query_read_git(
             }
         }
     }
-    (report, false)
+    (report.filter(|r| file_dirty || read_git_worth_showing(r)), false)
 }
+
+/// Rule 6 hybrid git on `read`: only high-churn (`>= 2` commits / 30d) or dirty files carry `// git:`
+/// (`search` always does); 1-commit clean files stay free of git token noise.
+fn read_git_worth_showing(r: &GitMetaReport) -> bool {
+    r.file_churn_30d >= READ_GIT_MIN_CHURN || r.latest.dirty
+}
+
+const READ_GIT_MIN_CHURN: usize = 2;
 
 fn primary_file_symbol<'a>(rel_path: &str, syms: &'a [SymbolNode]) -> Option<&'a SymbolNode> {
     let fname = rel_path.rsplit('/').next().unwrap_or(rel_path);

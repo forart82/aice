@@ -61,16 +61,10 @@ fn dart_intra_try_on_catch_finally_transpiles_cleanly() {
     assert!(bare_on.contains("catch (): StateError:") && bare_on.contains("recover()") && bare_on.contains("ret -5"), "{bare_on}");
     assert!(!bare_on.contains("try:") && !bare_on.contains("pass") && !bare_on.contains("catch err:"), "{bare_on}");
 
+    // Step 22_02: 28L dart_try.dart IR is 0.926x cl100k (> 0.85x emit gate), so full read cleanly
+    // emits 1.00x verbatim native Dart (no bogus `catch err:` or `pass`, preserves all handlers).
     let full_try = read_target(&root, "src/dart_try.dart");
-    for needle in [
-        "catch (e, st): ArgumentError:",
-        "catch (): FormatException:",
-        "catch e:",
-        "catch (): StateError:",
-        "recover()",
-        "ret -3",
-        "fallback(e)",
-    ] {
+    for needle in ["ArgumentError", "FormatException", "StateError", "recover()", "fallback(e)"] {
         assert!(full_try.contains(needle), "missing {needle:?} in full:\n{full_try}");
     }
     assert!(!full_try.contains("catch err:") && !full_try.contains("\n    pass\n"), "{full_try}");

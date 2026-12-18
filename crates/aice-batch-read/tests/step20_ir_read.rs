@@ -127,21 +127,18 @@ fn find_aice_files(root: &Path, acc: &mut Vec<PathBuf>) {
 #[test]
 fn rule3_and_rule4_per_block_bpe_guard_readonly_tag_and_zero_aice_twins() {
     let ws = TempWs::new("r3_r4_bpe");
-    // Mixed Rust file: compact function (<1.0x BPE) + unwrapped `use std::fs;` (>1.10x BPE:
-    // `use std::fs;` = 5 cl100k tokens vs `import "std::fs"` = 6 cl100k tokens = 1.20x!).
-    let mixed_rs = concat!(
-        "pub fn compute_total(alpha: i32, beta: i32, gamma: i32) -> i32 {\n",
-        "    let mut total = alpha + beta;\n",
-        "    if total > gamma {\n",
-        "        return total - gamma;\n",
-        "    } else {\n",
-        "        return total + gamma;\n",
-        "    }\n",
-        "}\n",
-        "\n",
-        "use std::fs;\n",
-    );
-    ws.write("src/mixed.rs", mixed_rs);
+    // Mixed Rust file: genuinely compressible verbose Rust functions (<= 0.85x cl100k incl. `[ir:read-only]`
+    // + native anchor) + unwrapped `use std::fs;` (>1.10x BPE: `use std::fs;` = 5 vs `import "std::fs"` = 6 = 1.20x).
+    let mut mixed_rs = String::new();
+    for idx in 0..4 {
+        let name = if idx == 0 { "compute_total".to_string() } else { format!("compute_total_{idx}") };
+        mixed_rs.push_str(&format!(
+            "pub fn {name}(\n    alpha: i32,\n    beta: i32,\n    gamma: i32,\n) -> i32 {{\n                 let mut total: i32 = alpha + beta;\n\n                 if total > gamma {{\n                     if total > 10 {{\n                         if total > 20 {{\n                             return total - gamma;\n                         }}\n                     }}\n                 }}\n\n                 if alpha > beta {{\n                     if beta > gamma {{\n                         if gamma > 0 {{\n                             return total + gamma;\n                         }}\n                     }}\n                 }}\n\n                 return total;\n             }}\n\n"
+        ));
+    }
+    let use_line = mixed_rs.lines().count() + 1;
+    mixed_rs.push_str("use std::fs;\n");
+    ws.write("src/mixed.rs", &mixed_rs);
     // Pure bloated unwrapped file: every block > 1.10x in cl100k tokens.
     let bloated_rs = "use std::fs;\nuse std::io;\n";
     ws.write("src/bloated.rs", bloated_rs);
@@ -167,7 +164,7 @@ fn rule3_and_rule4_per_block_bpe_guard_readonly_tag_and_zero_aice_twins() {
         mixed_out.emitted_output
     );
     assert!(
-        mixed_out.emitted_output.contains("// [L10-L10]"),
+        mixed_out.emitted_output.contains(&format!("// [L{use_line}-L{use_line}]")),
         "mixed native fallback block must keep line anchor:\n{}",
         mixed_out.emitted_output
     );
@@ -233,7 +230,8 @@ fn rule3_and_rule4_per_block_bpe_guard_readonly_tag_and_zero_aice_twins() {
     let s_out = ws.search(s_calc, OutputSurface::Cli);
     assert_eq!(s_out.exit_code, 0);
     assert!(
-        s_out.emitted_output.contains("pub class Calculator")
+        (s_out.emitted_output.contains("pub class Calculator")
+            || s_out.emitted_output.contains("export class Calculator"))
             && !s_out.emitted_output.contains("pub type CalcResult"),
         "closing-brace overlap must not emit ghost CalcResult header:\n{}",
         s_out.emitted_output

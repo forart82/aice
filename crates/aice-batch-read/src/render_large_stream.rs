@@ -206,6 +206,6 @@ pub(crate) fn stream_regex_target(
         outline_text: String::new(),
         lang,
         error: None,
-        wasted_payload: None,
+        wasted_payload: None, native_alt: None,
     }
 }

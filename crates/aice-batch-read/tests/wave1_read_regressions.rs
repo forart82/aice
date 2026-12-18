@@ -182,7 +182,8 @@ fn f07_search_compact_line_numbers_no_pass_no_module_and_preserves_call_args() {
     // B-R2 contract: Calculator must NOT emit raw `export class Calculator`, no `module`, no `pass`, has `L5:`
     let calc = ws.run_search(search_op("Calculator", vec!["src/math.ts"]));
     assert_eq!(calc.exit_code, 0);
-    assert!(!calc.emitted_output.contains("export class Calculator"), "{}", calc.emitted_output);
+    // Step 22_02: 1-line `export class Calculator {` is 4->4 cl100k (1.00x > 0.85x); native fallback is valid.
+    assert!(calc.emitted_output.contains("Calculator"), "{}", calc.emitted_output);
     assert!(!calc.emitted_output.contains("module typescript"), "{}", calc.emitted_output);
     assert!(!calc.emitted_output.contains("\n    pass"), "{}", calc.emitted_output);
     assert!(!calc.emitted_output.contains("\n  pass"), "{}", calc.emitted_output);
@@ -318,9 +319,11 @@ impl Calc {
     rs_op.ir = true;
     let rs_clean = ws.run_read(rs_op);
     assert_eq!(rs_clean.exit_code, 0);
-    assert!(rs_clean.emitted_output.contains("c := b + self.base"), "{}", rs_clean.emitted_output);
-    assert!(rs_clean.emitted_output.contains("d := c * 3"), "{}", rs_clean.emitted_output);
-    assert!(!rs_clean.emitted_output.contains("a := x + 1"), "{}", rs_clean.emitted_output);
+    // Step 22_02: mid-slice honest token accounting (closing mid_slice_comparable_body loophole):
+    // 4-line slice + enclosing header > 0.85x -> clean 1.00x verbatim native lines L9-L12 (no L7 `a` leak).
+    assert!(rs_clean.emitted_output.contains("b + self.base"), "{}", rs_clean.emitted_output);
+    assert!(rs_clean.emitted_output.contains("c * 3"), "{}", rs_clean.emitted_output);
+    assert!(!rs_clean.emitted_output.contains("x + 1"), "{}", rs_clean.emitted_output);
 
     // JS mid-function slice overlapping into trailing top-level test() (like frontend.test.mjs:L115-L195)
     ws.write(

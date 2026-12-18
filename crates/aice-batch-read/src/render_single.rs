@@ -19,6 +19,9 @@ use crate::transpile::{
 };
 use crate::transpile_helpers::extract_ts_reexport_outline;
 
+/// Rule 9 module ceiling: files `<= 300L` are delivered in full on Turn 1 (no outline round-trip).
+pub(crate) const AUTO_OUTLINE_MIN_LINES: usize = 300;
+
 pub(crate) struct SingleRenderResult {
     pub header: String,
     pub raw_baseline: String,
@@ -28,6 +31,8 @@ pub(crate) struct SingleRenderResult {
     pub lang: LanguageId,
     pub error: Option<String>,
     pub wasted_payload: Option<String>,
+    /// Native body (no IR / no idiom folding) with disk-line anchors when `emitted` is IR-compressed.
+    pub native_alt: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -77,7 +82,7 @@ pub(crate) fn render_resolved_target_enriched(
             outline_text: String::new(),
             lang: LanguageId::PlainText,
             error: None,
-            wasted_payload: None,
+            wasted_payload: None, native_alt: None,
         };
     }
 
@@ -137,42 +142,41 @@ pub(crate) fn render_resolved_target_enriched(
         }
         return SingleRenderResult {
             header, raw_baseline: src, realistic_native: None, emitted, outline_text, lang,
-            error: None, wasted_payload: None,
+            error: None, wasted_payload: None, native_alt: None,
         };
     }
 
     let want_auto_outline = is_full_only
         && !op.full
         && !op.raw
-        && total_lines > 120
+        && total_lines > AUTO_OUTLINE_MIN_LINES
         && lang != LanguageId::PlainText
         && has_outline_content;
     if want_auto_outline && let Some(ov) = outline_view.as_ref() {
         let is_mcp = matches!(surface, OutputSurface::Mcp);
         let auto_out = render_outline_aice_for_surface(ov, lang, &src, &target.rel_path, true, is_mcp);
-        let focused_single = !is_reexport_only && ov.entries.len() <= 2 && total_lines <= 250;
         let (body, emitted_ir) = if is_reexport_only {
             (auto_out, false)
         } else if use_ir {
             let (full_aice, used_ir) = transpile_full_aice_detailed(transpiler, tree.as_ref(), lang, &src, &opts);
             let saves_enough = full_aice.len().saturating_sub(auto_out.len()) >= 1_000;
-            let use_auto = !focused_single
-                && saves_enough
+            let use_auto = saves_enough
                 && auto_out.len() * 100 < full_aice.len() * 80
                 && auto_out.len() < src.len();
             if use_auto { (auto_out, false) } else { (full_aice, used_ir) }
         } else {
             let saves_enough = src.len().saturating_sub(auto_out.len()) >= 1_000;
-            let use_auto = !focused_single && saves_enough && auto_out.len() * 100 < src.len() * 80;
+            let use_auto = saves_enough && auto_out.len() * 100 < src.len() * 80;
             if use_auto { (auto_out, false) } else { (src.clone(), false) }
         };
+        let native_alt = emitted_ir.then(|| src.clone());
         let meta = ReadTargetMeta { emitted_ir, ..ReadTargetMeta::default() };
         let header = build_read_header(target, lang, total_lines, &syms, &meta, op, is_single_target, enrich);
         let mut emitted = format!("{header}{body}");
         if !emitted.ends_with('\n') { emitted.push('\n'); }
         return SingleRenderResult {
             header, raw_baseline: src, realistic_native: None, emitted, outline_text, lang,
-            error: None, wasted_payload: None,
+            error: None, wasted_payload: None, native_alt,
         };
     }
 
@@ -198,7 +202,9 @@ pub(crate) fn render_resolved_target_enriched(
         if !body.ends_with('\n') { body.push('\n'); }
     }
     if !body.ends_with('\n') { body.push('\n'); }
-
+    let native_alt = (target_meta.emitted_ir || !target_meta.folded_idioms.is_empty())
+        .then(|| render_native_body(&ctx, &target.spec.selectors))
+        .flatten();
     let header = build_read_header(
         target, lang, total_lines, &syms, &target_meta, op, is_single_target, enrich,
     );
@@ -215,8 +221,24 @@ pub(crate) fn render_resolved_target_enriched(
     };
     SingleRenderResult {
         header, raw_baseline: src, realistic_native, emitted, outline_text, lang,
-        error: None, wasted_payload: None,
+        error: None, wasted_payload: None, native_alt,
     }
+}
+
+/// Native (no IR, no idiom folding) rendering of the same selectors with real disk-line anchors,
+/// used by the inline cap so `next: <file>:Lx-Ly` cursors always reference authentic disk lines.
+fn render_native_body(ctx: &SelectorCtx<'_>, selectors: &[TargetSelector]) -> Option<String> {
+    let native_op = ReadOp { ir: false, ..ctx.op.clone() };
+    let nctx = SelectorCtx { op: &native_op, ..*ctx };
+    let (mut body, mut parts, mut meta) = (String::new(), Vec::new(), ReadTargetMeta::default());
+    for sel in selectors {
+        let mut out = SelectorOut {
+            emitted: &mut body, realistic_parts: &mut parts, meta: &mut meta, idioms: None, session_seen: None,
+        };
+        render_selector_part_enriched(sel, &nctx, &mut out).ok()?;
+        if !body.ends_with('\n') { body.push('\n'); }
+    }
+    Some(body)
 }
 
 pub(crate) fn binary_skip_result(rel_path: &str, bytes: u64) -> SingleRenderResult {
@@ -228,7 +250,7 @@ pub(crate) fn binary_skip_result(rel_path: &str, bytes: u64) -> SingleRenderResu
         outline_text: String::new(),
         lang: LanguageId::PlainText,
         error: None,
-        wasted_payload: None,
+        wasted_payload: None, native_alt: None,
     }
 }
 
@@ -241,6 +263,6 @@ pub(crate) fn err_result(msg: String, wasted: Option<String>) -> SingleRenderRes
         outline_text: String::new(),
         lang: LanguageId::PlainText,
         error: Some(msg),
-        wasted_payload: wasted,
+        wasted_payload: wasted, native_alt: None,
     }
 }

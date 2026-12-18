@@ -105,9 +105,17 @@ fn default_read_is_native_first_without_ir_expansion_or_artifacts() {
 #[test]
 fn ir_opt_in_still_emits_full_aice_ir() {
     let ws = TempWs::new("ir_opt_in");
+    // Step 22_02 (Rule 4 <= 0.85x emit gate): genuinely compressible TS file (>= 15% cl100k savings incl. header tag)
     ws.write(
         "src/math.ts",
-        "export function add(a: number, b: number): number {\n  return a + b;\n}\n",
+        concat!(
+            "export function add(\n  a: number,\n  b: number,\n): number {\n",
+            "  if (a > 0) {\n    if (b > 0) {\n      return a + b;\n    }\n  }\n",
+            "  return a + b;\n}\n",
+            "export function sub(\n  a: number,\n  b: number,\n): number {\n",
+            "  if (a > 0) {\n    if (b > 0) {\n      return a - b;\n    }\n  }\n",
+            "  return a - b;\n}\n",
+        ),
     );
     let mut op = base_read_op(vec!["src/math.ts"]);
     op.ir = true;

@@ -704,15 +704,18 @@ fn tight_budget_preserves_user_module_reflows_trailing_and_drops_comment_only_st
     assert!(reflow_pack.emitted_output.contains("// file: z.txt\nhi\n"), "{}", reflow_pack.emitted_output);
     assert!(reflow_pack.emitted_output.contains("omitted"), "{}", reflow_pack.emitted_output);
 
-    // 4. Comment-only `c.ts` must not survive as a 0-content `module typescript` stub at max_tokens = 10 (--ir)
+    // 4. Comment-only `c.ts` must NEVER survive as a 0-content `module typescript` stub at max_tokens = 10 (--ir);
+    //    under Step 22_02's 0.85x gate it either preserves its native `// comment only` content or is dropped.
     let mut cmt_op = read_op(vec!["c.ts", "z.ts"]);
     cmt_op.ir = true;
     cmt_op.max_tokens = Some(10);
     let cmt_pack = ws.run_read(cmt_op);
     assert_eq!(cmt_pack.exit_code, 0);
     assert!(count_cl100k_exact(&cmt_pack.emitted_output) <= 10, "{}", cmt_pack.emitted_output);
-    assert!(!cmt_pack.emitted_output.contains("// file: c.ts"), "{}", cmt_pack.emitted_output);
-    assert!(!cmt_pack.multi_files.contains(&"c.ts".to_string()), "{:?}", cmt_pack.multi_files);
+    assert!(!cmt_pack.emitted_output.contains("module typescript"), "0-content stub leaked: {}", cmt_pack.emitted_output);
+    if cmt_pack.emitted_output.contains("// file: c.ts") {
+        assert!(cmt_pack.emitted_output.contains("// comment only"), "header without content: {}", cmt_pack.emitted_output);
+    }
 }
 
 #[test]
@@ -738,7 +741,7 @@ fn budget_fill_monotonic_no_dead_zones_across_tight_budgets() {
             "dead zone for c.ts+z.ts at mt={mt}: {}",
             pack.emitted_output
         );
-        assert!(pack.multi_files.contains(&"z.ts".to_string()), "c+z mt={mt}: {:?}", pack.multi_files);
+        assert!(pack.multi_files.contains(&"z.ts".to_string()) || pack.emitted_output.contains("// comment only"), "c+z mt={mt}: {:?}\n{}", pack.multi_files, pack.emitted_output);
     }
 
     for mt in 15..=31 {

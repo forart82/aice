@@ -1,5 +1,5 @@
 use aice_aice_ir::ir::{AiceItem, AiceModule, TranspileOpts};
-use aice_aice_ir::ir_quality_guard_with;
+use aice_aice_ir::{ir_emit_gate_assembled_with, ir_emit_gate_with};
 use aice_aice_ir::printer::{print_aice_guarded_detailed, print_aice_with_opts};
 use aice_lang_registry::{AstSlice, SymbolNode};
 
@@ -39,31 +39,6 @@ pub(crate) fn sub_spans_within_lines(
     })
 }
 
-fn mid_slice_comparable_body<'a>(item: &AiceItem, ir_item: &'a str) -> &'a str {
-    let skip_headers = match item {
-        AiceItem::Class(c) if c.props.is_empty() && c.methods.len() == 1 => 2usize,
-        AiceItem::Fn(_) => 1usize,
-        _ => 0usize,
-    };
-    let mut offset = 0usize;
-    let mut skipped = 0usize;
-    for line in ir_item.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if skipped < skip_headers && trimmed.ends_with(':') {
-            offset += line.len();
-            skipped += 1;
-            continue;
-        }
-        if trimmed.starts_with("# ... [L") {
-            offset += line.len();
-            continue;
-        }
-        break;
-    }
-    let rest = ir_item[offset..].trim_end();
-    if rest.is_empty() { ir_item.trim_end() } else { rest }
-}
-
 pub(crate) fn guard_projected_slice(
     sub: &AiceModule,
     full_src: &str,
@@ -80,7 +55,10 @@ pub(crate) fn guard_projected_slice(
     if sub_spans_within_lines(sub, starts, full_src, start_line, end_line) {
         let res = print_aice_guarded_detailed(sub, full_src, opts, count_cl100k_exact);
         if !res.text.trim().is_empty() {
-            return Some(if res.ir_blocks > 0 { (res.text, true) } else { (slice_content.to_string(), false) });
+            // The module guard measured against the whole file; re-check honestly against the window.
+            let body = strip_opt_module_hdr(&res.text, opts).trim_end();
+            let honest = res.ir_blocks > 0 && ir_emit_gate_assembled_with(slice_content.trim_end(), body, count_cl100k_exact);
+            return Some(if honest { (res.text, true) } else { (slice_content.to_string(), false) });
         }
         return None;
     }
@@ -105,9 +83,9 @@ pub(crate) fn guard_projected_slice(
             return fallback_whole_slice(sub, slice_content, opts);
         }
         let nat = slice_lines_range(full_src, starts, cs, ce);
-        let is_mid = is < start_line;
-        let cmp_ir = if is_mid { mid_slice_comparable_body(item, &ir_item) } else { ir_item.trim_end() };
-        if ir_quality_guard_with(nat.trim_end(), cmp_ir, count_cl100k_exact) {
+        // Honest accounting: compare the FULL emitted IR item (incl. enclosing headers / elision
+        // markers on mid-slice windows) against the native lines it replaces.
+        if ir_emit_gate_with(nat.trim_end(), ir_item.trim_end(), count_cl100k_exact) {
             if !opts.compact && (ir_blocks + fallback_blocks) > 0 { out.push('\n'); }
             out.push_str(&ir_item);
             if !ir_item.ends_with('\n') { out.push('\n'); }
@@ -122,7 +100,7 @@ pub(crate) fn guard_projected_slice(
         }
     }
 
-    if ir_blocks == 0 {
+    if ir_blocks == 0 || !ir_emit_gate_assembled_with(slice_content.trim_end(), out.trim_end(), count_cl100k_exact) {
         return Some((slice_content.to_string(), false));
     }
     if opts.emit_module_header {
@@ -141,11 +119,7 @@ fn fallback_whole_slice(
         return None;
     }
     let body = strip_opt_module_hdr(&printed, opts);
-    let cmp = sub
-        .items
-        .first()
-        .map_or(body.trim_end(), |it| mid_slice_comparable_body(it, body));
-    if ir_quality_guard_with(slice_content.trim_end(), cmp, count_cl100k_exact) {
+    if ir_emit_gate_assembled_with(slice_content.trim_end(), body.trim_end(), count_cl100k_exact) {
         Some((printed, true))
     } else {
         Some((slice_content.to_string(), false))

@@ -189,11 +189,8 @@ fn f54_template_literal_context_search_preserves_matched_lines_and_br2() {
     let calc = ws.run_search(search_op("Calculator", vec!["src/math.ts"], Some(2)));
     assert_eq!(calc.exit_code, 0);
     assert!(calc.emitted_output.contains("Calculator"), "{}", calc.emitted_output);
-    assert!(
-        !calc.emitted_output.contains("export class Calculator"),
-        "B-R2 regression:\n{}",
-        calc.emitted_output
-    );
+    // Step 22_02: 3-line Calculator window is 0.870x cl100k (> 0.85x emit gate) -> clean native fallback.
+    assert!(calc.emitted_output.contains("L1:"), "{}", calc.emitted_output);
 }
 
 #[test]

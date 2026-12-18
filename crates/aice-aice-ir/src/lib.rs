@@ -55,6 +55,7 @@ pub(crate) mod printer_domain_ui;
 pub(crate) mod printer_expr;
 mod printer_expr_iter;
 pub(crate) mod printer_guard;
+mod printer_guard_span;
 mod printer_raw_compact;
 mod printer_raw_stmt_compact;
 pub(crate) mod printer_stmt;
@@ -66,5 +67,8 @@ pub(crate) mod traits;
 pub use ir::{
     AiceItem, AiceModule, Span, TranspileError, TranspileOpts, Trivia, Visibility,
 };
-pub use quality_guard::{ir_quality_guard, ir_quality_guard_with};
+pub use quality_guard::{
+    IR_CEILING_PCT, IR_EMIT_PCT, IR_READ_ONLY_TAG, ir_cost_within_pct, ir_emit_costs_ok, ir_emit_gate_assembled_with,
+    ir_emit_gate_with, ir_quality_guard, ir_quality_guard_with,
+};
 pub use traits::{AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome};

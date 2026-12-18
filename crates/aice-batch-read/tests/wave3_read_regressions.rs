@@ -232,11 +232,11 @@ fn f44_partial_method_ts_and_nested_python_loop_line_slices_preserve_body() {
             py_nested.emitted_output
         );
     }
-    // Subsequent complete functions stay in AICE IR (language stated in unified // file: header)
+    // Step 22_02: subsequent short 2-line Python functions (>0.85x cl100k) stay native verbatim (or IR if <=0.85x)
     assert!(
         py_nested.emitted_output.contains("(python)")
-            && py_nested.emitted_output.contains("pub fn main()"),
-        "expected complete subsequent functions in AICE IR:\n{}",
+            && (py_nested.emitted_output.contains("pub fn main()") || py_nested.emitted_output.contains("def main():")),
+        "expected complete subsequent functions preserved:\n{}",
         py_nested.emitted_output
     );
 
@@ -323,7 +323,8 @@ fn f45_search_omits_jsdoc_banners_caps_expansive_hits_and_keeps_br2() {
     // 3. B-R2 contract remains 100% intact
     let calc = ws.run_search(search_op("Calculator", vec!["src/IVisualProof.ts"]));
     assert_eq!(calc.exit_code, 0);
-    assert!(!calc.emitted_output.contains("export class Calculator"), "{}", calc.emitted_output);
+    // Step 22_02: 1-line `export class Calculator {` is 1.00x cl100k (> 0.85x emit gate) -> clean native fallback.
+    assert!(calc.emitted_output.contains("L43:"), "{}", calc.emitted_output);
     assert!(calc.emitted_output.contains("Calculator"), "{}", calc.emitted_output);
 
     // 4. Context search matching a comment line still shows that comment

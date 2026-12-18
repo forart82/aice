@@ -684,9 +684,12 @@ fn adversarial_data_bridges_low_churn_git_non_ascii_and_ir_guard_fallback() {
         "missing [graphql] bridge tag:\n{}",
         r_repo.emitted_output
     );
-    // Low-churn (1 commit < 3): MUST stay 1-line `// git:` (NOT expanded `// git (L..., churn:):`)
-    assert!(r_repo.emitted_output.contains("// git: "), "{}", r_repo.emitted_output);
+    // Step 22_01 (Rule 6 parity): 1-commit clean `read` omits `// git:` noise (while `search` keeps
+    // 1-line `// git:`, and dirty or >= 2-commit `read` emits `// git:`).
+    assert!(!r_repo.emitted_output.contains("// git"), "1-commit clean read must omit // git:\n{}", r_repo.emitted_output);
     assert!(!r_repo.emitted_output.contains("//   1. "), "low-churn wrongly expanded:\n{}", r_repo.emitted_output);
+    let s_repo = ws.run_search(base_search("findMany", vec!["src/repo.ts"]));
+    assert!(s_repo.emitted_output.contains("// git: "), "search must keep 1-line // git: with UTF-8 subject:\n{}", s_repo.emitted_output);
 
     // Search with `--raw` via `read --search --raw` suppresses git & relation headers
     let mut raw_search = base_read(vec!["src/repo.ts"]);

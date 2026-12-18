@@ -1,7 +1,7 @@
 use aice_aice_ir::DefaultAiceTranspiler;
 use aice_aice_ir::ir::{AiceModule, TranspileOpts};
 use aice_aice_ir::printer::{print_aice_guarded_detailed, print_aice_with_opts};
-use aice_aice_ir::{AiceTranspiler, TranspileOutcome, ir_quality_guard_with};
+use aice_aice_ir::{AiceTranspiler, TranspileOutcome, ir_emit_gate_with};
 use aice_ast_engine::EngineRegistry;
 use aice_lang_registry::{AdapterLookup, LanguageId, SymbolNode};
 
@@ -252,7 +252,7 @@ fn is_faithful_search_aice(
     if ct.len() > (raw_len * 3 / 2) + 24 {
         return false;
     }
-    if !ir_quality_guard_with(win_src, ct, count_cl100k_exact) {
+    if !ir_emit_gate_with(win_src, ct, count_cl100k_exact) {
         return false;
     }
     if single_line

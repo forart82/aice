@@ -222,9 +222,9 @@ fn smart_case_and_unclosed_slash_safe_literal_fallback() {
 fn escape_hatch_line_range_and_symbol_never_auto_outline_even_on_large_or_vue_files() {
     let ws = TempWs::new("escape_hatch");
 
-    // 1. >120L Rust file: bare read auto-outlines, but :L1-L25 and :target_fn ALWAYS return exact lines
+    // 1. >300L Rust file (Step 22_01): bare read auto-outlines, but :L1-L25 and :target_fn ALWAYS return exact lines
     let mut rs = String::new();
-    for i in 1..=35 {
+    for i in 1..=55 {
         rs.push_str(&format!(
             "pub fn helper_{i}(x: i32) -> i32 {{\n    let a = x + {i};\n    let b = a * 2;\n    b - 1\n}}\n\n"
         ));
@@ -234,7 +234,7 @@ fn escape_hatch_line_range_and_symbol_never_auto_outline_even_on_large_or_vue_fi
 
     let bare = ws.read(base_read(vec!["src/big.rs"], false), OutputSurface::Cli);
     assert_eq!(bare.exit_code, 0);
-    assert!(bare.emitted_output.contains("Auto-outlined"), "bare >120L file should auto-outline:\n{}", bare.emitted_output);
+    assert!(bare.emitted_output.contains("Auto-outlined"), "bare >300L file should auto-outline:\n{}", bare.emitted_output);
 
     for surface in [OutputSurface::Cli, OutputSurface::Mcp] {
         let lr = ws.read(base_read(vec!["src/big.rs:L1-L25"], false), surface);

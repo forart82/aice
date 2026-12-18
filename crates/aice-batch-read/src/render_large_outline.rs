@@ -88,7 +88,7 @@ pub(crate) fn stream_outline_or_ast_target(
             emitted.push_str(&render_outline_aice_with_src(ov, lang, &src, &target.rel_path, false));
             return SingleRenderResult {
                 header, raw_baseline: outline_text.clone(), realistic_native: None,
-                emitted, outline_text, lang, error: None, wasted_payload: None,
+                emitted, outline_text, lang, error: None, wasted_payload: None, native_alt: None,
             };
         }
         return stream_large_plain_outline(target, file_len, lang);
@@ -123,7 +123,7 @@ pub(crate) fn stream_outline_or_ast_target(
         outline_text,
         lang,
         error: None,
-        wasted_payload: None,
+        wasted_payload: None, native_alt: None,
     }
 }
 
@@ -176,7 +176,7 @@ pub(crate) fn stream_large_plain_outline(
         outline_text: String::new(),
         lang,
         error: None,
-        wasted_payload: None,
+        wasted_payload: None, native_alt: None,
     }
 }
 
@@ -212,6 +212,6 @@ pub(crate) fn stream_bounded_prefix(
         outline_text: String::new(),
         lang,
         error: None,
-        wasted_payload: None,
+        wasted_payload: None, native_alt: None,
     }
 }

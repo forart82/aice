@@ -111,7 +111,7 @@ fn multi_file_full_enforces_8800b_inline_cap_and_mcp_auto_outline_omits_cli_hint
     let mut paths = Vec::new();
     for i in 1..=6 {
         let mut src = format!("export const M{i} = {i};\n");
-        for j in 1..=45 {
+        for j in 1..=80 { // Step 22_01: > 300L auto-outline cutoff
             src.push_str(&format!(
                 "export function compute_{i}_{j}(v) {{\n  const x = v * 2 + {j};\n  return x > 0 ? x : 0;\n}}\n"
             ));

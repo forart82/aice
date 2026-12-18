@@ -17,6 +17,7 @@ pub mod glob;
 pub(crate) mod glob_expand;
 pub(crate) mod idiom_fold;
 pub(crate) mod inline_cap;
+mod inline_cap_meta;
 pub(crate) mod intra_transpile;
 pub(crate) mod intra_wrap;
 pub(crate) mod matcher;

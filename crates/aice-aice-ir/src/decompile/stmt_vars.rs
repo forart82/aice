@@ -177,8 +177,8 @@ pub(crate) fn find_var_decls<'a>(
                     .to_string();
                 (nm, String::new())
             };
-            let ty = if !c_ptrs.is_empty()
-                && let Some((ref base, has_const)) = c_decl_base
+            let ty = if let Some((ref base, has_const)) = c_decl_base
+                && (!c_ptrs.is_empty() || (has_const && !base.starts_with("const ")))
             {
                 let pfx = if has_const && !base.starts_with("const ") { "const " } else { "" };
                 Some(map_type_str(&format!("{pfx}{base}{c_ptrs}"), lang))

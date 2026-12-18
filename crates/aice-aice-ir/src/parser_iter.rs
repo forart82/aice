@@ -279,5 +279,13 @@ pub(crate) fn parse_for_binding(p: &mut Parser<'_>) -> Result<String, TranspileE
         }
         idx += 1;
     }
-    Ok(p.expect_ident_or_kw("Expected loop binding")?.lexeme)
+    let name_tok = p.expect_ident_or_kw("Expected loop binding")?;
+    // Edit-transparent qualified binding (`for item:"const auto&" in items:`), kept verbatim.
+    let kind_at = |i: usize| p.tokens.get(p.pos + i).map(|t| t.kind);
+    if kind_at(0) == Some(TokenKind::Colon) && kind_at(1) == Some(TokenKind::String) && kind_at(2) == Some(TokenKind::In) {
+        p.advance();
+        let ty_end = p.advance().span.end_byte;
+        return Ok(p.src.get(name_tok.span.start_byte..ty_end).unwrap_or(&name_tok.lexeme).to_string());
+    }
+    Ok(name_tok.lexeme)
 }

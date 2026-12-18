@@ -83,8 +83,46 @@ fn strip_fn_inline_tail(sig: &str) -> &str {
     sig.trim_end_matches([';', ':']).trim_end()
 }
 
-pub(crate) fn compact_outline_sig(e: &OutlineEntry) -> String {
-    let Some(raw) = e.signature.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+fn join_multiline_sig(e: &OutlineEntry, src_lines: &[&str]) -> Option<String> {
+    if e.start_line == 0 || e.start_line > src_lines.len() {
+        return None;
+    }
+    let first = src_lines[e.start_line - 1].trim();
+    if !matches!(e.kind, SymbolKind::Function | SymbolKind::Method) {
+        return None;
+    }
+    let open = first.find('(')?;
+    let mut depth = 0i32;
+    let mut out = String::new();
+    let max_end = e.end_line.min(e.start_line.saturating_add(12)).min(src_lines.len());
+    for (idx, &ln) in src_lines[e.start_line - 1..max_end].iter().enumerate() {
+        let part = ln.trim();
+        if part.starts_with(')') && out.ends_with(',') {
+            out.pop();
+        } else if !out.is_empty() && !out.ends_with('(') && !part.starts_with(')') {
+            out.push(' ');
+        }
+        out.push_str(part);
+        let scan = if idx == 0 { &part[open..] } else { part };
+        for b in scan.bytes() {
+            if b == b'(' { depth += 1; } else if b == b')' { depth -= 1; }
+        }
+        if depth <= 0 {
+            return Some(out);
+        }
+    }
+    Some(out)
+}
+
+pub(crate) fn compact_outline_sig(e: &OutlineEntry, src_lines: &[&str]) -> String {
+    let raw_owned = e.signature.as_deref().map(str::trim).filter(|s| !s.is_empty()).and_then(|s| {
+        if matches!(e.kind, SymbolKind::Function | SymbolKind::Method) && s.contains('(') && !s.contains(')') {
+            join_multiline_sig(e, src_lines)
+        } else {
+            None
+        }
+    });
+    let Some(raw) = raw_owned.as_deref().or_else(|| e.signature.as_deref().map(str::trim).filter(|s| !s.is_empty())) else {
         return String::new();
     };
     if raw == e.name {
@@ -215,7 +253,7 @@ pub(crate) fn format_outline_entries(
         let sig = if compact_pack && e.end_line <= e.start_line.saturating_add(1) {
             String::new()
         } else {
-            compact_outline_sig(e)
+            compact_outline_sig(e, &src_lines)
         };
         if is_auto && e.start_line == e.end_line {
             out.push_str(&format!("{tag} {} # [L{}]{sig}\n", e.name, e.start_line));

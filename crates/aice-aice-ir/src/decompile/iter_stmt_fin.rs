@@ -81,7 +81,12 @@ pub(crate) fn push_for_stmt<'a>(env: &mut DecompEnv<'a>, node: Node<'a>) {
             .or_else(|| field_text(node, "declarator", env.src)).or_else(|| field_text(node, "name", env.src))
             .or(id_fb)
             .unwrap_or("item");
-        normalize_for_binding(raw_b)
+        let name = normalize_for_binding(raw_b);
+        if env.lang == LanguageId::Cpp && node.kind() == "for_range_loop" {
+            cpp_qualified_for_binding(node, env.src, name)
+        } else {
+            name
+        }
     };
     let iter_n = node.child_by_field_name("right").or_else(|| node.child_by_field_name("value"))
         .or_else(|| node.child_by_field_name("collection")).map(|c| {
@@ -244,4 +249,21 @@ pub(crate) fn finish_stmt_task(env: &mut DecompEnv<'_>, f: StmtFin) {
             env.cases.push(MatchCase { pattern, guard, body, trivia });
         }
     }
+}
+
+/// Edit-transparent C++ range-for binding: keeps `const`/`volatile`/`&`/`&&`/`*` qualifiers
+/// (`item:"const auto&"`, same shape as typed var decls) while plain `auto x` stays terse.
+fn cpp_qualified_for_binding(node: Node<'_>, src: &str, name: String) -> String {
+    let kids: Vec<Node<'_>> = (0..node.child_count()).filter_map(|i| node.child(i)).collect();
+    let lp = kids.iter().find(|c| !c.is_named() && c.kind() == "(");
+    let col = kids.iter().find(|c| !c.is_named() && c.kind() == ":");
+    let (Some(lp), Some(col)) = (lp, col) else { return name };
+    let Some(decl) = src.get(lp.end_byte()..col.start_byte()).map(str::trim) else { return name };
+    let Some(ty) = decl.strip_suffix(name.as_str()) else { return name };
+    let ty = ty.split_whitespace().collect::<Vec<_>>().join(" ").replace(" &", "&").replace(" *", "*");
+    let qualified = ty.contains(['&', '*']) || ty.split([' ', '&', '*']).any(|w| w == "const" || w == "volatile");
+    if !qualified || ty.contains(['"', '\\']) {
+        return name;
+    }
+    format!("{name}:\"{ty}\"")
 }

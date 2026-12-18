@@ -278,9 +278,10 @@ fn d3_inline_cap_next_offsets_are_exact_across_slices_symbols_and_headers() {
     }
     src.push_str("        acc\n    }\n}\n");
     ws.write("src/engine_long_module.rs", &src);
+    ws.write("src/tiny_companion.rs", "pub fn tiny() -> i32 { 1 }\n");
 
-    // 1. Explicit :L20-L300 slice capped at MCP inline budget
-    let p1 = ws.read(base_read(vec!["src/engine_long_module.rs:L20-L300"]), OutputSurface::Mcp);
+    // 1. Multi-file batch with explicit :L20-L300 slice capped at MCP inline budget (Step 22_01: single-file explicit is exempt)
+    let p1 = ws.read(base_read(vec!["src/engine_long_module.rs:L20-L300", "src/tiny_companion.rs"]), OutputSurface::Mcp);
     assert_eq!(p1.exit_code, 0, "{}", p1.stderr_output);
     assert!(p1.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET);
     let footer_line = p1.emitted_output.lines().rfind(|l| l.contains("next: src/engine_long_module.rs:L")).expect("missing next hint");
@@ -304,8 +305,8 @@ fn d3_inline_cap_next_offsets_are_exact_across_slices_symbols_and_headers() {
         "expected next L{expected_next}-L300 after `{last_kept}`, got: {footer_line}"
     );
 
-    // 2. Fuzzy symbol + fuzzy file resolution accounts for all metadata headers (never off by header lines)
-    let p2 = ws.read(base_read(vec!["engine_long_module:run_al"]), OutputSurface::Mcp);
+    // 2. Multi-file batch with fuzzy symbol + fuzzy file resolution accounts for all metadata headers
+    let p2 = ws.read(base_read(vec!["engine_long_module:run_al", "src/tiny_companion.rs"]), OutputSurface::Mcp);
     assert_eq!(p2.exit_code, 0, "{}", p2.stderr_output);
     assert!(p2.emitted_output.contains("// [fuzzy-resolved "), "{}", p2.emitted_output);
     assert!(p2.emitted_output.contains("// [fuzzy-symbol "), "{}", p2.emitted_output);

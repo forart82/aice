@@ -127,6 +127,19 @@ fn per_block_guarded_print_falls_back_bloated_non_wrapped_block_and_keeps_compac
         "}\n",
         "\n",
         "use std::io;\n",
+        "\n",
+        // Step 22 (Rule 4 `<= 0.85x` emit gate): a second, genuinely compressible block keeps the
+        // assembled mixed output (incl. `// [L..]` anchor + `[ir:read-only]` tag) under 0.85x.
+        "pub fn compact_gate(seed: i64) -> i64 {\n",
+        "    if seed > 1 {\n",
+        "        if seed < 100 {\n",
+        "            if seed != 7 {\n",
+        "                return seed;\n",
+        "            }\n",
+        "        }\n",
+        "    }\n",
+        "    seed\n",
+        "}\n",
     );
     let tree = reg.adapter(LanguageId::Rust).unwrap().parse_cst(src).unwrap();
     let opts = TranspileOpts::default();

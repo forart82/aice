@@ -1,3 +1,4 @@
+use aice_aice_ir::IR_READ_ONLY_TAG;
 use aice_governance::{OutputSurface, ReadOp};
 
 use crate::budget::{
@@ -5,17 +6,24 @@ use crate::budget::{
     DEFAULT_MCP_MULTI_BYTE_BUDGET,
 };
 use crate::budget_fill::{BudgetCandidate, BudgetFillOutcome, water_fill_quotas};
+use crate::inline_cap_meta::{
+    SHED_STAGES, is_aice_metadata_line, parse_range_tag, parse_single_line_tag, parse_slice_header, shed_header_lines,
+};
 
 pub(crate) fn resolve_inline_cap(
     surface: OutputSurface,
     op: &ReadOp,
     cand_count: usize,
     has_explicit_selectors: bool,
+    single_explicit_slice: bool,
 ) -> Option<usize> {
     if op.raw || op.json || op.max_tokens.is_some() {
         return None;
     }
-    if surface == OutputSurface::Mcp && (cand_count > 1 || has_explicit_selectors || op.full) {
+    // A single-file read with exactly ONE explicit `:Lstart-Lend` / `:Symbol` selector is exempt (the
+    // agent asked for exactly that slice); multi-file / multi-slice batches and `full:true` stay capped.
+    let exempt = cand_count == 1 && single_explicit_slice && !op.full;
+    if surface == OutputSurface::Mcp && !exempt && (cand_count > 1 || has_explicit_selectors || op.full) {
         Some(DEFAULT_MCP_MULTI_BYTE_BUDGET)
     } else if (2..=3).contains(&cand_count) && !has_explicit_selectors {
         Some(DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET)
@@ -28,20 +36,33 @@ pub(crate) fn resolve_inline_cap(
 
 struct ByteSlot {
     orig_idx: usize,
+    header: String,
     current: String,
     outline: Option<String>,
     compacted: bool,
 }
 
-fn usable_outline_block(cand: &BudgetCandidate) -> Option<String> {
+impl ByteSlot {
+    fn new(idx: usize, cand: &BudgetCandidate) -> Self {
+        let header = if cand.emitted.starts_with(&cand.header) { cand.header.clone() } else { String::new() };
+        Self { orig_idx: idx, header, current: cand.emitted.clone(), outline: usable_outline_body(cand), compacted: false }
+    }
+
+    fn shed(&mut self, pred: fn(&str) -> bool) {
+        let new_hdr = shed_header_lines(&self.header, pred);
+        if new_hdr.len() != self.header.len() {
+            self.current = format!("{new_hdr}{}", &self.current[self.header.len()..]);
+            self.header = new_hdr;
+        }
+    }
+}
+
+fn usable_outline_body(cand: &BudgetCandidate) -> Option<String> {
     if cand.outline_text.trim().is_empty() || cand.outline_text.contains("// (no AST symbols") {
         return None;
     }
-    let block = format!(
-        "{}// [compacted to :outline to fit token budget]\n{}",
-        cand.header, cand.outline_text
-    );
-    (block.len() < cand.emitted.len()).then_some(block)
+    let body = format!("// [compacted to :outline to fit token budget]\n{}", cand.outline_text);
+    (cand.header.len() + body.len() < cand.emitted.len()).then_some(body)
 }
 
 fn joined_len(slots: &[ByteSlot]) -> usize {
@@ -49,42 +70,14 @@ fn joined_len(slots: &[ByteSlot]) -> usize {
     sum.saturating_add(slots.len().saturating_sub(1))
 }
 
-fn parse_range_tag(line: &str, prefix: &str) -> Option<(usize, usize)> {
-    let idx = line.rfind(prefix)?;
-    let rest = &line[idx + prefix.len()..];
-    let (a, b_raw) = rest.split_once("-L")?;
-    let b_digits: String = b_raw.chars().take_while(|c| c.is_ascii_digit()).collect();
-    let start = a.parse::<usize>().ok()?;
-    let end = b_digits.parse::<usize>().ok()?;
-    Some((start, end))
-}
-
-fn parse_slice_header(line: &str) -> Option<(usize, usize)> {
-    ["// slice: L", "// [L", "// aice L"]
-        .into_iter()
-        .find(|p| line.starts_with(p))
-        .and_then(|p| parse_range_tag(line, p))
-}
-
-fn is_aice_metadata_line(line: &str) -> bool {
-    line.starts_with("// [fuzzy-") || line.starts_with("// [compacted to ")
-        || line.starts_with("// [no regex matches ") || line.starts_with("// siblings in ")
-        || line.starts_with("// Auto-outlined ")
-        || line.starts_with("// git") || line.starts_with("//   ")
-        || line.starts_with("// uses:") || line.starts_with("// used-by:")
-        || line.starts_with("// also-in") || line.starts_with("// idioms:")
-}
-
-fn parse_single_line_tag(line: &str) -> Option<usize> {
-    let idx = line.rfind("# [L")?;
-    line[idx + 4..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()
-}
-
 struct LineStates { states: Vec<(usize, Option<usize>)>, file_end: Option<usize>, min_keep: usize }
 
-fn build_line_states(cand: &BudgetCandidate, lines: &[&str]) -> LineStates {
-    let file_end = parse_range_tag(&cand.header, " [L").or_else(|| parse_range_tag(&cand.header, "[L")).map(|(_, e)| e);
-    let hdr_count = cand.header.lines().count().min(lines.len());
+fn build_line_states(header: &str, lines: &[&str]) -> LineStates {
+    let file_end = parse_range_tag(header, " [L").or_else(|| parse_range_tag(header, "[L")).map(|(_, e)| e);
+    let hdr_count = header.lines().count().min(lines.len());
+    // IR / idiom-folded bodies do not map 1:1 to disk lines: never advance the cursor on them
+    // (callers swap in the native body first; this is the conservative no-lost-lines fallback).
+    let ir_body = header.contains(IR_READ_ONLY_TAG) || lines.iter().take(hdr_count).any(|l| l.starts_with("// idioms:"));
     let is_outline = lines.iter().skip(hdr_count).take(2)
         .any(|l| l.starts_with("// [compacted to :outline") || l.starts_with("// Auto-outlined "));
     let (mut min_keep, mut init_start, mut init_end) = (hdr_count, 1usize, file_end);
@@ -112,7 +105,7 @@ fn build_line_states(cand: &BudgetCandidate, lines: &[&str]) -> LineStates {
                 cur_end = file_end;
             } else if let Some((s, e)) = parse_slice_header(ln) {
                 (cur_line, cur_end) = (s, Some(e));
-            } else if !is_aice_metadata_line(ln) {
+            } else if !is_aice_metadata_line(ln) && !ir_body {
                 cur_line = cur_line.saturating_add(1);
             }
         }
@@ -121,34 +114,34 @@ fn build_line_states(cand: &BudgetCandidate, lines: &[&str]) -> LineStates {
     LineStates { states, file_end, min_keep: min_keep.min(lines.len()) }
 }
 
-fn trim_slot_to_bytes(cand: &BudgetCandidate, text: &str, quota: usize) -> String {
+fn trim_slot_to_bytes(rel_path: &str, header: &str, text: &str, quota: usize) -> String {
     if text.len() <= quota {
         return text.to_string();
     }
     let lines: Vec<&str> = text.lines().collect();
-    let LineStates { states, file_end, min_keep } = build_line_states(cand, &lines);
+    let LineStates { states, file_end, min_keep } = build_line_states(header, &lines);
 
     let make_footer = |kept_total: usize| -> String {
         let idx = kept_total.min(lines.len());
         let (next_ln, end_line) = states[idx];
         match end_line {
             Some(end) if next_ln <= end => {
-                format!("// ... [capped at inline limit; next: {}:L{next_ln}-L{end}]\n", cand.rel_path)
+                format!("// ... [capped at inline limit; next: {}:L{next_ln}-L{end}]\n", rel_path)
             }
             Some(_) => {
                 if let Some((s, e)) = lines.get(idx).and_then(|h| parse_slice_header(h)) {
-                    return format!("// ... [capped at inline limit; next: {}:L{s}-L{e}]\n", cand.rel_path);
+                    return format!("// ... [capped at inline limit; next: {}:L{s}-L{e}]\n", rel_path);
                 }
                 match file_end {
                     Some(fe) if next_ln <= fe => {
-                        format!("// ... [capped at inline limit; next: {}:L{next_ln}-L{fe}]\n", cand.rel_path)
+                        format!("// ... [capped at inline limit; next: {}:L{next_ln}-L{fe}]\n", rel_path)
                     }
                     _ => "// ... [capped at inline limit]\n".to_string(),
                 }
             }
             None => format!(
                 "// ... [capped at inline limit; next: {}:L{next_ln}-L{}]\n",
-                cand.rel_path, next_ln.saturating_add(150)
+                rel_path, next_ln.saturating_add(150)
             ),
         }
     };
@@ -198,19 +191,18 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
         return outcome;
     }
 
-    let mut slots: Vec<ByteSlot> = outcome
-        .included_indices
-        .iter()
-        .map(|&idx| {
-            let cand = &items[idx];
-            ByteSlot {
-                orig_idx: idx,
-                current: cand.emitted.clone(),
-                outline: usable_outline_block(cand),
-                compacted: false,
-            }
-        })
-        .collect();
+    let mut slots: Vec<ByteSlot> =
+        outcome.included_indices.iter().map(|&idx| ByteSlot::new(idx, &items[idx])).collect();
+
+    // Phase 0: Metadata-first shedding (`// git:` -> `// also-in:` -> `// uses:`) before any code loss.
+    for pred in SHED_STAGES {
+        if joined_len(&slots) <= max_bytes {
+            break;
+        }
+        for slot in &mut slots {
+            slot.shed(pred);
+        }
+    }
 
     // Phase 1: Greedy single-file compaction (largest byte savings among overflowing slots)
     // so smaller files within their fair byte share ALWAYS stay 100% FULL.
@@ -240,7 +232,7 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
             break;
         }
         if let Some(ol) = slots[idx].outline.take() {
-            slots[idx].current = ol;
+            slots[idx].current = format!("{}{ol}", slots[idx].header);
             slots[idx].compacted = true;
             outcome.any_compacted = true;
         }
@@ -255,7 +247,13 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
         for (slot, quota) in slots.iter_mut().zip(quotas) {
             if slot.current.len() > quota {
                 let cand = &items[slot.orig_idx];
-                slot.current = trim_slot_to_bytes(cand, &slot.current, quota);
+                slot.current = match cand.native_alt.as_deref().filter(|_| !slot.compacted) {
+                    Some(native) => {
+                        let hdr = slot.header.replacen(IR_READ_ONLY_TAG, "", 1);
+                        trim_slot_to_bytes(&cand.rel_path, &hdr, &format!("{hdr}{native}"), quota)
+                    }
+                    None => trim_slot_to_bytes(&cand.rel_path, &slot.header, &slot.current, quota),
+                };
                 outcome.any_truncated = true;
             }
         }

@@ -96,6 +96,7 @@ pub(crate) fn render_pack_with_session(
             is_expanded: t.is_expanded,
             synthetic_module_line: (s.lang != LanguageId::PlainText && s.lang != LanguageId::Aice)
                 .then(|| format!("module {}", s.lang.canonical_name())),
+            native_alt: s.native_alt.clone(),
         })
         .collect();
     let caller_paths: Vec<String> = topo.caller_hits.iter().map(|h| h.caller_path.clone()).collect();
@@ -118,7 +119,9 @@ pub(crate) fn render_pack_with_session(
     if reserved_stats && outcome.included_indices.is_empty() {
         outcome = apply_water_fill_budget(&candidates, max_tokens, topo_prio);
     }
-    let inline_cap = resolve_inline_cap(governed.surface(), op, candidates.len(), has_explicit_selectors);
+    let single_explicit_slice = rendered.len() == 1
+        && rendered.iter().all(|(t, _)| has_sel(t) && t.spec.selectors.len() == 1 && !matches!(t.spec.selectors[0], TargetSelector::Regex(_)));
+    let inline_cap = resolve_inline_cap(governed.surface(), op, candidates.len(), has_explicit_selectors, single_explicit_slice);
     if let Some(cap_bytes) = inline_cap {
         outcome = greedy_cap_bundle_to_bytes(&candidates, outcome, cap_bytes, topo_prio);
     }

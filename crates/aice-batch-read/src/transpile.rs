@@ -2,7 +2,7 @@ use std::path::Path;
 
 use aice_aice_ir::ir::{AiceItem, AiceModule, TranspileOpts};
 use aice_aice_ir::printer::{print_aice_guarded_detailed, print_aice_with_opts};
-use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome, ir_quality_guard_with};
+use aice_aice_ir::{AiceTranspiler, DefaultAiceTranspiler, TranspileOutcome, ir_emit_gate_assembled_with};
 use aice_ast_engine::EngineRegistry;
 use aice_lang_registry::{
     AdapterLookup, AstSlice, LanguageId, OutlineView, ParsedTree, SymbolNode, detect_language,
@@ -134,7 +134,7 @@ pub(crate) fn transpile_slice_aice_detailed(req: &SliceTranspileReq<'_>) -> (Str
             if res.ir_blocks > 0
                 && !res.text.trim().is_empty()
                 && preserves_call_args_text(&req.slice.content, &res.text)
-                && ir_quality_guard_with(&req.slice.content, body, count_cl100k_exact)
+                && ir_emit_gate_assembled_with(&req.slice.content, body, count_cl100k_exact)
             {
                 return (res.text, true);
             }

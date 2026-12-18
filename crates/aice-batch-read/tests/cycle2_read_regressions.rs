@@ -78,7 +78,7 @@ fn p04_compact_outline_strips_inline_bodies_and_compresses_real_files() {
     rs.push_str(
         "    pub fn calc_summary(&self, factor: i64) -> i64 {\n        let base = self.cents * factor;\n        base + factor * 2\n    }\n",
     );
-    for i in 1..=45 {
+    for i in 1..=105 { // Step 22_01: > 300L auto-outline threshold
         rs.push_str(&format!(
             "    pub fn calc_metric_{i}(&self, factor: i64) -> i64 {{ let base = self.cents * factor + {i}; base + factor * 2 }}\n"
         ));
@@ -325,17 +325,21 @@ fn step07_greedy_byte_budget_keeps_smaller_file_full_and_caps_single_mcp_full_wi
     assert!(!single_full.emitted_output.contains("// [compacted to :outline"), "must NOT downgrade single full:true to outline");
     assert!(single_full.emitted_output.contains("src/big.rs:L"), "must include continuation line-range hint");
 
-    // 3. Single-file MCP explicit :L1-L220 slice > 10KB MUST cap <= DEFAULT_MCP_MULTI_BYTE_BUDGET with continuation hint
+    // 3. Step 22_01 (Prop #4a): single-file explicit :L1-L220 slice is exempt from multi-file 8,800 B cap;
+    //    multi-file explicit batch MUST still cap <= DEFAULT_MCP_MULTI_BYTE_BUDGET!
     let single_slice = ws.run_read(vec!["src/big.rs:L1-L220"], OutputSurface::Mcp, false);
     assert_eq!(single_slice.exit_code, 0);
-    assert!(
-        single_slice.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET,
-        "single-file MCP :L slice exceeded inline safety cap {}: {}B",
-        DEFAULT_MCP_MULTI_BYTE_BUDGET,
-        single_slice.emitted_output.len()
-    );
     assert!(single_slice.emitted_output.contains("pub fn route_handler_0("));
     assert!(!single_slice.emitted_output.contains("// [compacted to :outline"));
+    assert!(!single_slice.emitted_output.contains("capped at inline limit"), "single-file explicit slice must be exempt:\n{}", single_slice.emitted_output);
+    let multi_slice = ws.run_read(vec!["src/big.rs:L1-L220", "src/small.rs:L1-L40"], OutputSurface::Mcp, false);
+    assert_eq!(multi_slice.exit_code, 0);
+    assert!(
+        multi_slice.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        "multi-file MCP explicit batch exceeded inline safety cap {}: {}B",
+        DEFAULT_MCP_MULTI_BYTE_BUDGET,
+        multi_slice.emitted_output.len()
+    );
 }
 
 #[test]

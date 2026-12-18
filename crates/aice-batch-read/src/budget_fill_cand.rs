@@ -7,6 +7,8 @@ pub struct BudgetCandidate {
     pub outline_text: String,
     pub is_expanded: bool,
     pub synthetic_module_line: Option<String>,
+    /// Native body with disk-line anchors when `emitted` is IR/idiom-compressed (honest cap cursors).
+    pub native_alt: Option<String>,
 }
 
 pub(crate) struct ActiveSlot {
