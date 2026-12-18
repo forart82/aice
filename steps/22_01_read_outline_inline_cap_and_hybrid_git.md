@@ -1,0 +1,31 @@
+# Step 22_01: Read Auto-Outline Cutoff (`> 300L`), Honest Inline Cap & Rule 6 Hybrid Git Parity
+- **Type:** Child (Parent: 22)
+- **SSOT Target:** `SPEC.md` §§1–4 (Rule 1 Turn-First, Rule 6 4Q + Hybrid Git, Rule 11 `8,800 B` MCP inline cap)
+- **Owner / Scope:** `read-ir` (`crates/aice-batch-read/**`)
+- **Concrete Implementation Targets (Verified at `42b5fa1`):**
+  1. **Prop #1 — Raise Auto-Outline Cutoff `> 120L` -> `> 300L` (`crates/aice-batch-read/src/render_single.rs:144-168`):**
+     - Change `total_lines > 120` (`render_single.rs:147`) to `total_lines > 300` so normal modular files (`<= 300L`, matching Rule 9's module ceiling) are delivered in full in Turn 1 without triggering needless outline -> re-read round-trips (fixing `HO19`/`HO22` turn inflation).
+     - Clean up/reconcile `focused_single` (`render_single.rs:153`, which currently checks `total_lines <= 250` and would otherwise become dead/unreachable when `total_lines > 300` gates the block) so strict Clippy `-W dead_code` stays warning-free.
+  2. **Prop #4a — Strict Rule 11 `8,800 B` Inline Cap Hardening (`crates/aice-batch-read/src/inline_cap.rs:18,107-120,249-280`, `crates/aice-batch-read/src/renderer.rs:82-125`):**
+     - **Fix IR-line cursor drift (`inline_cap.rs:107-120`):** `build_line_states` currently increments `cur_line += 1` per emitted non-metadata line (`:115-117`), which counts IR lines instead of real disk lines whenever an AICE IR body compresses multi-line constructs. Update non-outline line tracking to honor embedded `# [Lstart-Lend]` / `# [L<n>]` / `// [Lstart-Lend]` disk-line anchors (reusing `parse_range_tag` / `parse_single_line_tag` at `:52-81`) so `next: <file>:Lx-Ly` continuation cursors ALWAYS reference authentic disk line numbers.
+     - **Exempt single-file explicit selectors (`inline_cap.rs:18`):** In `resolve_inline_cap`, exempt single-file explicit `:Lstart-Lend` / `:Symbol` reads (`cand_count == 1 && has_explicit_selectors`) from the multi-file `8,800 B` cap while preserving the `8,800 B` cap on multi-file MCP batches (`cand_count > 1`) and single-file `op.full` reads (and remaining compatible with existing MCP multi-slice / single-file contracts).
+     - **Shed optional 4Q metadata BEFORE truncating code lines (`inline_cap.rs:249-262`):** When a bundle exceeds `max_bytes`, shed optional enrichment lines in strict priority order — `// git:` (and indented `//   N. ...` history lines) -> `// also-in:` -> `// uses:` / `// used-by:` — before line-truncating code bodies. Keep `inline_cap.rs <= 300L` (currently `282L`; extract a small sibling helper if needed).
+  3. **Prop #5 — Rule 6 Hybrid Git Parity (`crates/aice-batch-read/src/read_enrich.rs:127-189`, `crates/aice-batch-read/src/context_frame.rs:156-164`):**
+     - Keep `// git:` on `aice search` (including `Full` and `Compact` top-5 search hits).
+     - On `aice read`, emit `// git:` ONLY for high-churn (`file_churn_30d >= 2` commits) or dirty (`report.latest.dirty`) files — eliminating 1-commit clean `// git:` token noise on quiet files while retaining expanded `git log -L` history (`>= HIGH_CHURN_THRESHOLD`, currently `3` at `git_meta.rs:19`) on focused high-churn single-symbol reads and `0` git spawns in non-git workspaces.
+     - Reconcile existing test `crates/aice-batch-read/tests/step15_context_frame_and_enrich.rs:687-688` (which currently asserts `// git: ` on a 1-commit clean `read`).
+- **TDD (No Mocking Data):**
+  - Author adversarial tests in `crates/aice-batch-read/tests/step22_read_ir.rs` using real source files and real `git init` / `git commit` temp repositories:
+    1. **Auto-outline boundary (`> 300L`):** Real `121L`, `250L`, and `300L` files return full code without auto-outlining; real `301L+` multi-symbol file (>1,000 B savings) auto-outlines cleanly.
+    2. **IR-line cursor drift disproof:** Real file rendered in IR with multi-line collapsed blocks capped below full size; assert `next: <file>:Lx-Ly` points to the exact remaining disk line (never an IR line index) and re-reading `:Lx-Ly` recovers the exact omitted code with zero lost or duplicated lines.
+    3. **Single-file explicit selector exemption vs multi-file `8,800 B` cap:** Real single-file MCP `:L1-L260` / `:BigSymbol` read (`> 8,800 B`) is NOT truncated by multi-file cap; real 2+ file MCP batch (`> 8,800 B`) stays `<= 8,800 B` (Rule 11 negative gate).
+    4. **Metadata-first shedding:** Real multi-file bundle overflowing `8,800 B` by ~200–500 B sheds `// git:` -> `// also-in:` -> `// uses:` in exact priority order so 100% of code lines survive before any code truncation occurs; when still overflowing, code trims cleanly inside `8,800 B`.
+    5. **Rule 6 Hybrid Git parity:** Real temp git repo with (a) 1-commit clean file (`read` omits `// git:`, `search` keeps `// git:`), (b) 1-commit dirty working-tree file (`read` emits `// git:`), (c) 2-commit high-churn file (`read` emits `// git:`), (d) `>= 3`-commit focused symbol (`read` expands multi-line history), and (e) non-git directory (`0` `// git:` lines, `0` errors).
+- **BDD / HEBAR (No Mocking Data):**
+  - `cargo test -p aice-batch-read --release` (`0` failures), `python3 tools/check_line_limits.py` (`<= 300L`), strict Clippy (`-D warnings -W dead_code -W unused_imports -W unreachable_pub`), plus Step `22_07` opaque-box E2E and live Tier C runs.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Raising auto-outline from `120L -> 300L` increases single-call payload bytes on `121–300L` files in exchange for eliminating 2-turn outline+reread round-trips; net `Q(S)` gain vs Turn-1 byte overhead must be proven empirically in `22_07` across `HO16–HO26` and `HO01–HO15`.
+  - Exempting single-file explicit `:L`/`:Symbol` reads from the multi-file `8,800 B` cap assumes host MCP clients handle large single explicit slices (note Step 03/04 `agy` `>10KB` silent `0B` drop risk on multi-slice batches — multi-file batches remain strictly `<= 8,800 B` and must be verified live in `22_07`).
+  - `aice-batch-read` callers using `inline_cap.rs` (`282L`) and `context_frame.rs` (`283L`) are close to `300L` and must remain strictly `<= 300L`.
+- **Verified Result:** `Planned / In Progress` — specification authored at `42b5fa1`; not yet implemented or tested.
