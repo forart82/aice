@@ -870,3 +870,197 @@ fn zero_new_flags_14_subcommands_and_strict_2_tool_mcp_schema() {
         "aice_splice MCP schema must lock exact slim 6-key contract"
     );
 }
+
+fn extract_fn_body<'a>(src: &'a str, marker: &str) -> &'a str {
+    let start = src
+        .find(marker)
+        .unwrap_or_else(|| panic!("missing function marker '{marker}'"));
+    let open = src[start..]
+        .find('{')
+        .map(|i| start + i)
+        .unwrap_or_else(|| panic!("missing opening brace for '{marker}'"));
+    let mut depth = 0usize;
+    for (idx, ch) in src[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &src[open..=open + idx];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unclosed function body for '{marker}'");
+}
+
+#[test]
+fn rule08_typestate_spine_no_shortcuts_and_authorize_before_exec() {
+    let root = workspace_root();
+
+    // 1. Negative gate: forbid dummy AdminAction::Version outside real `version` command.
+    let mut rs_files = Vec::new();
+    for entry in fs::read_dir(root.join("crates")).expect("read crates").flatten() {
+        collect_rs_files(&entry.path().join("src"), &mut rs_files);
+    }
+    let allowed_version_files = [
+        "crates/aice-governance/src/ops.rs",
+        "crates/aice-pipeline/src/admin_flow.rs",
+        "crates/aice-cli/src/cmd_admin.rs",
+    ];
+    for path in &rs_files {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let norm = normalize_ws(&strip_comments(
+            &fs::read_to_string(path).expect("read source"),
+        ));
+        if norm.contains("AdminAction::Version") {
+            assert!(
+                allowed_version_files.contains(&rel.as_str()),
+                "Forbidden dummy AdminAction::Version usage in {rel}; use a dedicated AdminAction variant"
+            );
+        }
+    }
+    // Verify cmd_admin.rs only uses AdminAction::Version inside run_version.
+    let cmd_admin = normalize_ws(&strip_comments(
+        &fs::read_to_string(root.join("crates/aice-cli/src/cmd_admin.rs")).expect("cmd_admin"),
+    ));
+    assert_eq!(
+        cmd_admin.matches("AdminAction::Version").count(),
+        1,
+        "cmd_admin.rs must use AdminAction::Version strictly once (in run_version)"
+    );
+    assert!(
+        extract_fn_body(&cmd_admin, "fn run_version").contains("AdminAction::Version"),
+        "cmd_admin.rs AdminAction::Version must belong to run_version"
+    );
+
+    // 2. cmd_verify.rs: AdminAction::Verify + authorize_admin BEFORE execute_command + Executed->MeteredOutput->StdoutWriter::emit.
+    let cmd_verify = normalize_ws(&strip_comments(
+        &fs::read_to_string(root.join("crates/aice-cli/src/cmd_verify.rs")).expect("cmd_verify"),
+    ));
+    let verify_body = extract_fn_body(&cmd_verify, "fn run_verify");
+    assert!(
+        verify_body.contains("AdminAction::Verify"),
+        "run_verify must authorize with AdminAction::Verify"
+    );
+    assert!(
+        !verify_body.contains("AdminAction::Version"),
+        "run_verify must not use dummy AdminAction::Version"
+    );
+    let verify_auth = verify_body
+        .find("authorize_admin(")
+        .expect("run_verify must call authorize_admin");
+    let verify_exec = verify_body
+        .find("execute_command(")
+        .expect("run_verify must call execute_command");
+    assert!(
+        verify_auth < verify_exec,
+        "run_verify must call authorize_admin BEFORE execute_command"
+    );
+    assert!(
+        verify_body.contains("PipelineResult::seal_verify_executed")
+            && verify_body.contains("meter_and_seal(")
+            && verify_body.contains("StdoutWriter::emit("),
+        "run_verify must seal via PipelineResult<Executed> -> meter_and_seal -> StdoutWriter::emit"
+    );
+
+    // 3. cmd_doctor.rs: AdminAction::Doctor + authorize_admin BEFORE collect_doctor_report + Executed->MeteredOutput->StdoutWriter::emit.
+    let cmd_doctor = normalize_ws(&strip_comments(
+        &fs::read_to_string(root.join("crates/aice-cli/src/cmd_doctor.rs")).expect("cmd_doctor"),
+    ));
+    let doctor_body = extract_fn_body(&cmd_doctor, "fn run_doctor");
+    assert!(
+        doctor_body.contains("AdminAction::Doctor"),
+        "run_doctor must authorize with AdminAction::Doctor"
+    );
+    assert!(
+        !doctor_body.contains("AdminAction::Version"),
+        "run_doctor must not use dummy AdminAction::Version"
+    );
+    let doctor_auth = doctor_body
+        .find("authorize_admin(")
+        .expect("run_doctor must call authorize_admin");
+    let doctor_exec = doctor_body
+        .find("collect_doctor_report(")
+        .expect("run_doctor must call collect_doctor_report");
+    assert!(
+        doctor_auth < doctor_exec,
+        "run_doctor must call authorize_admin BEFORE collect_doctor_report"
+    );
+    assert!(
+        doctor_body.contains("PipelineResult::seal_doctor_executed")
+            && doctor_body.contains("meter_and_seal(")
+            && doctor_body.contains("StdoutWriter::emit("),
+        "run_doctor must seal via PipelineResult<Executed> -> meter_and_seal -> StdoutWriter::emit"
+    );
+
+    // 4. hook_flow.rs & writer.rs: zero raw-to-stdout emit_hook_json bypass; full 5-stage spine.
+    let writer = normalize_ws(&strip_comments(
+        &fs::read_to_string(root.join("crates/aice-pipeline/src/writer.rs")).expect("writer"),
+    ));
+    assert!(
+        !writer.contains("emit_hook_json"),
+        "writer.rs must not expose raw-to-stdout bypass StdoutWriter::emit_hook_json"
+    );
+    let hook_flow = normalize_ws(&strip_comments(
+        &fs::read_to_string(root.join("crates/aice-pipeline/src/hook_flow.rs")).expect("hook_flow"),
+    ));
+    let hook_body = extract_fn_body(&hook_flow, "fn run_agents_hook");
+    assert!(
+        hook_body.contains("AdminAction::Hook"),
+        "run_agents_hook must authorize with AdminAction::Hook"
+    );
+    let hook_auth = hook_body
+        .find("authorize_admin(")
+        .expect("run_agents_hook must call authorize_admin");
+    let hook_exec = hook_body
+        .find("execute_admin(")
+        .expect("run_agents_hook must call execute_admin");
+    assert!(
+        hook_auth < hook_exec,
+        "run_agents_hook must authorize BEFORE executing hook"
+    );
+    assert!(
+        hook_body.contains("meter_and_seal(") && hook_body.contains("StdoutWriter::emit("),
+        "run_agents_hook must emit via meter_and_seal -> StdoutWriter::emit"
+    );
+    assert!(
+        !hook_flow.contains("emit_hook_json"),
+        "hook_flow.rs must not call emit_hook_json"
+    );
+
+    // 5. All CLI and MCP execution entrypoints authorize before executing and emit only via spine.
+    for (rel, fn_marker, auth_call, exec_call, emit_call) in [
+        ("crates/aice-cli/src/cmd_read.rs", "fn run_read", "authorize(", "execute_read(", "StdoutWriter::emit(meter_and_seal("),
+        ("crates/aice-cli/src/cmd_discover.rs", "fn run_find", "authorize(", "execute_find(", "StdoutWriter::emit(meter_and_seal("),
+        ("crates/aice-cli/src/cmd_discover.rs", "fn run_search", "authorize(", "execute_search(", "StdoutWriter::emit(meter_and_seal("),
+        ("crates/aice-cli/src/cmd_write.rs", "fn run_write", "authorize(", "execute_write(", "StdoutWriter::emit("),
+        ("crates/aice-cli/src/cmd_admin.rs", "fn run_admin", "authorize_admin(", "execute_admin(", "StdoutWriter::emit(meter_and_seal("),
+        ("crates/aice-cli/src/mcp_map_read.rs", "fn handle_read_with_session", "authorize(", "execute_read_with_session(", "StdoutWriter::emit_mcp_tool_result(meter_and_seal("),
+        ("crates/aice-cli/src/mcp_map_write.rs", "fn handle_write", "authorize(", "execute_write(", "StdoutWriter::emit_mcp_tool_result("),
+    ] {
+        let src = normalize_ws(&strip_comments(
+            &fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}")),
+        ));
+        let body = extract_fn_body(&src, fn_marker);
+        let auth_pos = body
+            .find(auth_call)
+            .unwrap_or_else(|| panic!("{rel} ({fn_marker}) missing {auth_call}"));
+        let exec_pos = body
+            .find(exec_call)
+            .unwrap_or_else(|| panic!("{rel} ({fn_marker}) missing {exec_call}"));
+        assert!(
+            auth_pos < exec_pos,
+            "{rel} ({fn_marker}) must call {auth_call} BEFORE {exec_call}"
+        );
+        assert!(
+            body.contains(emit_call),
+            "{rel} ({fn_marker}) must emit via {emit_call}"
+        );
+    }
+}

@@ -50,6 +50,31 @@ pub fn meter_and_seal_to(
         OutputSurface::Mcp => "mcp",
     };
     let exit_code = exec.exit_code();
+    if exec.verify_error_on_nonzero() && exit_code != 0 {
+        let err_msg = if !exec.stderr_payload().trim().is_empty() {
+            exec.stderr_payload()
+        } else if !exec.emitted_payload().trim().is_empty() {
+            exec.emitted_payload()
+        } else {
+            exec.raw_baseline_payload()
+        };
+        let msg = if err_msg.trim().is_empty() {
+            "aice verify command exited non-zero"
+        } else {
+            err_msg
+        };
+        record_error_event(&RecordTelemetryErrorInput {
+            target_path: None,
+            project_root: Some(exec.project_root()),
+            file_path: Some(exec.file_label()),
+            operation: "verify",
+            surface: surface_label,
+            agent: None,
+            error_message: msg,
+            wasted_input_tokens: None,
+            explicit_telemetry_path,
+        });
+    }
     let summary = if exit_code != 0 && exec.record_ledger() {
         let err_msg = if exec.stderr_payload().is_empty() {
             exec.emitted_payload()
@@ -164,62 +189,15 @@ pub fn seal_verify_output(
     stderr_payload: String,
     exit_code: i32,
 ) -> MeteredOutput {
-    let project_root = governed.project_root();
-    let surface_label = match governed.surface() {
-        OutputSurface::Cli => "cli",
-        OutputSurface::Mcp => "mcp",
-    };
-    if exit_code != 0 {
-        let err_msg = if !stderr_payload.trim().is_empty() {
-            stderr_payload.as_str()
-        } else if !emitted_payload.trim().is_empty() {
-            emitted_payload.as_str()
-        } else {
-            raw_combined
-        };
-        let msg = if err_msg.trim().is_empty() {
-            "aice verify command exited non-zero"
-        } else {
-            err_msg
-        };
-        record_error_event(&RecordTelemetryErrorInput {
-            target_path: None,
-            project_root: Some(project_root),
-            file_path: Some(cmd_label),
-            operation: "verify",
-            surface: surface_label,
-            agent: None,
-            error_message: msg,
-            wasted_input_tokens: None,
-            explicit_telemetry_path: None,
-        });
-    }
-    let summary = meter_rich_payload(&TelemetryRichInput {
-        project_root,
-        file_label: cmd_label,
-        op_kind: TelemetryOpKind::Context,
-        surface_label,
-        raw_baseline: raw_combined,
-        emitted_payload: &emitted_payload,
-        realistic_native_payload: Some(raw_combined),
-        multi_files: &[],
-        language: Some("Verify"),
-        agent: None,
-        is_search_mode: false,
-        preserved_trivia_tokens: 0,
-        wasted_input_tokens: None,
-        explicit_telemetry_path: None,
-        record_ledger: exit_code == 0,
-        should_meter_bpe: true,
-    })
-    .summary;
-    MeteredOutput {
-        _sealed: (),
-        stdout_payload: emitted_payload,
+    let executed = PipelineResult::seal_verify_executed(
+        governed,
+        cmd_label.to_string(),
+        raw_combined.to_string(),
+        emitted_payload,
         stderr_payload,
         exit_code,
-        summary,
-    }
+    );
+    meter_and_seal(executed)
 }
 
 pub fn record_failure_for_cli(

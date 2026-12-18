@@ -106,6 +106,6 @@ impl PipelineExecutor for DefaultPipelineExecutor {
         &self,
         req: PipelineRequest<AdminGoverned, AdminOp>,
     ) -> Result<PipelineResult<Executed>, PipelineError> {
-        admin_flow::run(req.state(), req.op())
+        admin_flow::run(req.state(), req.op(), req.cwd())
     }
 }

@@ -3,10 +3,14 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aice_governance::{
-    HookMode, HookRunOptions, evaluate_hook_stdin, format_hook_output_json,
+    AdminAction, AdminGoverned, AdminOp, HookMode, HookRunOptions, OutputSurface, PipelineRequest,
+    authorize_admin, evaluate_hook_stdin, format_hook_output_json,
 };
-use aice_telemetry::{RoutingEvent, record_hook_routing_event};
+use aice_telemetry::{RoutingEvent, TelemetryOpKind, record_hook_routing_event};
 
+use crate::executor::{DefaultPipelineExecutor, PipelineExecutor};
+use crate::seal::meter_and_seal;
+use crate::state::{Executed, PipelineError, PipelineResult};
 use crate::writer::StdoutWriter;
 
 const MAX_HOOK_STDIN_BYTES: u64 = 4 * 1024 * 1024;
@@ -66,11 +70,77 @@ pub fn run_hook_from_str(
     format_hook_output_json(&outcome)
 }
 
-pub fn run_agents_hook(cwd: &Path, mode: HookMode, agent_hint: Option<&str>) -> i32 {
+pub(crate) fn execute_hook_with_stdin(
+    governed: &AdminGoverned,
+    cwd: &Path,
+    mode: HookMode,
+    agent_hint: Option<&str>,
+    raw_stdin: &str,
+) -> PipelineResult<Executed> {
+    let mut out = run_hook_from_str(raw_stdin, cwd, mode, agent_hint);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    PipelineResult::seal_admin_with_stderr(
+        governed,
+        TelemetryOpKind::Admin,
+        "<hook>".to_string(),
+        String::new(),
+        out,
+        String::new(),
+        0,
+        false,
+        false,
+    )
+}
+
+pub(crate) fn execute_hook(
+    governed: &AdminGoverned,
+    cwd: &Path,
+    mode: HookMode,
+    agent_hint: Option<&str>,
+) -> PipelineResult<Executed> {
     let mut raw = String::new();
     let _ = std::io::stdin()
         .take(MAX_HOOK_STDIN_BYTES)
         .read_to_string(&mut raw);
-    let out = run_hook_from_str(&raw, cwd, mode, agent_hint);
-    StdoutWriter::emit_hook_json(&out)
+    execute_hook_with_stdin(governed, cwd, mode, agent_hint, &raw)
+}
+
+pub fn execute_hook_from_str(
+    req: PipelineRequest<AdminGoverned, AdminOp>,
+    raw_stdin: &str,
+) -> Result<PipelineResult<Executed>, PipelineError> {
+    match req.op().action {
+        AdminAction::Hook { mode, ref agent } => Ok(execute_hook_with_stdin(
+            req.state(),
+            req.cwd(),
+            mode,
+            agent.as_deref(),
+            raw_stdin,
+        )),
+        _ => Err(PipelineError::Execution(
+            "execute_hook_from_str requires AdminAction::Hook".to_string(),
+        )),
+    }
+}
+
+pub fn run_agents_hook(cwd: &Path, mode: HookMode, agent_hint: Option<&str>) -> i32 {
+    let req = PipelineRequest::new(
+        AdminOp {
+            action: AdminAction::Hook {
+                mode,
+                agent: agent_hint.map(str::to_string),
+            },
+        },
+        cwd.to_path_buf(),
+        OutputSurface::Cli,
+    );
+    let Ok(gov) = authorize_admin(req) else {
+        return 1;
+    };
+    match DefaultPipelineExecutor.execute_admin(gov) {
+        Ok(res) => StdoutWriter::emit(meter_and_seal(res)),
+        Err(_) => 1,
+    }
 }

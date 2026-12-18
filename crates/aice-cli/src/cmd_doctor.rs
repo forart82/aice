@@ -5,8 +5,8 @@ use aice_governance::{
     AdminAction, AdminOp, AgentSetupOptions, OutputSurface, PipelineRequest, authorize_admin,
     escape_json_str, find_project_root, get_agents_status, load_config_checked,
 };
-use aice_pipeline::{StdoutWriter, seal_verify_output};
-use aice_telemetry::{RoutingHealthSummary, check_routing_ledger_health, with_suppressed_telemetry};
+use aice_pipeline::{PipelineResult, StdoutWriter, meter_and_seal};
+use aice_telemetry::{RoutingHealthSummary, check_routing_ledger_health};
 
 use crate::cli::CliParseError;
 pub use crate::cmd_doctor_checks::{
@@ -89,14 +89,12 @@ pub(crate) fn parse_doctor_args(args: &[String]) -> Result<DoctorOp, CliParseErr
 }
 
 pub(crate) fn run_doctor(op: DoctorOp, cwd: &Path) -> i32 {
+    let req = PipelineRequest::new(AdminOp { action: AdminAction::Doctor }, cwd.to_path_buf(), OutputSurface::Cli);
+    let Ok(gov) = authorize_admin(req) else { return 1; };
     let report = collect_doctor_report(cwd);
     let rendered = if op.json { render_doctor_json(&report) } else { render_doctor_text(&report) };
-    let req = PipelineRequest::new(AdminOp { action: AdminAction::Version }, cwd.to_path_buf(), OutputSurface::Cli);
-    let Ok(gov) = authorize_admin(req) else { return 1; };
-    let sealed = with_suppressed_telemetry(|| {
-        seal_verify_output(gov.state(), "<doctor>", "", rendered, String::new(), report.exit_code)
-    });
-    StdoutWriter::emit(sealed)
+    let executed = PipelineResult::seal_doctor_executed(gov.state(), rendered, String::new(), report.exit_code);
+    StdoutWriter::emit(meter_and_seal(executed))
 }
 
 pub fn collect_doctor_report(cwd: &Path) -> DoctorReport {

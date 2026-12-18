@@ -12,6 +12,7 @@ use crate::state::{Executed, PipelineError, PipelineResult};
 pub(crate) fn run(
     governed: &AdminGoverned,
     op: &AdminOp,
+    cwd: &std::path::Path,
 ) -> Result<PipelineResult<Executed>, PipelineError> {
     match &op.action {
         AdminAction::Version => Ok(seal_simple(
@@ -31,6 +32,15 @@ pub(crate) fn run(
             crate::help_text::render_subcommand_help(cmd),
             String::new(),
             0,
+        )),
+        AdminAction::Verify | AdminAction::Doctor => Err(PipelineError::Execution(
+            "verify and doctor execute via their CLI entrypoints".to_string(),
+        )),
+        AdminAction::Hook { mode, agent } => Ok(crate::hook_flow::execute_hook(
+            governed,
+            cwd,
+            *mode,
+            agent.as_deref(),
         )),
         AdminAction::Enable {
             dir,

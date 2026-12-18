@@ -24,6 +24,7 @@ pub struct Executed {
     preserved_trivia_tokens: usize,
     wasted_input_tokens: Option<usize>,
     write_wire_payloads: Option<(String, String)>,
+    verify_error_on_nonzero: bool,
 }
 
 impl Executed {
@@ -50,6 +51,7 @@ impl Executed {
             .as_ref()
             .map(|(nw, aw)| (nw.as_str(), aw.as_str()))
     }
+    pub(crate) fn verify_error_on_nonzero(&self) -> bool { self.verify_error_on_nonzero }
     pub(crate) fn into_streams(self) -> (String, String) {
         (self.emitted_payload, self.stderr_payload)
     }
@@ -65,6 +67,7 @@ pub(crate) struct SealRichMeta {
     pub(crate) preserved_trivia_tokens: usize,
     pub(crate) wasted_input_tokens: Option<usize>,
     pub(crate) write_wire_payloads: Option<(String, String)>,
+    pub(crate) verify_error_on_nonzero: bool,
 }
 
 #[derive(Debug)]
@@ -128,6 +131,53 @@ impl PipelineResult<Executed> {
         )
     }
 
+    pub fn seal_verify_executed(
+        governed: &AdminGoverned,
+        cmd_label: String,
+        raw_combined: String,
+        emitted_payload: String,
+        stderr_payload: String,
+        exit_code: i32,
+    ) -> Self {
+        Self::seal_parts(
+            governed.project_root().to_path_buf(),
+            governed.surface(),
+            TelemetryOpKind::Context,
+            cmd_label,
+            raw_combined.clone(),
+            emitted_payload,
+            exit_code,
+            exit_code == 0,
+            true,
+            SealRichMeta {
+                stderr_payload,
+                realistic_native_payload: Some(raw_combined),
+                language: Some("Verify".to_string()),
+                verify_error_on_nonzero: true,
+                ..SealRichMeta::default()
+            },
+        )
+    }
+
+    pub fn seal_doctor_executed(
+        governed: &AdminGoverned,
+        emitted_payload: String,
+        stderr_payload: String,
+        exit_code: i32,
+    ) -> Self {
+        Self::seal_admin_with_stderr(
+            governed,
+            TelemetryOpKind::Admin,
+            "<doctor>".to_string(),
+            String::new(),
+            emitted_payload,
+            stderr_payload,
+            exit_code,
+            false,
+            false,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn seal_parts(
         project_root: PathBuf,
@@ -161,6 +211,7 @@ impl PipelineResult<Executed> {
                 preserved_trivia_tokens: meta.preserved_trivia_tokens,
                 wasted_input_tokens: meta.wasted_input_tokens,
                 write_wire_payloads: meta.write_wire_payloads,
+                verify_error_on_nonzero: meta.verify_error_on_nonzero,
             },
         }
     }

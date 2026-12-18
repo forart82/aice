@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use aice_governance::{
     AdminAction, AdminOp, GovernanceError, OutputSurface, PipelineRequest, authorize_admin,
-    find_project_root, load_config_checked,
+    load_config_checked,
 };
-use aice_pipeline::{StdoutWriter, seal_verify_output};
+use aice_pipeline::{PipelineResult, StdoutWriter, meter_and_seal};
 use aice_telemetry::{RecordTelemetryErrorInput, record_error_event};
 
 pub use crate::cmd_verify_args::{
@@ -161,8 +161,20 @@ fn execute_command(
 }
 
 pub(crate) fn run_verify(op: VerifyOp, cwd: &Path) -> i32 {
-    let root = find_project_root(cwd);
-    match load_config_checked(&root) {
+    let gov_req = PipelineRequest::new(
+        AdminOp { action: AdminAction::Verify },
+        cwd.to_path_buf(),
+        OutputSurface::Cli,
+    );
+    let gov = match authorize_admin(gov_req) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let root = gov.state().project_root();
+    match load_config_checked(root) {
         Ok(cfg) if !cfg.enabled => {
             eprintln!("{}", GovernanceError::Disabled);
             return 1;
@@ -192,7 +204,7 @@ pub(crate) fn run_verify(op: VerifyOp, cwd: &Path) -> i32 {
             eprintln!("error: {err_msg}");
             record_error_event(&RecordTelemetryErrorInput {
                 target_path: None,
-                project_root: Some(&root),
+                project_root: Some(root),
                 file_path: Some(&short_label),
                 operation: "verify",
                 surface: "cli",
@@ -245,21 +257,13 @@ pub(crate) fn run_verify(op: VerifyOp, cwd: &Path) -> i32 {
             msg
         }
     };
-    let gov_req = PipelineRequest::new(
-        AdminOp { action: AdminAction::Version },
-        cwd.to_path_buf(),
-        OutputSurface::Cli,
-    );
-    let Ok(gov) = authorize_admin(gov_req) else {
-        return 1;
-    };
-    let sealed = seal_verify_output(
+    let executed = PipelineResult::seal_verify_executed(
         gov.state(),
-        &short_label,
-        &combined,
+        short_label,
+        combined,
         compacted,
         String::new(),
         res.exit_code,
     );
-    StdoutWriter::emit(sealed)
+    StdoutWriter::emit(meter_and_seal(executed))
 }

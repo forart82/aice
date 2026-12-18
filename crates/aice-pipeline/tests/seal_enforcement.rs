@@ -631,7 +631,7 @@ fn step17_seal_verify_output_requires_admin_governed_token() {
 
     let dir = make_temp_project("seal_verify_token", true);
     let admin_req = PipelineRequest::new(
-        AdminOp { action: AdminAction::Version },
+        AdminOp { action: AdminAction::Verify },
         dir.clone(),
         OutputSurface::Cli,
     );
