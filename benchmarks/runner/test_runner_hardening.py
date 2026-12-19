@@ -2911,6 +2911,93 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(cfg_path.stat().st_mode), 0o600)
             self.assertEqual((schema_dir / "aice_read.json").read_bytes(), stale_read)
 
+    def test_mcp_state_guard_cli_mode_strips_stale_aice_and_restores_host_bytes(self) -> None:
+        import os  # noqa: PLC0415
+        import stat  # noqa: PLC0415
+        import arms  # noqa: PLC0415
+        import config  # noqa: PLC0415
+
+        aice_bin = config.resolve_aice_bin().resolve()
+        with tempfile.TemporaryDirectory(prefix="aice_mcp_guard_cli_iso_") as td:
+            root = Path(td)
+            cfg_path = root / "config" / "mcp_config.json"
+            schema_dir = root / "antigravity-cli" / "mcp" / "aice"
+            lock_path = root / "guard.lock"
+            cfg_path.parent.mkdir(parents=True)
+            schema_dir.mkdir(parents=True)
+
+            # Host config has stale `aice` pointing at ~/.local/bin/aice (0.9.59) enabled AND disabled cases.
+            for initially_disabled in (False, True):
+                entry: dict[str, object] = {"command": "/stale/host/aice", "args": ["mcp"]}
+                if initially_disabled:
+                    entry["disabled"] = True
+                orig_cfg_bytes = json.dumps(
+                    {
+                        "mcpServers": {
+                            "aice": entry,
+                            "context7": {"command": "node", "args": ["/tmp/c7.js"]},
+                        }
+                    },
+                    indent=2,
+                ).encode("utf-8")
+                cfg_path.write_bytes(orig_cfg_bytes)
+                os.chmod(cfg_path, 0o600)
+
+                class _FakeCliGuard(arms.McpStateGuard):
+                    def _query_aice_mcp_entry(self) -> tuple[bool, str]:
+                        obj = json.loads(self._mcp_config_path.read_text(encoding="utf-8"))
+                        srv = (obj.get("mcpServers") or {}).get("aice")
+                        if not isinstance(srv, dict):
+                            return False, ""
+                        enabled = not bool(srv.get("disabled", False))
+                        cmd = " ".join(
+                            [str(srv.get("command", ""))] + [str(a) for a in (srv.get("args") or [])]
+                        ).strip()
+                        return enabled, cmd
+
+                    def _apply_aice_mcp(self, enabled: bool) -> None:
+                        obj = json.loads(self._mcp_config_path.read_text(encoding="utf-8"))
+                        srv = obj.setdefault("mcpServers", {}).setdefault("aice", {})
+                        if enabled:
+                            srv.pop("disabled", None)
+                        else:
+                            srv["disabled"] = True
+                        self._mcp_config_path.write_text(json.dumps(obj, indent=2), encoding="utf-8")
+
+                    def _register_aice_mcp_binary(self, target_bin: Path) -> None:
+                        obj = json.loads(self._mcp_config_path.read_text(encoding="utf-8"))
+                        obj.setdefault("mcpServers", {})["aice"] = {
+                            "command": str(target_bin),
+                            "args": ["mcp"],
+                        }
+                        self._mcp_config_path.write_text(json.dumps(obj, indent=2), encoding="utf-8")
+
+                with _FakeCliGuard(
+                    lock_path=lock_path,
+                    aice_bin=aice_bin,
+                    mcp_config_path=cfg_path,
+                    mcp_schema_dir=schema_dir,
+                ) as guard:
+                    # CLI arm: must strip stale `aice` completely so agy cannot probe 0.9.59 via server/discover.
+                    guard.set_aice_mcp(False)
+                    live_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    self.assertNotIn("aice", live_cfg.get("mcpServers", {}))
+                    self.assertIn("context7", live_cfg.get("mcpServers", {}))
+
+                    # Switching to MCP arm in same guard must re-register target binary cleanly.
+                    guard.set_aice_mcp(True)
+                    mcp_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    self.assertEqual(mcp_cfg["mcpServers"]["aice"]["command"], str(aice_bin))
+
+                    # Switching back to CLI arm must strip `aice` again.
+                    guard.set_aice_mcp(False)
+                    live_cfg_2 = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    self.assertNotIn("aice", live_cfg_2.get("mcpServers", {}))
+
+                # Exit must restore host config byte-for-byte with original file mode.
+                self.assertEqual(cfg_path.read_bytes(), orig_cfg_bytes)
+                self.assertEqual(stat.S_IMODE(cfg_path.stat().st_mode), 0o600)
+
     def test_step20_ho26_cli_compound_aice_find_and_php_verify_exit1_parity(self) -> None:
         import os  # noqa: PLC0415
         import shutil  # noqa: PLC0415

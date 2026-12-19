@@ -3448,3 +3448,63 @@ class TestStep23ShellBypassAndParity:
         parsed = gemini_driver.parse_stream_and_audit(stream, "gemini_aice_cli", audit_log, 0, 0)
         assert parsed["routingStats"]["directOps"] == 1
         assert parsed["turns_and_tools"]["aice_splice_failed"] == 1
+
+
+class TestBuildAdaptersNonUtf8Output:
+    """Step 24_03 regression tests: non-UTF-8 subprocess output must never crash oracles."""
+
+    def test_run_cli_cmd_handles_non_utf8_stdout_and_stderr_without_crashing(self, tmp_path: Path) -> None:
+        from benchmarks.stress_arena.oracles import build_adapters, ledger_oracle
+
+        script = (
+            "import sys\n"
+            "sys.stdout.buffer.write(b'{\"ok\":true,\"note\":\"\\xff\\xfe\\x80\"}\\n')\n"
+            "sys.stdout.buffer.flush()\n"
+            "sys.stderr.buffer.write(b'warn:\\xc3\\x28\\n')\n"
+            "sys.stderr.buffer.flush()\n"
+        )
+        proc = build_adapters.run_cli_cmd(
+            tmp_path,
+            [sys.executable, "-c", script],
+            [],
+        )
+        assert proc.returncode == 0
+        assert "\ufffd" in proc.stdout
+        assert "\ufffd" in proc.stderr
+
+        # Negative disproof: oracle still rejects non-JSON corrupt binary stdout
+        raw_bin = (
+            "import sys\n"
+            "sys.stdout.buffer.write(b'\\xff\\xfegarbage\\n')\n"
+            "sys.stdout.buffer.flush()\n"
+        )
+        bad_proc = build_adapters.run_cli_cmd(
+            tmp_path,
+            [sys.executable, "-c", raw_bin],
+            [],
+        )
+        parsed, err = ledger_oracle._parse_json_obj(bad_proc)
+        assert parsed is None
+        assert "invalid JSON" in err
+
+    def test_run_build_handles_non_utf8_stderr_without_crashing(self, tmp_path: Path) -> None:
+        from benchmarks.stress_arena.oracles import build_adapters
+
+        script = (
+            "import sys\n"
+            "sys.stdout.buffer.write(b'cc step \\x80\\n')\n"
+            "sys.stderr.buffer.write(b'fatal: bad byte \\xff\\xfe\\n')\n"
+            "sys.exit(1)\n"
+        )
+        manifest = build_adapters.ArenaManifest(
+            spec="ledger",
+            target="c__ledger",
+            kind="cli",
+            build_cmd=(sys.executable, "-c", script),
+            run_cmd=(sys.executable, "-c", "pass"),
+        )
+        ok, msg, wall_ms = build_adapters.build_program(tmp_path, manifest)
+        assert ok is False
+        assert wall_ms >= 0.0
+        assert "\ufffd" in msg
+

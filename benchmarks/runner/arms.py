@@ -1221,6 +1221,21 @@ class McpStateGuard:
             self._verify_target_binary_active()
             self._binary_configured = True
             return
+        if not enabled and self._aice_bin is not None:
+            # Strip `aice` from host mcp_config.json during CLI/native runs so agy never
+            # spawns a stale host binary (e.g. ~/.local/bin/aice 0.9.59) for `server/discover`
+            # probes that pollute AICE_TELEMETRY_ERRORS_PATH. `__exit__` restores exact bytes.
+            if self._current_enabled:
+                self._host_mutated = True
+                self._apply_aice_mcp(False)
+                self._current_enabled = False
+            if self._mcp_config_path.is_file():
+                before = self._mcp_config_path.read_bytes()
+                _strip_aice_from_json_mcp(self._mcp_config_path)
+                if self._mcp_config_path.read_bytes() != before:
+                    self._host_mutated = True
+                    self._binary_configured = False
+            return
         if self._current_enabled == enabled:
             if enabled and self._aice_bin is not None:
                 self._verify_target_binary_active()
