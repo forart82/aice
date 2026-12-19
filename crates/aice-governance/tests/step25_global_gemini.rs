@@ -36,9 +36,25 @@ fn default_setup_writes_global_mcp_and_single_card() {
     fs::write(h.join(".gemini/config/mcp_config.json"), "").unwrap(); // 0-byte host reality
     let r = setup_agents(&opts(&h, None));
     assert!(r.agents.iter().all(|a| a.error.is_none()), "{:?}", r.agents);
+    let agy = &r.agents[0];
+    assert!(agy.prompt_configured, "prompt_configured must be true without config/rules/aice.md: {agy:?}");
+    assert_eq!(agy.rules_up_to_date, Some(true), "rules_up_to_date must be Some(true): {agy:?}");
     for f in [".gemini/settings.json", ".gemini/config/mcp_config.json"] {
         let raw = fs::read_to_string(h.join(f)).unwrap();
         assert!(raw.contains("\"aice\""), "{f}: {raw}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let fresh = temp_home();
+        let _ = setup_agents(&opts(&fresh, None));
+        let mode = fs::metadata(fresh.join(".gemini/config/mcp_config.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "newly created mcp_config.json must be 0600, got {mode:o}");
+        // Also assert 0600 enforced on update of existing permissive file
+        fs::set_permissions(fresh.join(".gemini/config/mcp_config.json"), fs::Permissions::from_mode(0o664)).unwrap();
+        let _ = setup_agents(&opts(&fresh, None));
+        let mode2 = fs::metadata(fresh.join(".gemini/config/mcp_config.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode2, 0o600, "updated mcp_config.json must be 0600, got {mode2:o}");
     }
     let md = fs::read_to_string(h.join(".gemini/GEMINI.md")).unwrap();
     assert_eq!(md.matches("<!-- AICE:START").count(), 1);
