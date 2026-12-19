@@ -3787,5 +3787,152 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(p_yes["surface_usage"]["external_fallback_extra_bypasses"], 2)
 
 
+    # ---- Step 25_02: host-global AICE isolation in McpStateGuard ----
+    _MD_USER_PRE = b"# My rules\nuse tabs\r\n\n"
+    _MD_BLOCK = b"<!-- AICE:START v1 -->\nUse aice read.\n<!-- AICE:END -->\n"
+    _MD_USER_POST = b"trailing user line, no newline"
+
+    def _make_host(self, home: Path) -> dict[Path, tuple[str, int]]:
+        import hashlib  # noqa: PLC0415
+
+        g = home / ".gemini"
+        files = {
+            g / "GEMINI.md": (self._MD_USER_PRE + self._MD_BLOCK + self._MD_USER_POST, 0o640),
+            g / "config" / "rules" / "aice.md": (b"aice rules\n", 0o600),
+            g / "settings.json": (
+                json.dumps({"theme": "x", "mcpServers": {"aice": {"command": "aice"}, "other": {"command": "o"}}}).encode(),
+                0o644,
+            ),
+            g / "config" / "mcp_config.json": (
+                json.dumps({"mcpServers": {"aice": {"command": "aice"}, "keep": {"command": "k"}}}).encode(),
+                0o600,
+            ),
+            g / "antigravity-cli" / "mcp" / "aice" / "aice_read.json": (b'{"a":1}', 0o640),
+            g / "antigravity-cli" / "mcp" / "aice" / "sub" / "x.json": (b"{}", 0o600),
+        }
+        out = {}
+        for p, (raw, mode) in files.items():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(raw)
+            p.chmod(mode)
+            out[p] = (hashlib.sha256(raw).hexdigest(), mode)
+        return out
+
+    def _fingerprint(self, home: Path) -> dict[str, tuple[str, int]]:
+        import hashlib  # noqa: PLC0415
+
+        fp = {}
+        for p in sorted((home / ".gemini").rglob("*")):
+            rel = str(p.relative_to(home))
+            if p.is_file():
+                fp[rel] = (hashlib.sha256(p.read_bytes()).hexdigest(), p.stat().st_mode & 0o7777)
+            else:
+                fp[rel] = ("dir", p.stat().st_mode & 0o7777)
+        return fp
+
+    def _guard(self, home: Path, td: str):
+        import arms  # noqa: PLC0415
+
+        class _G(arms.McpStateGuard):
+            def _query_aice_enabled(self) -> bool:
+                return True
+
+            def _apply_aice_mcp(self, enabled: bool) -> None:
+                pass
+
+        return _G(lock_path=Path(td) / "l.lock", gemini_home=home / ".gemini")
+
+    def test_guard_isolates_and_restores_host_global_aice_normal_and_exception(self) -> None:
+        for raise_exc in (False, True):
+            with tempfile.TemporaryDirectory(prefix="aice_s25_guard_") as td:
+                home = Path(td) / "home"
+                self._make_host(home)
+                before = self._fingerprint(home)
+                g = home / ".gemini"
+                try:
+                    with self._guard(home, td) as guard:
+                        guard.set_aice_mcp(False)  # native / coached / rtk / aice_cli
+                        md = (g / "GEMINI.md").read_bytes()
+                        self.assertEqual(md, self._MD_USER_PRE + self._MD_USER_POST)
+                        self.assertNotIn(b"AICE:", md)
+                        self.assertFalse((g / "config" / "rules" / "aice.md").exists())
+                        st = json.loads((g / "settings.json").read_text())
+                        self.assertNotIn("aice", st["mcpServers"])
+                        self.assertIn("other", st["mcpServers"])
+                        mc = json.loads((g / "config" / "mcp_config.json").read_text())
+                        self.assertNotIn("aice", mc["mcpServers"])
+                        self.assertIn("keep", mc["mcpServers"])
+                        self.assertFalse((g / "antigravity-cli" / "mcp" / "aice").exists())
+                        if raise_exc:
+                            raise RuntimeError("forced")
+                except RuntimeError:
+                    self.assertTrue(raise_exc)
+                self.assertEqual(self._fingerprint(home), before, f"raise_exc={raise_exc}")
+
+    def test_guard_restore_deletes_files_that_did_not_exist_and_noop_without_isolation(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="aice_s25_guard_new_") as td:
+            home = Path(td) / "home"
+            (home / ".gemini").mkdir(parents=True)
+            before = self._fingerprint(home)
+            with self._guard(home, td) as guard:
+                guard.set_aice_mcp(False)
+                # something re-creates host artifacts mid-run
+                (home / ".gemini" / "config" / "rules").mkdir(parents=True)
+                (home / ".gemini" / "config" / "rules" / "aice.md").write_text("x")
+                (home / ".gemini" / "antigravity-cli" / "mcp" / "aice").mkdir(parents=True)
+                (home / ".gemini" / "antigravity-cli" / "mcp" / "aice" / "t.json").write_text("{}")
+            self.assertFalse((home / ".gemini" / "config" / "rules" / "aice.md").exists())
+            self.assertFalse((home / ".gemini" / "antigravity-cli" / "mcp" / "aice").exists())
+        # Negative: lock-only guard (no bin / no gemini_home) never touches a host tree
+        import arms  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="aice_s25_guard_off_") as td:
+            self.assertFalse(arms.McpStateGuard(lock_path=Path(td) / "l")._isolate_global)
+
+    def test_strip_aice_marker_blocks_preserves_user_bytes_and_multiple_blocks(self) -> None:
+        import arms  # noqa: PLC0415
+
+        user = b"a\r\n  indented user\n"
+        raw = user + self._MD_BLOCK + b"mid\n" + self._MD_BLOCK + b"end"
+        self.assertEqual(arms._strip_aice_marker_blocks(raw), user + b"mid\nend")
+        # Negative: no markers / unterminated START must not be mangled
+        for untouched in (b"plain\n", b"<!-- AICE:START -->\nno end\n", b"<!-- OTHER:START -->x<!-- OTHER:END -->"):
+            self.assertEqual(arms._strip_aice_marker_blocks(untouched), untouched)
+
+    # ---- Step 25_02: agy schema-rejection exclusion ----
+    def test_agy_schema_rejection_excluded_but_real_aice_errors_never_masked(self) -> None:
+        import gemini_driver  # noqa: PLC0415
+
+        f = gemini_driver._is_agy_schema_rejection
+        self.assertTrue(f(True, "", "invalid arguments: missing required field CommandLine"))
+        self.assertFalse(f(False, "", "invalid arguments: x"))
+        # Spawned aice with non-zero exit / bad flags / stderr errors are NEVER masked
+        self.assertFalse(f(True, "Command exited with code 2.\n\nCommand output:\nerror: unknown option --x", ""))
+        self.assertFalse(f(True, "Command exited with code 1.\n\nCommand output:\ninvalid arguments: x", ""))
+        self.assertFalse(f(True, "", "error: unknown option --bogus"))
+        self.assertFalse(f(True, "", "❌ Error splicing foo invalid arguments: bar"))
+        self.assertFalse(f(True, "", "some other tool error"))
+
+        with tempfile.TemporaryDirectory(prefix="aice_s25_schema_") as td:
+            audit_log = Path(td) / "a.jsonl"
+            audit_log.write_text("", encoding="utf-8")
+
+            def run(out: str, err: str, state: str):
+                info = {"name": "run_command", "parameters": {"CommandLine": "aice read src/a.rs"}, "output": out}
+                if err:
+                    info["error"] = {"type": "TOOL_ERROR", "message": err}
+                stream = [
+                    json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": state, "tool_name": "run_command", "tool_info": info}}),
+                    json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "bbbb2222-1111-4222-8333-cccc33333333", "usage": {"input_tokens": 5, "cache_read_tokens": 0, "output_tokens": 1}}}),
+                ]
+                return gemini_driver.parse_stream_and_audit(stream, "gemini_aice_cli", audit_log, 0, 0)
+
+            rej = run("", "invalid arguments: bad schema", "ERROR")
+            self.assertEqual(rej["surface_usage"]["aice_cli_calls"], 0, rej["surface_usage"])
+            self.assertEqual(rej["turns_and_tools"]["aice_tool_failed"], 0)
+            real = run("Command exited with code 2.\n\nCommand output:\nerror: unknown option --zz\n", "", "DONE")
+            self.assertEqual(real["surface_usage"]["aice_cli_calls"], 1, real["surface_usage"])
+
+
 if __name__ == "__main__":
     unittest.main()
