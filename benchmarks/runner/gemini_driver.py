@@ -493,6 +493,62 @@ def _resolve_truncated_command(
     return cmd, False, True
 
 
+def _is_strict_external_abs_path(token: str, ws_root: str) -> bool:
+    if not token.startswith("/"):
+        return False
+    if any(ch in token for ch in ("$", "`", "*", "?", "\n", "\r")):
+        return False
+    if ".." in token.split("/"):
+        return False
+    if ws_root:
+        ws = ws_root.rstrip("/")
+        if token == ws or token.startswith(ws + "/"):
+            return False
+    return True
+
+
+def _count_external_fallback_segments(cmd: str, ws_root: str) -> int:
+    """Count shell file-read segments whose operands are ALL strictly external absolute paths.
+
+    Zero-loophole rule: rejects relative paths, `..`, shell expansions (`$`, `` ` ``),
+    globs, and any path under `ws_root`.
+    """
+    ext_cmds = {"cat", "head", "tail", "nl", "tee"}
+    hits = 0
+    for seg in re.split(r"(?:&&|\|\||[;|\n])", _strip_heredocs(cmd)):
+        seg = seg.strip()
+        if not seg:
+            continue
+        try:
+            toks = shlex.split(seg)
+        except ValueError:
+            continue
+        if not toks or toks[0] not in ext_cmds:
+            continue
+        operands: list[str] = []
+        i = 1
+        while i < len(toks):
+            t = toks[i]
+            if t in ("<<", "<<-"):
+                i += 2
+                continue
+            if t in (">", ">>", ">|"):
+                if i + 1 >= len(toks):
+                    operands = []
+                    break
+                operands.append(toks[i + 1])
+                i += 2
+                continue
+            if t.startswith("-"):
+                i += 1
+                continue
+            operands.append(t)
+            i += 1
+        if operands and all(_is_strict_external_abs_path(op, ws_root) for op in operands):
+            hits += 1
+    return hits
+
+
 def parse_stream_and_audit(
     stream_lines: list[str],
     arm: str,
@@ -530,6 +586,8 @@ def parse_stream_and_audit(
     native_shell_calls = 0
     inferred_truncated_verifies = 0
     hook_blocked_extra_bypasses = 0
+    external_fallback_extra_bypasses = 0
+    hook_denied_aice_calls = 0
     stream_direct_ops = 0
     stream_hook_routed_ops = 0
 
@@ -542,6 +600,19 @@ def parse_stream_and_audit(
 
     audit_records = _load_audit_records(audit_log_path)
     routing_records = _load_audit_records(routing_log_path) if routing_log_path is not None else []
+    fallback_ext_targets = [
+        str(r.get("target") or "")
+        for r in routing_records
+        if r.get("routing") == "fallback" and r.get("reason") == "external_path" and r.get("target")
+    ]
+    has_shell_passthrough_fallback = any(
+        r.get("routing") == "fallback" and r.get("reason") == "shell_read_passthrough"
+        for r in routing_records
+    )
+    routing_ws_root = next(
+        (str(r.get("projectRoot") or r.get("project_root") or "") for r in routing_records if r.get("projectRoot") or r.get("project_root")),
+        "",
+    )
     transcript_cmds = _load_transcript_run_commands(transcript_jsonl_path)
     audit_rtk_cmds: list[tuple[str, str]] = [
         (str(rec.get("command", "")), str(rec.get("rewritten_command", "")))
@@ -709,6 +780,8 @@ def parse_stream_and_audit(
                     hook_denied_cmd = failed and "denied by pre-tool hook" in err_txt.lower()
                     if hook_denied_cmd:
                         # Hook rejected the command before execution, so any `aice ...` inside it never ran.
+                        if _extract_aice_subcommands(cmd):
+                            hook_denied_aice_calls += 1
                         aice_subs = []
                         telemetry_subs = []
                         hook_routed_rewr = ""
@@ -965,6 +1038,16 @@ def parse_stream_and_audit(
                                 )
                                 if blocked_hits > 1:
                                     hook_blocked_extra_bypasses += blocked_hits - 1
+                        if not hook_denied_cmd and (fallback_ext_targets or has_shell_passthrough_fallback):
+                            has_ext_match = any(t in cmd for t in fallback_ext_targets)
+                            is_passthrough_heredoc = has_shell_passthrough_fallback and bool(HEREDOC_OPEN_RE.search(cmd))
+                            if has_ext_match or is_passthrough_heredoc:
+                                ext_hits = _count_external_fallback_segments(cmd, routing_ws_root)
+                                if ext_hits > 0:
+                                    if has_ext_match:
+                                        external_fallback_extra_bypasses += ext_hits
+                                    elif ext_hits > 1:
+                                        external_fallback_extra_bypasses += ext_hits - 1
                         if VERIFY_CMD_RE.search(cmd):
                             verify_cmds_total += 1
                             if failed:
@@ -1106,6 +1189,8 @@ def parse_stream_and_audit(
             "shell_file_bypasses": shell_file_bypasses,
             "inferred_truncated_verifies": inferred_truncated_verifies,
             "hook_blocked_extra_bypasses": hook_blocked_extra_bypasses,
+            "external_fallback_extra_bypasses": external_fallback_extra_bypasses,
+            "hook_denied_aice_calls": hook_denied_aice_calls,
             "aice_mcp_share_pct": mcp_share,
             "aice_cli_share_pct": cli_share,
         },

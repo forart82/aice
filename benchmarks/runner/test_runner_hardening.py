@@ -3708,6 +3708,84 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(parsed["routingStats"]["directOps"], 0, parsed["routingStats"])
             self.assertEqual(tt["shell_cmd_failed"], 1, tt)
 
+    def test_external_fallback_extra_bypasses_positive_and_negative_disproof(self) -> None:
+        import gemini_driver  # noqa: PLC0415
+
+        ws = "/tmp/fake_arena_ws/php_proj"
+        # Helper unit checks: strict external absolute path only
+        self.assertEqual(
+            gemini_driver._count_external_fallback_segments(
+                "cat /tmp/out1.json\ncat /tmp/out2.json\ncat << 'EOF' > /tmp/p/a.json\n{}\nEOF\n",
+                ws,
+            ),
+            3,
+        )
+        # Negative disproofs: NEVER exempt mixed repo path, .., $VAR, or path inside ws
+        self.assertEqual(
+            gemini_driver._count_external_fallback_segments("cat /tmp/a.json src/secret.php", ws),
+            0,
+        )
+        self.assertEqual(
+            gemini_driver._count_external_fallback_segments("cat /tmp/../etc/passwd", ws),
+            0,
+        )
+        self.assertEqual(
+            gemini_driver._count_external_fallback_segments('cat "$FILE"', ws),
+            0,
+        )
+        self.assertEqual(
+            gemini_driver._count_external_fallback_segments(f"cat {ws}/src/secret.php", ws),
+            0,
+        )
+
+        # End-to-end parse_stream_and_audit: WITHOUT matching external_path fallback record -> 0
+        with tempfile.TemporaryDirectory(prefix="aice_s24_ext_fb_") as td:
+            root = Path(td)
+            audit_log = root / "arm_audit.jsonl"
+            audit_log.write_text("", encoding="utf-8")
+            routing_log = root / "routing.jsonl"
+            stream = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "rm -rf /tmp/pr_x && cat /tmp/pr_x/a.json && cat /tmp/pr_x/b.json"},
+                            "output": "Command exited with code 0.\n",
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "result",
+                    "result": {
+                        "status": "SUCCESS",
+                        "conversation_id": "bbbb2222-1111-4222-8333-cccc44444444",
+                        "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10},
+                    },
+                }),
+            ]
+            # No external_path record -> must stay 0
+            routing_log.write_text("", encoding="utf-8")
+            p_no = gemini_driver.parse_stream_and_audit(stream, "gemini_aice_cli", audit_log, 0, 0, routing_log_path=routing_log)
+            self.assertEqual(p_no["surface_usage"]["external_fallback_extra_bypasses"], 0)
+
+            # Matching external_path fallback record -> counts both strictly external /tmp/pr_x/*.json cats
+            routing_log.write_text(
+                json.dumps({
+                    "projectRoot": ws,
+                    "tool": "run_command",
+                    "target": "/tmp/pr_x",
+                    "routing": "fallback",
+                    "reason": "external_path",
+                }) + "\n",
+                encoding="utf-8",
+            )
+            p_yes = gemini_driver.parse_stream_and_audit(stream, "gemini_aice_cli", audit_log, 0, 0, routing_log_path=routing_log)
+            self.assertEqual(p_yes["surface_usage"]["external_fallback_extra_bypasses"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

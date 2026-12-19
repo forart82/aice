@@ -208,8 +208,10 @@ def verify_post_hoc_parity(
     su = parsed.get("surface_usage") or {}
     tt = parsed.get("turns_and_tools") or {}
 
-    expected_aice_calls = int(su.get("aice_mcp_calls", 0)) + sum(
-        int(v) for v in (su.get("aice_cli_by_subcommand") or {}).values()
+    expected_aice_calls = (
+        int(su.get("aice_mcp_calls", 0))
+        + sum(int(v) for v in (su.get("aice_cli_by_subcommand") or {}).values())
+        + int(su.get("hook_denied_aice_calls", 0))
     )
     actual_aice_calls = int(ts.get("aiceToolCalls", 0) or 0)
     hook_routed_ops = int(stream_rs.get("hookRoutedOps", 0) or 0)
@@ -237,6 +239,7 @@ def verify_post_hoc_parity(
         + hook_routed_ops
         + hook_blocked_ops
         + int(su.get("hook_blocked_extra_bypasses", 0))
+        + int(su.get("external_fallback_extra_bypasses", 0))
     )
     if actual_native_bypasses > max_expected_transcript_native:
         mismatches.append(
