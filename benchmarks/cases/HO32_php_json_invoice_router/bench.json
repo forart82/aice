@@ -1,0 +1,40 @@
+{
+  "id": "HO32_php_json_invoice_router",
+  "title": "PHP 8.3 + JSON multi-currency invoice tax calculator and route matcher bugfix",
+  "tier": "C",
+  "split": "sealed",
+  "category": "bugfix_and_test",
+  "hypothesis": "Across a multi-file PHP 8.3 + JSON billing and API routing codebase, fixing interdependent bugs in currency conversion direction, discount-before-tax half-up rounding, discount clamping, idempotent invoice numbering, and segment-boundary route matching requires cross-file navigation and surgical edits verified by php -l and unit tests.",
+  "expected_direction": "aice_favored",
+  "languages": ["php", "json"],
+  "required_toolchains": ["php", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 420,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": [
+      "config/**",
+      "src/**",
+      "tests/**"
+    ]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 4
+  }
+}

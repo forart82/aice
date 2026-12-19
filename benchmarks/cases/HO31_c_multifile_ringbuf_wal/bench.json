@@ -1,0 +1,40 @@
+{
+  "id": "HO31_c_multifile_ringbuf_wal",
+  "title": "C11 multi-file CRC32-framed ring buffer and write-ahead log recovery bugfix",
+  "tier": "C",
+  "split": "sealed",
+  "category": "bugfix_and_test",
+  "hypothesis": "Across a multi-file C11 write-ahead log and ring buffer library with strict -Wall -Wextra -Werror compilation, fixing interdependent defects in IEEE CRC32 finalization, ring buffer wraparound math, WAL frame header endianness/magic validation, and torn-tail replay truncation requires cross-header/source navigation and precise surgical edits.",
+  "expected_direction": "aice_favored",
+  "languages": ["c"],
+  "required_toolchains": ["gcc", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 420,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": [
+      "include/**",
+      "src/**",
+      "tests/**"
+    ]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 4
+  }
+}
