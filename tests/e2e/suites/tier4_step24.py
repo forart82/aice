@@ -4,6 +4,7 @@ Covers Step 24 `rust-fixer-b` fixes end-to-end:
   T4-S24-01  Compact `// imports (L<start>-L<end>):` header on Go `:outline` and non-L1 slices (<= 160B); 0 bytes when L1/imports shown
   T4-S24-02  Read-only lint-loop `find` allowed in `agents hook --hook=active`, adversarial bypasses (`cat`, `-exec`, `sort -o`, `uniq` out) denied
   T4-S24-03  MCP `-32602` flat top-level hint for nested `ServerName`/`ToolName`/`Arguments` + exact 659B `tools/list` schema
+  T4-S24-04  Swapped-fence recovery + malformed/invalid rejection, IR pipe prefix hint, leaked MCP tail diagnostic, SQL header label
 """
 
 from __future__ import annotations
@@ -202,3 +203,122 @@ class TestTier4Step24(unittest.TestCase):
             self.assertEqual(err_splice["code"], -32602)
             self.assertIn("do NOT wrap in ServerName/ToolName/Arguments", err_splice["message"])
             self.assertIn('{"code":"=path\\n..."}', err_splice["message"])
+
+    @e2e_case(
+        case_id="T4-S24-04",
+        tier=4,
+        feature="F05",
+        title="Swapped-fence recovery, IR pipe prefix hint, leaked MCP tail diagnostic, and SQL ambiguous header label",
+    )
+    def test_write_diagnostics_swap_fence_ir_prefix_mcp_tail_and_sql_header(self) -> None:
+        with Sandbox() as sb:
+            sb.seed_config("enabled")
+            sb.seed_file(
+                "src/lib.rs",
+                "pub fn alpha() -> i32 { 1 }\npub fn beta() -> i32 { 2 }\n",
+            )
+            sb.seed_file(
+                "sql/queries.sql",
+                (
+                    "-- name: find_order_summary\n"
+                    "SELECT\n"
+                    "  id,\n"
+                    "  total_amount_cents\n"
+                    "FROM orders;\n\n"
+                    "-- name: list_admin_order_totals\n"
+                    "SELECT\n"
+                    "  id,\n"
+                    "  total_amount_cents\n"
+                    "FROM orders;\n"
+                ),
+            )
+
+            # 1. Swapped-fence valid edit succeeds through full heredoc + SyntaxFirewall
+            ok_swap = self.adapter.run_raw(
+                sb,
+                ["splice"],
+                stdin=(
+                    "=== src/lib.rs ===\n"
+                    "<<<\n"
+                    "pub fn alpha() -> i32 { 1 }\n"
+                    ">>>\n"
+                    "pub fn alpha() -> i32 { 42 }\n"
+                    "===\n"
+                ),
+            )
+            assert_exit_code(ok_swap, 0, "swapped-fence valid edit should recover cleanly")
+            self.assertIn("pub fn alpha() -> i32 { 42 }", (sb.ws / "src/lib.rs").read_text(encoding="utf-8"))
+
+            # 2. Truncated <<< old >>> and invalid syntax inside recovered replacement must fail loudly
+            trunc = self.adapter.run_raw(
+                sb,
+                ["splice"],
+                stdin="=== src/lib.rs ===\n<<<\npub fn beta() -> i32 { 2 }\n>>>\n",
+            )
+            self.assertNotEqual(trunc.exit_code, 0, "truncated 2-fence must fail")
+            bad_syn = self.adapter.run_raw(
+                sb,
+                ["splice"],
+                stdin=(
+                    "=== src/lib.rs ===\n"
+                    "<<<\n"
+                    "pub fn beta() -> i32 { 2 }\n"
+                    ">>>\n"
+                    "pub fn beta( -> i32 { }\n"
+                    "===\n"
+                ),
+            )
+            assert_exit_code(bad_syn, 2, "invalid syntax inside recovered replacement must hit SyntaxFirewall")
+
+            # 3. Read-only IR pipe prefix (`ddl| `) in search block fails with strip-IR-prefix hint
+            ir_err = self.adapter.run_raw(
+                sb,
+                ["splice"],
+                stdin=(
+                    "=== sql/queries.sql ===\n"
+                    "<<<\n"
+                    "ddl| CREATE VIEW v_demo AS SELECT 1;\n"
+                    "===\n"
+                    "CREATE VIEW v_demo AS SELECT 2;\n"
+                    ">>>\n"
+                ),
+            )
+            self.assertNotEqual(ir_err.exit_code, 0, "IR pipe prefix in search block must fail")
+            combined_ir = ir_err.stdout + ir_err.stderr
+            self.assertIn("ddl|", combined_ir)
+            self.assertIn("IR", combined_ir)
+
+            # 4. Leaked MCP JSON tail (`>>>},ServerName:`) emits targeted transport diagnostic
+            tail_err = self.adapter.run_raw(
+                sb,
+                ["splice"],
+                stdin=(
+                    "=== src/lib.rs ===\n"
+                    "<<<\n"
+                    "pub fn beta() -> i32 { 2 }\n"
+                    "===\n"
+                    "pub fn beta() -> i32 { 9 }\n"
+                    ">>>},ServerName:\"aice\"\n"
+                ),
+            )
+            self.assertNotEqual(tail_err.exit_code, 0, "leaked MCP tail must fail")
+            combined_tail = tail_err.stdout + tail_err.stderr
+            self.assertIn("ServerName", combined_tail)
+
+            # 5. Ambiguous SQL hunk includes `-- name:` header label while still rejecting ambiguity
+            amb_err = self.adapter.run_raw(
+                sb,
+                ["splice"],
+                stdin=(
+                    "=== sql/queries.sql ===\n"
+                    "<<<\n"
+                    "  total_amount_cents\n"
+                    "===\n"
+                    "  total_amount_cents AS amount\n"
+                    ">>>\n"
+                ),
+            )
+            self.assertNotEqual(amb_err.exit_code, 0, "ambiguous SQL hunk must still be rejected")
+            combined_amb = amb_err.stdout + amb_err.stderr
+            self.assertIn("find_order_summary", combined_amb)
+            self.assertIn("list_admin_order_totals", combined_amb)
