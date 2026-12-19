@@ -70,6 +70,14 @@ fn prepare_ansi_masked(src: &str, errs: &mut Vec<ErrorSpan>, mask_upsert: bool) 
     let clean = strip_comments(&toks);
     errs.extend(check_delimiters(&clean));
     let mut masked = src.as_bytes().to_vec();
+    for tok in &clean {
+        if tok.kind == SqlTokKind::Param && masked.get(tok.start) == Some(&b':') {
+            masked[tok.start] = b'1';
+            for b in &mut masked[tok.start + 1..tok.end] {
+                if *b != b'\n' { *b = b' '; }
+            }
+        }
+    }
     for stmt in split_statements_semi(&clean) {
         errs.extend(check_sql_stmt_completeness(stmt, src));
         if stmt.len() >= 4 && stmt[0].is_kw(src, "DROP") && (stmt[1].is_kw(src, "FUNCTION") || stmt[1].is_kw(src, "PROCEDURE"))

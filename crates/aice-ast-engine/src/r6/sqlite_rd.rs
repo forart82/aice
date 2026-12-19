@@ -246,6 +246,7 @@ pub(super) fn run_ts_on_tokens(stmt: &[SqlTok], src: &str, pool: &mut ParserPool
                     buf.push('"');
                 }
             }
+            SqlTokKind::Param if src.as_bytes().get(t.start) == Some(&b':') => buf.push('1'),
             _ => buf.push_str(t.slice(src)),
         }
         buf.push(' ');

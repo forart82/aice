@@ -167,3 +167,43 @@ fn php_incremental_slot_switch_to_empty_whitespace_comment_does_not_return_none(
         }
     }
 }
+
+#[test]
+fn sql_named_colon_bind_params_pass_while_broken_colon_syntax_still_fails() {
+    // Exact HO27 sql/queries.sql valid named bind parameter pattern (:now_ms, :sku, :limit)
+    let valid_queries = r#"-- name: list_active_reservations
+SELECT id, sku, order_ref, qty, status, created_at_ms, expires_at_ms
+FROM reservations
+WHERE status = 'ACTIVE'
+  AND expires_at_ms > :now_ms
+ORDER BY created_at_ms ASC, id ASC;
+
+-- name: sku_ledger_net
+SELECT COALESCE(SUM(delta_qty), 0) AS net_qty
+FROM ledger_entries
+WHERE sku = :sku
+  AND entry_type IN ('INBOUND', 'OUTBOUND', 'ADJUSTMENT')
+LIMIT :limit OFFSET :offset;
+"#;
+    assert_valid(LanguageId::AnsiSql, "sql/queries.sql", valid_queries);
+    assert_valid(LanguageId::Sqlite, "sql/queries.sql", valid_queries);
+    assert_valid(LanguageId::PostgreSql, "sql/queries.sql", valid_queries);
+    assert_valid(LanguageId::DbMigration, "migrations/003_queries.sql", valid_queries);
+
+    // Keyword-named bind parameter (:order, :select) and INSERT VALUES (:a, :b)
+    let kw_params = "INSERT INTO items (sku, qty) VALUES (:select, :order);\n";
+    assert_valid(LanguageId::AnsiSql, "sql/ins.sql", kw_params);
+    assert_valid(LanguageId::Sqlite, "sql/ins.sql", kw_params);
+
+    // Hostile negative checks: broken colon / incomplete SQL MUST still fail loudly!
+    for (label, bad) in [
+        ("lone_colon", "SELECT id FROM reservations WHERE sku = :;\n"),
+        ("space_after_colon", "SELECT id FROM reservations WHERE sku = : sku;\n"),
+        ("trailing_op_after_param", "SELECT id FROM reservations WHERE expires_at_ms > :now_ms + ;\n"),
+        ("adjacent_params_no_op", "SELECT id FROM reservations WHERE sku = :a :b;\n"),
+        ("missing_rhs", "SELECT id FROM reservations WHERE sku = ;\n"),
+    ] {
+        assert_invalid_contains(LanguageId::AnsiSql, &format!("sql/{label}.sql"), bad, "");
+        assert_invalid_contains(LanguageId::Sqlite, &format!("sql/{label}.sql"), bad, "");
+    }
+}

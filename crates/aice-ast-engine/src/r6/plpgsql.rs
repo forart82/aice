@@ -200,6 +200,11 @@ fn mask_do_blocks(src: &str, clean: &[SqlTok], mut errs: Option<&mut Vec<ErrorSp
                 if *b != b'\n' { *b = b' '; }
             }
             bytes[tok.end - 1] = b'\'';
+        } else if tok.kind == SqlTokKind::Param && bytes.get(tok.start) == Some(&b':') {
+            bytes[tok.start] = b'1';
+            for b in &mut bytes[tok.start + 1..tok.end] {
+                if *b != b'\n' { *b = b' '; }
+            }
         }
     }
     for stmt in split_statements_semi(clean) {

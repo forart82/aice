@@ -221,6 +221,8 @@ pub(crate) fn lex_sql(src: &str, opts: LexOpts) -> (Vec<SqlTok>, Vec<ErrorSpan>,
         } else if ch == b':' && i + 1 < b.len() && b[i + 1] == b':' {
             toks.push(SqlTok { kind: SqlTokKind::ColonColon, start: i, end: i + 2, line, col });
             i += 2;
+        } else if ch == b':' && i + 1 < b.len() && (b[i + 1].is_ascii_alphabetic() || b[i + 1] == b'_') {
+            i = scan_param(b, i, line, col, &mut toks);
         } else {
             i = scan_punct(src, i, line, col, &mut toks);
         }
