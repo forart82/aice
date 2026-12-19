@@ -706,14 +706,21 @@ def parse_stream_and_audit(
                 elif tname == "run_command":
                     raw_cmd = str(params.get("CommandLine") or "")
                     cmd, _, cmd_is_truncated = _resolve_truncated_command(transcript_cmds, raw_cmd)
-                    aice_subs = _extract_aice_subcommands(cmd)
-                    telemetry_subs = _extract_aice_telemetry_subcommands(cmd) if aice_subs else []
-                    hook_routed_rewr = ""
-                    if not aice_subs:
-                        hook_routed_rewr = _consume_audit_hook_routed(audit_hook_cmds, raw_cmd)
-                        if hook_routed_rewr:
-                            aice_subs = _extract_aice_subcommands(hook_routed_rewr)
-                            telemetry_subs = _extract_aice_telemetry_subcommands(hook_routed_rewr)
+                    hook_denied_cmd = failed and "denied by pre-tool hook" in err_txt.lower()
+                    if hook_denied_cmd:
+                        # Hook rejected the command before execution, so any `aice ...` inside it never ran.
+                        aice_subs = []
+                        telemetry_subs = []
+                        hook_routed_rewr = ""
+                    else:
+                        aice_subs = _extract_aice_subcommands(cmd)
+                        telemetry_subs = _extract_aice_telemetry_subcommands(cmd) if aice_subs else []
+                        hook_routed_rewr = ""
+                        if not aice_subs:
+                            hook_routed_rewr = _consume_audit_hook_routed(audit_hook_cmds, raw_cmd)
+                            if hook_routed_rewr:
+                                aice_subs = _extract_aice_subcommands(hook_routed_rewr)
+                                telemetry_subs = _extract_aice_telemetry_subcommands(hook_routed_rewr)
                     if aice_subs:
                         combined_pre = out_txt + "\n" + err_txt
                         splice_ok_in_out = bool(SPLICE_OK_RE.search(combined_pre))

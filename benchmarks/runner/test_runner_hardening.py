@@ -3663,6 +3663,51 @@ class RunnerHardeningTests(unittest.TestCase):
             parsed_short = gemini_driver.parse_stream_and_audit(stream_short, "gemini_aice_cli", audit_log, 0, 0)
             self.assertEqual(parsed_short["routingStats"]["directOps"], 0, parsed_short["routingStats"])
 
+    def test_hook_denied_compound_command_with_aice_splice_is_not_counted_as_aice_error_or_op(self) -> None:
+        import gemini_driver  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="aice_s24_hook_deny_") as td:
+            audit_log = Path(td) / "arm_audit.jsonl"
+            audit_log.write_text("", encoding="utf-8")
+            cmd = (
+                "rm src/Models/RuleFinding.php && aice splice << 'EOF'\n"
+                "=== src/Validator/PackValidator.php ===\n<<<\nold\n===\nnew\n>>>\nEOF"
+            )
+            stream = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "ERROR",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": cmd},
+                            "error": {
+                                "type": "TOOL_ERROR",
+                                "message": "tool call denied by pre-tool hook: AICE enabled (mode=cli): Use aice read/splice instead of run_command (rm).",
+                            },
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "result",
+                    "result": {
+                        "status": "SUCCESS",
+                        "conversation_id": "aaaa2222-1111-4222-8333-cccc33333333",
+                        "usage": {"input_tokens": 50, "cache_read_tokens": 0, "output_tokens": 10},
+                    },
+                }),
+            ]
+            parsed = gemini_driver.parse_stream_and_audit(stream, "gemini_aice_cli", audit_log, 0, 0)
+            tt = parsed["turns_and_tools"]
+            self.assertEqual(tt["aice_tool_failed"], 0, tt)
+            self.assertEqual(tt["aice_splice_failed"], 0, tt)
+            self.assertEqual(tt["aice_splice_calls"], 0, tt)
+            self.assertEqual(parsed["surface_usage"]["aice_cli_calls"], 0, parsed["surface_usage"])
+            self.assertEqual(parsed["routingStats"]["directOps"], 0, parsed["routingStats"])
+            self.assertEqual(tt["shell_cmd_failed"], 1, tt)
+
 
 if __name__ == "__main__":
     unittest.main()
