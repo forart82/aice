@@ -5,4 +5,4 @@
 - **BDD / HEBAR (No Mocking Data):** Full `cargo test --workspace --release`, `tests/e2e/run_e2e.py --tier all`, and live Step 24 proof on single frozen commit.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:** No loosening of `SyntaxFirewall` or ambiguity safety; all modified files strictly `<= 300L`, `0` `unsafe`, `0` clippy warnings.
-- **Verified Result:** `Pending`
+- **Verified Result:** `✅ Verified` — Landed cleanly in `56b919a` (swapped-fence recovery `hunk.rs`, 10 IR pipe-prefix hints `hunk_mismatch.rs`, leaked MCP tail diagnostic `diagnostics.rs`/`tx_partial.rs`, SQL `-- name:`/`CREATE` ambiguity headers `hunk_diag.rs`, `5/5` `step24_write_diagnostics.rs`) and `fd2c6c6` (zero-syscall-hot-path nested catch-all `.gitignore` pruning in `crates/aice-find-engine/src/{ignore_git,walker_pool}.rs`, `3/3` `step24_nested_gitignore.rs`, `walker_perf` `119.44ms → 0.02s`). Audited PASS by `auditor` (`#20`, `#48`, `#95`); verified opaque-box via `T4-S24-04` and live `HO16–HO26` (`0` swapped-fence errors, `0` leaked MCP tail errors).
