@@ -22,10 +22,11 @@ pub use crate::agents_render::{
     AgentActionResult, AgentSetupOptions, AgentStatusEntry, SupportedAgentId,
     format_agents_status_table,
 };
+use crate::agents_global::sync_global_gemini;
 use crate::config::{remove_dir_if_empty, remove_file_if_exists, write_file_atomic};
 use crate::rules_sync::{
     has_markdown_directive, remove_always_on_rule_file, remove_markdown_directive,
-    upsert_always_on_rule_file, upsert_markdown_directive,
+    upsert_markdown_directive,
 };
 
 pub fn setup_agents(opts: &AgentSetupOptions) -> AgentActionResult {
@@ -74,14 +75,7 @@ pub fn setup_agents_with_hook(opts: &AgentSetupOptions, hook: Option<HookMode>) 
             record_err(&mut errors, SupportedAgentId::Agy, rewrite_if_present(&gemini_settings, remove_json_pre_tool_use_hook_str));
             sync_agent_hook(&mut errors, SupportedAgentId::Agy, &agy_hooks, &aice_cmd, agy_hook, true);
         }
-        let rule = home.join(".gemini/config/rules/aice.md");
-        sync_prompt(&mut errors, SupportedAgentId::Agy, &home.join(".gemini/GEMINI.md"), global_mode);
-        match global_mode {
-            Some(true) => record_err(&mut errors, SupportedAgentId::Agy, upsert_always_on_rule_file(&rule)),
-            Some(false) => { remove_always_on_rule_file(&rule, true); }
-            None if rule.is_file() => record_err(&mut errors, SupportedAgentId::Agy, upsert_always_on_rule_file(&rule)),
-            None => {}
-        }
+        record_err(&mut errors, SupportedAgentId::Agy, sync_global_gemini(&home, global_mode));
     }
     if do_claude || do_agy || hook == Some(HookMode::Off) {
         cleanup_unused_hook_script(&script_path, &[(&claude_settings, false), (&gemini_settings, false), (&agy_hooks, true)]);

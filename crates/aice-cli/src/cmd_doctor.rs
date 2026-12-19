@@ -1,9 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use aice_governance::rules_markdown::extract_version_from_markdown;
 use aice_governance::{
     AdminAction, AdminOp, AgentSetupOptions, OutputSurface, PipelineRequest, authorize_admin,
-    escape_json_str, find_project_root, get_agents_status, load_config_checked,
+    escape_json_str, find_project_root, get_agents_status,
 };
 use aice_pipeline::{PipelineResult, StdoutWriter, meter_and_seal};
 use aice_telemetry::{RoutingHealthSummary, check_routing_ledger_health};
@@ -14,6 +13,7 @@ pub use crate::cmd_doctor_checks::{
 };
 use crate::cmd_doctor_checks::{check_mcp_smoke, check_workspace_config};
 use crate::cmd_doctor_hooks::{check_telemetry_ledger, inspect_wired_hook_warnings};
+use crate::cmd_doctor_rules::check_agents_rules;
 
 pub(crate) const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -125,54 +125,6 @@ pub fn collect_doctor_report(cwd: &Path) -> DoctorReport {
     }
 }
 
-fn check_agents_rules(root: &Path) -> DoctorCheck {
-    let (id, name) = ("agents_rules", "AGENTS.md rules sync");
-    let p = root.join("AGENTS.md");
-    let disabled = load_config_checked(root).is_ok_and(|c| !c.enabled);
-    if !p.is_file() {
-        if disabled {
-            return make_check(id, name, CheckStatus::Pass, "AICE disabled in workspace; AGENTS.md omitted cleanly".into(), Vec::new(), None);
-        }
-        return make_check(id, name, CheckStatus::Warn, "AGENTS.md missing in workspace root".into(), Vec::new(), Some("aice enable"));
-    }
-    let Ok(raw) = std::fs::read_to_string(&p) else {
-        return make_check(id, name, CheckStatus::Warn, format!("cannot read {}", p.display()), Vec::new(), Some("aice enable"));
-    };
-    if disabled {
-        return match extract_version_from_markdown(&raw) {
-            Some(v) => make_check(
-                id,
-                name,
-                CheckStatus::Warn,
-                format!("AGENTS.md still contains AICE:START v{v} while AICE is disabled"),
-                Vec::new(),
-                Some("aice disable"),
-            ),
-            None => make_check(
-                id,
-                name,
-                CheckStatus::Pass,
-                "AICE disabled in workspace; AGENTS.md has no AICE directive".into(),
-                Vec::new(),
-                None,
-            ),
-        };
-    }
-    match extract_version_from_markdown(&raw) {
-        Some(v) if v == CURRENT_VERSION => make_check(id, name, CheckStatus::Pass, format!("AGENTS.md synced (AICE:START v{v})"), Vec::new(), None),
-        Some(v) => make_check(id, name, CheckStatus::Warn, format!("AGENTS.md directive stale (found v{v}, expected v{CURRENT_VERSION})"), Vec::new(), Some("aice enable")),
-        None if raw.len() > aice_governance::MAX_AGENTS_MD_BYTES => make_check(
-            id,
-            name,
-            CheckStatus::Warn,
-            format!("AGENTS.md exceeds {}B cap ({}B) and is missing AICE:START v{CURRENT_VERSION} directive", aice_governance::MAX_AGENTS_MD_BYTES, raw.len()),
-            Vec::new(),
-            Some("aice enable --force"),
-        ),
-        None => make_check(id, name, CheckStatus::Warn, format!("AGENTS.md missing AICE:START v{CURRENT_VERSION} directive"), Vec::new(), Some("aice enable")),
-    }
-}
-
 fn check_agent_setup() -> DoctorCheck {
     let (id, name) = ("agent_setup", "Agent setup health");
     let res = get_agents_status(&AgentSetupOptions::default());
@@ -182,6 +134,7 @@ fn check_agent_setup() -> DoctorCheck {
     let hook_note = if hooks.is_empty() { "hooks: off".to_string() } else { format!("hooks: {}", hooks.join(", ")) };
     let unconf: Vec<&str> = res.agents.iter().filter(|a| a.binary_detected && !a.mcp_configured).map(|a| a.id.as_str()).collect();
     let stale: Vec<&str> = res.agents.iter().filter(|a| a.prompt_configured && a.rules_up_to_date == Some(false)).map(|a| a.id.as_str()).collect();
+    let no_card: Vec<&str> = res.agents.iter().filter(|a| a.id.as_str() == "agy" && a.binary_detected && !a.prompt_configured).map(|a| a.id.as_str()).collect();
     let hook_warns = inspect_wired_hook_warnings(&res);
     let mut warn_parts = Vec::new();
     let mut details = Vec::new();
@@ -189,6 +142,11 @@ fn check_agent_setup() -> DoctorCheck {
     if !unconf.is_empty() {
         warn_parts.push(format!("unconfigured FOUND: {}", unconf.join(", ")));
         details.extend(unconf.iter().map(|s| (*s).to_string()));
+        fixes.push("aice agents setup");
+    }
+    if !no_card.is_empty() {
+        warn_parts.push("global ~/.gemini/GEMINI.md AICE card missing: agy".to_string());
+        details.push("missing global GEMINI.md card: agy".to_string());
         fixes.push("aice agents setup");
     }
     if !stale.is_empty() {

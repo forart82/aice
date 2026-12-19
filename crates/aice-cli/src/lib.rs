@@ -6,6 +6,7 @@ pub mod cmd_discover;
 pub mod cmd_doctor;
 mod cmd_doctor_checks;
 mod cmd_doctor_hooks;
+mod cmd_doctor_rules;
 pub mod cmd_read;
 pub mod cmd_verify;
 mod cmd_verify_args;

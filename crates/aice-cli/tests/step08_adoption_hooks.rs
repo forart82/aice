@@ -985,7 +985,7 @@ fn install_sh_final_tips_mention_single_surface_hook_and_doctor() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
     let script = fs::read_to_string(repo_root.join("install.sh")).expect("read install.sh");
-    assert!(script.contains("aice enable --mode=cli"), "install.sh must mention aice enable --mode=cli");
+    assert!(script.contains("aice disable"), "install.sh must mention aice disable opt-out");
     assert!(script.contains("aice agents setup --hook=active"), "install.sh must mention aice agents setup --hook=active");
     assert!(script.contains("aice doctor"), "install.sh must mention aice doctor");
 }

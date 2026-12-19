@@ -7,7 +7,7 @@ use crate::rules_markdown::{
     has_agents_md_include, strip_all_markdown_directives, strip_orphan_markers_outside_fences,
 };
 pub use crate::rules_markdown::{
-    ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_CLI_MARKDOWN,
+    ALWAYS_ON_AICE_RULE_FILE, GLOBAL_GEMINI_RULES_MARKDOWN, MANDATORY_AGENT_RULES_CLI_MARKDOWN,
     MANDATORY_AGENT_RULES_MARKDOWN, MANDATORY_AGENT_RULES_MCP_MARKDOWN, MAX_AGENTS_MD_BYTES,
     MAX_BASE_RULES_TOKENS, MAX_PINNED_IDIOMS_COUNT, MAX_PINNED_IDIOMS_TABLE_TOKENS,
     PinnedIdiomEntry, estimate_markdown_tokens, format_pinned_idioms_section,
@@ -133,11 +133,6 @@ fn apply_eol(content: String, eol_reference: &str) -> String {
     } else {
         lf
     }
-}
-
-pub(crate) fn upsert_always_on_rule_file(path: &Path) -> Result<(), String> {
-    write_file_atomic(path, ALWAYS_ON_AICE_RULE_FILE)
-        .map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
 pub(crate) fn remove_always_on_rule_file(path: &Path, clean_empty_parents: bool) -> bool {

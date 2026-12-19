@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod agents_formats;
+mod agents_global;
 pub mod agents_hooks;
 mod agents_inspect;
 mod agents_render;
@@ -67,7 +68,7 @@ pub use ops::{
 };
 pub use path_guard::{AuthorizedPath, OutputSurface};
 pub use rules_sync::{
-    ALWAYS_ON_AICE_RULE_FILE, MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN,
+    ALWAYS_ON_AICE_RULE_FILE, GLOBAL_GEMINI_RULES_MARKDOWN, MANDATORY_AGENT_RULES_CLI_MARKDOWN, MANDATORY_AGENT_RULES_MARKDOWN,
     MANDATORY_AGENT_RULES_MCP_MARKDOWN, MAX_AGENTS_MD_BYTES, MAX_BASE_RULES_TOKENS,
     MAX_PINNED_IDIOMS_COUNT, MAX_PINNED_IDIOMS_TABLE_TOKENS, PinnedIdiomEntry, RulesSyncStatus,
     estimate_markdown_tokens, format_pinned_idioms_section, mandatory_rules_for_mode,

@@ -35,6 +35,19 @@ pub const MANDATORY_AGENT_RULES_MCP_MARKDOWN: &str = concat!(
     "<!-- AICE:END -->"
 );
 
+pub const GLOBAL_GEMINI_RULES_MARKDOWN: &str = concat!(
+    "<!-- AICE:START v",
+    env!("CARGO_PKG_VERSION"),
+    " -->\n",
+    "## AICE\n",
+    "- AICE MCP is globally active by default; no aice.config.json needed. Opt out per project via aice.config.json {\"enabled\": false}.\n",
+    "- ONLY MCP aice_read/aice_splice; no native/cat/sed/grep/find/python3. Binary (.png/.pdf) or outside (../): native read_file. Use absolute project paths.\n",
+    "- Turn-First: read all targets in parallel upfront (no re-reads); plan edits upfront.\n",
+    "- Read: 2-4 targets (`<8KB`) (paths, path:\"dir/\", glob, search, symbol, lines:\"1-80\", a.rs:outline); 5+: parallel aice_read.\n",
+    "- Splice: 1 `aice_splice` for 2-4 files (=== a.rs ===\\n<<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:delete, === a.rs:overwrite ===, NEVER wrap full replacements in `<<< >>>`); 5+: parallel, then verify.\n",
+    "<!-- AICE:END -->"
+);
+
 pub fn mandatory_rules_for_mode(mode: AiceSurfaceMode) -> &'static str {
     match mode {
         AiceSurfaceMode::Cli => MANDATORY_AGENT_RULES_CLI_MARKDOWN,

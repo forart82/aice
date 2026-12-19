@@ -118,7 +118,8 @@ fn hook_mode_upgrade_preservation_and_global_rules_explicit() {
     let _ = setup_agents(&gr_install);
     assert!(home.join(".claude/CLAUDE.md").is_file());
     assert!(home.join(".gemini/GEMINI.md").is_file());
-    assert!(home.join(".gemini/config/rules/aice.md").is_file());
+    // Step 25: the single global card lives in GEMINI.md; the always-on rule file would double-inject.
+    assert!(!home.join(".gemini/config/rules/aice.md").exists());
 
     // Simulate stale version in global rule, then run setup without --global-rules (None) -> preserves & refreshes!
     fs::write(home.join(".claude/CLAUDE.md"), "# My Note\n\n<!-- AICE:START v0.9.10 -->\nold\n<!-- AICE:END -->\n").unwrap();
@@ -127,7 +128,8 @@ fn hook_mode_upgrade_preservation_and_global_rules_explicit() {
     assert!(claude_md.contains("# My Note"));
     assert!(claude_md.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))));
     assert!(home.join(".gemini/GEMINI.md").is_file());
-    assert!(home.join(".gemini/config/rules/aice.md").is_file());
+    // Step 25: the single global card lives in GEMINI.md; the always-on rule file would double-inject.
+    assert!(!home.join(".gemini/config/rules/aice.md").exists());
 
     // Explicit --no-global-rules (Some(false)) removes AICE global rules cleanly
     let mut gr_remove = base_opts.clone();

@@ -246,10 +246,7 @@ pub(crate) fn check_workspace_config(cwd: &Path, root: &Path) -> DoctorCheck {
         Ok(cfg) => {
             let (mut warns, mut details, mut fix) = (Vec::new(), Vec::new(), None);
             match cfg_label {
-                None => {
-                    warns.push(format!("aice.config.json missing (effective enabled: {})", cfg.enabled));
-                    fix = Some("aice enable");
-                }
+                None => {}
                 Some(label) if !cfg.enabled => {
                     warns.push(format!("{label} has \"enabled\": false"));
                     fix = Some("aice enable");
@@ -266,8 +263,11 @@ pub(crate) fn check_workspace_config(cwd: &Path, root: &Path) -> DoctorCheck {
             if !warns.is_empty() {
                 make_check(id, name, CheckStatus::Warn, warns.join("; "), details, fix)
             } else {
-                let label = cfg_label.unwrap_or("aice.config.json");
-                make_check(id, name, CheckStatus::Pass, format!("{label} enabled: true, mode: {} (root: {})", cfg.surface_mode.as_str(), root.display()), details, None)
+                let msg = match cfg_label {
+                    Some(label) => format!("{label} enabled: true, mode: {} (root: {})", cfg.surface_mode.as_str(), root.display()),
+                    None => format!("no aice.config.json (optional): global default active, enabled: true (root: {}); opt out with {{\"enabled\": false}}", root.display()),
+                };
+                make_check(id, name, CheckStatus::Pass, msg, details, None)
             }
         }
     }

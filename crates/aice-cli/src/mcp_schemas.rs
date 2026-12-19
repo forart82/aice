@@ -250,6 +250,14 @@ pub fn is_blocked_system_root(canon: &Path) -> bool {
     }
     let lowered = canon.to_string_lossy().to_ascii_lowercase();
     let trimmed = lowered.trim_end_matches('/');
+    if matches!(trimmed, "/home" | "/users" | "/tmp" | "/var/tmp") {
+        return true;
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        && (canon == home || std::fs::canonicalize(&home).is_ok_and(|h| canon == h))
+    {
+        return true;
+    }
     let b = trimmed.as_bytes();
     if trimmed == "/mnt"
         || trimmed == "/mnt/wsl"

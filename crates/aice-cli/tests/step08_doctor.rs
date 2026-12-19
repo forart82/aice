@@ -239,13 +239,13 @@ fn doctor_binary_path_shadow_nonexec_duplicate_and_empty_path() {
 fn doctor_workspace_config_missing_disabled_symlink_and_corrupt_fail() {
     let env = DoctorEnv::new("ws_cfg");
 
-    // 1. Missing aice.config.json -> WARN + fix `aice enable` + exit 0
+    // 1. Missing aice.config.json -> PASS (Step 25 zero-config global default active)
     let out_miss = env.run(&["doctor", "--json"]);
     assert_eq!(out_miss.status.code(), Some(0));
     let doc_miss = parse_json(&String::from_utf8_lossy(&out_miss.stdout)).expect("json");
     let cfg_miss = check_by_id(&doc_miss, "workspace_config");
-    assert_eq!(str_field(cfg_miss, "status"), "WARN");
-    assert!(str_field(cfg_miss, "fix").contains("aice enable"));
+    assert_eq!(str_field(cfg_miss, "status"), "PASS");
+    assert!(str_field(cfg_miss, "summary").contains("global default active"));
 
     // 2. Disabled aice.config.json -> WARN + fix `aice enable` + exit 0
     env.write_ws("aice.config.json", "{\"enabled\": false}\n");
@@ -326,11 +326,11 @@ fn doctor_agents_md_missing_stale_fenced_and_synced() {
     let env = DoctorEnv::new("agents_md");
     env.write_ws("aice.config.json", "{\"enabled\": true}\n");
 
-    // 1. Missing AGENTS.md -> WARN + fix `aice enable`
+    // 1. Missing AGENTS.md -> PASS (Step 25 global MCP + ~/.gemini/GEMINI.md rules active by default)
     let doc1 = parse_json(&String::from_utf8_lossy(&env.run(&["doctor", "--json"]).stdout)).unwrap();
     let r1 = check_by_id(&doc1, "agents_rules");
-    assert_eq!(str_field(r1, "status"), "WARN");
-    assert!(str_field(r1, "fix").contains("aice enable"));
+    assert_eq!(str_field(r1, "status"), "PASS");
+    assert!(str_field(r1, "summary").contains("no project AGENTS.md needed"));
 
     // 2. Stale AGENTS.md -> WARN + mentions old version + fix `aice enable`
     env.write_ws("AGENTS.md", "<!-- AICE:START v0.9.10 -->\nold\n<!-- AICE:END -->\n");

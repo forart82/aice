@@ -98,6 +98,7 @@ pub(crate) fn find_aice_config(start_path: &Path, env: EnvFn<'_>) -> Option<(Pat
         cur = p.to_path_buf();
     }
     let start_dir = cur.clone();
+    let mut project_fallback: Option<PathBuf> = None;
     loop {
         if is_stop_boundary(&cur, &start_dir, env) {
             break;
@@ -112,6 +113,9 @@ pub(crate) fn find_aice_config(start_path: &Path, env: EnvFn<'_>) -> Option<(Pat
                 let (en, mode) = parse_cfg_obj(obj);
                 return Some((realpath_best_effort(&cur), en, mode));
             }
+        }
+        if project_fallback.is_none() && !is_stop_boundary(&cur, Path::new(""), env) && has_project_marker(&cur) {
+            project_fallback = Some(realpath_best_effort(&cur));
         }
         let pkg_p = cur.join("package.json");
         if pkg_p.is_file() {
@@ -128,7 +132,14 @@ pub(crate) fn find_aice_config(start_path: &Path, env: EnvFn<'_>) -> Option<(Pat
         }
         cur = parent;
     }
-    None
+    // Zero-config global default: a real project root without aice.config.json is governed (enabled).
+    project_fallback.map(|root| (root, true, AiceSurfaceMode::Both))
+}
+
+fn has_project_marker(dir: &Path) -> bool {
+    [".git", "Cargo.toml", "package.json", "go.mod", "pyproject.toml", "composer.json"]
+        .iter()
+        .any(|m| dir.join(m).exists())
 }
 
 pub(crate) fn is_exempt_path(path: &Path) -> bool {

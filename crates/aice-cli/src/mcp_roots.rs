@@ -5,7 +5,7 @@ use aice_governance::heredoc_targets::has_non_drive_colon_slash_str;
 use aice_governance::path_guard::starts_with_contained;
 use aice_governance::{
     JsonValue, find_project_root, load_config, load_config_checked, parse_json,
-    split_target_selector, split_target_selector_in_dir,
+    split_target_selector_in_dir,
 };
 use aice_pipeline::{SeenIdiomsMap, StdoutWriter};
 use aice_telemetry::{RecordTelemetryErrorInput, record_error_event};
@@ -122,6 +122,13 @@ fn has_explicit_aice_marker(dir: &Path) -> bool {
             })
 }
 
+fn has_project_marker(dir: &Path) -> bool {
+    has_explicit_aice_marker(dir)
+        || [".git", "Cargo.toml", "package.json", "go.mod", "pyproject.toml", "composer.json"]
+            .iter()
+            .any(|m| dir.join(m).exists())
+}
+
 fn canonical_existing_ancestor(p: &Path) -> Option<PathBuf> {
     let mut cur = p.to_path_buf();
     loop {
@@ -233,7 +240,7 @@ pub(crate) fn resolve_call_cwd(
     launch_cwd: &Path,
     session_roots: &[PathBuf],
     disabled_default_root: Option<&Path>,
-) -> PathBuf {
+) -> Result<PathBuf, String> {
     let fallback_cwd = session_roots
         .first()
         .map(PathBuf::as_path)
@@ -253,7 +260,7 @@ pub(crate) fn resolve_call_cwd(
         let p = Path::new(&base);
         if p.is_absolute() && !has_non_drive_colon_slash_str(&base) {
             if is_path_blocked(p) {
-                return fallback_cwd.to_path_buf();
+                return Err(format!("Blocked system or neutral root: {}", p.display()));
             }
             abs_targets.push(p.to_path_buf());
         }
@@ -263,17 +270,17 @@ pub(crate) fn resolve_call_cwd(
         let canon_target = canonical_existing_ancestor(first_abs).unwrap_or_else(|| first_abs.clone());
         for root in session_roots {
             if starts_with_contained(&canon_target, root) || starts_with_contained(first_abs, root) {
-                return root.clone();
+                return Ok(root.clone());
             }
         }
-        let proj_root = find_project_root(first_abs);
+        let proj_root = find_project_root(&canon_target);
         if !is_path_blocked(&proj_root)
-            && has_explicit_aice_marker(&proj_root)
+            && has_project_marker(&proj_root)
             && load_config_checked(&proj_root).is_ok_and(|c| c.enabled)
         {
-            return proj_root;
+            return Ok(proj_root);
         }
-        return fallback_cwd.to_path_buf();
+        return Ok(fallback_cwd.to_path_buf());
     }
 
     if session_roots.len() > 1 {
@@ -282,12 +289,11 @@ pub(crate) fn resolve_call_cwd(
                 let unq = unquote_target_spec(raw);
                 let base = split_target_selector_in_dir(&unq, root).0;
                 if !base.is_empty() && base != "." && root.join(base).exists() {
-                    return root.clone();
+                    return Ok(root.clone());
                 }
             }
         }
     }
 
-    let _ = split_target_selector("");
-    fallback_cwd.to_path_buf()
+    Ok(fallback_cwd.to_path_buf())
 }

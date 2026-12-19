@@ -241,13 +241,21 @@ fn dispatch_tools_call(
         }
     };
 
-    let call_cwd = resolve_call_cwd(
+    let call_cwd = match resolve_call_cwd(
         tool_name,
         args,
         &state.launch_cwd,
         &state.session_roots,
         state.disabled_default_root.as_deref(),
-    );
+    ) {
+        Ok(p) => p,
+        Err(msg) => {
+            let op = if tool_name == "aice_splice" { "splice" } else { "read" };
+            record_mcp_error(state.default_cwd(), op, "<mcp>", &msg);
+            StdoutWriter::emit_mcp_error(id, -32602, &msg, framed);
+            return;
+        }
+    };
     let res = match tool_name {
         "aice_read" => handle_read_with_session(args, id, &call_cwd, framed, Some(&mut state.seen_idioms)),
         "aice_splice" => handle_write(args, id, &call_cwd, framed),
