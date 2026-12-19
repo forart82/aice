@@ -138,6 +138,24 @@ fn find_best_alignment(search: &[String], lines: &[String]) -> usize {
     best.map_or(0, |(_, s)| s)
 }
 
+const IR_PIPE_PREFIXES: &[&str] = &[
+    "ddl| ", "pragma| ", "con| ", "opt| ", "dec| ", "prolog| ", "shebang| ", "set| ", "var| ",
+    "cmd| ",
+];
+
+fn detect_ir_pipe_prefix(search: &[String]) -> Option<&'static str> {
+    search.iter().find_map(|line| {
+        let t = line.trim_start();
+        IR_PIPE_PREFIXES.iter().copied().find(|pfx| t.starts_with(pfx))
+    })
+}
+
+pub(crate) fn leaked_mcp_tail_hint(text: &str) -> Option<&'static str> {
+    (text.contains("},ServerName:") || text.contains("},ToolName:")).then_some(
+        "Detected leaked MCP JSON tail (transport corruption: '},ServerName:' / '},ToolName:'); re-send clean code/hunk ending with a standalone '>>>' line."
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn format_no_match(
     search: &[String],
@@ -157,7 +175,12 @@ pub(crate) fn format_no_match(
         "{prefix}Hunk search block did not match target scope.\nFile: {}\n",
         short_file_label(path)
     );
-    if let Some((_, marker)) = detect_aice_ir_marker(&search.join("\n"), lang, true) {
+    if let Some(pfx) = detect_ir_pipe_prefix(search) {
+        msg.push_str(&format!(
+            "Hint: search block starts with read-only IR prefix '{}'; strip it and copy raw disk lines from the closest context snippet below.\n",
+            pfx.trim_end()
+        ));
+    } else if let Some((_, marker)) = detect_aice_ir_marker(&search.join("\n"), lang, true) {
         msg.push_str(&format!(
             "Hint: search block looks like AICE IR ({marker}); aice splice matches native {} source lines on disk.\n",
             lang.canonical_name()
@@ -233,6 +256,11 @@ pub(crate) fn format_malformed_hunk(
         for (i, line) in payload_lines.iter().enumerate().skip(tail_s) {
             out.push_str(&format!("p{}│ {}\n", i + 1, trunc_line(line)));
         }
+    }
+    if let Some(hint_line) = payload_lines.iter().find_map(|l| leaked_mcp_tail_hint(l)) {
+        out.push('\n');
+        out.push_str(hint_line);
+        out.push('\n');
     }
     out
 }

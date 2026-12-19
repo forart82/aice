@@ -96,11 +96,14 @@ pub(crate) fn evaluate_files(
                     ));
                     continue;
                 }
-                let (line, column, message) = summarize_firewall_diagnostics_for_path(
+                let (line, column, mut message) = summarize_firewall_diagnostics_for_path(
                     Some(&vf.canonical),
                     lang,
                     &diagnostics,
                 );
+                if let Some(hint) = crate::hunk_mismatch::leaked_mcp_tail_hint(&vf.current) {
+                    message.push_str(&format!("\nHint: {hint}"));
+                }
                 let context = format_diagnostics_context(&vf.current, &diagnostics);
                 failed_files.push(FileSpliceFailure {
                     path: vf.rel_label.clone(), line, column, message, context,

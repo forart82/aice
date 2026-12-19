@@ -93,6 +93,25 @@ fn enclosing_symbol(syms: &[SymbolNode], line: usize) -> Option<&SymbolNode> {
         .min_by_key(|s| s.end_line.saturating_sub(s.start_line))
 }
 
+fn find_statement_header(lines: &[String], s: usize) -> Option<String> {
+    let start = s.saturating_sub(12);
+    for idx in (start..=s).rev() {
+        let t = lines.get(idx)?.trim();
+        if let Some(rest) = t.strip_prefix("--").map(str::trim_start)
+            && let Some(name) = rest.strip_prefix("name:").map(str::trim)
+            && !name.is_empty()
+        {
+            return Some(format!("-- name: {}", name.split_whitespace().next().unwrap_or(name)));
+        }
+        let up = t.to_ascii_uppercase();
+        if up.starts_with("CREATE ") {
+            let hdr: String = t.chars().take(48).collect();
+            return Some(hdr.trim_end_matches(';').trim().to_string());
+        }
+    }
+    None
+}
+
 fn extract_ast_symbols(lang: LanguageId, full_src: &str) -> Vec<SymbolNode> {
     let reg = EngineRegistry::new();
     let Some(adapter) = reg.adapter(lang) else { return Vec::new(); };
@@ -118,6 +137,8 @@ pub(crate) fn format_ambiguous_with_ast(
         if let Some(sym) = enclosing_symbol(&syms, ln) {
             first_sym.get_or_insert(sym.qualified_name.as_str());
             cands.push(format!("L{ln} ({} {})", sym_kind_short(sym.kind), sym.qualified_name));
+        } else if let Some(hdr) = find_statement_header(lines, s) {
+            cands.push(format!("L{ln} ({hdr})"));
         } else {
             cands.push(format!("L{ln}"));
         }

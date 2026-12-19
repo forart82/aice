@@ -116,9 +116,16 @@ pub fn extract_hunk_blocks_with_append_for_file(
                                 let mt = lines[m].trim();
                                 is_marker(mt, b'<') || is_marker(mt, b'=') || is_marker(mt, b'>')
                             });
-                            if let Some(end_gt) = first_marker
-                                && is_marker(lines[end_gt].trim(), b'>')
-                            {
+                            let is_swap_close = first_marker.is_some_and(|m| {
+                                let mt = lines[m].trim();
+                                is_marker(mt, b'>')
+                                    || (is_marker(mt, b'=')
+                                        && lines[m + 1..]
+                                            .iter()
+                                            .find(|l| !is_ignorable_outside_line(l.trim()))
+                                            .is_none_or(|l| is_marker(l.trim(), b'<')))
+                            });
+                            if is_swap_close && let Some(end_gt) = first_marker {
                                 repl_lines.extend_from_slice(&lines[i + 1..end_gt]);
                                 three_fence_done = true;
                                 i = end_gt + 1;

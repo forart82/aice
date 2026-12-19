@@ -150,8 +150,11 @@ pub fn format_firewall_diagnostics(
         items.join("; ")
     };
     let ctx = format_diagnostics_context(src, diagnostics);
+    let tail = crate::hunk_mismatch::leaked_mcp_tail_hint(src)
+        .map(|h| format!("\nHint: {h}"))
+        .unwrap_or_default();
     format!(
-        "SyntaxFirewall rejected {} ({}): {}\n{}",
+        "SyntaxFirewall rejected {} ({}): {}{tail}\n{}",
         display_path.display(),
         firewall_lang_label(Some(display_path), lang),
         summary,
