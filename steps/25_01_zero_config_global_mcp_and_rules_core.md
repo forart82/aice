@@ -1,0 +1,10 @@
+# Step 25_01: Zero-Config Global MCP Core, Global `GEMINI.md` Rulings & CLI/Hook Symmetry
+- **Type:** Child (Parent: 25)
+- **SSOT Target:** `SPEC.md` §§1–3 (Global zero-config MCP default, opt-out-only `aice.config.json`, global `~/.gemini/GEMINI.md` & MCP registration, `aice doctor`, active-hook project routing preserving Rule 10 `--hook=off` default)
+- **TDD (No Mocking Data):**
+  - Red → Green → Refactor in `crates/aice-cli/src/mcp_roots.rs` & `mcp_schemas.rs`: global `aice mcp` from `$HOME`/neutral cwd adopts real project root (`.git`, `Cargo.toml`, `package.json`, `go.mod`, `pyproject.toml`, `composer.json`, etc.) with NO `aice.config.json`; hostile negative tests block `/`, `$HOME`, `/home`, `/Users`, `/tmp`, `/var/tmp`, `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/proc`, `/sys`, `/dev`, `/boot`, `/run`, `/var/log`, `/root`, `/mnt`, `/mnt/wsl`, `/mnt/<drive>`, `/mnt/<drive>/Windows`, `..` traversal, symlink escapes, and `{"enabled": false}` (`GovernanceError::Disabled`).
+  - Red → Green → Refactor in `crates/aice-governance/src/{agents*,rules_*}`, `crates/aice-cli/src/{cmd_admin_parse.rs,cmd_doctor_checks.rs}`, `install.sh`, `uninstall.sh`: global MCP registration (`0600` atomic writes via `config::write_file_atomic`) + marker-bounded (`<!-- AICE:START v... -->` ... `<!-- AICE:END -->`) MCP-first global Turn-First rule card (`<= 300` exact `cl100k_base` BPE tokens, no `Gate: aice.config.json` requirement) in `~/.gemini/GEMINI.md`, symmetric removal/inspect, `aice doctor` OK without `aice.config.json`, active-hook project routing while keeping `--hook=off` default, `aice disable` / `aice enable`.
+- **BDD / HEBAR (No Mocking Data):** Covered via `cargo test --workspace --release` + `T4-S25-01..05` in Child 25_02 + live smoke in Child 25_03.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Verify zero `<= 300L` violations, `0` clippy warnings, `0` `unsafe`, `8/8` `anti_bypass_audit`, `2/2` `modularity_gate`, `659B` byte-exact MCP schema, and Rule 10 `--hook=off` default.
+- **Verified Result:** `PENDING`

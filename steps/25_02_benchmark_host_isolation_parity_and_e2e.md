@@ -1,0 +1,11 @@
+# Step 25_02: Host Global-Rules Benchmark Isolation, CLI Arena Parity (`21/21`) & E2E Tier 4
+- **Type:** Child (Parent: 25)
+- **SSOT Target:** `SPEC.md` §§2, 4 (`McpStateGuard` host isolation, Stress Arena CLI `21/21` parity, opaque-box E2E `T4-S25-01..06`)
+- **TDD (No Mocking Data):**
+  - `benchmarks/runner/arms.py` & `benchmarks/runner/test_runner_hardening.py`: Extend `McpStateGuard` to atomically snapshot, strip/isolate AICE blocks across host `~/.gemini/GEMINI.md`, `~/.gemini/config/rules/aice.md`, `~/.gemini/settings.json`, `~/.gemini/config/mcp_config.json`, and `~/.gemini/antigravity-cli/mcp/aice/` across benchmark arms (`native`, `coached`, `rtk`, `aice_cli`, `aice_mcp`), restoring every file byte-identically (exact SHA-256 + file mode) in `__exit__`, including negative crash/exception recovery tests.
+  - `benchmarks/runner/gemini_driver.py` & `benchmarks/runner/test_runner_hardening.py`: Exclude `agy` schema-rejected `run_command` errors containing `"invalid arguments:"` before `aice` spawns (`20/21 -> 21/21` CLI Arena parity), with negative TDD tests proving real `aice` errors are never masked.
+  - `tests/e2e/suites/tier4_step25.py` (`T4-S25-01..06`): Opaque-box E2E tests for zero-`aice.config.json` global MCP from `$HOME`, opt-out `{"enabled": false}` across CLI/MCP/hooks, system-root & traversal denial, `aice agents setup` / `remove` / `uninstall.sh` symmetry on isolated `HOME`, `aice doctor` OK without `aice.config.json`, and `McpStateGuard` byte-identical host restoration.
+- **BDD / HEBAR (No Mocking Data):** Verified via `test_runner_hardening.py`, `test_qs_parity.py`, `pytest test_stress_arena.py`, `run_e2e.py --self-test`, and `run_e2e.py --tier all`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Verify zero contamination across control arms and zero modification to locked `148/148` `HOLDOUT_LOCK.sha256` files.
+- **Verified Result:** `PENDING`

@@ -1,0 +1,11 @@
+# Step 25_03: Deterministic Gates (`15/15`), Single-Commit Live Benchmarks & Hostile Red-Team Audit
+- **Type:** Child (Parent: 25)
+- **SSOT Target:** `SPEC.md` §4 (Evidence Wall, `12/12` Rules `PASS`, `15/15` deterministic gates GREEN, zero regressions vs Step 24 `ddff111`)
+- **TDD (No Mocking Data):** Clean 11-crate release build (`CARGO_TARGET_DIR=/home/forart/.cache/cargo-target`) + all `15/15` deterministic gates on ONE frozen commit (`git_dirty = False`).
+- **BDD / HEBAR (No Mocking Data):** Single-commit live verification on ONE frozen binary SHA-256:
+  - Zero-config global MCP live `agy` smoke (temp repo with NO `aice.config.json` & NO `AGENTS.md`) + opt-out temp repo (`{"enabled": false}`).
+  - Polyglot Stress Arena CLI + MCP `--wave all` (`21 + 21` pairs; target `21/21` Pass & `21/21` Parity, `0` `server/discover`, `0` AICE spills).
+  - Tier C `HO16–HO26` 5-Arm `N=3` (`165` runs) & `HO30–HO32` (`45` runs if quota allows; else explicit `NOT RUN (quota exhausted)`).
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Independent hostile `auditor` audit across all 12 rules, raw-data parity, benchmark isolation, and verbatim `Disproof & Limitations` before issuing `VERDICT: PASS <commit>`.
+- **Verified Result:** `PENDING`
