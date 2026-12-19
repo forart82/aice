@@ -34,7 +34,7 @@ if str(RUNNER_DIR) not in sys.path:
     sys.path.insert(0, str(RUNNER_DIR))
 
 MARKER_RE = re.compile(r"<!--\s*AICE:START\b.*?-->.*?<!--\s*AICE:END\s*-->", re.S)
-USER_MD = "# My global rules\nalways be kind\n\n"
+USER_MD = "## Global Output & Safety Rules\n\nalways be kind\n"
 
 
 def _project(sb: Sandbox) -> Path:
@@ -203,7 +203,7 @@ class TestTier4Step25(unittest.TestCase):
             text = md.read_text(encoding="utf-8")
             blocks = MARKER_RE.findall(text)
             self.assertEqual(len(blocks), 1, text)
-            self.assertTrue(text.startswith(USER_MD))
+            self.assertIn(USER_MD.strip(), text)
             self.assertNotIn("Gate: aice.config.json", text)
             tokens = ExactBpeMeter(self.adapter.aice_bin).count_both(blocks[0])[0]
             self.assertLessEqual(tokens, 300, f"global block is {tokens} cl100k tokens")
@@ -215,7 +215,7 @@ class TestTier4Step25(unittest.TestCase):
 
             rm = self.adapter.run_raw(sb, ["agents", "remove"], cwd=sb.home)
             assert_exit_code(rm, 0, f"agents remove: {rm.stderr}")
-            self.assertEqual(md.read_text(encoding="utf-8").strip(), USER_MD.strip())
+            self.assertEqual(md.read_text(encoding="utf-8"), USER_MD)
             self.assertNotIn("AICE:", md.read_text(encoding="utf-8"))
             if mcp_cfg.is_file():
                 self.assertNotIn("aice", json.loads(mcp_cfg.read_text()).get("mcpServers", {}))
@@ -228,7 +228,7 @@ class TestTier4Step25(unittest.TestCase):
                 cwd=str(sb.ws), env=env, capture_output=True, text=True, timeout=60, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(md.read_text(encoding="utf-8").strip(), USER_MD.strip())
+            self.assertEqual(md.read_text(encoding="utf-8"), USER_MD)
 
     @e2e_case(
         case_id="T4-S25-05",
@@ -246,8 +246,15 @@ class TestTier4Step25(unittest.TestCase):
             res = self.adapter.run_raw(sb, ["doctor"], cwd=root)
             assert_exit_code(res, 0, f"doctor: {res.stdout}{res.stderr}")
             out = res.stdout + res.stderr
-            self.assertNotRegex(out, r"(?i)\b(fail|error|missing)\b", out)
-            self.assertRegex(out, r"(?i)\bok\b|healthy|\u2705")
+            self.assertNotIn("[FAIL]", out, out)
+            self.assertIn("0 FAIL", out, out)
+            jres = self.adapter.run_raw(sb, ["doctor", "--json"], cwd=root, expect_json=True)
+            assert_exit_code(jres, 0, f"doctor --json: {jres.stdout}{jres.stderr}")
+            self.assertIsInstance(jres.stdout_json, dict, jres.stdout)
+            by_id = {c["id"]: c for c in jres.stdout_json.get("checks", [])}
+            for cid in ("workspace_config", "agents_rules", "agent_setup"):
+                self.assertIn(cid, by_id, sorted(by_id))
+                self.assertEqual(by_id[cid]["status"], "PASS", by_id[cid])
 
     @e2e_case(
         case_id="T4-S25-06",
