@@ -73,11 +73,26 @@ fn is_filename_only_find_sub(sub_cmd: &str) -> bool {
     }
     for (_, seg) in &p_segs[1..] {
         let p = parse_redirs_and_tokens(&unwrap_group(seg));
-        if !p.write_redirs.is_empty() || !matches!(p.cmd.as_str(), "sort" | "uniq") {
+        if !p.write_redirs.is_empty() || !is_safe_find_pipe_filter(&p.cmd, &p.args) {
             return false;
         }
     }
     true
+}
+
+fn is_safe_find_pipe_filter(cmd: &str, args: &[String]) -> bool {
+    match cmd {
+        "sort" => !args.iter().any(|a| {
+            a == "-o"
+                || a.starts_with("-o")
+                || a == "--output"
+                || a.starts_with("--output=")
+                || a == "--files0-from"
+                || a.starts_with("--files0-from=")
+        }),
+        "uniq" => !args.iter().any(|a| !a.starts_with('-') || a == "-"),
+        _ => false,
+    }
 }
 
 fn is_readonly_lint_cmd(cmd: &str, args: &[String]) -> bool {
@@ -193,6 +208,31 @@ mod tests {
         assert!(!is_safe_readonly_find_lint_loop(
             r#"for f in $(find src -name '*.php' | xargs cat); do php -l "$f"; done"#,
             "find src -name '*.php' | xargs cat",
+        ));
+        // sort -o / --output / --files0-from and uniq output operand must stay rejected
+        assert!(!is_safe_readonly_find_lint_loop(
+            r#"for f in $(find src -name '*.php' | sort -o out.txt); do php -l "$f"; done"#,
+            "find src -name '*.php' | sort -o out.txt",
+        ));
+        assert!(!is_safe_readonly_find_lint_loop(
+            r#"for f in $(find src -name '*.php' | sort --output=out.txt); do php -l "$f"; done"#,
+            "find src -name '*.php' | sort --output=out.txt",
+        ));
+        assert!(!is_safe_readonly_find_lint_loop(
+            r#"for f in $(find src -name '*.php' | sort -oout.txt); do php -l "$f"; done"#,
+            "find src -name '*.php' | sort -oout.txt",
+        ));
+        assert!(!is_safe_readonly_find_lint_loop(
+            r#"for f in $(find src -name '*.php' | sort --files0-from=in.txt); do php -l "$f"; done"#,
+            "find src -name '*.php' | sort --files0-from=in.txt",
+        ));
+        assert!(!is_safe_readonly_find_lint_loop(
+            r#"for f in $(find src -name '*.php' | uniq in.txt out.txt); do php -l "$f"; done"#,
+            "find src -name '*.php' | uniq in.txt out.txt",
+        ));
+        assert!(!is_safe_readonly_find_lint_loop(
+            r#"for f in $(find src -name '*.php' | uniq - out.txt); do php -l "$f"; done"#,
+            "find src -name '*.php' | uniq - out.txt",
         ));
     }
 }
