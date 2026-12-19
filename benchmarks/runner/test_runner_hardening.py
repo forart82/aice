@@ -3899,6 +3899,65 @@ class RunnerHardeningTests(unittest.TestCase):
         for untouched in (b"plain\n", b"<!-- AICE:START -->\nno end\n", b"<!-- OTHER:START -->x<!-- OTHER:END -->"):
             self.assertEqual(arms._strip_aice_marker_blocks(untouched), untouched)
 
+    def test_guard_antigravity_mcp_config_empty_vs_valid_and_enter_exception_restore(self) -> None:
+        import arms  # noqa: PLC0415
+
+        # Case 1: 0-byte antigravity/mcp_config.json stays untouched (bytes + mode)
+        with tempfile.TemporaryDirectory(prefix="aice_s25_ag_empty_") as td:
+            home = Path(td) / "home"
+            self._make_host(home)
+            ag_cfg = home / ".gemini" / "antigravity" / "mcp_config.json"
+            ag_cfg.parent.mkdir(parents=True, exist_ok=True)
+            ag_cfg.write_bytes(b"")
+            ag_cfg.chmod(0o644)
+            before = self._fingerprint(home)
+            with self._guard(home, td) as guard:
+                guard.set_aice_mcp(False)
+                self.assertEqual(ag_cfg.read_bytes(), b"")
+                self.assertEqual(ag_cfg.stat().st_mode & 0o7777, 0o644)
+            self.assertEqual(self._fingerprint(home), before)
+
+        # Case 2: valid JSON antigravity/mcp_config.json has `aice` stripped (mode preserved) & restored
+        with tempfile.TemporaryDirectory(prefix="aice_s25_ag_json_") as td:
+            home = Path(td) / "home"
+            self._make_host(home)
+            ag_cfg = home / ".gemini" / "antigravity" / "mcp_config.json"
+            ag_cfg.parent.mkdir(parents=True, exist_ok=True)
+            ag_cfg.write_bytes(
+                json.dumps({"mcpServers": {"aice": {"command": "aice"}, "keep": {"command": "k"}}}).encode()
+            )
+            ag_cfg.chmod(0o600)
+            before = self._fingerprint(home)
+            with self._guard(home, td) as guard:
+                guard.set_aice_mcp(False)
+                data = json.loads(ag_cfg.read_text(encoding="utf-8"))
+                self.assertNotIn("aice", data["mcpServers"])
+                self.assertIn("keep", data["mcpServers"])
+                self.assertEqual(ag_cfg.stat().st_mode & 0o7777, 0o600)
+            self.assertEqual(self._fingerprint(home), before)
+
+        # Case 3: exception partway through __enter__ restores host global files byte-identically
+        with tempfile.TemporaryDirectory(prefix="aice_s25_enter_exc_") as td:
+            home = Path(td) / "home"
+            self._make_host(home)
+            before = self._fingerprint(home)
+
+            class _BoomGuard(arms.McpStateGuard):
+                def _query_aice_enabled(self) -> bool:
+                    return True
+
+                def _apply_aice_mcp(self, enabled: bool) -> None:
+                    pass
+
+                def isolate_host_global_aice(self) -> None:
+                    super().isolate_host_global_aice()
+                    raise RuntimeError("boom in __enter__")
+
+            g = _BoomGuard(lock_path=Path(td) / "l.lock", gemini_home=home / ".gemini")
+            with self.assertRaisesRegex(RuntimeError, "boom in __enter__"):
+                g.__enter__()
+            self.assertEqual(self._fingerprint(home), before)
+
     # ---- Step 25_02: agy schema-rejection exclusion ----
     def test_agy_schema_rejection_excluded_but_real_aice_errors_never_masked(self) -> None:
         import gemini_driver  # noqa: PLC0415
