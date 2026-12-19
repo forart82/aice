@@ -77,8 +77,6 @@ ARM_GUARD_SCRIPT = r'''#!/usr/bin/env python3
 import json
 import os
 import re
-import shutil
-import re
 import shlex
 import shutil
 import subprocess
@@ -442,8 +440,6 @@ AICE_OBSERVER_SCRIPT = r'''#!/usr/bin/env python3
 """Production AICE PreToolUse observer delegating to pure-Rust `aice agents hook --hook=active` without overriding its routing."""
 import json
 import os
-import re
-import shutil
 import re
 import shlex
 import subprocess
@@ -1143,6 +1139,7 @@ class McpStateGuard:
             self._gemini_home / "config" / "rules" / "aice.md",
             self._gemini_home / "settings.json",
             self._mcp_config_path,
+            self._gemini_home / "antigravity" / "mcp_config.json",
         ]
 
     def _snapshot_global(self) -> None:
@@ -1171,6 +1168,7 @@ class McpStateGuard:
             rules.unlink()
         _strip_aice_from_json_mcp(self._gemini_home / "settings.json")
         _strip_aice_from_json_mcp(self._mcp_config_path)
+        _strip_aice_from_json_mcp(self._gemini_home / "antigravity" / "mcp_config.json")
 
     def isolate_host_mcp_schema_dir(self) -> None:
         """Hide generated MCP schema files for arms where aice MCP must be absent."""
@@ -1345,10 +1343,13 @@ class McpStateGuard:
             return self
         except Exception:
             try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                self._restore_global()
             finally:
-                fh.close()
-                self._lock_fh = None
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                finally:
+                    fh.close()
+                    self._lock_fh = None
             raise
 
     def set_aice_mcp(self, enabled: bool) -> None:
