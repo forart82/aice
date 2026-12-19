@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config_discovery::AiceSurfaceMode;
 use crate::hook_rt_cfg::{BLOCKED_SHELL_CMDS, PathClass, classify_path};
+use crate::hook_rt_find_loop::is_safe_readonly_find_lint_loop;
 use crate::hook_rt_operands::extract_operands;
 use crate::hook_rt_paths::{EnvFn, norm_join};
 use crate::hook_rt_rewrite::ShellAction;
@@ -30,6 +31,9 @@ pub(crate) fn check_substitutions(
     env: EnvFn<'_>,
 ) -> Option<ShellAction> {
     for sub in extract_substitutions(stripped) {
+        if is_safe_readonly_find_lint_loop(stripped, &sub) {
+            continue;
+        }
         for (_, p_segs) in split_shell_chains(&sub) {
             for (is_p, s_seg) in p_segs {
                 let p = parse_redirs_and_tokens(&unwrap_group(&s_seg));

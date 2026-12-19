@@ -36,7 +36,7 @@ pub(crate) fn suggest_read_key_hint(k: &str) -> Option<&'static str> {
         "raw" => Some("omit \"raw\" — valid keys: path, paths, search, glob, lines, symbol"),
         "outline" | "full" => Some("use 'path' selector like \"file:outline\" or \"file:L1-L80\""),
         "ServerName" | "ToolName" | "Arguments" => {
-            Some("pass path/paths/search/glob/lines/symbol directly inside Arguments — do not nest ServerName/ToolName")
+            Some("Pass arguments directly at top level, e.g. {\"path\":\"file\"} — do NOT wrap in ServerName/ToolName/Arguments.")
         }
         _ => None,
     }

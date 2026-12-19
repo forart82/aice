@@ -37,7 +37,7 @@ fn suggest_splice_key_hint(k: &str) -> Option<&'static str> {
         }
         "remove" | "rm" => Some("use 'delete'"),
         "ServerName" | "ToolName" | "Arguments" => {
-            Some("pass filePath/symbol/code/diff/delete/dryRun directly inside Arguments — do not nest ServerName/ToolName")
+            Some("Pass arguments directly at top level, e.g. {\"code\":\"=path\\n...\"} or {\"filePath\":\"path\",\"code\":\"...\"} — do NOT wrap in ServerName/ToolName/Arguments.")
         }
         _ => None,
     }

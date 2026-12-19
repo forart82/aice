@@ -14,6 +14,7 @@ pub mod heredoc_targets;
 pub mod hook_rt;
 mod hook_rt_cfg;
 mod hook_rt_files;
+mod hook_rt_find_loop;
 mod hook_rt_operands;
 mod hook_rt_paths;
 mod hook_rt_rewrite;

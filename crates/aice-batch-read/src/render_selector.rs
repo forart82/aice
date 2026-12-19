@@ -11,6 +11,7 @@ use aice_lang_registry::{
 use crate::SeenIdiomsMap;
 use crate::enrich_ctx::find_enclosing_symbol;
 use crate::idiom_fold::fold_code_with_idioms;
+use crate::import_summary::format_import_summary_if_hidden;
 use crate::matcher::{ResolvedTarget, resolve_symbol_fuzzy};
 use crate::read_enrich::ReadTargetMeta;
 use crate::regex_compile::compile_slash_regex;
@@ -138,6 +139,7 @@ pub(crate) fn render_selector_part_enriched(
         }
         TargetSelector::Outline => {
             if let (Some(slicer), Some(t)) = (ctx.registry.slicer(ctx.lang), ctx.tree) {
+                if let Some(imp) = format_import_summary_if_hidden(ctx.src, ctx.lang, None) { out.emitted.push_str(&imp); }
                 let ov = slicer.outline(t, ctx.src, ctx.op.depth.unwrap_or(0), ctx.op.include_types);
                 out.emitted.push_str(&render_outline_aice_with_src(&ov, ctx.lang, ctx.src, &ctx.target.rel_path, false));
             } else { out.emitted.push_str(ctx.src); }
@@ -156,6 +158,7 @@ pub(crate) fn render_selector_part_enriched(
             out.meta.line_range = Some((slice.start_line, slice.end_line));
             out.realistic_parts.push(slice.content.clone());
             out.emitted.push_str(&format!("// slice: L{}-L{}\n", slice.start_line, slice.end_line));
+            if let Some(imp) = format_import_summary_if_hidden(ctx.src, ctx.lang, Some(slice.start_line)) { out.emitted.push_str(&imp); }
             emit_slice(ctx, &slice, ctx.tree, None, &[(slice.start_line, slice.end_line)], use_ir, out);
             if !out.emitted.ends_with('\n') { out.emitted.push('\n'); }
         }
@@ -259,6 +262,7 @@ fn emit_symbol_slice(
         out.emitted.push_str(&format!("// [fuzzy-symbol '{raw_name}' -> '{sym_name}']\n"));
     }
     if !use_ir { out.emitted.push_str(&format!("// [L{}-L{}]\n", slice.start_line, slice.end_line)); }
+    if let Some(imp) = format_import_summary_if_hidden(ctx.src, ctx.lang, Some(slice.start_line)) { out.emitted.push_str(&imp); }
     let protected = [(slice.start_line, slice.end_line)];
     emit_slice(ctx, slice, Some(t), Some(sym_name), &protected, use_ir, out);
     if !out.emitted.ends_with('\n') { out.emitted.push('\n'); }

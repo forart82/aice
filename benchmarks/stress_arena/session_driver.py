@@ -994,6 +994,8 @@ def _run_git(cwd: Path, args: list[str], *, check: bool = True) -> subprocess.Co
         cwd=cwd,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
         check=check,
     )
@@ -1003,7 +1005,7 @@ def _ensure_arena_git_excludes(program_dir: Path) -> None:
     """Append standard build-artifact ignores idempotently to `.git/info/exclude`."""
     exclude_path = program_dir / ".git" / "info" / "exclude"
     exclude_path.parent.mkdir(parents=True, exist_ok=True)
-    existing_text = exclude_path.read_text(encoding="utf-8") if exclude_path.is_file() else ""
+    existing_text = exclude_path.read_text(encoding="utf-8", errors="replace") if exclude_path.is_file() else ""
     existing_lines = {ln.strip() for ln in existing_text.splitlines() if ln.strip()}
     missing = [pat for pat in _ARENA_GIT_EXCLUDE_PATTERNS if pat not in existing_lines]
     if not missing:

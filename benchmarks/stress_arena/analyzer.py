@@ -953,6 +953,8 @@ def _run_json_cmd(cmd: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, 
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
     except Exception as exc:

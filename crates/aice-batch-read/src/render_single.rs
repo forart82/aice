@@ -8,6 +8,7 @@ use aice_lang_registry::{AdapterLookup, LanguageId, SymbolNode, detect_language}
 use crate::SeenIdiomsMap;
 use crate::budget::count_lines_exact;
 use crate::enrich_ctx::WorkspaceEnrichCtx;
+use crate::import_summary::format_import_summary_if_hidden;
 use crate::matcher::ResolvedTarget;
 use crate::read_enrich::{ReadTargetMeta, build_read_header, header_includes_lang};
 use crate::render_large::render_oversized_target;
@@ -134,6 +135,9 @@ pub(crate) fn render_resolved_target_enriched(
         let header = build_read_header(target, lang, total_lines, &syms, &meta, op, is_single_target, enrich);
         let mut emitted = header.clone();
         if let Some(ov) = outline_view.as_ref() {
+            if let Some(imp) = format_import_summary_if_hidden(&src, lang, None) {
+                emitted.push_str(&imp);
+            }
             emitted.push_str(&render_outline_aice_with_src(ov, lang, &src, &target.rel_path, false));
         } else if use_ir {
             emitted.push_str(&transpile_full_aice(transpiler, tree.as_ref(), lang, &src, &opts));
@@ -155,6 +159,9 @@ pub(crate) fn render_resolved_target_enriched(
     if want_auto_outline && let Some(ov) = outline_view.as_ref() {
         let is_mcp = matches!(surface, OutputSurface::Mcp);
         let auto_out = render_outline_aice_for_surface(ov, lang, &src, &target.rel_path, true, is_mcp);
+        let auto_out_with_imp = format_import_summary_if_hidden(&src, lang, None)
+            .map(|imp| format!("{imp}{auto_out}"))
+            .unwrap_or_else(|| auto_out.clone());
         let (body, emitted_ir) = if is_reexport_only {
             (auto_out, false)
         } else if use_ir {
@@ -163,11 +170,11 @@ pub(crate) fn render_resolved_target_enriched(
             let use_auto = saves_enough
                 && auto_out.len() * 100 < full_aice.len() * 80
                 && auto_out.len() < src.len();
-            if use_auto { (auto_out, false) } else { (full_aice, used_ir) }
+            if use_auto { (auto_out_with_imp, false) } else { (full_aice, used_ir) }
         } else {
             let saves_enough = src.len().saturating_sub(auto_out.len()) >= 1_000;
             let use_auto = saves_enough && auto_out.len() * 100 < src.len() * 80;
-            if use_auto { (auto_out, false) } else { (src.clone(), false) }
+            if use_auto { (auto_out_with_imp, false) } else { (src.clone(), false) }
         };
         let native_alt = emitted_ir.then(|| src.clone());
         let meta = ReadTargetMeta { emitted_ir, ..ReadTargetMeta::default() };

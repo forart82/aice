@@ -186,7 +186,8 @@ fn s23_mcp_unknown_arg_hints_for_raw_and_nested_wrapper_keys() {
     assert_eq!(err2.get("code").and_then(JsonValue::as_i64), Some(-32602));
     let msg2 = err2.get("message").and_then(JsonValue::as_str).unwrap();
     assert!(
-        msg2.contains("do not nest ServerName/ToolName"),
+        msg2.contains("do NOT wrap in ServerName/ToolName/Arguments")
+            && msg2.contains("{\"code\":\"=path\\n...\"}"),
         "aice_splice nested ServerName/ToolName hint missing: {msg2}"
     );
     assert_eq!(CANONICAL_MCP_TOOLS_JSON.len(), 659);

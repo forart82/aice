@@ -16,6 +16,7 @@ pub mod gitignore;
 pub mod glob;
 pub(crate) mod glob_expand;
 pub(crate) mod idiom_fold;
+pub(crate) mod import_summary;
 pub(crate) mod inline_cap;
 mod inline_cap_meta;
 pub(crate) mod intra_transpile;

@@ -5,6 +5,7 @@ use aice_governance::ReadOp;
 use aice_lang_registry::{AdapterLookup, LanguageId};
 
 use crate::budget::{count_lines_exact, truncate_to_token_budget};
+use crate::import_summary::format_import_summary_if_hidden;
 use crate::matcher::ResolvedTarget;
 use crate::read_enrich::header_includes_lang;
 use crate::render_large_stream::{LineReadStop, for_each_utf8_line};
@@ -85,6 +86,9 @@ pub(crate) fn stream_outline_or_ast_target(
     if want_outline {
         if has_outline_content && let Some(ov) = outline_view.as_ref() {
             let mut emitted = header.clone();
+            if let Some(imp) = format_import_summary_if_hidden(&src, lang, None) {
+                emitted.push_str(&imp);
+            }
             emitted.push_str(&render_outline_aice_with_src(ov, lang, &src, &target.rel_path, false));
             return SingleRenderResult {
                 header, raw_baseline: outline_text.clone(), realistic_native: None,
