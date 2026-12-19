@@ -8,4 +8,4 @@
 - **BDD / HEBAR (No Mocking Data):** Verified via `test_runner_hardening.py`, `test_qs_parity.py`, `pytest test_stress_arena.py`, `run_e2e.py --self-test`, and `run_e2e.py --tier all`.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:** Verify zero contamination across control arms and zero modification to locked `148/148` `HOLDOUT_LOCK.sha256` files.
-- **Verified Result:** `PENDING`
+- **Verified Result:** `✅ Verified` — Merged in `0631841`, `0a0f9d7`, `8ee6e61`, and `545a71d` (frozen `c970549`): `McpStateGuard` byte-identical host isolation/restoration (`GEMINI.md`, `config/rules/aice.md`, `settings.json`, `config/mcp_config.json`, `antigravity/mcp_config.json`, `antigravity-cli/mcp/aice/`) with crash/exception recovery tests (`55/55` `test_runner_hardening.py` + `2/2` `test_qs_parity.py`), `_is_agy_schema_rejection` in `gemini_driver.py`, and opaque-box `tests/e2e/suites/tier4_step25.py` (`T4-S25-01..06`, `251/251` `--tier all`, `8/8` `--self-test`, `34/34` arena pytest, `148/148` `HOLDOUT_LOCK.sha256`).

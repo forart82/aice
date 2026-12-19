@@ -99,14 +99,14 @@ git clone https://github.com/forart82/aice.git && cd aice && ./install.sh
 
 **What `./install.sh` sets up automatically:**
 - Detects your Linux / WSL Ubuntu package manager (`apt`, `dnf`/`yum`, `pacman`, `zypper`, `apk`), checks `git`, `curl`, `cc`/`gcc`, `cargo`, and `rustc >= 1.89`, compiles `target/release/aice` via `cargo build --release`, and installs **`~/.local/bin/aice`** (wiring `$HOME/.local/bin` into `~/.profile` as well as your active shell rc for WSL non-login compatibility).
-- `aice agents setup` configures the strict 2-tool **`aice mcp`** stdio server across supported CLI coding agents (`claude`, `agy`/`gemini`, `codex`, `opencode`, `aider`, plus detected `goose`/`cursor`) and regenerates MCP tool schemas (`aice mcp --generate-schemas`).
+- `aice agents setup` configures the strict 2-tool **`aice mcp`** stdio server (`0o600` atomic `~/.gemini/config/mcp_config.json` + `~/.gemini/settings.json`) and syncs the compact marker-bounded **`~/.gemini/GEMINI.md`** global Turn-First rule card (`227` exact `cl100k_base` tokens, zero per-project config required) across supported CLI coding agents (`claude`, `agy`/`gemini`, `codex`, `opencode`, `aider`, plus detected `goose`/`cursor`), and regenerates MCP tool schemas (`aice mcp --generate-schemas`).
 - Optionally refreshes single-file `AGENTS.md` rules across opted-in projects when `--sync-projects [dir]` is passed (strictly respecting `"enabled": false` and skipping the AICE source repository).
 - Optionally adds the **`aice-cheat`** 80-column startup cheatsheet box to `~/.zshrc` (skip anytime with `--no-cheatsheet`).
 
 | CLI Coding Agent | Auto-Configured MCP / Config Path | Project Rule Footprint |
 | :--- | :--- | :--- |
 | **Claude Code (`claude`)** | `~/.claude.json` (`mcpServers.aice`, absolute binary path; respects `CLAUDE_CONFIG_DIR` & auto-heals legacy `settings.json`) | `AGENTS.md` *(+ existing `CLAUDE.md`)* |
-| **Antigravity / Gemini CLI (`agy` / `gemini`)** | `~/.gemini/config/mcp_config.json` & `~/.gemini/settings.json` | `AGENTS.md` *(purges legacy duplicates)* |
+| **Antigravity / Gemini CLI (`agy` / `gemini`)** | `~/.gemini/config/mcp_config.json` (`0600`) & `~/.gemini/settings.json` | Global `~/.gemini/GEMINI.md` (`<= 300` BPE tokens, zero-config default; optional per-project `aice.config.json` opt-out) |
 | **OpenAI Codex CLI (`codex`)** | `~/.codex/config.toml` (`[mcp_servers.aice]`) | `AGENTS.md` |
 | **OpenCode (`opencode`)** | `~/.config/opencode/opencode.json` (`mcp.aice`) | `AGENTS.md` |
 | **Aider (`aider`)** | `~/.aider.conf.yml` (`read:` conventions list) | `CONVENTIONS.md` |
@@ -129,13 +129,13 @@ Verify installation & agent integration anytime:
 aice --version && aice agents status
 ```
 
-### 2. Turn AICE On or Off Per Project
+### 2. Zero-Config Global Default & Optional Per-Project Opt-Out
 
-AICE is configurable per workspace via a lean `aice.config.json` (`enabled`, `mode: "cli"|"mcp"|"both"`, `allowedReadRoots`; legacy keys like `isolated`/`watermark`/`targetLanguage`/`sourceDir`/`outDir` are safely tolerated on load and stripped cleanly by `aice enable`/`disable`) and maintains a single compact **`AGENTS.md`** (`<= 300` BPE tokens) instruction card with optional Tier-A pinned idioms (`<= 150` BPE tokens, automatically stripping legacy duplicate `GEMINI.md` / `.agents/rules/aice.md` blocks):
+AICE MCP is **globally active by default** across any real project root (`.git`, `Cargo.toml`, `package.json`, `go.mod`, `pyproject.toml`, `composer.json`, etc.) with **no `aice.config.json` required** (while strictly blocking system/neutral roots and path escapes). Per-project `aice.config.json` is strictly optional — use `aice disable` to opt out (`{"enabled": false}`), or `aice enable` only when overriding surface `mode` (`cli|mcp|both`), `idiomsEnabled`, or `allowedReadRoots`:
 
 ```bash
-aice enable ~/dev/my-project    # Writes "enabled": true in aice.config.json + <=300-tok AGENTS.md
-aice disable ~/dev/my-project   # Sets "enabled": false and strips AICE blocks cleanly
+aice disable ~/dev/my-project   # Opt out per project: writes minimal {"enabled": false} in aice.config.json
+aice enable ~/dev/my-project    # Optional explicit per-project override + <=300-tok AGENTS.md
 aice config ~/dev/my-project    # Read-only inspection of active settings (alias: aice status)
 ```
 

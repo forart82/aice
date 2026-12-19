@@ -8,4 +8,4 @@
   - Tier C `HO16–HO26` 5-Arm `N=3` (`165` runs) & `HO30–HO32` (`45` runs if quota allows; else explicit `NOT RUN (quota exhausted)`).
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:** Independent hostile `auditor` audit across all 12 rules, raw-data parity, benchmark isolation, and verbatim `Disproof & Limitations` before issuing `VERDICT: PASS <commit>`.
-- **Verified Result:** `PENDING`
+- **Verified Result:** `✅ Verified` — Single frozen commit `c970549` / binary `afecb450...`: `15/15` deterministic gates GREEN (`#33`), live Zero-Config + Opt-Out `agy` smoke PASS (`#35`), Stress Arena CLI (`21/21` Pass, `19/21` Parity, `0` spills) & MCP (`21/21` Pass & Parity, `-5.4%` Med Q) (`#44`), `HO16–HO26` 5-Arm `N=3` (`165/165`: CLI `11/11` wins `+26.1%`, `145.5K`, `84.8%` 1st-try, `4` err, `0` viol; MCP `11/11` wins `+16.9%`, `-74.0T`, `0` `overhead_without_turn_gain`, `11` err, `0` viol; `0` control leaks) (`#48`), `HO30–HO32` stamped `NOT RUN (quota constrained)`, and independent hostile `auditor` **`VERDICT: PASS c970549`** (`12/12` Rules `PASS`, `0` blockers, `0` host drift) (`#50`).
