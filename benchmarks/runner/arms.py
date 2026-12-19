@@ -4,6 +4,8 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
+import shutil
 import stat
 import subprocess
 import time
@@ -74,6 +76,8 @@ ARM_GUARD_SCRIPT = r'''#!/usr/bin/env python3
 """PreToolUse isolation, RTK rewrite, and audit hook for AICE honest benchmarks."""
 import json
 import os
+import re
+import shutil
 import re
 import shlex
 import shutil
@@ -438,6 +442,8 @@ AICE_OBSERVER_SCRIPT = r'''#!/usr/bin/env python3
 """Production AICE PreToolUse observer delegating to pure-Rust `aice agents hook --hook=active` without overriding its routing."""
 import json
 import os
+import re
+import shutil
 import re
 import shlex
 import subprocess
@@ -1049,6 +1055,35 @@ def _atomic_write_bytes_with_mode(path: Path, data: bytes, mode: int | None = No
             tmp.unlink(missing_ok=True)
 
 
+_AICE_MD_BLOCK_RE = re.compile(
+    rb"^[ \t]*<!--\s*AICE:START\b.*?-->.*?<!--\s*AICE:END\b.*?-->[ \t]*(?:\r?\n)?",
+    re.DOTALL | re.MULTILINE,
+)
+
+
+def _strip_aice_marker_blocks(raw: bytes) -> bytes:
+    """Remove marker-bounded AICE blocks, preserving every other byte exactly."""
+    return _AICE_MD_BLOCK_RE.sub(b"", raw)
+
+
+def _snapshot_tree(root: Path) -> dict[str, tuple[str, bytes | None, int]]:
+    """Recursive snapshot: rel-path -> (kind 'f'|'d', bytes|None, mode)."""
+    out: dict[str, tuple[str, bytes | None, int]] = {}
+    if not root.is_dir():
+        return out
+    out["."] = ("d", None, stat.S_IMODE(root.stat().st_mode))
+    for dp, dns, fns in os.walk(root):
+        for n in sorted(dns):
+            q = Path(dp) / n
+            out[str(q.relative_to(root))] = ("d", None, stat.S_IMODE(q.lstat().st_mode))
+        for n in sorted(fns):
+            q = Path(dp) / n
+            if q.is_symlink() or not q.is_file():
+                continue
+            out[str(q.relative_to(root))] = ("f", q.read_bytes(), stat.S_IMODE(q.stat().st_mode))
+    return out
+
+
 class McpStateGuard:
     """Safely binds `aice` MCP server to `--bin` and toggles it per arm under an exclusive flock.
 
@@ -1062,18 +1097,34 @@ class McpStateGuard:
         aice_bin: Path | None = None,
         mcp_config_path: Path | None = None,
         mcp_schema_dir: Path | None = None,
+        gemini_home: Path | None = None,
+        isolate_global_rules: bool | None = None,
     ) -> None:
         self._lock_path = Path(lock_path)
+        self._gemini_home = (
+            Path(gemini_home) if gemini_home is not None else (Path.home() / ".gemini")
+        )
+        # Host-global AICE isolation (GEMINI.md block, rules/aice.md, settings.json,
+        # mcp_config.json, antigravity-cli/mcp/aice/) is opt-in: benchmark entrypoints pass
+        # isolate_global_rules=True; tests pass an isolated gemini_home. Bare guards never
+        # touch the real host tree.
+        self._isolate_global = (
+            isolate_global_rules if isolate_global_rules is not None else (gemini_home is not None)
+        )
+        self._global_snapshot_taken = False
+        self._g_files: dict[Path, tuple[bytes, int] | None] = {}
+        self._g_schema_tree: dict[str, tuple[str, bytes | None, int]] = {}
+        self._g_schema_existed = False
         self._aice_bin: Path | None = Path(aice_bin).resolve() if aice_bin is not None else None
         self._mcp_config_path = (
             Path(mcp_config_path)
             if mcp_config_path is not None
-            else (Path.home() / ".gemini" / "config" / "mcp_config.json")
+            else (self._gemini_home / "config" / "mcp_config.json")
         )
         self._mcp_schema_dir = (
             Path(mcp_schema_dir)
             if mcp_schema_dir is not None
-            else (Path.home() / ".gemini" / "antigravity-cli" / "mcp" / "aice")
+            else (self._gemini_home / "antigravity-cli" / "mcp" / "aice")
         )
         self._lock_fh = None
         self._original_enabled: bool | None = None
@@ -1084,6 +1135,90 @@ class McpStateGuard:
         self._orig_mcp_config: tuple[bytes, int] | None = None
         self._orig_schema_dir_existed: bool = False
         self._orig_schema_files: dict[str, tuple[bytes, int]] = {}
+
+    @property
+    def _global_files(self) -> list[Path]:
+        return [
+            self._gemini_home / "GEMINI.md",
+            self._gemini_home / "config" / "rules" / "aice.md",
+            self._gemini_home / "settings.json",
+            self._mcp_config_path,
+        ]
+
+    def _snapshot_global(self) -> None:
+        self._g_files = {}
+        for p in self._global_files:
+            if p.is_file():
+                self._g_files[p] = (p.read_bytes(), stat.S_IMODE(p.stat().st_mode))
+            else:
+                self._g_files[p] = None
+        self._g_schema_existed = self._mcp_schema_dir.is_dir()
+        self._g_schema_tree = _snapshot_tree(self._mcp_schema_dir)
+        self._global_snapshot_taken = True
+
+    def isolate_host_global_aice(self) -> None:
+        """Strip every host-global AICE artifact so control/CLI arms see ZERO contamination."""
+        if not self._isolate_global or not self._global_snapshot_taken:
+            return
+        md = self._gemini_home / "GEMINI.md"
+        if md.is_file():
+            raw = md.read_bytes()
+            new = _strip_aice_marker_blocks(raw)
+            if new != raw:
+                _atomic_write_bytes_with_mode(md, new, stat.S_IMODE(md.stat().st_mode))
+        rules = self._gemini_home / "config" / "rules" / "aice.md"
+        if rules.is_file():
+            rules.unlink()
+        _strip_aice_from_json_mcp(self._gemini_home / "settings.json")
+        _strip_aice_from_json_mcp(self._mcp_config_path)
+
+    def isolate_host_mcp_schema_dir(self) -> None:
+        """Hide generated MCP schema files for arms where aice MCP must be absent."""
+        if not self._isolate_global or not self._global_snapshot_taken:
+            return
+        if self._mcp_schema_dir.is_dir():
+            shutil.rmtree(self._mcp_schema_dir)
+            self._binary_configured = False
+
+    def _restore_global(self) -> None:
+        if not self._global_snapshot_taken:
+            return
+        for p, snap in self._g_files.items():
+            if snap is None:
+                if p.is_file() or p.is_symlink():
+                    p.unlink()
+                continue
+            raw, mode = snap
+            if (
+                not p.is_file()
+                or p.read_bytes() != raw
+                or stat.S_IMODE(p.stat().st_mode) != mode
+            ):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write_bytes_with_mode(p, raw, mode)
+        root = self._mcp_schema_dir
+        if not self._g_schema_existed:
+            if root.is_dir():
+                shutil.rmtree(root)
+            return
+        cur = _snapshot_tree(root)
+        if cur == self._g_schema_tree:
+            return
+        if root.is_dir():
+            shutil.rmtree(root)
+        root.mkdir(parents=True, exist_ok=True)
+        for rel, (kind, raw, mode) in sorted(self._g_schema_tree.items()):
+            if rel == ".":
+                continue
+            q = root / rel
+            if kind == "d":
+                q.mkdir(parents=True, exist_ok=True)
+            else:
+                q.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write_bytes_with_mode(q, raw or b"", mode)
+        for rel, (kind, _raw, mode) in sorted(self._g_schema_tree.items(), reverse=True):
+            if kind == "d":
+                os.chmod(root / rel if rel != "." else root, mode)
 
     def _query_aice_mcp_entry(self) -> tuple[bool, str]:
         res = subprocess.run(["agy", "mcp", "list"], capture_output=True, text=True, timeout=15)
@@ -1204,6 +1339,9 @@ class McpStateGuard:
             self._current_enabled = self._original_enabled
             if self._aice_bin is not None:
                 self._snapshot_host_files()
+            if self._isolate_global:
+                self._snapshot_global()
+                self.isolate_host_global_aice()
             return self
         except Exception:
             try:
@@ -1221,6 +1359,9 @@ class McpStateGuard:
             self._verify_target_binary_active()
             self._binary_configured = True
             return
+        if not enabled and self._isolate_global and self._global_snapshot_taken:
+            self.isolate_host_global_aice()
+            self.isolate_host_mcp_schema_dir()
         if not enabled and self._aice_bin is not None:
             # Strip `aice` from host mcp_config.json during CLI/native runs so agy never
             # spawns a stale host binary (e.g. ~/.local/bin/aice 0.9.59) for `server/discover`
@@ -1248,14 +1389,17 @@ class McpStateGuard:
 
     def __exit__(self, exc_type, exc, tb) -> None:
         try:
-            if self._aice_bin is not None and self._config_snapshot_taken and self._host_mutated:
-                self._restore_host_files()
-                self._current_enabled = self._original_enabled
-            elif self._original_enabled is not None and self._current_enabled != self._original_enabled:
-                try:
-                    self._apply_aice_mcp(self._original_enabled)
-                finally:
+            try:
+                if self._aice_bin is not None and self._config_snapshot_taken and self._host_mutated:
+                    self._restore_host_files()
                     self._current_enabled = self._original_enabled
+                elif self._original_enabled is not None and self._current_enabled != self._original_enabled:
+                    try:
+                        self._apply_aice_mcp(self._original_enabled)
+                    finally:
+                        self._current_enabled = self._original_enabled
+            finally:
+                self._restore_global()
         finally:
             if self._lock_fh is not None:
                 try:

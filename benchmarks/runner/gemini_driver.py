@@ -264,6 +264,21 @@ AICE_CLI_FAIL_ONLY_ERR_RE = re.compile(
 CMD_OUTPUT_HEADER_RE = re.compile(r"^Command exited with code -?\d+\.\s*(?:Command output:\s*)?", re.S)
 
 
+def _is_agy_schema_rejection(failed: bool, out_txt: str, err_txt: str) -> bool:
+    """True when `agy` rejected the run_command call schema BEFORE any shell/`aice` spawn.
+
+    Spawned commands always carry the `Command exited with code N.` header in stdout and
+    never have a host-level `invalid arguments:` error; real `aice` failures are never masked.
+    """
+    if not failed:
+        return False
+    if CMD_OUTPUT_HEADER_RE.match(out_txt or ""):
+        return False
+    if AICE_GENUINE_ERR_RE.search((out_txt or "") + "\n" + (err_txt or "")):
+        return False
+    return "invalid arguments:" in (err_txt or "").lower()
+
+
 def _has_cli_fail_only_aice_err(out_txt: str, err_txt: str) -> bool:
     if err_txt and any(AICE_CLI_FAIL_ONLY_ERR_RE.match(ln) for ln in err_txt.splitlines()):
         return True
@@ -778,9 +793,10 @@ def parse_stream_and_audit(
                     raw_cmd = str(params.get("CommandLine") or "")
                     cmd, _, cmd_is_truncated = _resolve_truncated_command(transcript_cmds, raw_cmd)
                     hook_denied_cmd = failed and "denied by pre-tool hook" in err_txt.lower()
-                    if hook_denied_cmd:
-                        # Hook rejected the command before execution, so any `aice ...` inside it never ran.
-                        if _extract_aice_subcommands(cmd):
+                    schema_rejected_cmd = _is_agy_schema_rejection(failed, out_txt, err_txt)
+                    if hook_denied_cmd or schema_rejected_cmd:
+                        # Hook/schema rejected the command before execution, so any `aice ...` inside it never ran.
+                        if _extract_aice_subcommands(cmd) and hook_denied_cmd:
                             hook_denied_aice_calls += 1
                         aice_subs = []
                         telemetry_subs = []

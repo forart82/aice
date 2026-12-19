@@ -689,7 +689,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if to_execute:
         # Single run-level McpStateGuard shared across all workers on the SAME --arm
-        with McpStateGuard(aice_bin=aice_bin) as guard:
+        with McpStateGuard(aice_bin=aice_bin, isolate_global_rules=True) as guard:
             guard.set_aice_mcp(args.arm in _MCP_ENABLED_ARMS)
             if args.workers == 1:
                 for target, spec, run_id in to_execute:

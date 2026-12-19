@@ -1491,7 +1491,7 @@ def run_program_session(
     try:
         with contextlib.ExitStack() as stack:
             if manage_mcp_guard:
-                guard = stack.enter_context(McpStateGuard(aice_bin=aice_bin))
+                guard = stack.enter_context(McpStateGuard(aice_bin=aice_bin, isolate_global_rules=True))
                 guard.set_aice_mcp(arm in _MCP_ENABLED_ARMS)
 
             if backend == "conversation_resume":
