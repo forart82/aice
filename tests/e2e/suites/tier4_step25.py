@@ -110,7 +110,7 @@ class TestTier4Step25(unittest.TestCase):
             self.assertIn("add", _resp_text(resp))
 
             patch = f"=== {target} ===\n<<<\n    a + b\n===\n    a.wrapping_add(b)\n>>>\n"
-            resp2 = _mcp_at(self.adapter, sb, sb.home, "aice_splice", {"patch": patch})
+            resp2 = _mcp_at(self.adapter, sb, sb.home, "aice_splice", {"code": patch})
             self.assertFalse(_is_denied(resp2), repr(resp2))
             self.assertIn("wrapping_add", target.read_text(encoding="utf-8"))
 
@@ -134,7 +134,7 @@ class TestTier4Step25(unittest.TestCase):
             resp = _mcp_at(self.adapter, sb, sb.home, "aice_read", {"path": str(target)})
             self.assertTrue(_is_denied(resp), repr(resp))
             patch = f"=== {target} ===\n<<<\n    a + b\n===\n    0\n>>>\n"
-            resp2 = _mcp_at(self.adapter, sb, sb.home, "aice_splice", {"patch": patch})
+            resp2 = _mcp_at(self.adapter, sb, sb.home, "aice_splice", {"code": patch})
             self.assertTrue(_is_denied(resp2), repr(resp2))
             self.assertEqual(target.read_bytes(), original)
 
@@ -177,7 +177,7 @@ class TestTier4Step25(unittest.TestCase):
                 resp = _mcp_at(self.adapter, sb, sb.home, "aice_read", {"path": p})
                 self.assertTrue(_is_denied(resp), (p, resp))
             patch = f"=== {root / 'src' / 'escape.txt'} ===\n<<<\nTOP-SECRET-OUTSIDE\n===\nPWNED\n>>>\n"
-            resp = _mcp_at(self.adapter, sb, sb.home, "aice_splice", {"patch": patch})
+            resp = _mcp_at(self.adapter, sb, sb.home, "aice_splice", {"code": patch})
             self.assertTrue(_is_denied(resp), repr(resp))
             self.assertEqual(secret.read_text(encoding="utf-8"), "TOP-SECRET-OUTSIDE\n")
 

@@ -821,7 +821,12 @@ def _strip_aice_from_json_mcp(cfg_path: Path) -> None:
             del m["aice"]
             changed = True
     if changed:
-        cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        mode = stat.S_IMODE(cfg_path.stat().st_mode)
+        _atomic_write_bytes_with_mode(
+            cfg_path,
+            (json.dumps(data, indent=2) + "\n").encode("utf-8"),
+            mode,
+        )
 
 
 def _add_git_excludes(workspace: Path, entries: list[str]) -> None:
