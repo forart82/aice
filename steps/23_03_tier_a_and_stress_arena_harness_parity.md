@@ -8,4 +8,4 @@
 - **BDD / HEBAR (No Mocking Data):** `run_bench.py --tier A --require-clean-proof` (`3/3 PASS`), `test_runner_hardening.py`, `test_stress_arena.py`, and live Stress Arena `--wave all`.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:** Pending execution; must never touch any file locked in `benchmarks/HOLDOUT_LOCK.sha256` (`HO01–HO26`, `RW01–RW05`).
-- **Verified Result:** `Pending`
+- **Verified Result:** `✅ Verified` (`674b311`, `f0c1af7`, `b068820`, `ad60848`) — Tier A `A01` honest IR gate oracle (`3/3 PASS`), quote-aware multiline + POSIX `'\''` shell bypass splitter + quoted heredoc stripping (`0` unlogged bypasses across live CLI/MCP Stress Arena), failed-splice `directOps` parity, `49` runner/`Q(S)` tests, `32/32` Stress Arena pytest, and `241/241` E2E (`T4-S23-01..04`).

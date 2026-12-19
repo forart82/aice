@@ -10,4 +10,4 @@
 - **BDD / HEBAR (No Mocking Data):** Verified via `tests/e2e/run_e2e.py --tier all`, live Stress Arena (`python__polyglot_rules`, `php_twig_web__issue_portal`), and Tier C suites.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:** Pending execution; must verify no weakening of PL/pgSQL `r6` detection, PHP firewall strictness, or `SyntaxFirewall` unbypassability.
-- **Verified Result:** `Pending`
+- **Verified Result:** `✅ Verified` (`fc3a5e4`, `e3e3dce`, `c3f7355`) — PL/pgSQL nested dollar-quotes + `$body$` hint, PHP `php_only` empty + `old_tree` slot-switch (3 sites), SQL named `:param` across all 4 dialects (`c3f7355`), `:imports` `expand_project_idioms` + `reject_aice_ir_if_detected`, `:delete --force` truncation, and AST-symbol ambiguous-hunk diagnostics verified via `337`+`201` crate tests, `930/930` `--release` tests, `241/241` E2E, and `auditor VERDICT: PASS c3f7355`.

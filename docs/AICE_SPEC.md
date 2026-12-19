@@ -1,6 +1,6 @@
 # AICE Language & IR Specification (BPE-Tuned Pure-Rust Standard)
 
-> **Status**: Official Normative Specification (`v0.9.60`, verified 1:1 on `607ab60`)  
+> **Status**: Official Normative Specification (`v0.9.60`, verified 1:1 on `c3f7355`, `12/12` Rules audited `PASS`)  
 > **Implementation**: 100% Pure Rust (`crates/aice-aice-ir`, `crates/aice-ast-engine`, `crates/aice-idioms`, `crates/aice-batch-read`, `crates/aice-batch-write`)  
 > **Supported Languages**: 32 AST-Parsed Languages & Database Dialects (23 R5 + 9 R6) + `.aice` Structural Firewall + Zero-Dep `.vue`/`.svelte`/`.astro` SFC `SyntaxFirewall` + Universal UTF-8 `PlainText` Passthrough (`[PlainText: binary/size checked; no AST grammar]`)  
 > **1:1 KISS Alignment**: See [`SPEC.md`](../SPEC.md) §2.1 and [`README.md`](../README.md) for the verified **12 Rules (KISS Edition)** & **5 Main Pillars**, including all **5 Locked Decisions** and **3 Honest Physical Boundaries**.  

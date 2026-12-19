@@ -8,4 +8,4 @@
 - **BDD / HEBAR (No Mocking Data):** Live Polyglot Stress Arena (`--wave all` CLI & MCP in fresh `/home/forart/dev/aice-stress-arena-step23-{cli,mcp}`) and controlled Tier C sweeps on clean commits with `auditor` sign-off per batch.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:** Pending execution; 3-Attempt Circuit Breaker active — revert cleanly on any gate/benchmark regression and log root cause.
-- **Verified Result:** `Pending`
+- **Verified Result:** `✅ Verified` (`e0a4d3b`, `c3f7355`) — Rule 06 top-1 `search` `git log -L` empirically evaluated (`0` regressions -> KEPT); `HO16–HO26` `165`-run 5-arm `N=3` proved MCP Claim 1 `PROVEN` & `11/11` wins (`HO26 -0.8% -> +9.0%`) and CLI `+21.0%` vs Nat (`p=0.0020`) / `+9.4%` vs Coach (`p=0.0479`); Final `21+21` Stress Arena proved MCP `21/21` Pass+Parity (`0` `server/discover`, `-76.5%` tel err, `-50%` p95) and CLI `-10.1%` Med Q / `-60%` p95 / `0` unlogged bypasses.

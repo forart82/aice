@@ -8,4 +8,4 @@
 - **BDD / HEBAR (No Mocking Data):** Locked into `benchmarks/HOLDOUT_LOCK.sha256` (`sha256sum -c`) BEFORE any live LLM execution during Hard Freeze, then executed blind across all 5 arms (`Native`, `Coached`, `RTK`, `AICE CLI`, `AICE MCP`).
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
 - **Adversarial Honesty / Disproof & Limitations:** Pending execution; strict information barrier enforced between `oos-author` and `rust-fixer-a/b` until Hard Freeze so `HO27–HO29` remain 100% untouched OOS.
-- **Verified Result:** `Pending`
+- **Verified Result:** `✅ Verified` (`15075d5`, `66dec6b`) — Authored behind strict info barrier (`HO27_py_sql_inventory_ledger`, `HO28_ts_html_api_webhook_gateway`, `HO29_go_multimodule_rate_limiter`), locked in `HOLDOUT_LOCK.sha256` (`136/136 OK`, `37/37` `--validate`) 64s before live execution; `HO28`/`HO29` passed `30/30` (`0` err, CLI `+15.3%`/`+32.1%`, MCP `+14.8%`/`+26.2%`), while `HO27` caught the real SQL `:param` firewall bug fixed in `c3f7355` (demoted re-run `15/15 PASS`, `0` SQL FW).
