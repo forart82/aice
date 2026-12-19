@@ -188,11 +188,10 @@ fn inspect_single_agent(home: &Path, override_home: Option<&Path>, id: Supported
             let s1 = home.join(".gemini/settings.json");
             let s2 = home.join(".gemini/config/mcp_config.json");
             let hooks_p = home.join(".gemini/config/hooks.json");
-            let r = home.join(".gemini/config/rules/aice.md");
             let prompt = home.join(".gemini/GEMINI.md");
             let ok = read_if_file(&s1).is_some_and(|s| has_json_mcp_str(&s))
                 && read_if_file(&s2).is_some_and(|s| has_json_mcp_str(&s));
-            let pok = has_markdown_directive(&prompt) && has_markdown_directive(&r);
+            let pok = has_markdown_directive(&prompt);
             let agy_hook = read_if_file(&hooks_p)
                 .and_then(|s| detect_agy_hooks_json_mode(&s))
                 .unwrap_or(HookMode::Off);

@@ -23,7 +23,9 @@ pub use crate::agents_render::{
     format_agents_status_table,
 };
 use crate::agents_global::sync_global_gemini;
-use crate::config::{remove_dir_if_empty, remove_file_if_exists, write_file_atomic};
+use crate::config::{
+    remove_dir_if_empty, remove_file_if_exists, write_file_atomic, write_file_atomic_mode,
+};
 use crate::rules_sync::{
     has_markdown_directive, remove_always_on_rule_file, remove_markdown_directive,
     upsert_markdown_directive,
@@ -70,7 +72,7 @@ pub fn setup_agents_with_hook(opts: &AgentSetupOptions, hook: Option<HookMode>) 
     }
     if do_agy {
         record_err(&mut errors, SupportedAgentId::Agy, write_json_mcp(&gemini_settings, false, &aice_cmd));
-        record_err(&mut errors, SupportedAgentId::Agy, write_json_mcp(&home.join(".gemini/config/mcp_config.json"), false, &aice_cmd));
+        record_err(&mut errors, SupportedAgentId::Agy, write_json_mcp_mode(&home.join(".gemini/config/mcp_config.json"), false, &aice_cmd, Some(0o600)));
         if agy_hook.is_some() {
             record_err(&mut errors, SupportedAgentId::Agy, rewrite_if_present(&gemini_settings, remove_json_pre_tool_use_hook_str));
             sync_agent_hook(&mut errors, SupportedAgentId::Agy, &agy_hooks, &aice_cmd, agy_hook, true);
@@ -198,9 +200,13 @@ fn write_atomic_err(p: &Path, content: &str) -> Result<(), String> {
 }
 
 fn write_json_mcp(p: &Path, also_mcp: bool, aice_cmd: &str) -> Result<(), String> {
+    write_json_mcp_mode(p, also_mcp, aice_cmd, None)
+}
+
+fn write_json_mcp_mode(p: &Path, also_mcp: bool, aice_cmd: &str, mode: Option<u32>) -> Result<(), String> {
     let existing = read_file_strict(p)?;
     let next = upsert_json_mcp_str_with_cmd(existing.as_deref(), also_mcp, &p.display().to_string(), aice_cmd)?;
-    write_atomic_err(p, &next)
+    write_file_atomic_mode(p, &next, mode).map_err(|e| format!("Failed to write {}: {e}", p.display()))
 }
 
 fn rewrite_if_present(p: &Path, f: fn(&str) -> Option<String>) -> Result<(), String> {
