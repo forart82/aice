@@ -225,3 +225,35 @@ fn glob_match(pat: &str, text: &str) -> bool {
     }
     dp[m][n]
 }
+
+/// Returns `true` when a nested `.gitignore` contains an active catch-all `*` or `/*` rule
+/// and every `!` negation line (if any) only re-includes ignored dotfiles (e.g. `!.gitignore`,
+/// `!.gitkeep`) with no path separators or globs — never real source files or subdirectories.
+pub(crate) fn is_catchall_gitignore(path: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let mut has_catchall = false;
+    for line in raw.lines() {
+        let trimmed = line.trim_end_matches(['\r', ' ']);
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(neg) = trimmed.strip_prefix('!') {
+            let pat = neg.strip_prefix('/').unwrap_or(neg);
+            let is_dotfile = pat.starts_with('.')
+                && pat.len() > 1
+                && !pat.contains('/')
+                && !pat.contains('*')
+                && !pat.contains('?');
+            if !is_dotfile {
+                return false;
+            }
+            continue;
+        }
+        if trimmed == "*" || trimmed == "/*" {
+            has_catchall = true;
+        }
+    }
+    has_catchall
+}

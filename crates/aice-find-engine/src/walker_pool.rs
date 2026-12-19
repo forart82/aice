@@ -224,6 +224,7 @@ fn scan_dir_entries(
             local_entered.push(task.canon_dir.clone());
         }
     }
+    let (f0, d0, p0, b0) = (dir_files.len(), local_dirs.len(), pending.len(), local_boundaries.len());
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
@@ -233,6 +234,17 @@ fn scan_dir_entries(
         let Ok(ft) = entry.file_type() else {
             continue;
         };
+        if task.depth > 0
+            && name_str == ".gitignore"
+            && ft.is_file()
+            && crate::ignore_git::is_catchall_gitignore(&entry.path())
+        {
+            dir_files.truncate(f0);
+            local_dirs.truncate(d0);
+            pending.truncate(p0);
+            local_boundaries.truncate(b0);
+            return;
+        }
         if ft.is_dir() {
             let path = match ctx.ignore.fast_check_dir(&name_str, task.root_in_node_modules) {
                 EntryCheck::Skip => continue,
