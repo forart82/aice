@@ -1,29 +1,44 @@
+use std::str::FromStr;
 use std::sync::Mutex;
 
 use aice_governance::{JsonValue, escape_json_str, parse_json};
-use aice_telemetry::{GainQuery, build_gain_report};
-
-use crate::api_format::{
-    format_problem_brief_md, matches_filter, parse_filter, sort_problems, write_problem_json,
+use aice_telemetry::{
+    CentralTelemetryCache, ManualProblemInput, ProblemStatePatch, ProblemStatus,
+    build_central_stats_json, central_project_detail_to_json, create_manual_problem,
+    get_problem_detail, get_project_detail, list_projects, load_central_problems_snapshot,
+    patch_problem_state, problem_detail_to_json, problem_summary_to_json, problems_list_to_json,
+    projects_list_to_json, query_problems, render_problem_brief_md,
 };
-use crate::backend::{ManualInput, MonitorCache, PatchInput, ProblemRecord, now_epoch_ms};
+
+use crate::api_format::{parse_filter, parse_flag};
 use crate::config::MonitorConfig;
 use crate::http::{HttpRequest, HttpResponse};
 
 pub struct MonitorContext {
     pub config: MonitorConfig,
     pub bind_display: String,
-    pub cache: Mutex<MonitorCache>,
+    pub cache: Mutex<CentralTelemetryCache>,
 }
 
 impl MonitorContext {
     pub fn new(config: MonitorConfig, bind_display: String) -> Self {
-        let cache = MonitorCache::new(config.telemetry_dir.clone(), config.transcripts_dir.clone());
         Self {
             config,
             bind_display,
-            cache: Mutex::new(cache),
+            cache: Mutex::new(CentralTelemetryCache::default()),
         }
+    }
+
+    fn snapshot(&self) -> Result<aice_telemetry::CentralTelemetrySnapshot, HttpResponse> {
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| HttpResponse::error_json(500, "cache lock poisoned"))?;
+        Ok(load_central_problems_snapshot(
+            &mut cache,
+            Some(&self.config.telemetry_dir),
+            self.config.transcripts_dir.as_deref(),
+        ))
     }
 }
 
@@ -39,150 +54,127 @@ pub fn handle_health(ctx: &MonitorContext) -> HttpResponse {
 }
 
 pub fn handle_list_problems(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
-    let filter = parse_filter(req);
-    let mut guard = match ctx.cache.lock() {
-        Ok(g) => g,
-        Err(_) => return HttpResponse::error_json(500, "cache lock poisoned"),
+    let filter = match parse_filter(req) {
+        Ok(f) => f,
+        Err(msg) => return HttpResponse::error_json(400, &msg),
     };
-    guard.refresh_if_stale();
-    let now_ms = now_epoch_ms();
-    let mut items: Vec<&ProblemRecord> = guard
-        .snapshot
-        .problems
-        .iter()
-        .filter(|p| matches_filter(p, &filter, now_ms))
-        .collect();
-    sort_problems(&mut items, &filter.sort);
-
-    let (open, solved, regressed, repeating, silent) = count_problems(&guard.snapshot.problems);
-    let mut out = format!(
-        "{{\"ok\":true,\"counts\":{{\"open\":{open},\"solved\":{solved},\"regressed\":{regressed},\"repeating\":{repeating},\"silentPatterns\":{silent}}},\"total\":{},\"problems\":[",
-        items.len()
-    );
-    for (i, p) in items.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        write_problem_json(p, &mut out);
-    }
-    out.push_str("]}");
-    HttpResponse::json(200, out)
+    let snap = match ctx.snapshot() {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let resp = query_problems(&snap, &filter);
+    HttpResponse::json(200, problems_list_to_json(&resp))
 }
 
 pub fn handle_get_problem(id: &str, ctx: &MonitorContext) -> HttpResponse {
-    let mut guard = match ctx.cache.lock() {
-        Ok(g) => g,
-        Err(_) => return HttpResponse::error_json(500, "cache lock poisoned"),
+    let snap = match ctx.snapshot() {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
-    guard.refresh_if_stale();
-    let Some(p) = guard.snapshot.problems.iter().find(|p| p.id == id) else {
-        return HttpResponse::error_json(404, "problem not found");
-    };
-    let mut out = String::from("{\"ok\":true,\"problem\":");
-    write_problem_json(p, &mut out);
-    out.push('}');
-    HttpResponse::json(200, out)
+    match get_problem_detail(&snap, id) {
+        Some(detail) => HttpResponse::json(200, problem_detail_to_json(&detail)),
+        None => HttpResponse::error_json(404, "problem not found"),
+    }
 }
 
 pub fn handle_get_problem_brief(id: &str, ctx: &MonitorContext) -> HttpResponse {
-    let mut guard = match ctx.cache.lock() {
-        Ok(g) => g,
-        Err(_) => return HttpResponse::error_json(500, "cache lock poisoned"),
+    let snap = match ctx.snapshot() {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
-    guard.refresh_if_stale();
-    let Some(p) = guard.snapshot.problems.iter().find(|p| p.id == id) else {
-        return HttpResponse::error_json(404, "problem not found");
-    };
-    HttpResponse::markdown(format_problem_brief_md(p))
+    match get_problem_detail(&snap, id) {
+        Some(detail) => HttpResponse::markdown(render_problem_brief_md(&detail)),
+        None => HttpResponse::error_json(404, "problem not found"),
+    }
 }
 
 pub fn handle_patch_problem(id: &str, req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
-    let body_str = match std::str::from_utf8(&req.body) {
-        Ok(s) => s,
-        Err(_) => return HttpResponse::error_json(400, "request body must be valid UTF-8"),
+    let map = match parse_json_object(&req.body) {
+        Ok(m) => m,
+        Err(resp) => return resp,
     };
-    let val = match parse_json(body_str) {
-        Ok(v) => v,
-        Err(e) => return HttpResponse::error_json(400, &format!("invalid JSON: {e}")),
+    let status = match map.get("status").and_then(JsonValue::as_str) {
+        Some(raw) => match ProblemStatus::from_str(raw) {
+            Ok(s) => Some(s),
+            Err(_) => return HttpResponse::error_json(400, "'status' must be 'open' or 'solved'"),
+        },
+        None => None,
     };
-    let Some(map) = val.as_object() else {
-        return HttpResponse::error_json(400, "JSON body must be an object");
+    let patch = ProblemStatePatch {
+        status,
+        resolution_note: opt_str(&map, "resolutionNote"),
+        fixed_in_version: opt_str(&map, "fixedInVersion"),
+        fixed_commit: opt_str(&map, "fixedCommit"),
     };
-    let Some(status) = map.get("status").and_then(JsonValue::as_str) else {
-        return HttpResponse::error_json(400, "missing 'status' field");
-    };
-    if status != "open" && status != "solved" {
-        return HttpResponse::error_json(400, "'status' must be 'open' or 'solved'");
-    }
-    let patch = PatchInput {
-        status: status.to_string(),
-        resolution_note: map.get("resolutionNote").and_then(JsonValue::as_str).map(str::to_string),
-        fixed_in_version: map.get("fixedInVersion").and_then(JsonValue::as_str).map(str::to_string),
-        fixed_commit: map.get("fixedCommit").and_then(JsonValue::as_str).map(str::to_string),
-    };
-    let mut guard = match ctx.cache.lock() {
+    let mut cache = match ctx.cache.lock() {
         Ok(g) => g,
         Err(_) => return HttpResponse::error_json(500, "cache lock poisoned"),
     };
-    match guard.patch_state(id, patch) {
-        Ok(Some(p)) => {
-            let mut out = String::from("{\"ok\":true,\"problem\":");
-            write_problem_json(&p, &mut out);
-            out.push('}');
-            HttpResponse::json(200, out)
+    match patch_problem_state(
+        &mut cache,
+        Some(&ctx.config.telemetry_dir),
+        ctx.config.transcripts_dir.as_deref(),
+        id,
+        &patch,
+    ) {
+        Ok(summary) => {
+            let body = format!("{{\"ok\":true,\"summary\":{}}}", problem_summary_to_json(&summary));
+            HttpResponse::json(200, body)
         }
-        Ok(None) => HttpResponse::error_json(404, "problem not found"),
-        Err(e) => HttpResponse::error_json(500, &e),
+        Err(err) if err.starts_with("problem not found:") => {
+            HttpResponse::error_json(404, "problem not found")
+        }
+        Err(err) => HttpResponse::error_json(500, &err),
     }
 }
 
 pub fn handle_create_problem(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
-    let body_str = match std::str::from_utf8(&req.body) {
-        Ok(s) => s,
-        Err(_) => return HttpResponse::error_json(400, "request body must be valid UTF-8"),
-    };
-    let val = match parse_json(body_str) {
-        Ok(v) => v,
-        Err(e) => return HttpResponse::error_json(400, &format!("invalid JSON: {e}")),
-    };
-    let Some(map) = val.as_object() else {
-        return HttpResponse::error_json(400, "JSON body must be an object");
+    let map = match parse_json_object(&req.body) {
+        Ok(m) => m,
+        Err(resp) => return resp,
     };
     let title = map.get("title").and_then(JsonValue::as_str).unwrap_or("").trim();
     if title.is_empty() {
         return HttpResponse::error_json(400, "'title' is required");
     }
-    let input = ManualInput {
+    let input = ManualProblemInput {
         title: title.chars().take(240).collect(),
-        project_root: map.get("projectRoot").and_then(JsonValue::as_str).unwrap_or("").to_string(),
-        category: map.get("category").and_then(JsonValue::as_str).unwrap_or("manual").to_string(),
-        description: map.get("description").and_then(JsonValue::as_str).unwrap_or("").chars().take(4000).collect(),
-        file_path: map.get("filePath").and_then(JsonValue::as_str).unwrap_or("").to_string(),
-        operation: map.get("operation").and_then(JsonValue::as_str).unwrap_or("").to_string(),
-        surface: map.get("surface").and_then(JsonValue::as_str).unwrap_or("web").to_string(),
+        project_root: map.get("projectRoot").and_then(JsonValue::as_str).unwrap_or("").trim().to_string(),
+        category: opt_str(&map, "category"),
+        description: opt_str(&map, "description").map(|s| s.chars().take(4000).collect()),
+        file_path: opt_str(&map, "filePath"),
+        operation: opt_str(&map, "operation"),
+        surface: opt_str(&map, "surface"),
     };
-    let mut guard = match ctx.cache.lock() {
+    let mut cache = match ctx.cache.lock() {
         Ok(g) => g,
         Err(_) => return HttpResponse::error_json(500, "cache lock poisoned"),
     };
-    match guard.create_manual(input) {
-        Ok(p) => {
-            let mut out = String::from("{\"ok\":true,\"problem\":");
-            write_problem_json(&p, &mut out);
-            out.push('}');
-            HttpResponse::json(201, out)
+    match create_manual_problem(
+        &mut cache,
+        Some(&ctx.config.telemetry_dir),
+        ctx.config.transcripts_dir.as_deref(),
+        &input,
+    ) {
+        Ok(summary) => {
+            let body = format!("{{\"ok\":true,\"summary\":{}}}", problem_summary_to_json(&summary));
+            HttpResponse::json(201, body)
         }
-        Err(e) => HttpResponse::error_json(500, &e),
+        Err(err) => HttpResponse::error_json(500, &err),
     }
 }
 
-pub fn handle_projects(ctx: &MonitorContext) -> HttpResponse {
-    let mut guard = match ctx.cache.lock() {
-        Ok(g) => g,
-        Err(_) => return HttpResponse::error_json(500, "cache lock poisoned"),
+pub fn handle_projects(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
+    let hide_ephemeral = req
+        .query_param("hide_ephemeral")
+        .and_then(parse_flag)
+        .unwrap_or(false);
+    let snap = match ctx.snapshot() {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
-    guard.refresh_if_stale();
-    HttpResponse::json(200, guard.projects_summary_json())
+    let projects = list_projects(&snap, hide_ephemeral);
+    HttpResponse::json(200, projects_list_to_json(&projects))
 }
 
 pub fn handle_project_detail(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
@@ -192,39 +184,40 @@ pub fn handle_project_detail(req: &HttpRequest, ctx: &MonitorContext) -> HttpRes
     if root.contains('\0') || root.split('/').any(|s| s == "..") {
         return HttpResponse::error_json(400, "invalid 'root' path");
     }
-    let report = build_gain_report(&GainQuery {
-        telemetry_path: Some(ctx.config.telemetry_dir.join("gains.jsonl")),
-        project: Some(root.to_string()),
-        ..GainQuery::default()
-    });
-    let mut out = String::from("{\"ok\":true,\"projectRoot\":");
-    escape_json_str(root, &mut out);
-    out.push_str(&format!(
-        ",\"operations\":{},\"nativeTokens\":{},\"aiceTokens\":{},\"savedTokens\":{}}}",
-        report.total_operations, report.native_cl100k, report.aice_cl100k, report.saved_cl100k
-    ));
-    HttpResponse::json(200, out)
-}
-
-pub fn handle_stats(ctx: &MonitorContext) -> HttpResponse {
-    let mut guard = match ctx.cache.lock() {
-        Ok(g) => g,
-        Err(_) => return HttpResponse::error_json(500, "cache lock poisoned"),
+    let snap = match ctx.snapshot() {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
-    guard.refresh_if_stale();
-    let (open, solved, regressed, repeating, silent) = count_problems(&guard.snapshot.problems);
-    let json = format!(
-        "{{\"ok\":true,\"problems\":{{\"open\":{open},\"solved\":{solved},\"regressed\":{regressed},\"repeating\":{repeating},\"silentPatterns\":{silent}}},\"ledger\":{{\"errors\":{},\"gains\":{},\"routing\":{}}}}}",
-        guard.snapshot.total_errors, guard.snapshot.total_gains, guard.snapshot.total_routing
-    );
-    HttpResponse::json(200, json)
+    match get_project_detail(&snap, root) {
+        Some(detail) => HttpResponse::json(200, central_project_detail_to_json(&detail)),
+        None => HttpResponse::error_json(404, "project not found"),
+    }
 }
 
-fn count_problems(problems: &[ProblemRecord]) -> (usize, usize, usize, usize, usize) {
-    let open = problems.iter().filter(|p| p.status == "open").count();
-    let solved = problems.iter().filter(|p| p.status == "solved").count();
-    let regressed = problems.iter().filter(|p| p.regressed).count();
-    let repeating = problems.iter().filter(|p| p.occurrences >= 2).count();
-    let silent = problems.iter().filter(|p| p.kind == "silent_pattern").count();
-    (open, solved, regressed, repeating, silent)
+pub fn handle_stats(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
+    let hide_ephemeral = req
+        .query_param("hide_ephemeral")
+        .and_then(parse_flag)
+        .unwrap_or(false);
+    let snap = match ctx.snapshot() {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    HttpResponse::json(200, build_central_stats_json(&snap, hide_ephemeral))
+}
+
+fn parse_json_object(
+    body: &[u8],
+) -> Result<std::collections::BTreeMap<String, JsonValue>, HttpResponse> {
+    let body_str = std::str::from_utf8(body)
+        .map_err(|_| HttpResponse::error_json(400, "request body must be valid UTF-8"))?;
+    let val = parse_json(body_str)
+        .map_err(|e| HttpResponse::error_json(400, &format!("invalid JSON: {e}")))?;
+    val.as_object()
+        .cloned()
+        .ok_or_else(|| HttpResponse::error_json(400, "JSON body must be an object"))
+}
+
+fn opt_str(map: &std::collections::BTreeMap<String, JsonValue>, key: &str) -> Option<String> {
+    map.get(key).and_then(JsonValue::as_str).map(str::to_string)
 }

@@ -38,7 +38,7 @@ pub fn route_request(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
         },
         "/api/projects" => {
             if is_get_or_head {
-                handle_projects(ctx)
+                handle_projects(req, ctx)
             } else {
                 HttpResponse::method_not_allowed("GET, HEAD")
             }
@@ -52,7 +52,7 @@ pub fn route_request(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
         }
         "/api/stats" => {
             if is_get_or_head {
-                handle_stats(ctx)
+                handle_stats(req, ctx)
             } else {
                 HttpResponse::method_not_allowed("GET, HEAD")
             }
