@@ -46,6 +46,19 @@ fn render_groups(groups: &[OutputGroup], limit_items: usize) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct DiscoveryFmtOpts {
+    pub depth: Option<usize>,
+    pub max_tokens: usize,
+    pub max_bytes: Option<usize>,
+    pub dirs_only: bool,
+    pub is_mcp: bool,
+}
+
+fn fits_budget(text: &str, opts: DiscoveryFmtOpts) -> bool {
+    opts.max_bytes.is_none_or(|b| text.len() <= b) && count_cl100k_exact(text) <= opts.max_tokens
+}
+
 pub fn format_discovery_text(
     entries: &[DiscoveryEntry],
     boundary_dirs: &[String],
@@ -62,6 +75,19 @@ pub fn format_discovery_text_with_dirs(
     max_tokens: usize,
     dirs_only: bool,
 ) -> String {
+    format_discovery_text_with_opts(
+        entries,
+        boundary_dirs,
+        DiscoveryFmtOpts { depth, max_tokens, max_bytes: None, dirs_only, is_mcp: false },
+    )
+}
+
+pub fn format_discovery_text_with_opts(
+    entries: &[DiscoveryEntry],
+    boundary_dirs: &[String],
+    opts: DiscoveryFmtOpts,
+) -> String {
+    let (depth, dirs_only) = (opts.depth, opts.dirs_only);
     if entries.is_empty() && boundary_dirs.is_empty() {
         return String::new();
     }
@@ -127,10 +153,10 @@ pub fn format_discovery_text_with_dirs(
 
     let total_items: usize = groups.iter().map(|g| g.items.len()).sum();
     let full = render_groups(&groups, total_items);
-    if count_cl100k_exact(&full) <= max_tokens {
+    if fits_budget(&full, opts) {
         return full;
     }
-    if max_tokens == 0 {
+    if opts.max_tokens == 0 || opts.max_bytes == Some(0) {
         return String::new();
     }
 
@@ -139,10 +165,10 @@ pub fn format_discovery_text_with_dirs(
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
         let rem = total_items - mid;
-        let hint = discovery_footer(rem, max_tokens);
+        let hint = discovery_footer(rem, opts);
         let body = render_groups(&groups, mid);
         let candidate = format!("{body}{hint}");
-        if count_cl100k_exact(&candidate) <= max_tokens {
+        if fits_budget(&candidate, opts) {
             lo = mid;
         } else {
             hi = mid - 1;
@@ -154,25 +180,29 @@ pub fn format_discovery_text_with_dirs(
     if rem == 0 {
         body
     } else {
-        let footer = discovery_footer(rem, max_tokens);
+        let footer = discovery_footer(rem, opts);
         let candidate = format!("{body}{footer}");
-        if count_cl100k_exact(&candidate) <= max_tokens {
+        if fits_budget(&candidate, opts) {
             candidate
         } else {
-            discovery_footer(total_items, max_tokens)
+            discovery_footer(total_items, opts)
         }
     }
 }
 
-fn discovery_footer(rem: usize, max_tokens: usize) -> String {
-    if rem == 0 || max_tokens == 0 {
+fn discovery_footer(rem: usize, opts: DiscoveryFmtOpts) -> String {
+    if rem == 0 || opts.max_tokens == 0 || opts.max_bytes == Some(0) {
         return String::new();
     }
-    let long = format!("// +{rem} more entries (use aice find <subdir> or --search <pat>)\n");
+    let long = if opts.is_mcp {
+        format!("// +{rem} more entries (narrow with path:\"<subdir>/\" or glob:\"*.ext\")\n")
+    } else {
+        format!("// +{rem} more entries (use aice find <subdir> or --search <pat>)\n")
+    };
     let med = format!("// +{rem} more entries\n");
     let short = format!("// +{rem} more\n");
     for cand in [long.as_str(), med.as_str(), short.as_str(), "// ...\n"] {
-        if count_cl100k_exact(cand) <= max_tokens {
+        if fits_budget(cand, opts) {
             return cand.to_string();
         }
     }

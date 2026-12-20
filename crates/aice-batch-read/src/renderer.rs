@@ -18,9 +18,6 @@ use crate::selector::{ParsedTargetSpec, TargetSelector};
 use crate::topo_order::build_topo_pack;
 use crate::{BatchReadPack, SeenIdiomsMap};
 
-const MCP_INLINE_SIZE_THRESHOLD_BYTES: usize = 9_216;
-const MCP_INLINE_SIZE_TIP: &str = "// [aice-tip] >9KB output may spill to output.txt in CLI hosts; split 5+ targets across parallel 2-4 target aice_read calls in 1 turn.";
-
 pub(crate) fn render_pack_with_session(
     governed: &Governed,
     specs: &[ParsedTargetSpec],
@@ -119,11 +116,14 @@ pub(crate) fn render_pack_with_session(
     if reserved_stats && outcome.included_indices.is_empty() {
         outcome = apply_water_fill_budget(&candidates, max_tokens, topo_prio);
     }
-    let single_explicit_slice = rendered.len() == 1
-        && rendered.iter().all(|(t, _)| has_sel(t) && t.spec.selectors.len() == 1 && !matches!(t.spec.selectors[0], TargetSelector::Regex(_)));
-    let inline_cap = resolve_inline_cap(governed.surface(), op, candidates.len(), has_explicit_selectors, single_explicit_slice);
+    let inline_cap = resolve_inline_cap(governed.surface(), op, candidates.len(), has_explicit_selectors);
     if let Some(cap_bytes) = inline_cap {
-        outcome = greedy_cap_bundle_to_bytes(&candidates, outcome, cap_bytes, topo_prio);
+        let err_reserve = if governed.surface() == OutputSurface::Mcp && !op.json && !errors.is_empty() {
+            errors.join("\n").len().saturating_add(1)
+        } else {
+            0
+        };
+        outcome = greedy_cap_bundle_to_bytes(&candidates, outcome, cap_bytes.saturating_sub(err_reserve), topo_prio);
     }
     let bundle = outcome.bundle;
 
@@ -182,25 +182,6 @@ pub(crate) fn render_pack_with_session(
             target_chars,
             op.max_tokens,
         );
-    }
-
-    if governed.surface() == OutputSurface::Mcp
-        && inline_cap.is_none()
-        && !op.json
-        && !emitted_output.is_empty()
-        && emitted_output.len() > MCP_INLINE_SIZE_THRESHOLD_BYTES
-    {
-        let footer = if emitted_output.ends_with('\n') {
-            format!("{MCP_INLINE_SIZE_TIP}\n")
-        } else {
-            format!("\n{MCP_INLINE_SIZE_TIP}\n")
-        };
-        let fits_budget = op
-            .max_tokens
-            .is_none_or(|mt| count_cl100k_exact(&format!("{emitted_output}{footer}")) <= mt);
-        if fits_budget {
-            emitted_output.push_str(&footer);
-        }
     }
 
     let language = resolve_pack_language(&detected_langs);

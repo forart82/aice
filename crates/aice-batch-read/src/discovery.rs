@@ -1,10 +1,11 @@
 use aice_find_engine::{FindWalkOpts, WalkOutput, rank_candidates, walk_governed_with_opts};
-use aice_governance::{FindOp, Governed, PipelineRequest, ReadOp, authorize};
+use aice_governance::{FindOp, Governed, OutputSurface, PipelineRequest, ReadOp, authorize};
 
 use crate::BatchReadPack;
-use crate::budget::effective_token_budget;
+use crate::budget::{DEFAULT_MCP_MULTI_BYTE_BUDGET, effective_token_budget};
 use crate::discovery_format::{
-    DiscoveryEntry, build_fd_baseline, format_discovery_json, format_discovery_text_with_dirs,
+    DiscoveryEntry, DiscoveryFmtOpts, build_fd_baseline, format_discovery_json,
+    format_discovery_text_with_opts,
 };
 use crate::gitignore::{filter_walk_output_with_dirs, to_rel_posix};
 use crate::glob::glob_matches;
@@ -165,6 +166,7 @@ pub fn format_find_pack(governed: &Governed, walk: WalkOutput, op: &FindOp) -> B
     let query = query_opt.as_deref().filter(|s| !s.trim().is_empty());
     let mut pack = finish_discovery_pack(
         governed, eff_walk, query, &valid_targets, op.depth, op.dirs_only, op.max_tokens, op.json,
+        &missing,
     );
     pack.stderr_output = format_missing_targets_note(&missing);
     pack
@@ -203,7 +205,7 @@ pub fn execute_files_only(governed: &Governed, op: &ReadOp) -> Result<BatchReadP
     };
     let query = op.search.as_deref().filter(|s| !s.trim().is_empty());
     let mut pack = finish_discovery_pack(
-        governed, walk, query, &eff_targets, op.depth, false, op.max_tokens, op.json,
+        governed, walk, query, &eff_targets, op.depth, false, op.max_tokens, op.json, &missing,
     );
     pack.stderr_output = format_missing_targets_note(&missing);
     Ok(pack)
@@ -219,15 +221,22 @@ fn finish_discovery_pack(
     dirs_only: bool,
     max_tokens_opt: Option<usize>,
     json: bool,
+    missing: &[String],
 ) -> BatchReadPack {
     let (entries, boundary_dirs) =
         walk_to_entries_with_dirs(governed, walk, query, targets, dirs_only);
     let max_tokens = effective_token_budget(governed.surface(), max_tokens_opt);
     let raw_baseline = build_fd_baseline(&entries, &boundary_dirs);
+    let is_mcp = governed.surface() == OutputSurface::Mcp;
+    let miss_note = format_missing_targets_note(missing);
+    let err_reserve = if miss_note.is_empty() { 0 } else { miss_note.trim().len().saturating_add(1) };
+    let max_bytes = is_mcp.then_some(DEFAULT_MCP_MULTI_BYTE_BUDGET.saturating_sub(err_reserve));
     let emitted = if json {
         format_discovery_json(governed.project_root(), &entries)
     } else {
-        format_discovery_text_with_dirs(&entries, &boundary_dirs, depth, max_tokens, dirs_only)
+        format_discovery_text_with_opts(
+            &entries, &boundary_dirs, DiscoveryFmtOpts { depth, max_tokens, max_bytes, dirs_only, is_mcp },
+        )
     };
     BatchReadPack {
         raw_baseline,

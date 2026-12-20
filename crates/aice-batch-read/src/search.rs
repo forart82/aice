@@ -272,12 +272,9 @@ fn run_search_core(
             params.max_tokens,
         );
     }
-    if governed.surface() == OutputSurface::Mcp
-        && !params.json
-        && params.max_tokens.is_none()
-        && emitted_output.len() > DEFAULT_MCP_MULTI_BYTE_BUDGET
-    {
-        emitted_output = cap_mcp_search_output(&emitted_output, DEFAULT_MCP_MULTI_BYTE_BUDGET);
+    let mcp_cap = DEFAULT_MCP_MULTI_BYTE_BUDGET.saturating_sub(if stderr_output.trim().is_empty() { 0 } else { stderr_output.trim().len() + 1 });
+    if governed.surface() == OutputSurface::Mcp && !params.json && params.max_tokens.is_none() && emitted_output.len() > mcp_cap {
+        emitted_output = cap_mcp_search_output(&emitted_output, mcp_cap);
     }
 
     BatchReadPack {

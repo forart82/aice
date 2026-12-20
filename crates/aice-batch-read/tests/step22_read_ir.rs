@@ -1,5 +1,5 @@
 //! Step 22 (22_01 + 22_02) adversarial real-data tests: auto-outline `> 300L` cutoff,
-//! honest disk-line inline-cap cursors, single-file explicit-selector cap exemption,
+//! honest disk-line inline-cap cursors, unconditional MCP zero-spill cap (CLI exempt),
 //! metadata-first shedding, Rule 6 hybrid git parity, and the `<= 0.85x` IR emit gate.
 use std::fs;
 use std::path::PathBuf;
@@ -263,20 +263,27 @@ fn big_router(fns: usize) -> String {
 }
 
 #[test]
-fn s22_single_file_explicit_selector_exempt_but_multi_file_cap_holds() {
+fn s22_single_file_explicit_selector_caps_on_mcp_and_stays_exempt_on_cli() {
     let ws = TempWs::new("explicit");
     ws.write("src/big.rs", &big_router(40));
     ws.write("src/small.rs", "pub fn tiny() -> i32 {\n    7\n}\n");
-    // Single-file explicit `:L1-L260` slice > 8,800 B is NOT truncated by the multi-file cap.
+    // Step 26: single-file explicit `:L1-L260` and `:Symbol` slices on MCP obey the 8,800 B cap
+    // with authentic continuation cursors, while CLI retains its explicit-selector exemption.
     let single = ws.read(read_op(&["src/big.rs:L1-L260"]), OutputSurface::Mcp);
     assert_eq!(single.exit_code, 0);
-    assert!(single.emitted_output.len() > DEFAULT_MCP_MULTI_BYTE_BUDGET, "slice was capped: {}B", single.emitted_output.len());
-    assert!(!single.emitted_output.contains("capped at inline limit"), "{}", single.emitted_output);
-    assert!(single.emitted_output.contains("route_handler_28("), "lost tail of explicit slice");
-    // Single-file explicit `:Symbol` likewise.
+    assert!(single.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET, "mcp slice spilled: {}B", single.emitted_output.len());
+    assert!(single.emitted_output.contains("next: src/big.rs:L"), "{}", single.emitted_output);
     let sym = ws.read(read_op(&["src/big.rs:BigRouter"]), OutputSurface::Mcp);
-    assert!(!sym.emitted_output.contains("capped at inline limit"), "{}", sym.emitted_output);
-    // Negative gate: 2-file explicit batch stays <= 8,800 B (exemption cannot be abused).
+    assert!(sym.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET, "mcp sym spilled: {}B", sym.emitted_output.len());
+    assert!(sym.emitted_output.contains("pub struct BigRouter;"), "{}", sym.emitted_output);
+    // CLI explicit-selector exemption remains intact.
+    let cli_single = ws.read(read_op(&["src/big.rs:L1-L260"]), OutputSurface::Cli);
+    assert!(cli_single.emitted_output.len() > DEFAULT_MCP_MULTI_BYTE_BUDGET, "cli slice capped: {}B", cli_single.emitted_output.len());
+    assert!(!cli_single.emitted_output.contains("capped at inline limit"), "{}", cli_single.emitted_output);
+    assert!(cli_single.emitted_output.contains("route_handler_28("), "lost tail of CLI explicit slice");
+    let cli_sym = ws.read(read_op(&["src/big.rs:BigRouter"]), OutputSurface::Cli);
+    assert!(!cli_sym.emitted_output.contains("capped at inline limit"), "{}", cli_sym.emitted_output);
+    // Negative gate: 2-file explicit batch stays <= 8,800 B.
     let multi = ws.read(read_op(&["src/big.rs:L1-L260", "src/small.rs:L1-L3"]), OutputSurface::Mcp);
     assert!(multi.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET, "multi len={}", multi.emitted_output.len());
     // Negative gate: same-file NON-adjacent multi-slice batch (agy >10KB multi-slice risk) stays capped.
