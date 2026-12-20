@@ -1,0 +1,13 @@
+# Step 27_03: Pure-Rust Local Companion HTTP Server (`tools/aice-monitor`)
+- **Type:** Child (Parent: 27)
+- **SSOT Target:** Centralized Telemetry & Local Problem Monitor (`127.0.0.1:3131`)
+- **TDD (No Mocking Data):**
+  - Loopback enforcement tests (`127.0.0.1`, `::1`, `localhost` allowed; `0.0.0.0`/LAN IP rejected unless `--allow-non-loopback`).
+  - HTTP/1.1 parser & security tests: oversized body (`413`), oversized headers (`431`), malformed `Content-Length` (`400`), `Transfer-Encoding: chunked` (`501`), invalid percent-encoding (`400`), null-byte & path-traversal rejection (`../`, `%2e%2e`, `%2f`, `%5c`), Host header DNS-rebinding rejection (`403`), cross-origin `POST`/`PATCH` rejection (`403`), `405 Method Not Allowed` with `Allow` header, `HEAD` parity, security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Content-Security-Policy`).
+  - Real TCP end-to-end tests against isolated temp copies of telemetry JSONL files (`GET /api/health`, `GET /api/problems` with filters/sort/search, `GET /api/problems/<id>`, `GET /api/problems/<id>/brief.md`, `PATCH /api/problems/<id>`, `POST /api/problems`, `GET /api/projects`, `GET /api/projects/detail?root=...`, `GET /api/stats`).
+  - Concurrency test (parallel client requests against bounded worker pool).
+  - Stage 2 integration: swap backend adapter straight onto `aice_telemetry`'s centralized API with zero duplicated parsing.
+- **BDD / HEBAR (No Mocking Data):** Real HTTP client flows over loopback TCP using isolated real telemetry snapshots (`--telemetry-dir`, `--transcripts-dir`); cross-checked with `service-ops` parity harness after merge.
+- **Visual Proof (No Mocking Data):** N/A — headless HTTP server (web UI visuals verified by `monitor-ui`).
+- **Adversarial Honesty / Disproof & Limitations:** Stage 1 uses a temporary thin adapter in `backend.rs` over existing `aice_telemetry` loaders until `telemetry-core` merges; Stage 2 replaces it with the centralized `aice_telemetry` API. HTTP/1.1 only (no TLS, no chunked request decoding, no keep-alive pipelining beyond `Connection: close` per request).
+- **Verified Result:** Stage 1 complete & green (`6/6` integration tests passing in `0.24s`, `cargo clippy --all-targets -- -D warnings` clean, zero `unsafe` blocks, max file `298` lines <= 300). Ready for Stage 2 integration once `telemetry-core` merges.
