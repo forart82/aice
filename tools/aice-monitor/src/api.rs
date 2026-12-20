@@ -168,7 +168,7 @@ pub fn handle_projects(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse 
     let hide_ephemeral = req
         .query_param("hide_ephemeral")
         .and_then(parse_flag)
-        .unwrap_or(false);
+        .unwrap_or(true);
     let snap = match ctx.snapshot() {
         Ok(s) => s,
         Err(resp) => return resp,
@@ -198,7 +198,7 @@ pub fn handle_stats(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
     let hide_ephemeral = req
         .query_param("hide_ephemeral")
         .and_then(parse_flag)
-        .unwrap_or(false);
+        .unwrap_or(true);
     let snap = match ctx.snapshot() {
         Ok(s) => s,
         Err(resp) => return resp,
