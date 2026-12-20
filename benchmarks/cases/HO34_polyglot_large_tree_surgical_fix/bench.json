@@ -1,0 +1,40 @@
+{
+  "id": "HO34_polyglot_large_tree_surgical_fix",
+  "title": "Polyglot Python/ESM/JSON large-tree platform surgical bugfix across dispatch, billing, and webhook signing",
+  "tier": "C",
+  "split": "sealed",
+  "category": "bugfix_and_test",
+  "hypothesis": "Navigating a deep, wide polyglot repository whose bare directory listing exceeds 14 KB and fixing three isolated defects inside 260-300L (10-11 KB) Python and ESM modules favors targeted directory/symbol discovery and surgical edits over full-tree listing or chunked full-file reads.",
+  "expected_direction": "aice_favored",
+  "languages": ["python", "javascript", "json"],
+  "required_toolchains": ["python3", "ruff", "node", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 420,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": [
+      "services/**",
+      "packages/**",
+      "tests/**"
+    ]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 4
+  }
+}

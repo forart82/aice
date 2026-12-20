@@ -3508,3 +3508,137 @@ class TestBuildAdaptersNonUtf8Output:
         assert wall_ms >= 0.0
         assert "\ufffd" in msg
 
+
+class TestAnalyzerAiceMcpSpills:
+    """Step 26_05: analyzer must explicitly count and loudly flag AICE MCP spills."""
+
+    def test_analyzer_counts_and_flags_aice_mcp_output_txt_spill(self, tmp_path: Path) -> None:
+        from benchmarks.stress_arena import analyzer
+
+        def _make_session(run_id: str, arm: str, out_txt: str) -> dict:
+            ws = tmp_path / run_id / "ws"
+            tel = tmp_path / run_id / "tel"
+            ws.mkdir(parents=True)
+            tel.mkdir(parents=True)
+            stream_p = tmp_path / run_id / "stream.jsonl"
+            events = [
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "aice_read",
+                        "tool_info": {
+                            "name": "aice_read",
+                            "parameters": {"path": "docs/RFC.md:1-40"},
+                            "output": out_txt,
+                        },
+                    },
+                },
+                {
+                    "event": "result",
+                    "result": {
+                        "status": "SUCCESS",
+                        "conversation_id": f"cid-{run_id}",
+                        "usage": {"input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 10},
+                    },
+                },
+            ]
+            stream_p.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            triage_raw = analyzer._analyze_stream(run_id, arm, stream_p)
+            spills = list(triage_raw.get("spills") or [])
+            mcp_spills = [s for s in spills if s.get("is_aice_mcp") or s.get("tool") in ("aice_read", "aice_splice", "aice_mcp")]
+            return {
+                "run_id": run_id,
+                "target_id": "rust__clearing",
+                "spec_id": "clearing",
+                "arm": arm,
+                "conversation_id": f"cid-{run_id}",
+                "phase1_passed": True,
+                "phase2_passed": True,
+                "both_phases_passed": True,
+                "parity": {"parity_ok": True, "mismatches": []},
+                "aice_errors_total": 0,
+                "errors_telemetry": {"non_benign_count": 0},
+                "syntax_firewall_blocks": 0,
+                "triage": {
+                    "spill_count": len(spills),
+                    "output_txt_spill_count": sum(1 for s in spills if s.get("has_output_txt")),
+                    "aice_mcp_spills": len(mcp_spills),
+                    "aice_mcp_output_txt_spills": sum(1 for s in mcp_spills if s.get("has_output_txt")),
+                    "max_spill_bytes": max((int(s.get("out_bytes", 0)) for s in spills), default=0),
+                    "duplicate_read_count": 0,
+                    "post_read_outline_count": 0,
+                    "uncached_spike_count": 0,
+                    "stream_aice_failure_count": 0,
+                    "spills": spills,
+                },
+                "gains": {"token_savings_pct": 10.0, "ir_expansion_count": 0, "ir_expansion_rate_pct": 0.0, "max_expansion_pct": 0.0, "saved_cl100k": 100, "native_cl100k": 1000, "aice_cl100k": 900},
+                "routing": {"fallback_pct": 0.0, "fallback_ops": 0, "fallback_reasons": {}},
+                "latency": {"all_aice_tools": {"p50_ms": 10.0, "p95_ms": 12.0, "max_ms": 12.0, "count": 1}, "slowest_aice_call": None},
+                "repair_attribution": {"aice_caused_repair_turns": 0, "total_repair_turns": 0, "logic_or_build_repair_turns": 0},
+                "isolation": {"isolation_violations": 0, "unlogged_bypasses": 0, "hook_blocked_calls": 0},
+                "billable_quota_Q": 140.0,
+                "provider_usage": {"uncached_input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 10},
+            }
+
+        clean_s = _make_session("clean", "gemini_aice_mcp", "pub fn ok() {}\n")
+        spill_s = _make_session("spill", "gemini_aice_mcp", "Truncated output written to /tmp/steps/2/output.txt")
+        assert clean_s["triage"]["aice_mcp_spills"] == 0
+        assert spill_s["triage"]["aice_mcp_spills"] == 1
+        assert spill_s["triage"]["aice_mcp_output_txt_spills"] == 1
+
+        ranked = sorted([clean_s, spill_s], key=analyzer._session_severity_key)
+        assert ranked[0]["run_id"] == "spill"
+
+        worst = analyzer._compute_worst_individual_targets([clean_s, spill_s])
+        assert worst["highest_aice_mcp_spills"]["run_id"] == "spill"
+        assert worst["highest_aice_mcp_spills"]["value"] == 1.0
+
+        summary = {
+            "generated_at": "2026-12-20T00:00:00Z",
+            "arena_root": str(tmp_path),
+            "matrix_summary": {
+                "total_sessions": 2,
+                "phase1_passed_count": 2,
+                "phase2_passed_count": 2,
+                "both_phases_passed_count": 2,
+                "parity_passed_count": 2,
+                "parity_failed_count": 0,
+                "total_parity_mismatches": 0,
+                "total_aice_errors": 0,
+                "total_telemetry_errors": 0,
+                "total_stream_aice_failures": 0,
+                "total_syntax_firewall_blocks": 0,
+                "total_spills": 1,
+                "total_output_txt_spills": 1,
+                "total_aice_mcp_spills": 1,
+                "total_aice_mcp_output_txt_spills": 1,
+                "total_duplicate_reads": 0,
+                "total_post_read_outlines": 0,
+                "total_uncached_spikes": 0,
+                "overall_token_savings_pct": 10.0,
+                "total_native_cl100k": 2000,
+                "total_aice_cl100k": 1800,
+                "total_ir_expansions": 0,
+                "total_aice_caused_repair_turns": 0,
+                "total_repair_turns": 0,
+                "total_logic_or_build_repair_turns": 0,
+                "overall_aice_latency": {"p50_ms": 10.0, "p95_ms": 12.0, "max_ms": 12.0, "count": 2},
+                "total_billable_quota_Q": 280.0,
+                "median_billable_quota_Q": 140.0,
+                "total_isolation_violations": 0,
+                "total_unlogged_bypasses": 0,
+            },
+            "conversation_id_audit": {"integrity_ok": True, "duplicates": [], "missing": [], "drifted": []},
+            "worst_individual_targets": worst,
+            "error_taxonomy": {"by_category": {}, "by_extension": {}, "by_operation": {}, "by_surface": {}, "fallback_reasons": {}},
+            "_ranked_sessions": ranked,
+            "skipped_targets": [],
+        }
+        md = analyzer._render_bottleneck_heatmap_md(summary)
+        assert "AICE MCP output spill detected!" in md
+        assert "aice_mcp_spills=1" in md
+        assert "aice_mcp_output_txt_spills=1" in md
+
+

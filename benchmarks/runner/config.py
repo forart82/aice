@@ -45,6 +45,9 @@ QUOTA_W_UNCACHED_IN = 1.0
 QUOTA_W_CACHE_READ = 0.1
 QUOTA_W_OUTPUT = 4.0
 
+# Zero-spill MCP inline output ceiling (Rule 11)
+MCP_SPILL_BYTE_LIMIT = 8_800
+
 NATIVE_FILE_TOOLS = frozenset({
     "view_file",
     "view_file_outline",

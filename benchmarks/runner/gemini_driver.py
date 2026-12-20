@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from arms import ArmProvisionResult
-from config import NATIVE_FILE_TOOLS, PINNED_MODEL, compute_billable_quota
+from config import MCP_SPILL_BYTE_LIMIT, NATIVE_FILE_TOOLS, PINNED_MODEL, compute_billable_quota
 from parity import find_real_agy_transcript
 
 ENV_ASSIGN_PREFIX_RE = r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)*"
@@ -586,6 +586,8 @@ def parse_stream_and_audit(
     aice_splice_calls = 0
     aice_splice_failed = 0
     aice_read_failed = 0
+    aice_mcp_spills = 0
+    aice_mcp_output_txt_spills = 0
     native_tool_failed = 0
     shell_cmd_failed = 0
     by_tool: dict[str, int] = {}
@@ -725,6 +727,12 @@ def parse_stream_and_audit(
                 if tname in ("aice_read", "aice_splice"):
                     aice_mcp_calls += 1
                     aice_mcp_by_tool[tname] = aice_mcp_by_tool.get(tname, 0) + 1
+                    out_bytes_mcp = len(out_txt.encode("utf-8"))
+                    has_output_txt_mcp = "output.txt" in out_txt
+                    if out_bytes_mcp > MCP_SPILL_BYTE_LIMIT or has_output_txt_mcp:
+                        aice_mcp_spills += 1
+                        if has_output_txt_mcp:
+                            aice_mcp_output_txt_spills += 1
                     is_host_tool_error = failed and (
                         state == "INVALID" or err_txt.strip().lower().startswith("unknown tool:")
                     )
@@ -764,6 +772,12 @@ def parse_stream_and_audit(
                     if is_valid_aice_mcp or mcp_tool.startswith("aice_"):
                         aice_mcp_calls += 1
                         aice_mcp_by_tool[mcp_tool] = aice_mcp_by_tool.get(mcp_tool, 0) + 1
+                        out_bytes_mcp = len(out_txt.encode("utf-8"))
+                        has_output_txt_mcp = "output.txt" in out_txt
+                        if out_bytes_mcp > MCP_SPILL_BYTE_LIMIT or has_output_txt_mcp:
+                            aice_mcp_spills += 1
+                            if has_output_txt_mcp:
+                                aice_mcp_output_txt_spills += 1
                     is_partial_mcp_splice = False
                     is_dry_run_mcp_splice = False
                     if mcp_tool == "aice_splice":
@@ -1182,6 +1196,8 @@ def parse_stream_and_audit(
             "aice_splice_calls": aice_splice_calls,
             "aice_splice_failed": aice_splice_failed,
             "aice_read_failed": aice_read_failed,
+            "aice_mcp_spills": aice_mcp_spills,
+            "aice_mcp_output_txt_spills": aice_mcp_output_txt_spills,
             "native_tool_failed": native_tool_failed,
             "shell_cmd_failed": shell_cmd_failed,
             "retry_turns": retry_turns,

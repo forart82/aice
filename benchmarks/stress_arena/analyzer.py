@@ -1486,6 +1486,15 @@ def analyze_session(session_result: dict[str, Any], aice_bin: Path) -> dict[str,
     triage_summary = {
         "spill_count": len(spills),
         "output_txt_spill_count": sum(1 for s in spills if s.get("has_output_txt")),
+        "aice_mcp_spills": sum(
+            1 for s in spills if s.get("is_aice_mcp") or s.get("tool") in ("aice_read", "aice_splice", "aice_mcp")
+        ),
+        "aice_mcp_output_txt_spills": sum(
+            1
+            for s in spills
+            if (s.get("is_aice_mcp") or s.get("tool") in ("aice_read", "aice_splice", "aice_mcp"))
+            and s.get("has_output_txt")
+        ),
         "max_spill_bytes": max((int(s.get("out_bytes", 0) or 0) for s in spills), default=0),
         "duplicate_read_count": len(duplicate_reads),
         "post_read_outline_count": len(post_read_outlines),
@@ -1758,6 +1767,7 @@ def _session_severity_key(s: dict[str, Any]) -> tuple[Any, ...]:
         -int(s["aice_errors_total"]),
         -len(s["parity"].get("mismatches") or []),
         -int(s["repair_attribution"]["aice_caused_repair_turns"]),
+        -int(s["triage"].get("aice_mcp_spills", 0)),
         -int(s["triage"]["spill_count"]),
         -int(s["gains"]["ir_expansion_count"]),
         -float(s["routing"]["fallback_pct"]),
@@ -1815,6 +1825,11 @@ def _compute_worst_individual_targets(sessions: list[dict[str, Any]]) -> dict[st
             sessions,
             lambda s: s["routing"]["fallback_pct"],
             detail_fn=lambda s: f"fallback_ops={s['routing']['fallback_ops']}, reasons={s['routing']['fallback_reasons']}",
+        ),
+        "highest_aice_mcp_spills": _pick_worst(
+            sessions,
+            lambda s: s["triage"].get("aice_mcp_spills", 0),
+            detail_fn=lambda s: f"output_txt={s['triage'].get('aice_mcp_output_txt_spills', 0)}, max_bytes={s['triage']['max_spill_bytes']}",
         ),
         "highest_spills": _pick_worst(
             sessions,
@@ -1917,7 +1932,9 @@ def _render_bottleneck_heatmap_md(summary: dict[str, Any]) -> str:
         f"(telemetry=`{ms['total_telemetry_errors']}`, stream=`{ms['total_stream_aice_failures']}`, "
         f"SyntaxFirewall blocks=`{ms['total_syntax_firewall_blocks']}`)",
         f"- **Spills & redundant reads**: `{ms['total_spills']}` spills "
-        f"(`{ms['total_output_txt_spills']}` `output.txt`), "
+        f"(`{ms['total_output_txt_spills']}` `output.txt`, "
+        f"`aice_mcp_spills={ms['total_aice_mcp_spills']}`, "
+        f"`aice_mcp_output_txt_spills={ms['total_aice_mcp_output_txt_spills']}`), "
         f"`{ms['total_duplicate_reads']}` duplicate reads, "
         f"`{ms['total_post_read_outlines']}` post-read outlines, "
         f"`{ms['total_uncached_spikes']}` uncached spikes",
@@ -1947,6 +1964,14 @@ def _render_bottleneck_heatmap_md(summary: dict[str, Any]) -> str:
             "> [!CAUTION]",
             f"> **Conversation ID integrity failure detected!** "
             f"Duplicates: `{cid_audit['duplicates']}` | Missing: `{cid_audit['missing']}` | Drifted: `{cid_audit['drifted']}`",
+            "",
+        ])
+
+    if ms["total_aice_mcp_spills"] > 0:
+        lines.extend([
+            "> [!CAUTION]",
+            f"> **AICE MCP output spill detected!** "
+            f"`aice_mcp_spills={ms['total_aice_mcp_spills']}` (`output.txt={ms['total_aice_mcp_output_txt_spills']}`)",
             "",
         ])
 
@@ -1984,6 +2009,7 @@ def _render_bottleneck_heatmap_md(summary: dict[str, Any]) -> str:
         ("highest_aice_errors", "Highest AICE Error Count", ""),
         ("highest_parity_mismatches", "Most Parity Mismatches", ""),
         ("highest_fallback_pct", "Highest Fallback %", "%"),
+        ("highest_aice_mcp_spills", "Most AICE MCP Output Spills (`aice_mcp_spills`)", ""),
         ("highest_spills", "Most Output Spills (>8.8 KB / output.txt)", ""),
         ("worst_token_savings_or_expansion", "Worst Token Savings / Expansion %", "%"),
         ("highest_ir_expansion_count", "Most IR Expansion Events (aice > native)", ""),
@@ -1997,6 +2023,7 @@ def _render_bottleneck_heatmap_md(summary: dict[str, Any]) -> str:
         "highest_aice_errors",
         "highest_parity_mismatches",
         "highest_fallback_pct",
+        "highest_aice_mcp_spills",
         "highest_spills",
         "highest_ir_expansion_count",
         "highest_aice_caused_repair_turns",
@@ -2335,6 +2362,10 @@ def analyze_arena(
         "total_syntax_firewall_blocks": sum(int(s["syntax_firewall_blocks"]) for s in sessions),
         "total_spills": sum(int(s["triage"]["spill_count"]) for s in sessions),
         "total_output_txt_spills": sum(int(s["triage"]["output_txt_spill_count"]) for s in sessions),
+        "total_aice_mcp_spills": sum(int(s["triage"].get("aice_mcp_spills", 0)) for s in sessions),
+        "total_aice_mcp_output_txt_spills": sum(
+            int(s["triage"].get("aice_mcp_output_txt_spills", 0)) for s in sessions
+        ),
         "total_duplicate_reads": sum(int(s["triage"]["duplicate_read_count"]) for s in sessions),
         "total_post_read_outlines": sum(int(s["triage"]["post_read_outline_count"]) for s in sessions),
         "total_uncached_spikes": sum(int(s["triage"]["uncached_spike_count"]) for s in sessions),
