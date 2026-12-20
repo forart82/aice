@@ -228,22 +228,22 @@ fn run_search_core(
             SearchDensityTier::Compact => {
                 let mut enrich = WorkspaceEnrichCtx::build(governed, &registry, None, params.raw);
                 let mut list = render_compact_hits(&hits, &sources, &registry, params.pattern, &mut enrich);
-                let b = budget_compact_hits(&hits, &sources, &mut list, params.pattern, fill_budget, params.max_tokens);
+                let b = budget_compact_hits(&hits, &sources, &mut list, params.pattern, fill_budget, params.max_tokens, governed.surface());
                 (list, b)
             }
             SearchDensityTier::Rich | SearchDensityTier::FileListSummary => {
                 let list = enrich_top_hits(
                     governed, &hits, &sources, &registry, &transpiler, params, Some(&compiled), seen_idioms,
                 );
-                let b = build_budgeted_bundle(&hits, &list, params, fill_budget);
+                let b = build_budgeted_bundle(&hits, &list, params, fill_budget, governed.surface());
                 (list, b)
             }
         };
         if reserved_stats && bo.included_indices.is_empty() {
             bo = if tier == SearchDensityTier::Compact {
-                budget_compact_hits(&hits, &sources, &mut enriched, params.pattern, max_tokens, params.max_tokens)
+                budget_compact_hits(&hits, &sources, &mut enriched, params.pattern, max_tokens, params.max_tokens, governed.surface())
             } else {
-                build_budgeted_bundle(&hits, &enriched, params, max_tokens)
+                build_budgeted_bundle(&hits, &enriched, params, max_tokens, governed.surface())
             };
         }
         let inc_hits: Vec<SearchHit> = bo.included_indices.iter().map(|&i| hits[i].clone()).collect();

@@ -1,6 +1,6 @@
 use aice_ast_engine::EngineRegistry;
 use aice_ast_engine::git_meta::{GitBudget, file_churn_and_latest, has_git_root};
-use aice_governance::Governed;
+use aice_governance::{Governed, OutputSurface};
 
 use crate::budget::{DEFAULT_MCP_MULTI_BYTE_BUDGET, count_cl100k_exact};
 use crate::context_frame::{
@@ -115,9 +115,25 @@ fn fits_caps(s: &str, max_bytes: usize, max_tokens: usize) -> bool {
     s.len() <= max_bytes && count_cl100k_exact(s) <= max_tokens
 }
 
+pub(crate) fn format_search_more_hint(rem: usize, pattern: &str, target: &str, surface: OutputSurface) -> String {
+    if surface == OutputSurface::Mcp {
+        format!("// +{rem} more matching files — narrow with path:\"{target}\", search:\"{pattern}\"")
+    } else {
+        format!("// +{rem} more matching files — next: aice search \"{pattern}\" {target}")
+    }
+}
+
+fn format_search_narrow_hint(pattern: &str, target: &str, surface: OutputSurface) -> String {
+    if surface == OutputSurface::Mcp {
+        format!("narrow with path:\"{target}\", search:\"{pattern}\"")
+    } else {
+        format!("narrow: aice search \"{pattern}\" {target}")
+    }
+}
+
 pub(crate) fn budget_compact_hits(
     hits: &[SearchHit], sources: &[SearchSource], enriched: &mut [EnrichedSearchHit],
-    pattern: &str, max_tokens: usize, explicit_max_tokens: Option<usize>,
+    pattern: &str, max_tokens: usize, explicit_max_tokens: Option<usize>, surface: OutputSurface,
 ) -> SearchBundleOutcome {
     if hits.is_empty() || enriched.is_empty() {
         return SearchBundleOutcome { bundle: String::new(), included_indices: Vec::new() };
@@ -182,12 +198,19 @@ pub(crate) fn budget_compact_hits(
     for (idx, eh) in enriched.iter().enumerate() {
         let sep = if idx > 0 && !bundle.ends_with("\n\n") { "\n" } else { "" };
         let cand = format!("{bundle}{sep}{}", eh.rendered);
-        let reserve = if hits.len().saturating_sub(idx + 1) > 0 { 96 } else { 0 };
-        if cand.len().saturating_add(reserve) > max_bytes || count_cl100k_exact(&cand) > max_tokens {
+        let has_more = hits.len().saturating_sub(idx + 1) > 0;
+        let reserve = if has_more { 96 } else { 0 };
+        let tok_reserve = if has_more && max_tokens > 48 {
+            let next_after = &hits[idx + 1].rel_path;
+            count_cl100k_exact(&format!("{}\n", format_search_more_hint(hits.len() - (idx + 1), pattern, next_after, surface)))
+        } else {
+            0
+        };
+        if cand.len().saturating_add(reserve) > max_bytes || count_cl100k_exact(&cand).saturating_add(tok_reserve) > max_tokens {
             let rem = hits.len().saturating_sub(idx);
             let next_rel = &hits[eh.hit_idx].rel_path;
             for foot in [
-                format!("// +{rem} more matching files — next: aice search \"{pattern}\" {next_rel}\n"),
+                format!("{}\n", format_search_more_hint(rem, pattern, next_rel, surface)),
                 format!("// +{rem} more\n"),
             ] {
                 let with_foot = format!("{bundle}{foot}");
@@ -203,6 +226,7 @@ pub(crate) fn budget_compact_hits(
 
 fn build_top_hit_summary_cue(governed: &Governed, top: &SearchHit, pattern: &str) -> String {
     let narrow_target = top.rel_path.rsplit_once('/').map_or(top.rel_path.as_str(), |(d, _)| d);
+    let narrow = format_search_narrow_hint(pattern, narrow_target, governed.surface());
     if has_git_root(governed.project_root()).is_some()
         && let Some(rep) = file_churn_and_latest(governed.project_root(), &top.rel_path, &GitBudget::default())
     {
@@ -210,12 +234,12 @@ fn build_top_hit_summary_cue(governed: &Governed, top: &SearchHit, pattern: &str
         let author = rep.latest.author.trim().trim_start_matches('@');
         let at_auth = if author.is_empty() { "unknown" } else { author };
         return format!(
-            "// top #1 {}: git {} {} @{at_auth} \"{subj}\" — narrow: aice search \"{pattern}\" {narrow_target}\n",
+            "// top #1 {}: git {} {} @{at_auth} \"{subj}\" — {narrow}\n",
             top.rel_path, rep.latest.hash, rep.latest.age
         );
     }
     format!(
-        "// top #1 {} ({}) — narrow: aice search \"{pattern}\" {narrow_target}\n",
+        "// top #1 {} ({}) — {narrow}\n",
         top.rel_path, format_hit_count(top.matched_lines.len())
     )
 }
@@ -223,12 +247,13 @@ fn build_top_hit_summary_cue(governed: &Governed, top: &SearchHit, pattern: &str
 pub(crate) fn render_adaptive_file_list(
     governed: &Governed, hits: &[SearchHit], sources: &[SearchSource], pattern: &str, token_budget: usize,
 ) -> (String, Vec<String>, String, usize) {
+    let surface = governed.surface();
     let total = hits.len();
     let header = format!(
         "// [auto: {total} matching files (>20) — showing ranked file list with hit counts; narrow pattern or pass a path for snippets]\n"
     );
     if token_budget == 0 {
-        let notice = format!("// +{total} more matching files — next: aice search \"{pattern}\" {}\n", hits[0].rel_path);
+        let notice = format!("{}\n", format_search_more_hint(total, pattern, &hits[0].rel_path, surface));
         return (notice, Vec::new(), String::new(), 0);
     }
     let max_bytes = DEFAULT_MCP_MULTI_BYTE_BUDGET;
@@ -246,7 +271,7 @@ pub(crate) fn render_adaptive_file_list(
         if out.len() + line.len() + reserve > max_bytes || count_cl100k_exact(&format!("{out}{line}")) > token_budget {
             let rem = total.saturating_sub(idx);
             for f in [
-                format!("// +{rem} more matching files — next: aice search \"{pattern}\" {}\n", hit.rel_path),
+                format!("{}\n", format_search_more_hint(rem, pattern, &hit.rel_path, surface)),
                 format!("// +{rem} more\n"),
             ] {
                 if out.len() + f.len() <= max_bytes && count_cl100k_exact(&format!("{out}{f}")) <= token_budget {

@@ -1,8 +1,9 @@
-use aice_governance::escape_json_str;
+use aice_governance::{OutputSurface, escape_json_str};
 use aice_lang_registry::LanguageId;
 
 use crate::budget::{count_cl100k_exact, truncate_to_token_budget};
 use crate::search::SearchParams;
+use crate::search_adapt::format_search_more_hint;
 use crate::search_enrich::EnrichedSearchHit;
 use crate::search_json_hits::push_hits_json;
 use crate::search_rank::SearchHit;
@@ -17,18 +18,14 @@ pub(crate) fn build_budgeted_bundle(
     enriched: &[EnrichedSearchHit],
     params: &SearchParams<'_>,
     max_tokens: usize,
+    surface: OutputSurface,
 ) -> SearchBundleOutcome {
     if hits.is_empty() || enriched.is_empty() {
         return SearchBundleOutcome { bundle: String::new(), included_indices: Vec::new() };
     }
     if max_tokens == 0 {
         return SearchBundleOutcome {
-            bundle: format!(
-                "// +{} more matching files — next: aice search \"{}\" {}\n",
-                hits.len(),
-                params.pattern,
-                hits[0].rel_path
-            ),
+            bundle: format!("{}\n", format_search_more_hint(hits.len(), params.pattern, &hits[0].rel_path, surface)),
             included_indices: Vec::new(),
         };
     }
@@ -42,13 +39,13 @@ pub(crate) fn build_budgeted_bundle(
         let sep = if idx > 0 && !bundle.ends_with("\n\n") { "\n" } else { "" };
         if idx > 0 && count_cl100k_exact(&format!("{bundle}{sep}{chunk}")) > max_tokens {
             let rem = hits.len().saturating_sub(idx);
-            let bundle = append_search_hint(bundle, rem, params.pattern, &hit.rel_path, max_tokens);
+            let bundle = append_search_hint(bundle, rem, params.pattern, &hit.rel_path, max_tokens, surface);
             return SearchBundleOutcome { bundle, included_indices };
         }
         if idx == 0 && count_cl100k_exact(chunk) > max_tokens {
             let rem = hits.len().saturating_sub(1);
             let hint = (rem > 0)
-                .then(|| pick_search_hint_line(rem, params.pattern, &hits[1].rel_path, max_tokens))
+                .then(|| pick_search_hint_line(rem, params.pattern, &hits[1].rel_path, max_tokens, surface))
                 .flatten();
             let stripped = strip_optional_frame_lines(chunk);
             let compact = compact_primary_chunk(eh);
@@ -63,7 +60,7 @@ pub(crate) fn build_budgeted_bundle(
             };
             if count_cl100k_exact(&cand) <= max_tokens {
                 let with_hint = if rem > 0 {
-                    append_search_hint(cand, rem, params.pattern, &hits[1].rel_path, max_tokens)
+                    append_search_hint(cand, rem, params.pattern, &hits[1].rel_path, max_tokens, surface)
                 } else {
                     cand
                 };
@@ -73,7 +70,7 @@ pub(crate) fn build_budgeted_bundle(
             if has_search_hit_content(&hit.rel_path, hit.lang, &trimmed) {
                 return SearchBundleOutcome { bundle: trimmed, included_indices: vec![eh.hit_idx] };
             }
-            let notice = pick_omitted_search_notice(hits.len(), params.pattern, &hit.rel_path, max_tokens);
+            let notice = pick_omitted_search_notice(hits.len(), params.pattern, &hit.rel_path, max_tokens, surface);
             return SearchBundleOutcome { bundle: notice, included_indices: Vec::new() };
         }
         bundle.push_str(sep);
@@ -82,13 +79,7 @@ pub(crate) fn build_budgeted_bundle(
     }
     if hits.len() > max_files {
         let rem = hits.len() - max_files;
-        let bundle = append_search_hint(
-            bundle,
-            rem,
-            params.pattern,
-            &hits[max_files].rel_path,
-            max_tokens,
-        );
+        let bundle = append_search_hint(bundle, rem, params.pattern, &hits[max_files].rel_path, max_tokens, surface);
         return SearchBundleOutcome { bundle, included_indices };
     }
     SearchBundleOutcome { bundle, included_indices }
@@ -167,12 +158,9 @@ fn has_search_hit_content(rel_path: &str, lang: LanguageId, text: &str) -> bool 
 }
 
 fn pick_omitted_search_notice(
-    total: usize,
-    pattern: &str,
-    first_rel: &str,
-    max_tokens: usize,
+    total: usize, pattern: &str, first_rel: &str, max_tokens: usize, surface: OutputSurface,
 ) -> String {
-    let long = format!("// +{total} more matching files — next: aice search \"{pattern}\" {first_rel}\n");
+    let long = format!("{}\n", format_search_more_hint(total, pattern, first_rel, surface));
     let short = format!("// +{total} more\n");
     for cand in [long, short, "// ...\n".to_string()] {
         if count_cl100k_exact(&cand) <= max_tokens {
@@ -231,8 +219,10 @@ pub(crate) fn budget_files_with_matches(
     (notice, Vec::new())
 }
 
-fn pick_search_hint_line(rem: usize, pattern: &str, next_rel: &str, max_tokens: usize) -> Option<String> {
-    let long = format!("// +{rem} more matching files — next: aice search \"{pattern}\" {next_rel}");
+fn pick_search_hint_line(
+    rem: usize, pattern: &str, next_rel: &str, max_tokens: usize, surface: OutputSurface,
+) -> Option<String> {
+    let long = format_search_more_hint(rem, pattern, next_rel, surface);
     let short = format!("// +{rem} more");
     for cand in [long, short] {
         if count_cl100k_exact(&format!("{cand}\n")) <= max_tokens {
@@ -243,13 +233,9 @@ fn pick_search_hint_line(rem: usize, pattern: &str, next_rel: &str, max_tokens: 
 }
 
 fn append_search_hint(
-    bundle: String,
-    rem: usize,
-    pattern: &str,
-    next_rel: &str,
-    max_tokens: usize,
+    bundle: String, rem: usize, pattern: &str, next_rel: &str, max_tokens: usize, surface: OutputSurface,
 ) -> String {
-    let long = format!("// +{rem} more matching files — next: aice search \"{pattern}\" {next_rel}\n");
+    let long = format!("{}\n", format_search_more_hint(rem, pattern, next_rel, surface));
     let short = format!("// +{rem} more\n");
     for cand in [long, short] {
         let with_hint = format!("{bundle}{cand}");
