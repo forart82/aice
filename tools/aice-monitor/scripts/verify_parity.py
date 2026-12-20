@@ -18,9 +18,21 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+COUNT_FIELDS = (
+    "open",
+    "regressed",
+    "solved",
+    "repeating",
+    "errors",
+    "silentPatterns",
+    "manual",
+    "occurrences7d",
+)
 
 
 def pick_free_port() -> int:
@@ -36,7 +48,7 @@ def http_json(url: str, method: str = "GET", payload: dict[str, Any] | None = No
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with urllib.request.urlopen(req, timeout=15) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -54,10 +66,16 @@ def wait_for_health(base_url: str, timeout_s: float = 10.0) -> dict[str, Any]:
     raise RuntimeError(f"aice-monitor did not become healthy at {base_url}: {last_err}")
 
 
-def run_cli_json(aice_bin: str, args: list[str], env: dict[str, str]) -> dict[str, Any]:
+def run_cli_json(
+    aice_bin: str,
+    args: list[str],
+    env: dict[str, str],
+    cwd: str | None = None,
+) -> dict[str, Any]:
     proc = subprocess.run(
         [aice_bin, *args],
         env=env,
+        cwd=cwd,
         capture_output=True,
         text=True,
         check=False,
@@ -76,16 +94,15 @@ def extract_counts(obj: dict[str, Any], label: str) -> dict[str, int]:
     raw = obj.get("counts") or obj.get("problemCounts") or obj.get("problems", {}).get("counts")
     if not isinstance(raw, dict):
         raise AssertionError(f"{label}: missing problem counts dict (keys={list(obj.keys())})")
-    fields = ("open", "solved", "regressed", "repeating", "silentPatterns")
     out: dict[str, int] = {}
-    for key in fields:
+    for key in COUNT_FIELDS:
         if key not in raw:
             raise AssertionError(f"{label}: missing counts.{key} (present={list(raw.keys())})")
         out[key] = int(raw[key])
     return out
 
 
-def extract_project_count(obj: dict[str, Any], label: str) -> int | None:
+def extract_project_count(obj: dict[str, Any]) -> int | None:
     projects = obj.get("projects")
     if isinstance(projects, list):
         return len(projects)
@@ -139,6 +156,81 @@ def copy_telemetry_snapshot(src_dir: Path, dst_dir: Path) -> list[str]:
     if not copied:
         raise RuntimeError(f"no telemetry files found in {src_dir}")
     return copied
+
+
+def pick_project_root(projects: list[dict[str, Any]]) -> str:
+    """Pick an existing local project directory that has open problems."""
+    for p in projects:
+        root = str(p.get("projectRoot", ""))
+        if root.endswith("/dev/aice") and int(p.get("openProblems", 0)) > 0 and os.path.isdir(root):
+            return root
+    for p in projects:
+        root = str(p.get("projectRoot", ""))
+        if int(p.get("openProblems", 0)) > 0 and os.path.isdir(root):
+            return root
+    raise AssertionError("no existing local project directory with openProblems > 0 found")
+
+
+def find_raw_error_for_problem(errors_path: Path, project_root: str, detail: dict[str, Any]) -> dict[str, Any] | None:
+    """Find an authentic raw errors.jsonl row matching the problem's recent occurrence."""
+    occs = detail.get("recentOccurrences", [])
+    if not occs:
+        return None
+    sample_msg = str(occs[0].get("message", "")).strip()
+    if not sample_msg:
+        return None
+    needle = sample_msg[:60]
+    with errors_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if obj.get("projectRoot") == project_root and needle in str(obj.get("errorMessage", "")):
+                return obj
+    return None
+
+
+def verify_global_and_project_parity(
+    base_url: str,
+    aice_bin: str,
+    env: dict[str, str],
+    project_root: str,
+    phase: str,
+) -> tuple[dict[str, int], dict[str, int], int | None]:
+    web_problems = http_json(f"{base_url}/api/problems?hide_ephemeral=0&window=all&status=all&kind=all")
+    web_stats = http_json(f"{base_url}/api/stats")
+    cli_gain = run_cli_json(aice_bin, ["gain", "--json"], env)
+
+    wp = extract_counts(web_problems, f"GET /api/problems ({phase})")
+    ws = extract_counts(web_stats, f"GET /api/stats ({phase})")
+    cg = extract_counts(cli_gain, f"aice gain --json ({phase})")
+
+    assert_equal_counts(f"web /api/problems ({phase})", wp, f"web /api/stats ({phase})", ws)
+    assert_equal_counts(f"web /api/problems ({phase})", wp, f"cli gain --json ({phase})", cg)
+
+    wp_proj = extract_project_count(web_problems)
+    ws_proj = extract_project_count(web_stats)
+    cg_proj = extract_project_count(cli_gain)
+    if wp_proj != ws_proj or wp_proj != cg_proj:
+        raise AssertionError(
+            f"project count mismatch ({phase}): /api/problems={wp_proj} /api/stats={ws_proj} cli_gain={cg_proj}"
+        )
+
+    encoded_root = urllib.parse.quote(project_root, safe="")
+    web_proj_problems = http_json(
+        f"{base_url}/api/problems?project={encoded_root}&hide_ephemeral=0&window=all&status=all&kind=all"
+    )
+    cli_analyze = run_cli_json(aice_bin, ["analyze", "--json"], env, cwd=project_root)
+
+    wpp = extract_counts(web_proj_problems, f"GET /api/problems?project=... ({phase})")
+    ca = extract_counts(cli_analyze, f"aice analyze --json ({phase})")
+    assert_equal_counts(f"web project /api/problems ({phase})", wpp, f"cli analyze --json ({phase})", ca)
+
+    return wp, wpp, wp_proj
 
 
 def main() -> int:
@@ -204,32 +296,35 @@ def main() -> int:
         health = wait_for_health(base_url)
         print(f"[parity] monitor healthy: {health}")
 
+        # Pick an existing local project root with open problems for `aice analyze --json`
+        initial_problems = http_json(f"{base_url}/api/problems?hide_ephemeral=0&window=all&status=all&kind=all")
+        project_root = pick_project_root(initial_problems.get("projects", []))
+        print(f"[parity] target project for analyze parity: {project_root}")
+
         # Phase A: baseline parity BEFORE triage/reset
-        web_problems_a = http_json(f"{base_url}/api/problems?hide_ephemeral=0&window=all&status=all&kind=all")
-        web_stats_a = http_json(f"{base_url}/api/stats")
-        cli_analyze_a = run_cli_json(aice_bin, ["analyze", "--json"], env)
-        cli_gain_a = run_cli_json(aice_bin, ["gain", "--json"], env)
+        global_a, proj_a, proj_count_a = verify_global_and_project_parity(
+            base_url, aice_bin, env, project_root, "Phase A baseline"
+        )
+        print(f"[parity] Phase A PASS: global={global_a}, projects={proj_count_a}, project={proj_a}")
 
-        wp_a = extract_counts(web_problems_a, "GET /api/problems (before)")
-        ws_a = extract_counts(web_stats_a, "GET /api/stats (before)")
-        ca_a = extract_counts(cli_analyze_a, "aice analyze --json (before)")
-        cg_a = extract_counts(cli_gain_a, "aice gain --json (before)")
+        # Pick an open error problem inside target project that we can also regress
+        encoded_root = urllib.parse.quote(project_root, safe="")
+        proj_list = http_json(
+            f"{base_url}/api/problems?project={encoded_root}&hide_ephemeral=0&window=all&status=open&kind=error"
+        )
+        target_id = None
+        target_raw_error: dict[str, Any] | None = None
+        for item in proj_list.get("problems", []):
+            det = http_json(f"{base_url}/api/problems/{item['id']}")
+            raw = find_raw_error_for_problem(tmp_tel / "errors.jsonl", project_root, det)
+            if raw is not None:
+                target_id = item["id"]
+                target_raw_error = raw
+                break
+        if not target_id or target_raw_error is None:
+            raise AssertionError(f"could not find open error problem with matching raw row in {project_root}")
 
-        assert_equal_counts("web /api/problems", wp_a, "web /api/stats", ws_a)
-        assert_equal_counts("web /api/problems", wp_a, "cli analyze --json", ca_a)
-        assert_equal_counts("web /api/problems", wp_a, "cli gain --json", cg_a)
-
-        wp_proj = extract_project_count(web_problems_a, "web /api/problems")
-        ws_proj = extract_project_count(web_stats_a, "web /api/stats")
-        if wp_proj is not None and ws_proj is not None and wp_proj != ws_proj:
-            raise AssertionError(f"project count mismatch: /api/problems={wp_proj} vs /api/stats={ws_proj}")
-        print(f"[parity] Phase A PASS (before): {wp_a}, projects={wp_proj}")
-
-        # Phase B: PATCH first open problem -> solved, verify parity
-        open_items = [p for p in web_problems_a.get("problems", []) if p.get("status") == "open"]
-        if not open_items:
-            raise AssertionError("no open problems available in real telemetry snapshot for PATCH test")
-        target_id = open_items[0]["id"]
+        # Phase B1: PATCH -> solved
         patched = http_json(
             f"{base_url}/api/problems/{target_id}",
             method="PATCH",
@@ -241,30 +336,59 @@ def main() -> int:
         )
         assert patched.get("summary", {}).get("status") == "solved", f"PATCH did not mark solved: {patched}"
 
-        web_problems_b = http_json(f"{base_url}/api/problems?hide_ephemeral=0&window=all&status=all&kind=all")
-        web_stats_b = http_json(f"{base_url}/api/stats")
-        cli_analyze_b = run_cli_json(aice_bin, ["analyze", "--json"], env)
-        cli_gain_b = run_cli_json(aice_bin, ["gain", "--json"], env)
+        global_b, proj_b, _ = verify_global_and_project_parity(
+            base_url, aice_bin, env, project_root, "Phase B1 solved"
+        )
+        if global_b["solved"] != global_a["solved"] + 1 or global_b["open"] != global_a["open"] - 1:
+            raise AssertionError(f"Phase B1 delta mismatch: before={global_a} after={global_b}")
+        if proj_b["solved"] != proj_a["solved"] + 1 or proj_b["open"] != proj_a["open"] - 1:
+            raise AssertionError(f"Phase B1 project delta mismatch: before={proj_a} after={proj_b}")
+        print(f"[parity] Phase B1 PASS (PATCH solved {target_id}): global={global_b}, project={proj_b}")
 
-        wp_b = extract_counts(web_problems_b, "GET /api/problems (after PATCH)")
-        ws_b = extract_counts(web_stats_b, "GET /api/stats (after PATCH)")
-        ca_b = extract_counts(cli_analyze_b, "aice analyze --json (after PATCH)")
-        cg_b = extract_counts(cli_gain_b, "aice gain --json (after PATCH)")
+        # Phase B2: regression -> auto-reopen
+        regressed_row = dict(target_raw_error)
+        regressed_row["timestamp"] = int(time.time() * 1000) + 60_000
+        regressed_row["aiceVersion"] = "0.9.61"
+        with (tmp_tel / "errors.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(regressed_row) + "\n")
 
-        assert_equal_counts("web /api/problems (B)", wp_b, "web /api/stats (B)", ws_b)
-        assert_equal_counts("web /api/problems (B)", wp_b, "cli analyze --json (B)", ca_b)
-        assert_equal_counts("web /api/problems (B)", wp_b, "cli gain --json (B)", cg_b)
+        reg_detail = http_json(f"{base_url}/api/problems/{target_id}")
+        reg_summary = reg_detail.get("summary", {})
+        if not reg_summary.get("regressed") or reg_summary.get("status") != "open":
+            raise AssertionError(f"expected auto-reopen regression for {target_id}, got: {reg_summary}")
 
-        if wp_b["solved"] != wp_a["solved"] + 1 or wp_b["open"] != wp_a["open"] - 1:
-            raise AssertionError(f"PATCH delta mismatch: before={wp_a} after={wp_b}")
-        print(f"[parity] Phase B PASS (after PATCH {target_id}): {wp_b}")
+        global_r, proj_r, _ = verify_global_and_project_parity(
+            base_url, aice_bin, env, project_root, "Phase B2 regressed"
+        )
+        if global_r["regressed"] != global_a["regressed"] + 1 or global_r["open"] != global_a["open"]:
+            raise AssertionError(f"Phase B2 global regression mismatch: base={global_a} regressed={global_r}")
+        if proj_r["regressed"] != proj_a["regressed"] + 1 or proj_r["open"] != proj_a["open"]:
+            raise AssertionError(f"Phase B2 project regression mismatch: base={proj_a} regressed={proj_r}")
+        print(f"[parity] Phase B2 PASS (auto-reopen {target_id}): global={global_r}, project={proj_r}")
 
-        # Phase C: aice gain --reset must preserve problems_state.json
+        # Phase C: mark a problem solved and prove `aice gain --reset --yes` preserves problems_state.json byte-for-byte
+        reset_target_id = None
+        reset_target_fp = None
+        for item in proj_list.get("problems", []):
+            if item["id"] != target_id:
+                reset_target_id = item["id"]
+                reset_target_fp = item["fingerprint"]
+                break
+        if reset_target_id is None:
+            reset_target_id = target_id
+            reset_target_fp = reg_summary["fingerprint"]
+        http_json(
+            f"{base_url}/api/problems/{reset_target_id}",
+            method="PATCH",
+            payload={"status": "solved", "resolutionNote": "reset survival check", "fixedInVersion": "0.9.60"},
+        )
+
         state_path = tmp_tel / "problems_state.json"
         if not state_path.is_file():
             raise AssertionError(f"expected problems_state.json after PATCH at {state_path}")
+        state_before_raw = state_path.read_text(encoding="utf-8")
         reset_proc = subprocess.run(
-            [aice_bin, "gain", "--reset"],
+            [aice_bin, "gain", "--reset", "--yes"],
             env=env,
             capture_output=True,
             text=True,
@@ -272,17 +396,22 @@ def main() -> int:
             timeout=30,
         )
         if reset_proc.returncode != 0:
-            raise AssertionError(f"aice gain --reset failed ({reset_proc.returncode}): {reset_proc.stderr}")
+            raise AssertionError(f"aice gain --reset --yes failed ({reset_proc.returncode}): {reset_proc.stderr}")
         if not state_path.is_file():
-            raise AssertionError("aice gain --reset deleted problems_state.json!")
-        state_after = json.loads(state_path.read_text(encoding="utf-8"))
-        if target_id not in json.dumps(state_after):
-            raise AssertionError(f"aice gain --reset wiped solved problem {target_id} from problems_state.json")
-
-        detail_after = http_json(f"{base_url}/api/problems/{target_id}")
-        if detail_after.get("summary", {}).get("status") != "solved":
-            raise AssertionError(f"problem {target_id} lost solved status after reset: {detail_after}")
-        print(f"[parity] Phase C PASS (reset preserved problems_state.json and {target_id}=solved)")
+            raise AssertionError("aice gain --reset --yes deleted problems_state.json!")
+        state_after_raw = state_path.read_text(encoding="utf-8")
+        if state_after_raw != state_before_raw:
+            raise AssertionError("aice gain --reset --yes mutated problems_state.json!")
+        state_after = json.loads(state_after_raw)
+        entry = state_after.get("states", {}).get(reset_target_fp)
+        if not isinstance(entry, dict) or entry.get("status") != "solved":
+            raise AssertionError(
+                f"aice gain --reset --yes did not preserve solved state for {reset_target_fp}: {entry}"
+            )
+        print(
+            f"[parity] Phase C PASS (aice gain --reset --yes preserved problems_state.json byte-for-byte "
+            f"and {reset_target_id} [{reset_target_fp}]=solved)"
+        )
         return 0
     finally:
         if monitor_proc is not None and monitor_proc.poll() is None:

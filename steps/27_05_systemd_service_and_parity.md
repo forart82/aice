@@ -6,13 +6,14 @@
   - Template rendering dry-run (`install-service.sh render`) checked against `127.0.0.1:3131`, `AICE_MONITOR_HOST=127.0.0.1`, `AICE_MONITOR_PORT=3131`, `Restart=on-failure`, `NoNewPrivileges=true`, and custom `AICE_MONITOR_PORT` override.
   - Invalid port rejection test (`AICE_MONITOR_PORT=80`, `AICE_MONITOR_PORT=abc`) confirming fail-closed non-zero exit.
   - `python3 -m py_compile tools/aice-monitor/scripts/verify_parity.py`.
-  - Live `verify_parity.py` execution against isolated copy of real telemetry (`errors.jsonl`, `gains.jsonl`, `routing.jsonl` + sample `transcript.jsonl`) asserting 1:1 counts before `PATCH`, after `PATCH /api/problems/<id>` (`solved`), and `problems_state.json` durability across `aice gain --reset` (deferred to integration phase once `telemetry-core` + `monitor-server` merge).
+  - Live `verify_parity.py` execution against isolated copy of real telemetry (`errors.jsonl`, `gains.jsonl`, `routing.jsonl` + sample `transcript.jsonl`): **PASS** (exit 0 in 31s) — Phase A baseline 1:1 (`global={'open':165,'regressed':0,'solved':0,'repeating':64,'errors':154,'silentPatterns':11,'manual':0,'occurrences7d':584}`, `projects=569`, `/home/forart/dev/aice={'open':42,'regressed':0,'solved':0,'repeating':24,'errors':33,'silentPatterns':9,'manual':0,'occurrences7d':67}`), Phase B1 `PATCH solved` (`p_08e2c2f536fb1eb7`: global `open=164,solved=1`, project `open=41,solved=1`), Phase B2 regression auto-reopen (`p_08e2c2f536fb1eb7`: global `open=165,regressed=1,solved=0`, project `open=42,regressed=1,solved=0`), Phase C `aice gain --reset --yes` preserved `problems_state.json` byte-for-byte (`p_22040369db360290` stayed `solved` under fingerprint key `err:splice:pre_write_syntax_validation_reje:bf0854042d1f`).
 - **BDD / HEBAR (No Mocking Data):**
   - `install-service.sh check-linger` verified against live `loginctl show-user "$USER" -p Linger` (`Linger=no` emits non-failing one-line `sudo loginctl enable-linger "$USER"` note).
-  - Live `install` / `status` / `uninstall` cycle deferred to integration phase so `~/.config/systemd/user/` is not mutated before branches merge.
+  - `install-service.sh` updated to resolve `${CARGO_TARGET_DIR}/release/aice-monitor` first (needed on this host where `CARGO_TARGET_DIR=/home/forart/.cache/cargo-target`).
+  - Live `install` / `status` / `uninstall` cycle deferred until `monitor-ui`'s final polished UI merges into `main`.
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / systemd service & CLI parity harness`
 - **Adversarial Honesty / Disproof & Limitations:**
   - `Linger=no` on this host means `aice-monitor.service` starts at user login unless the user explicitly runs `sudo loginctl enable-linger "$USER"`.
-  - `verify_parity.py` has NOT been executed against live `aice` + `aice-monitor` binaries yet because `tools/aice-monitor/Cargo.toml` and Step 27 CLI JSON outputs are built on sibling swarm branches (`telemetry-core`, `monitor-server`).
+  - Live `systemd --user` `install` has NOT been run yet per coordinator sequencing (waiting for `monitor-ui` merge).
   - `install-service.sh uninstall` intentionally preserves `~/.aice/telemetry/*` and does not wipe triage or telemetry history.
-- **Verified Result:** `Pending integration run (static & dry-run proofs passed on swarm-service-ops-3f5d5c74)`
+- **Verified Result:** `✅ Parity harness PASS (live copied real telemetry + regression auto-reopen + reset survival); systemd live install pending UI merge`
