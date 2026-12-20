@@ -327,11 +327,23 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
         lines.append("")
 
         # 5. Surface split audit
+        total_mcp_spills = sum(int(r["turns_and_tools"].get("aice_mcp_spills", 0) or 0) for r in tier_c)
+        total_mcp_out_txt = sum(
+            int(r["turns_and_tools"].get("aice_mcp_output_txt_spills", 0) or 0) for r in tier_c
+        )
         lines.extend([
             "## 5. AICE Surface Split Audit (MCP vs CLI Usage & Isolation)",
             "",
-            "| Case | Arm | Repeat | Status | AICE MCP Calls | MCP Breakdown | AICE CLI Calls | CLI Breakdown | MCP / CLI Share | AICE Err (Spl/Host) | Retries (AICE) | Think Tok | Schema Reads | RTK Calls | Native File | Violations |",
-            "|---|---|---:|---|---:|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        if total_mcp_spills > 0:
+            lines.extend([
+                "> [!WARNING]",
+                f"> **AICE MCP Output Spill Alert:** `aice_mcp_spills={total_mcp_spills}` (`output.txt={total_mcp_out_txt}`) detected across Tier C runs. Inspect individual rows below.",
+                "",
+            ])
+        lines.extend([
+            "| Case | Arm | Repeat | Status | AICE MCP Calls | MCP Breakdown | AICE CLI Calls | CLI Breakdown | MCP / CLI Share | AICE Err (Spl/Host) | MCP Spills (`output.txt`) | Retries (AICE) | Think Tok | Schema Reads | RTK Calls | Native File | Violations |",
+            "|---|---|---:|---|---:|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for r in tier_c:
             su = r["surface_usage"]
@@ -344,12 +356,15 @@ def generate_report(raw_jsonl: Path, provenance: dict, out_md: Path) -> str:
                 if (su["aice_mcp_calls"] + su["aice_cli_calls"]) > 0
                 else "—"
             )
+            ms_n = int(tt.get("aice_mcp_spills", 0) or 0)
+            ms_ot = int(tt.get("aice_mcp_output_txt_spills", 0) or 0)
+            ms_str = f"**{ms_n}** ({ms_ot})" if ms_n > 0 else f"0 ({ms_ot})"
             lines.append(
                 f"| `{r['provenance']['case_id']}` | `{r['provenance']['arm']}` | "
                 f"{r['provenance']['repeat_idx']} | {r['status']} | "
                 f"{su['aice_mcp_calls']} | {mcp_bd} | {su['aice_cli_calls']} | {cli_bd} | "
                 f"{share} | {tt.get('aice_tool_failed', 0)} ({tt.get('aice_splice_failed', 0)}/{tt.get('host_tool_call_errors', 0)}) | "
-                f"{tt.get('retry_turns', 0)} ({tt.get('aice_retry_turns', 0)}) | "
+                f"{ms_str} | {tt.get('retry_turns', 0)} ({tt.get('aice_retry_turns', 0)}) | "
                 f"{pu.get('thinking_tokens', 0):,} | "
                 f"{su.get('mcp_schema_reads', 0)} | {su['rtk_shell_calls']} | {su['native_file_calls']} | "
                 f"{tt['isolation_violations']} |"

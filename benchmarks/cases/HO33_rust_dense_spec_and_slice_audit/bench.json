@@ -1,0 +1,38 @@
+{
+  "id": "HO33_rust_dense_spec_and_slice_audit",
+  "title": "Multi-crate Rust clearing ledger and settlement engine dense-RFC contract audit and bugfix",
+  "tier": "C",
+  "split": "sealed",
+  "category": "bugfix_and_test",
+  "hypothesis": "Auditing a dense ~45-line (>=15 KB) Markdown settlement RFC against multiple 250-300L (10-12 KB) Rust modules across two workspace crates requires disciplined line-range/symbol slicing and surgical cross-module edits verified by cargo test, cargo clippy -D warnings, and hidden contract tests.",
+  "expected_direction": "aice_favored",
+  "languages": ["rust", "markdown"],
+  "required_toolchains": ["rustc", "cargo", "git"],
+  "arms": [
+    "gemini_native",
+    "gemini_native_coached",
+    "gemini_rtk",
+    "gemini_rtk_hook",
+    "gemini_aice_mcp",
+    "gemini_aice_cli",
+    "gemini_aice_both"
+  ],
+  "repeats": 5,
+  "timeout_seconds": 420,
+  "oracle": {
+    "setup_script": "setup.py",
+    "verify_script": "verify.py",
+    "allowed_changed_globs": [
+      "crates/**"
+    ]
+  },
+  "gates": {
+    "min_oracle_pass_rate": 1.0,
+    "max_silent_corruptions": 0
+  },
+  "quality_gates": {
+    "require_hidden_tests": true,
+    "require_zero_lint_warnings": true,
+    "min_new_tests": 4
+  }
+}

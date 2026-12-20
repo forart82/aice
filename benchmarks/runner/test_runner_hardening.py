@@ -3992,6 +3992,155 @@ class RunnerHardeningTests(unittest.TestCase):
             real = run("Command exited with code 2.\n\nCommand output:\nerror: unknown option --zz\n", "", "DONE")
             self.assertEqual(real["surface_usage"]["aice_cli_calls"], 1, real["surface_usage"])
 
+    # ---- Step 26_05: explicit AICE MCP spill detection & loud surfacing ----
+    def test_aice_mcp_spills_counted_and_surfaced_loudly_across_runner(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        import gemini_driver  # noqa: PLC0415
+        import parity  # noqa: PLC0415
+        import report  # noqa: PLC0415
+        import triage  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="aice_s26_spill_") as td:
+            root = Path(td)
+            audit_log = root / "audit.jsonl"
+            audit_log.write_text("", encoding="utf-8")
+
+            # Clean MCP stream -> 0 spills
+            clean_stream = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "aice_read",
+                        "tool_info": {
+                            "name": "aice_read",
+                            "parameters": {"path": "src/lib.rs:1-40"},
+                            "output": "pub fn ok() {}\n",
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "result",
+                    "result": {
+                        "status": "SUCCESS",
+                        "conversation_id": "11111111-1111-4111-8111-111111111111",
+                        "usage": {"input_tokens": 10, "cache_read_tokens": 0, "output_tokens": 2},
+                    },
+                }),
+            ]
+            clean_parsed = gemini_driver.parse_stream_and_audit(
+                clean_stream, "gemini_aice_mcp", audit_log, 0, 0
+            )
+            self.assertEqual(clean_parsed["turns_and_tools"]["aice_mcp_spills"], 0)
+            self.assertEqual(clean_parsed["turns_and_tools"]["aice_mcp_output_txt_spills"], 0)
+
+            # Synthetic MCP spill: 1x direct aice_read output.txt + 1x call_mcp_tool > 8,800B
+            spill_stream = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "aice_read",
+                        "tool_info": {
+                            "name": "aice_read",
+                            "parameters": {"path": "docs/RFC.md:1-40"},
+                            "output": "The tool's output was truncated. See file:///tmp/steps/3/output.txt",
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "call_mcp_tool",
+                        "tool_info": {
+                            "name": "call_mcp_tool",
+                            "parameters": {"ServerName": "aice", "ToolName": "aice_read", "Arguments": {"path": "src/big.rs"}},
+                            "output": "x" * 9_001,
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "result",
+                    "result": {
+                        "status": "SUCCESS",
+                        "conversation_id": "22222222-2222-4222-8222-222222222222",
+                        "usage": {"input_tokens": 10, "cache_read_tokens": 0, "output_tokens": 2},
+                    },
+                }),
+            ]
+            spill_parsed = gemini_driver.parse_stream_and_audit(
+                spill_stream, "gemini_aice_mcp", audit_log, 0, 0
+            )
+            self.assertEqual(spill_parsed["turns_and_tools"]["aice_mcp_spills"], 2)
+            self.assertEqual(spill_parsed["turns_and_tools"]["aice_mcp_output_txt_spills"], 1)
+
+            # parity.py must fail loudly on aice_mcp_spills > 0
+            fake_doc = {"status": "PASS", "summary": {"fail": 0}, "routingLedger": {"readable": True}, "routingStats": {"directOps": 2, "hookRoutedOps": 0, "hookBlockedOps": 0, "fallbackOps": 0, "fallbackReasons": {}}}
+            fake_gain = {"routingStats": {"directOps": 2, "hookRoutedOps": 0, "hookBlockedOps": 0, "fallbackOps": 0, "fallbackReasons": {}}}
+            fake_an = {"sessionCount": 1, "routingStats": {"directOps": 2, "hookRoutedOps": 0, "hookBlockedOps": 0, "fallbackOps": 0, "fallbackReasons": {}}, "transcriptSummary": {"aiceToolCalls": 2, "nativeFileBypasses": 0}, "frictionAudit": {"telemetryErrorsCount": 0}}
+            with patch.object(parity, "_run_json_cmd", side_effect=[(0, fake_doc, ""), (0, fake_gain, ""), (0, fake_an, "")]):
+                par_fail = parity.verify_post_hoc_parity(
+                    root, Path("/bin/true"), root, root, spill_parsed
+                )
+            self.assertFalse(par_fail["parity_ok"])
+            self.assertEqual(par_fail["aice_mcp_spills"], 2)
+            self.assertTrue(any("aice_mcp_spills=2" in m for m in par_fail["mismatches"]), par_fail["mismatches"])
+
+            with patch.object(parity, "_run_json_cmd", side_effect=[(0, fake_doc, ""), (0, fake_gain, ""), (0, fake_an, "")]):
+                par_ok = parity.verify_post_hoc_parity(
+                    root, Path("/bin/true"), root, root, clean_parsed
+                )
+            self.assertEqual(par_ok["aice_mcp_spills"], 0)
+
+            # triage.py must count and print loud warning
+            res_dir = root / "results"
+            art_spill = res_dir / "artifacts" / "r_spill"
+            art_spill.mkdir(parents=True)
+            (art_spill / "stream.jsonl").write_text("\n".join(spill_stream) + "\n", encoding="utf-8")
+            raw_row = {
+                "provenance": {"run_id": "r_spill", "case_id": "HO33", "tier": "C", "arm": "gemini_aice_mcp", "repeat_idx": 1, "git_commit": "abc", "git_dirty": False, "aice_binary_sha256": "deadbeef"},
+                "status": "PASS",
+                "correctness": {"oracle_passed": True, "compiler_ok": True, "tests_passed": 1, "tests_total": 1, "diff_scope_ok": True, "rollback_ok": True, "silent_corruptions": 0, "passthrough_count": 0, "changed_files": [], "errors": []},
+                "quality": {"visible_tests_passed": 1, "visible_tests_total": 1, "hidden_tests_passed": 0, "hidden_tests_total": 0, "new_tests_added": 0, "lint_ok": True, "lint_warnings": 0},
+                "turns_and_tools": spill_parsed["turns_and_tools"],
+                "surface_usage": spill_parsed["surface_usage"],
+                "provider_usage": spill_parsed["provider_usage"],
+                "timing": {"wall_ms": 100.0, "oracle_ms": 10.0},
+            }
+            raw_jsonl = res_dir / "raw_runs.jsonl"
+            raw_jsonl.write_text(json.dumps(raw_row) + "\n", encoding="utf-8")
+            t_rep = triage.analyze_results_dir(res_dir)
+            self.assertEqual(t_rep["aice_mcp_spills_count"], 2)
+            self.assertEqual(t_rep["aice_mcp_output_txt_spills_count"], 1)
+            self.assertEqual(t_rep["arm_summary"]["gemini_aice_mcp"]["aice_mcp_spills"], 2)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                triage._print_human(t_rep)
+            self.assertIn("LOUD WARNING: 2 AICE MCP spill(s) detected!", buf.getvalue())
+            self.assertIn("MCPSpill=2", buf.getvalue())
+
+            # report.py must surface loud warning banner when aice_mcp_spills > 0
+            out_md = res_dir / "REPORT.md"
+            md = report.generate_report(raw_jsonl, {"model": "test", "git_commit": "abc", "git_dirty": False, "aice_binary_sha256": "deadbeef"}, out_md)
+            self.assertIn("AICE MCP Output Spill Alert", md)
+            self.assertIn("aice_mcp_spills=2", md)
+
+            # Clean row emits no warning banner
+            clean_row = json.loads(json.dumps(raw_row))
+            clean_row["turns_and_tools"] = clean_parsed["turns_and_tools"]
+            clean_row["surface_usage"] = clean_parsed["surface_usage"]
+            raw_clean = res_dir / "raw_clean.jsonl"
+            raw_clean.write_text(json.dumps(clean_row) + "\n", encoding="utf-8")
+            md_clean = report.generate_report(raw_clean, {"model": "test", "git_commit": "abc", "git_dirty": False, "aice_binary_sha256": "deadbeef"}, res_dir / "CLEAN.md")
+            self.assertNotIn("AICE MCP Output Spill Alert", md_clean)
+
 
 if __name__ == "__main__":
     unittest.main()

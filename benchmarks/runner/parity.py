@@ -255,6 +255,14 @@ def verify_post_hoc_parity(
             f"analyze.telemetryErrorsCount={telemetry_errors_count} < stream aice_tool_failed={expected_logged_errors}"
         )
 
+    aice_mcp_spills = int(tt.get("aice_mcp_spills", 0) or 0)
+    aice_mcp_output_txt_spills = int(tt.get("aice_mcp_output_txt_spills", 0) or 0)
+    if aice_mcp_spills > 0:
+        mismatches.append(
+            f"AICE MCP output spill detected: aice_mcp_spills={aice_mcp_spills} "
+            f"(output_txt={aice_mcp_output_txt_spills})"
+        )
+
     return {
         "parity_ok": len(mismatches) == 0,
         "mismatches": mismatches,
@@ -266,4 +274,6 @@ def verify_post_hoc_parity(
         "analyze_routing_stats": an_rs,
         "analyze_telemetry_errors": telemetry_errors_count,
         "unlogged_bypasses": unlogged_bypasses,
+        "aice_mcp_spills": aice_mcp_spills,
+        "aice_mcp_output_txt_spills": aice_mcp_output_txt_spills,
     }
