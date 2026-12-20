@@ -14,6 +14,7 @@
 - **Visual Proof (No Mocking Data):** `N/A — non-visual / systemd service & CLI parity harness`
 - **Adversarial Honesty / Disproof & Limitations:**
   - `Linger=no` on this host means `aice-monitor.service` starts at user login unless the user explicitly runs `sudo loginctl enable-linger "$USER"`.
-  - Live `systemd --user` `install` has NOT been run yet per coordinator sequencing (waiting for `monitor-ui` merge).
+  - Red-team re-audit (#37) found glibc per-thread malloc arenas let RSS climb to ~1.33 GiB across live reloads (`routing_append_10x`: 873 MiB); adding `Environment=MALLOC_ARENA_MAX=2` caps it flat (~200 MiB). Baseline ~152 MiB initial snapshot heap remains unslimmed.
+  - `install-service.sh install` now runs `systemctl --user restart` after `enable --now` so upgrading an already-running unit always loads the newly built binary.
   - `install-service.sh uninstall` intentionally preserves `~/.aice/telemetry/*` and does not wipe triage or telemetry history.
-- **Verified Result:** `✅ Parity harness PASS (live copied real telemetry + regression auto-reopen + reset survival); systemd live install pending UI merge`
+- **Verified Result:** `✅ Verified live (127.0.0.1:3131 active/enabled, fresh /home/forart/.local/bin/{aice,aice-monitor}, post-deploy parity PASS A/B1/B2/C in 19s, MALLOC_ARENA_MAX=2 added to unit template)`

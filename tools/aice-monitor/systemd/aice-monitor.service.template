@@ -7,6 +7,7 @@ Type=simple
 ExecStart=__BIN_PATH__ --host 127.0.0.1 --port __PORT__
 Environment=AICE_MONITOR_HOST=127.0.0.1
 Environment=AICE_MONITOR_PORT=__PORT__
+Environment=MALLOC_ARENA_MAX=2
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=15
