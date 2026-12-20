@@ -259,10 +259,11 @@ pub fn build_central_stats_json(snapshot: &CentralTelemetrySnapshot, hide_epheme
     }
     let mut top_cats: Vec<CategoryCount> = cat_map.into_values().collect();
     top_cats.sort_by(|a, b| b.occurrences.cmp(&a.occurrences).then_with(|| b.wasted_tokens.cmp(&a.wasted_tokens)));
+    let active_gain = if hide_ephemeral { &snapshot.gain_report_clean } else { &snapshot.gain_report };
     let mut out = String::from("{\"globalGain\":");
-    out.push_str(gain_report_to_json(&snapshot.gain_report).trim());
+    out.push_str(gain_report_to_json(active_gain).trim());
     out.push_str(",\"routing\":");
-    write_routing_stats(&snapshot.gain_report.routing_stats, "", &mut out);
+    write_routing_stats(&active_gain.routing_stats, "", &mut out);
     out.push_str(",\"problemCounts\":");
     write_problem_counts(&list.counts, &mut out);
     out.push_str(",\"topCategories\":[");
