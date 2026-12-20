@@ -2,7 +2,7 @@
 
 Covers the Step 22 "Philosophy-Pure Turn-First Recovery" behaviour changes end-to-end:
   T4-S22-01  read: `> 300L` auto-outline vs `<= 300L` full read (22_01 Prop #1)
-  T4-S22-02  MCP read: 8,800 B multi-file cap + single-file explicit-slice exemption (22_01 Prop #4a)
+  T4-S22-02  MCP read: unconditional 8,800 B zero-spill cap (CLI keeps explicit-slice exemption) + honest next: cursor
   T4-S22-03  Hybrid Git: `// git:` absent on 1-commit clean read, present on search (22_01 Prop #5)
   T4-S22-04  Tier-9 RAM-only IR-assisted `<<<` hunk splice success (22_03)
   T4-S22-05  Tier-9 ambiguous IR match rejected loudly, disk untouched (22_03)
@@ -180,8 +180,8 @@ class TestTier4Step22(unittest.TestCase):
         case_id="T4-S22-02",
         tier=4,
         feature="F13",
-        title="MCP read: 8,800 B multi-file cap + single-file explicit-slice exemption + honest next: cursor",
-        tags=("step22", "mcp", "inline-cap"),
+        title="MCP read: unconditional 8,800 B zero-spill cap + CLI explicit-slice exemption + honest next: cursor",
+        tags=("step22", "step26", "mcp", "inline-cap"),
     )
     def test_s22_02_mcp_inline_cap_and_explicit_slice_exemption(self) -> None:
         big_lines = ["pub mod big_router {"]
@@ -214,12 +214,30 @@ class TestTier4Step22(unittest.TestCase):
                 {"name": "aice_read", "arguments": {"path": "logs/big.txt"}},
             ])
             t_slice, t_sym, t_multi, t_pair, t_bare = (_mcp_text(r) for r in resps)
-            # Single-file explicit :L1-L260 and :Symbol > 8,800 B are exempt from the multi-file cap.
-            self.assertGreater(len(t_slice.encode("utf-8")), 8800, f"explicit slice capped: {len(t_slice)}B")
-            self.assertNotIn("capped at inline limit", t_slice)
-            self.assertIn("route_handler_28(", t_slice)
-            self.assertGreater(len(t_sym.encode("utf-8")), 8800, f"explicit symbol capped: {len(t_sym)}B")
-            self.assertNotIn("capped at inline limit", t_sym)
+            # Step 26 invariant: ALL MCP reads (incl. single explicit :L1-L260 and :Symbol) MUST stay <= 8,800 B
+            # with zero misleading `[aice-tip]` footer and an authentic disk-line `next:` continuation cursor.
+            for label, txt in (("slice", t_slice), ("symbol", t_sym)):
+                self.assertLessEqual(len(txt.encode("utf-8")), 8800, f"MCP {label} exceeded 8800B: {len(txt.encode('utf-8'))}B")
+                self.assertNotIn("[aice-tip]", txt, f"unexpected [aice-tip] in MCP {label}:\n{txt}")
+                m_cur = re.search(r"next: src/big\.rs:L(\d+)-L(\d+)", txt)
+                self.assertIsNotNone(m_cur, f"expected continuation cursor in capped MCP {label}:\n{txt}")
+                assert m_cur is not None
+                cs, ce = int(m_cur.group(1)), int(m_cur.group(2))
+                self.assertGreater(cs, 1)
+                self.assertLessEqual(cs, ce)
+                rr_cur = self.adapter.read_file(sb, f"src/big.rs:L{cs}-L{ce}")
+                assert_exit_code(rr_cur, 0, f"cursor continuation read ({label})")
+                self.assertIn(big_lines[cs - 1].strip(), rr_cur.stdout)
+
+            # CLI explicit single-file :L1-L260 and :Symbol retain the > 8,800 B exemption.
+            cli_slice = self.adapter.read_file(sb, "src/big.rs:L1-L260")
+            assert_exit_code(cli_slice, 0, "CLI explicit slice")
+            self.assertGreater(len(cli_slice.stdout.encode("utf-8")), 8800, f"CLI explicit slice capped: {len(cli_slice.stdout)}B")
+            self.assertIn("route_handler_28(", cli_slice.stdout)
+            cli_sym = self.adapter.read_file(sb, "src/big.rs:big_router")
+            assert_exit_code(cli_sym, 0, "CLI explicit symbol")
+            self.assertGreater(len(cli_sym.stdout.encode("utf-8")), 8800, f"CLI explicit symbol capped: {len(cli_sym.stdout)}B")
+
             # Negative gates: 2-file batch, non-adjacent multi-slice, and bare un-sliced >8.8KB MUST stay <= 8,800 B.
             self.assertLessEqual(len(t_multi.encode("utf-8")), 8800, f"multi batch exceeded 8800B: {len(t_multi)}B")
             self.assertLessEqual(len(t_pair.encode("utf-8")), 8800, f"multi-slice pair exceeded 8800B: {len(t_pair)}B")
