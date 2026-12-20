@@ -1,0 +1,20 @@
+[package]
+name = "aice-monitor"
+version = "0.9.60"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+
+[workspace]
+
+[[bin]]
+name = "aice-monitor"
+path = "src/main.rs"
+
+[lib]
+name = "aice_monitor"
+path = "src/lib.rs"
+
+[dependencies]
+aice-governance = { path = "../../crates/aice-governance" }
+aice-telemetry = { path = "../../crates/aice-telemetry" }
