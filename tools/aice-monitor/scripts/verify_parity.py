@@ -202,7 +202,14 @@ def verify_global_and_project_parity(
     phase: str,
 ) -> tuple[dict[str, int], dict[str, int], int | None]:
     web_problems = http_json(f"{base_url}/api/problems?hide_ephemeral=0&window=all&status=all&kind=all")
-    web_stats = http_json(f"{base_url}/api/stats")
+    web_stats = http_json(f"{base_url}/api/stats?hide_ephemeral=0")
+    web_stats_default = http_json(f"{base_url}/api/stats")
+    for proj in web_stats_default.get("projects", []):
+        root = str(proj.get("projectRoot", ""))
+        if root.startswith("/tmp/") or "/worktrees/" in root:
+            raise AssertionError(
+                f"default GET /api/stats ({phase}) leaked ephemeral projectRoot: {root}"
+            )
     cli_gain = run_cli_json(aice_bin, ["gain", "--json"], env)
 
     wp = extract_counts(web_problems, f"GET /api/problems ({phase})")
