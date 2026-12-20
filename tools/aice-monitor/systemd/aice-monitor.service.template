@@ -1,0 +1,17 @@
+[Unit]
+Description=AICE Local Problem & Telemetry Monitor (127.0.0.1:__PORT__)
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=__BIN_PATH__ --host 127.0.0.1 --port __PORT__
+Environment=AICE_MONITOR_HOST=127.0.0.1
+Environment=AICE_MONITOR_PORT=__PORT__
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGTERM
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

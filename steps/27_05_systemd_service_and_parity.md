@@ -1,0 +1,18 @@
+# Step 27_05: Systemd User Service & CLI-vs-Web Parity Harness
+- **Type:** Child (Parent: 27)
+- **SSOT Target:** Centralized telemetry parity (CLI `aice analyze`/`gain` vs local Web monitor `127.0.0.1:3131`) and always-on `systemd --user` lifecycle
+- **TDD (No Mocking Data):**
+  - `bash -n tools/aice-monitor/install-service.sh` syntax validation.
+  - Template rendering dry-run (`install-service.sh render`) checked against `127.0.0.1:3131`, `AICE_MONITOR_HOST=127.0.0.1`, `AICE_MONITOR_PORT=3131`, `Restart=on-failure`, `NoNewPrivileges=true`, and custom `AICE_MONITOR_PORT` override.
+  - Invalid port rejection test (`AICE_MONITOR_PORT=80`, `AICE_MONITOR_PORT=abc`) confirming fail-closed non-zero exit.
+  - `python3 -m py_compile tools/aice-monitor/scripts/verify_parity.py`.
+  - Live `verify_parity.py` execution against isolated copy of real telemetry (`errors.jsonl`, `gains.jsonl`, `routing.jsonl` + sample `transcript.jsonl`) asserting 1:1 counts before `PATCH`, after `PATCH /api/problems/<id>` (`solved`), and `problems_state.json` durability across `aice gain --reset` (deferred to integration phase once `telemetry-core` + `monitor-server` merge).
+- **BDD / HEBAR (No Mocking Data):**
+  - `install-service.sh check-linger` verified against live `loginctl show-user "$USER" -p Linger` (`Linger=no` emits non-failing one-line `sudo loginctl enable-linger "$USER"` note).
+  - Live `install` / `status` / `uninstall` cycle deferred to integration phase so `~/.config/systemd/user/` is not mutated before branches merge.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / systemd service & CLI parity harness`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - `Linger=no` on this host means `aice-monitor.service` starts at user login unless the user explicitly runs `sudo loginctl enable-linger "$USER"`.
+  - `verify_parity.py` has NOT been executed against live `aice` + `aice-monitor` binaries yet because `tools/aice-monitor/Cargo.toml` and Step 27 CLI JSON outputs are built on sibling swarm branches (`telemetry-core`, `monitor-server`).
+  - `install-service.sh uninstall` intentionally preserves `~/.aice/telemetry/*` and does not wipe triage or telemetry history.
+- **Verified Result:** `Pending integration run (static & dry-run proofs passed on swarm-service-ops-3f5d5c74)`
