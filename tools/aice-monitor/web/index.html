@@ -205,6 +205,13 @@
 
       <!-- TAB 2: Telemetry & Gain (Secondary Lazy-Loaded View) -->
       <section id="panel-stats" class="tab-panel is-hidden" role="tabpanel" aria-labelledby="tab-stats">
+        <div class="stats-toolbar">
+          <label class="toggle-chip">
+            <input type="checkbox" id="toggle-stats-include-ephemeral">
+            <span>Include temp/worktree</span>
+          </label>
+          <span class="muted-text" id="stats-scope-note">Hiding temp/ephemeral &amp; worktree directories (matches Problems tab)</span>
+        </div>
         <div class="stats-loading is-hidden" id="stats-loading">Loading telemetry &amp; gain summary…</div>
         <div id="stats-content" class="stats-content">
           <div class="kpi-strip" id="stats-kpi-strip"></div>

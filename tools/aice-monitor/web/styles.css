@@ -902,6 +902,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 
 /* Telemetry & Gain Tab */
+.stats-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
 .stats-loading {
   padding: 36px;
   text-align: center;
@@ -1491,16 +1499,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: var(--bg-hover);
 }
 
-/* Toasts */
+/* Toasts (bottom-left so they never overlap right-side Mark Solved / Save Triage buttons or drawer) */
 .toast-root {
   position: fixed;
-  right: 20px;
+  left: 20px;
   bottom: 20px;
   z-index: 80;
   display: flex;
   flex-direction: column;
   gap: 8px;
   pointer-events: none;
+  max-width: min(360px, calc(100vw - 40px));
 }
 
 .toast {
