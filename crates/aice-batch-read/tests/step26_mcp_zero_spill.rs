@@ -385,3 +385,88 @@ fn s26_mcp_search_and_large_file_paths_stay_within_8800_bytes() {
         combined.len()
     );
 }
+
+#[test]
+fn s26_mcp_search_overflow_hints_use_mcp_read_never_cli_aice_search() {
+    let ws = TempWs::new("search_hints");
+    // 1. >20 matching files triggers adaptive file-list summary cue (`narrow with path:...`).
+    for i in 0..25 {
+        ws.write(
+            &format!("services/group_{:02}/worker_handler_{i:02}.rs", i / 5),
+            &format!("pub fn handle_{i}() -> &'static str {{ \"needle_s26_hint_{i}\" }}\n"),
+        );
+    }
+    let mcp_list = ws.search("needle_s26_hint", OutputSurface::Mcp);
+    assert_eq!(mcp_list.exit_code, 0);
+    assert!(mcp_list.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET);
+    assert!(
+        !mcp_list.emitted_output.contains("aice search"),
+        "CLI `aice search` hint leaked into MCP file-list search:\n{}",
+        mcp_list.emitted_output
+    );
+    assert!(
+        mcp_list.emitted_output.contains("narrow with path:\""),
+        "missing MCP narrow hint:\n{}",
+        mcp_list.emitted_output
+    );
+    let cli_list = ws.search("needle_s26_hint", OutputSurface::Cli);
+    assert_eq!(cli_list.exit_code, 0);
+    assert!(
+        cli_list.emitted_output.contains("aice search \"needle_s26_hint\""),
+        "CLI file-list search lost CLI hint:\n{}",
+        cli_list.emitted_output
+    );
+
+    // 2. Compact tier (6..=20 matching files) overflowing 8.8KB emits MCP hint on MCP and CLI hint on CLI.
+    let ws2 = TempWs::new("search_hints_compact");
+    for i in 0..16 {
+        let mut body = format!("pub fn run_compact_overflow_handler_{i:02}() {{\n");
+        for j in 0..10 {
+            body.push_str(&format!(
+                "    let compact_payload_{j:02} = \"needle_compact_s26_{i:02}_{j:02}_padding_to_trigger_overflow_cap_cleanly\";\n"
+            ));
+        }
+        body.push_str("}\n");
+        ws2.write(&format!("pkg/domain_service_module_{i:02}_implementation.rs"), &body);
+    }
+    let mcp_cmp = ws2.search("needle_compact_s26", OutputSurface::Mcp);
+    assert_eq!(mcp_cmp.exit_code, 0);
+    assert!(mcp_cmp.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET);
+    assert!(
+        !mcp_cmp.emitted_output.contains("aice search"),
+        "CLI `aice search` hint leaked into MCP compact search:\n{}",
+        mcp_cmp.emitted_output
+    );
+    // Also force tight budget on CLI/MCP to guarantee long overflow hint branch fires on both surfaces.
+    let ws3 = TempWs::new("search_hints_long");
+    for i in 0..12 {
+        ws3.write(
+            &format!("pkg/m{i:02}.rs"),
+            &format!(
+                "pub fn f{i}() {{\n    let a = \"needle_c26_{i}\";\n    let b = \"needle_c26_{i}_extra_padding_text\";\n    let c = \"needle_c26_{i}_more_padding_text\";\n    let _ = (a, b, c);\n}}\n"
+            ),
+        );
+    }
+    let mk_op = |max_tokens: Option<usize>| SearchOp {
+        pattern: "needle_c26".to_string(),
+        targets: Vec::new(),
+        target_paths: Vec::new(),
+        context_lines: None,
+        line_numbers: true,
+        symbol: None,
+        files_with_matches: false,
+        full: false,
+        max_tokens,
+        json: false,
+        stats: false,
+    };
+    let mcp_tight_op = mk_op(Some(200));
+    let mcp_tight_gov = authorize(PipelineRequest::new(mcp_tight_op.clone(), ws3.0.clone(), OutputSurface::Mcp)).unwrap();
+    let mcp_tight = execute_search_with_session(mcp_tight_gov.state(), &mcp_tight_op, None).unwrap();
+    assert!(!mcp_tight.emitted_output.contains("aice search"), "MCP tight overflow leaked CLI hint:\n{}", mcp_tight.emitted_output);
+    assert!(mcp_tight.emitted_output.contains("narrow with path:\""), "MCP tight overflow missing MCP hint:\n{}", mcp_tight.emitted_output);
+    let cli_tight_op = mk_op(Some(200));
+    let cli_tight_gov = authorize(PipelineRequest::new(cli_tight_op.clone(), ws3.0.clone(), OutputSurface::Cli)).unwrap();
+    let cli_tight = execute_search_with_session(cli_tight_gov.state(), &cli_tight_op, None).unwrap();
+    assert!(cli_tight.emitted_output.contains("aice search \"needle_c26\""), "CLI tight overflow lost CLI hint:\n{}", cli_tight.emitted_output);
+}
