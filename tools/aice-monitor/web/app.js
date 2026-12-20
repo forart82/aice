@@ -21,6 +21,7 @@
     filters: { ...DEFAULT_FILTERS },
     lastProblemsData: null,
     statsLoaded: false,
+    statsIncludeEphemeral: false,
     activeProblemId: null,
     activeProblemSummary: null,
     activeBriefMd: null,
@@ -76,6 +77,8 @@
 
     statsLoading: $("stats-loading"),
     statsContent: $("stats-content"),
+    toggleStatsIncludeEphemeral: $("toggle-stats-include-ephemeral"),
+    statsScopeNote: $("stats-scope-note"),
     statsKpiStrip: $("stats-kpi-strip"),
     statsGainMeta: $("stats-gain-meta"),
     statsGainBody: $("stats-gain-body"),
@@ -1199,8 +1202,12 @@
   async function loadStats() {
     els.statsLoading.classList.remove("is-hidden");
     els.statsContent.classList.add("is-hidden");
+    const hideEph = state.statsIncludeEphemeral ? "0" : "1";
+    els.statsScopeNote.textContent = state.statsIncludeEphemeral
+      ? "Including temp/ephemeral & worktree directories"
+      : "Hiding temp/ephemeral & worktree directories (matches Problems tab)";
     try {
-      const data = await apiFetchJson("/api/stats");
+      const data = await apiFetchJson(`/api/stats?hide_ephemeral=${hideEph}`);
       showGlobalError("");
       state.statsLoaded = true;
       renderStats(data);
@@ -1247,9 +1254,19 @@
     const routingTotal = asNumber(routing.directOps, 0) + asNumber(routing.hookRoutedOps, 0) + asNumber(routing.hookBlockedOps, 0) + asNumber(routing.fallbackOps, 0);
     const verdictStr = gain.endToEndVerdict ? String(gain.endToEndVerdict) : "";
     const isConsuming = verdictStr.toUpperCase().includes("CONSUM");
+    const errRateNum = asNumber(errRate, 0);
+    const cwNetNum = asNumber(gain.costWeightedNetDeltaCl100k, 1);
+    let savedSub = `Wire: ${fmtTokens(gain.savedCl100k ?? netSaved)}`;
+    if (isConsuming && netSaved > 0 && errRateNum > 5.0) {
+      savedSub = `Verdict: TOKEN-CONSUMING (splice error rate ${fmtPct(errRateNum)} > 5.0%)`;
+    } else if (isConsuming && netSaved > 0 && cwNetNum <= 0) {
+      savedSub = `Verdict: TOKEN-CONSUMING (cost-weighted net ${fmtTokens(cwNetNum)})`;
+    } else if (verdictStr) {
+      savedSub = `Verdict: ${verdictStr} · ${savedSub}`;
+    }
 
     const kpis = [
-      { label: "Net End-to-End Saved", val: fmtTokens(netSaved), sub: `${verdictStr ? `Verdict: ${verdictStr} · ` : ""}Wire: ${fmtTokens(gain.savedCl100k ?? netSaved)}`, cls: (netSaved < 0) ? "kpi-regressed" : isConsuming ? "kpi-open" : "kpi-solved" },
+      { label: "Net End-to-End Saved", val: fmtTokens(netSaved), sub: savedSub, cls: (netSaved < 0) ? "kpi-regressed" : isConsuming ? "kpi-open" : "kpi-solved" },
       { label: "Total Operations", val: fmtInt(totalOps), sub: `${fmtInt(pCounts.open ?? 0)} open · ${fmtInt(pCounts.regressed ?? 0)} regressed`, cls: "" },
       { label: "Splice Error Rate", val: errRate !== undefined ? fmtPct(errRate) : "—", sub: `${fmtInt(pCounts.errors ?? 0)} error clusters`, cls: "kpi-open" },
       { label: "Hook Fallback Rate", val: fbRate !== undefined ? fmtPct(fbRate) : fmtInt(routing.fallbackOps ?? routing.fallbacks ?? 0), sub: `${fmtInt(routing.fallbackOps ?? 0)} fallbacks / ${fmtInt(routingTotal)} routed`, cls: "kpi-repeating" },
@@ -1434,6 +1451,10 @@
   function bindEvents() {
     els.tabProblems.addEventListener("click", () => switchTab("problems"));
     els.tabStats.addEventListener("click", () => switchTab("stats"));
+    els.toggleStatsIncludeEphemeral.addEventListener("change", () => {
+      state.statsIncludeEphemeral = els.toggleStatsIncludeEphemeral.checked;
+      loadStats();
+    });
 
     els.btnRefresh.addEventListener("click", () => {
       loadHealth();
