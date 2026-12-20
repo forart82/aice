@@ -180,8 +180,14 @@ pub(crate) fn check_telemetry_ledger(routing: &RoutingHealthSummary) -> DoctorCh
         return make_check(id, name, CheckStatus::Warn, format!("routing ledger not readable/writable: {}", routing.routing_path.display()), Vec::new(), Some("Check permissions on routing.jsonl"));
     }
     let rs = &routing.stats;
+    let state_path = dir.join("problems_state.json");
+    let state_note = if state_path.is_file() {
+        "problems_state=present"
+    } else {
+        "problems_state=empty"
+    };
     let route_note = format!(
-        "routing: {} events (direct={}, hook_routed={}, fallback={})",
+        "routing: {} events (direct={}, hook_routed={}, fallback={}); {state_note}",
         routing.event_count, rs.direct_ops, rs.hook_routed_ops, rs.fallback_ops
     );
     if path.is_file() {

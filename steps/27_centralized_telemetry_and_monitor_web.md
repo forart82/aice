@@ -1,0 +1,16 @@
+# Step 27: Centralized Telemetry, Problem/Pattern Detection, Triage Store & Local Monitor Web
+- **Type:** Mother
+- **SSOT Target:** Telemetry, Friction Audit, Turn-Efficiency Diagnostics & Local Observability
+- **Children:** 27_01_centralized_telemetry_and_detectors, 27_02_cli_gain_analyze_upgrade, 27_03_monitor_rust_http_server, 27_04_monitor_web_ui_and_visual_proof, 27_05_systemd_service_and_parity
+- **TDD (No Mocking Data):**
+  - Enriched `gains.jsonl` (`v`, `fl`) and `errors.jsonl` (`aiceVersion`) with 100% backward compatibility on legacy ISO/epoch-ms JSONL records.
+  - Corrupt JSONL, huge payloads, flock-protected concurrent `problems_state.json` read-modify-write, `reset_telemetry_history` preserving `problems_state.json`, `Solved -> Regressed` auto-reopen on newer timestamp or newer semver, manual problems lifecycle, error normalization/fingerprinting, and silent exit-0 detectors (`mcp_output_spill`, `spill_recovery_turn`, `silent_token_bloat`, `chunked_full_file_split`, `aice_to_native_reread`, `truncation_pagination_chain`, `duplicate_file_read`, `post_read_outline`, `consecutive_read_streak`, `post_splice_reread_or_resplice`, `uncached_input_spike`, `hook_fallback_spike`, `session_anomaly`) with Mini Turn Replay.
+  - CLI `aice gain` / `aice analyze` text and `--json` parity against `aice_telemetry` centralized snapshot APIs.
+- **BDD / HEBAR (No Mocking Data):**
+  - Real copied `~/.aice/telemetry/{errors,gains,routing}.jsonl` + sample Antigravity/Claude/Codex transcripts queried via both CLI (`aice analyze --json`, `aice gain --json`) and `aice-monitor` HTTP endpoints before/after `PATCH` solve and `aice gain --reset`.
+  - Hostile red-team audit: XSS payloads, path traversal, oversized bodies, concurrent updates, false-positive traps.
+- **Visual Proof (No Mocking Data):** Owned by Child 27_04 (Playwright against live `aice-monitor` with real telemetry data at 1440x900 and 900x900).
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Pending execution across children 27_01–27_05.
+  - Known boundary: transcript `aice_version` is absent unless present on matching ledger events or recorded going forward; older `errors.jsonl`/`gains.jsonl` entries omit `"v"`/`"aiceVersion"` and `"fl"`.
+- **Verified Result:** In progress (telemetry-core owns 27_01 and 27_02).

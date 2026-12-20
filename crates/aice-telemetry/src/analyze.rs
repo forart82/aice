@@ -93,6 +93,8 @@ pub struct ProjectAnalyzeReport {
     pub sessions: Vec<AnalyzedSessionSummary>,
     pub end_to_end_economics: EndToEndEconomicsReport,
     pub routing_stats: RoutingStats,
+    pub problem_counts: crate::problems_types::ProblemCounts,
+    pub top_problems: Vec<crate::problems_types::ProblemSummary>,
 }
 
 fn inspect_workspace_files(project_root: &Path) -> WorkspaceStats {
@@ -251,6 +253,13 @@ pub fn analyze_project(opts: &AnalyzeOptions) -> ProjectAnalyzeReport {
         }
     }
 
+    let (problem_counts, top_problems) = crate::problems::summarize_problems_for_cli(
+        opts.telemetry_path.as_deref(),
+        opts.transcripts_dir.as_deref(),
+        Some(&project_root.display().to_string()),
+        false,
+        true,
+    );
     ProjectAnalyzeReport {
         captured_at: epoch_ms_to_iso(current_epoch_ms()),
         project_root: project_root.display().to_string(),
@@ -274,5 +283,7 @@ pub fn analyze_project(opts: &AnalyzeOptions) -> ProjectAnalyzeReport {
         sessions,
         end_to_end_economics,
         routing_stats,
+        problem_counts,
+        top_problems,
     }
 }

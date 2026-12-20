@@ -94,19 +94,28 @@ pub fn meter_rich_payload_with_write_wire(
     input: &TelemetryRichInput<'_>,
     write_wire_payloads: Option<(&str, &str)>,
 ) -> TelemetryRichSummary {
-    meter_rich_payload_inner(input, write_wire_payloads, &std_env)
+    meter_rich_payload_inner(input, write_wire_payloads, &[], &std_env)
+}
+
+pub fn meter_rich_payload_with_write_wire_and_flags(
+    input: &TelemetryRichInput<'_>,
+    write_wire_payloads: Option<(&str, &str)>,
+    read_flags: &[String],
+) -> TelemetryRichSummary {
+    meter_rich_payload_inner(input, write_wire_payloads, read_flags, &std_env)
 }
 
 pub fn meter_rich_payload_with(
     input: &TelemetryRichInput<'_>,
     env_fn: &dyn Fn(&str) -> Option<String>,
 ) -> TelemetryRichSummary {
-    meter_rich_payload_inner(input, None, env_fn)
+    meter_rich_payload_inner(input, None, &[], env_fn)
 }
 
 fn meter_rich_payload_inner(
     input: &TelemetryRichInput<'_>,
     write_wire_payloads: Option<(&str, &str)>,
+    read_flags: &[String],
     env_fn: &dyn Fn(&str) -> Option<String>,
 ) -> TelemetryRichSummary {
     let suppressed = is_telemetry_suppressed();
@@ -194,6 +203,13 @@ fn meter_rich_payload_inner(
             wasted_input_tokens: input.wasted_input_tokens,
             hook_routed,
             content_hash: content_hash.clone(),
+            aice_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            read_flags: read_flags
+                .iter()
+                .filter(|s| !s.trim().is_empty())
+                .take(12)
+                .cloned()
+                .collect(),
         };
         let target = resolve_gains_path_with(input.explicit_telemetry_path, env_fn);
         if append_event(&target, &event).is_ok() {

@@ -1,0 +1,21 @@
+# Step 27_01: Centralized Telemetry, Detectors, Triage Persistence & Frozen Rust API
+- **Type:** Child (Parent: 27)
+- **SSOT Target:** `crates/aice-telemetry`, `crates/aice-batch-read`, `crates/aice-pipeline`
+- **TDD (No Mocking Data):**
+  - Backward-compatible `"aiceVersion"` / `"v"` / `"fl"` encode & decode for legacy ISO/epoch-ms JSONL records.
+  - Read flags emitted by `aice-batch-read` (`truncated`, `compacted`, `auto_outlined`, `ir_emitted`, `spill_tip`, `sel:*`) flow through `aice-pipeline` into `gains.jsonl`.
+  - Atomic flock-protected `problems_state.json` writer lives strictly inside `crates/aice-telemetry/src/ledger.rs` (preserving `anti_bypass_audit.rs` disk-write guard).
+  - `reset_telemetry_history` removes `gains.jsonl`/`errors.jsonl`/`routing.jsonl` while preserving `problems_state.json`.
+  - Concurrent multi-thread `patch_problem_state` + `create_manual_problem` loses zero updates.
+  - Corrupt JSONL lines skipped safely; corrupt `problems_state.json` refuses destructive overwrite on patch.
+  - Stable error fingerprinting collapses recurring path/line/snippet-variant errors into one grouped problem with `occurrences`, `trend_7d`, `wasted_tokens`, `projects`, `affected_files`.
+  - `Solved` -> auto-reopen `Open` with `regressed: true` and `regression_count >= 1` when an event has `timestamp_ms > solved_at_ms` OR strictly newer semver `aice_version > fixed_in_version`.
+  - Silent turn-inflation detectors verified on real fixture logs and Antigravity/Claude/Codex JSONL transcripts, including Mini Turn Replay (`TurnReplayStep`s) for `spill_recovery_turn`, `aice_to_native_reread`, `truncation_pagination_chain`, and `uncached_input_spike`.
+  - Incremental mtime/size cache (`CentralTelemetryCache`) skips re-parsing unchanged transcript files.
+  - Strict JSON escaping (`escape_json_str`) verified on `<script>`, `<batch-splice>`, `<|endoftext|>`, quotes, and control chars.
+- **BDD / HEBAR (No Mocking Data):** Verified against real `aice` read/search/splice pipelines and real JSONL log snapshots in `tests/integration/step27_centralized_telemetry.rs`.
+- **Visual Proof (No Mocking Data):** N/A — headless Rust library & telemetry pipeline.
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Verified guards against Phase 1 live-data hazards: `disabled_project` & intentional fallbacks excluded from `hook_fallback_spike`; `<...>` sentinels excluded from `chunked_full_file_split`/rereads; `n1 > 0` & bloat `> max(50, 5%)` required for `silent_token_bloat`; `/.gemini/`, `/brain/`, `SKILL.md`, `/.claude/`, `/.codex/`, `/artifacts/` excluded from bypass flags; non-monotonic mixed ISO/epoch-ms and duplicate timestamps handled safely; live default transcript scan capped at 150 newest files with `(mtime_ns, byte_len)` cache; corrupt `problems_state.json` refuses destructive overwrite on patch/create.
+  - Remaining limits: legacy `errors.jsonl`/`gains.jsonl` entries omit `aiceVersion`/`v`/`fl`; `write_atomic_json_locked` was folded into `update_atomic_json_locked` (read-modify-write under sidecar flock) to avoid dead-code warnings under `-D warnings`.
+- **Verified Result:** PASS — `python3 tools/check_line_limits.py` (`646 files checked, max 300 lines`), `cargo clippy --workspace --all-targets -- -D warnings -W dead_code -W unused_imports -W unreachable_pub` (0 warnings), `cargo test --workspace --release` (`970 passed, 0 failed, 0 ignored` across 168 test binaries, including `step27_centralized_telemetry` 6/6 and read-only smoke copy of live `~/.aice/telemetry/{errors,gains,routing}.jsonl`).

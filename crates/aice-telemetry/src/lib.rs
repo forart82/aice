@@ -14,6 +14,7 @@ pub mod economics_reconcile;
 mod economics_turns;
 pub mod env;
 pub mod error_log;
+pub mod error_norm;
 mod gain_buckets;
 pub mod gain_format;
 pub mod gain_json;
@@ -22,11 +23,23 @@ mod gain_types;
 pub mod ledger;
 mod ledger_read;
 pub mod meter;
+mod patterns;
+mod patterns_transcript;
+mod patterns_transcript_extract;
+mod patterns_transcript_util;
+pub mod problem_brief;
+pub mod problems;
+pub mod problems_json;
+mod problems_projects;
+mod problems_query;
+pub mod problems_types;
 mod project_filter;
 pub mod record;
 mod record_codec;
 pub mod routing;
 pub mod time_hash;
+mod triage_codec;
+mod triage_store;
 
 pub use analyze::{AnalyzeOptions, ProjectAnalyzeReport, analyze_project, analyze_report_to_json};
 pub use analyze_format::format_analyze_report;
@@ -57,7 +70,23 @@ pub use ledger::{
 pub use meter::{
     TelemetryMeterInput, TelemetryOpKind, TelemetryRichInput, TelemetryRichSummary,
     TelemetrySummary, meter_payload, meter_rich_payload, meter_rich_payload_with_write_wire,
-    record_cli_failure_telemetry,
+    meter_rich_payload_with_write_wire_and_flags, record_cli_failure_telemetry,
+};
+pub use problem_brief::render_problem_brief_md;
+pub use problems::{
+    CentralTelemetryCache, CentralTelemetrySnapshot, create_manual_problem, get_problem_detail,
+    get_project_detail, list_projects, load_central_problems_snapshot, patch_problem_state,
+    query_problems,
+};
+pub use problems_json::{
+    build_central_stats_json, central_project_detail_to_json, problem_detail_to_json,
+    problem_summary_to_json, problems_list_to_json, projects_list_to_json,
+};
+pub use problems_types::{
+    AffectedFileCount, CategoryCount, ManualProblemInput, ProblemCounts, ProblemDetail,
+    ProblemFilter, ProblemKind, ProblemOccurrence, ProblemSort, ProblemStatePatch, ProblemStatus,
+    ProblemSummary, ProblemsFacets, ProblemsListResponse, ProjectDetailReport, ProjectOverview,
+    SessionAnomaly, TurnReplayStep,
 };
 pub use record::{CanonicalTelemetryCommand, TelemetryEvent, detect_language_name};
 pub use routing::{RoutingEvent, RoutingHealthSummary, RoutingStats, compute_routing_stats};

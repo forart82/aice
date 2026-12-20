@@ -106,6 +106,8 @@ pub struct TelemetryEvent {
     pub wasted_input_tokens: Option<usize>,
     pub hook_routed: bool,
     pub content_hash: String,
+    pub aice_version: Option<String>,
+    pub read_flags: Vec<String>,
 }
 
 impl TelemetryEvent {

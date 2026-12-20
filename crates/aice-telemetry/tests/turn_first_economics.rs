@@ -74,6 +74,8 @@ fn make_event(s: EventSpec<'_>) -> TelemetryEvent {
         wasted_input_tokens: None,
         hook_routed: false,
         content_hash: format!("h_{}_{}", s.ts_ms, s.file_path),
+        aice_version: None,
+        read_flags: Vec::new(),
     }
 }
 
@@ -130,6 +132,7 @@ fn make_splice_error(ts_ms: u64, file_path: &str, msg: &str) -> TelemetryErrorEv
         agent: "cli".into(),
         error_message: msg.into(),
         wasted_input_tokens: Some(40),
+        aice_version: None,
     }
 }
 

@@ -1,0 +1,15 @@
+# Step 27_02: CLI `aice gain`, `aice analyze`, and `aice doctor` Upgrade
+- **Type:** Child (Parent: 27)
+- **SSOT Target:** `crates/aice-telemetry` formatters, `crates/aice-pipeline/src/admin_telemetry.rs`, `crates/aice-cli/src/cmd_doctor_hooks.rs`
+- **TDD (No Mocking Data):**
+  - `aice analyze` and `aice analyze --json` emit centralized `problemCounts` (`open`, `regressed`, `solved`, `repeating`, `errors`, `silentPatterns`, `manual`, `occurrences7d`), `topProblems`, plus exposed `maxConsecutiveReadStreak` and `extraReadTurns` metrics (both per-session and in `transcriptSummary`).
+  - `aice gain` and `aice gain --json` (both global and `--project` views) emit the exact same `problemCounts` and `topProblems` computed from the centralized snapshot API, matching `hide_ephemeral = !all && !has_override`.
+  - `aice doctor` reports `problems_state.json` presence/health without scanning large `gains.jsonl` or transcripts (preserving fast-path).
+  - Exact 1:1 count parity between `aice gain --json`, `aice analyze --json`, and `query_problems(&snapshot, &filter).counts`.
+- **BDD / HEBAR (No Mocking Data):** End-to-end CLI invocation against real telemetry fixture dir before and after `patch_problem_state` and `aice gain --reset -y`.
+- **Visual Proof (No Mocking Data):** N/A — non-visual CLI output.
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Hermetic behavior: `build_gain_report` skips default live `~/.gemini/antigravity-cli/brain/` transcript discovery when `AICE_TELEMETRY_*` overrides are set without `AICE_TRANSCRIPTS_DIR` (preventing live brain leaks into isolated tests); parity with `aice-monitor` holds whenever both share the same `AICE_TRANSCRIPTS_DIR` (or both use default live dirs).
+  - Kept existing crate-root `aice_telemetry::project_detail_to_json` bound to `gain_json::project_detail_to_json` to preserve backward compatibility with `aice-pipeline` and existing tests; added `aice_telemetry::central_project_detail_to_json` and `aice_telemetry::problems_json::project_detail_to_json`.
+  - `aice doctor` reports `problems_state=present|empty` only (zero scan of `gains.jsonl` or transcripts, preserving fast-path latency).
+- **Verified Result:** PASS — `crates/aice-cli/tests/step27_read_flags_and_cli_parity.rs` (1/1 passed inside `cargo test --workspace --release`: `970 passed, 0 failed, 0 ignored` across 168 suites), confirming `v`/`fl` emitted in `gains.jsonl`, exact 1:1 `problemCounts.open` parity between `aice gain --json` and `aice analyze --json`, and `problems_state=` present in `aice doctor`.

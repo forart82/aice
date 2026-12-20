@@ -23,6 +23,7 @@ pub(crate) fn run(
             stderr_payload: pack.stderr_output,
             language: pack.language,
             wasted_input_tokens: pack.wasted_input_tokens,
+            read_flags: pack.read_flags,
             ..SealRichMeta::default()
         },
     ))

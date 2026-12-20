@@ -7,6 +7,7 @@ use crate::env::{
     detect_caller_agent_with, is_ephemeral_path, is_ephemeral_workspace_with,
     resolve_errors_path_with, std_env,
 };
+use crate::error_norm::classify_friction_cause_ext;
 use crate::ledger::{append_jsonl_line, is_telemetry_suppressed, stream_jsonl_lines};
 use crate::project_filter::{disambiguate_bare_project_filter, matches_project_with_disambiguated};
 use crate::time_hash::{current_epoch_ms, parse_iso_to_epoch_ms};
@@ -22,6 +23,7 @@ pub struct TelemetryErrorEvent {
     pub agent: String,
     pub error_message: String,
     pub wasted_input_tokens: Option<usize>,
+    pub aice_version: Option<String>,
 }
 
 pub struct RecordTelemetryErrorInput<'a> {
@@ -56,6 +58,12 @@ impl TelemetryErrorEvent {
         escape_json_str(&clipped, &mut out);
         if let Some(wi) = self.wasted_input_tokens {
             out.push_str(&format!(",\"wastedInputTokens\":{wi}"));
+        }
+        if let Some(ref v) = self.aice_version
+            && !v.trim().is_empty()
+        {
+            out.push_str(",\"aiceVersion\":");
+            escape_json_str(v, &mut out);
         }
         out.push('}');
         out
@@ -93,6 +101,12 @@ impl TelemetryErrorEvent {
             agent: map.get("agent").and_then(JsonValue::as_str).unwrap_or("cli").to_string(),
             error_message,
             wasted_input_tokens: map.get("wastedInputTokens").and_then(JsonValue::as_u64).map(|v| v as usize),
+            aice_version: map
+                .get("aiceVersion")
+                .or_else(|| map.get("v"))
+                .and_then(JsonValue::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string),
         })
     }
 }
@@ -141,6 +155,7 @@ pub fn record_error_event_with(
             .unwrap_or_else(|| detect_caller_agent_with(input.surface, env_fn)),
         error_message: input.error_message.chars().take(1000).collect(),
         wasted_input_tokens: input.wasted_input_tokens.filter(|&w| w > 0),
+        aice_version: Some(env!("CARGO_PKG_VERSION").to_string()),
     };
     let path = resolve_errors_path_with(input.explicit_telemetry_path, env_fn);
     append_error_event_to(&path, &event).ok()?;
@@ -235,24 +250,5 @@ pub fn load_non_benign_errors_by_project(
 }
 
 pub fn classify_friction_cause(error_text: &str) -> &'static str {
-    let lower = error_text.to_ascii_lowercase();
-    if lower.contains("delimiter") || lower.contains("half-open") || lower.contains("ambiguous") {
-        "Line-range delimiter / boundary rejection"
-    } else if lower.contains("symbol") && lower.contains("not found") {
-        "Symbol not found (or header hijack)"
-    } else if lower.contains("unsupported target") || lower.contains("unsupported language") {
-        "Unsupported file extension"
-    } else if lower.contains("malformed") && lower.contains("header") {
-        "Malformed splice stream header / block"
-    } else if lower.contains("unknown option") || lower.contains("unknown command") {
-        "CLI unknown option / subcommand"
-    } else if lower.contains("json") || lower.contains("yaml") {
-        "Dialect hunk / JSON-YAML parse error"
-    } else if lower.contains("syntax") || lower.contains("indentation") || lower.contains("unterminated") {
-        "Syntax / indentation validation error"
-    } else if lower.contains("invalid line range") {
-        "Invalid line range"
-    } else {
-        "AICE execution / tool error"
-    }
+    classify_friction_cause_ext(error_text)
 }

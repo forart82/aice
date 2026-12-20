@@ -100,6 +100,8 @@ pub fn format_global_gain_dashboard_with_options(
         report.economics.turn_efficiency_verdict
     );
     let _ = writeln!(out, "{}", format_routing_summary_line(&report.routing_stats));
+    let pc = &report.problem_counts;
+    let _ = writeln!(out, "Problems: open={} (regressed={}, repeating={}, silent={}, solved={})", pc.open, pc.regressed, pc.repeating, pc.silent_patterns, pc.solved);
     out.push_str(&format_honest_command_table(&report.economics.by_command));
     if interactive {
         if !report.projects.is_empty() {
@@ -167,6 +169,8 @@ pub fn format_project_gain_detail_with_options(
         s.economics.turn_efficiency_verdict
     );
     let _ = writeln!(out, "{}", format_routing_summary_line(&s.routing_stats));
+    let pc = &detail.problem_counts;
+    let _ = writeln!(out, "Problems: open={} (regressed={}, repeating={}, silent={}, solved={})", pc.open, pc.regressed, pc.repeating, pc.silent_patterns, pc.solved);
     out.push_str(&format_honest_command_table(&s.economics.by_command));
     if interactive {
         if !detail.top_files.is_empty() {

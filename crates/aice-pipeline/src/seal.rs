@@ -3,7 +3,7 @@ use std::path::Path;
 use aice_governance::{AdminGoverned, OutputSurface, find_project_root};
 use aice_telemetry::{
     RecordTelemetryErrorInput, TelemetryOpKind, TelemetryRichInput, TelemetrySummary, count_cl100k,
-    meter_rich_payload, meter_rich_payload_with_write_wire, record_cli_failure_telemetry,
+    meter_rich_payload, meter_rich_payload_with_write_wire_and_flags, record_cli_failure_telemetry,
     record_error_event,
 };
 
@@ -93,7 +93,7 @@ pub fn meter_and_seal_to(
             explicit_telemetry_path,
         });
         if exec.write_wire_payloads().is_some() {
-            meter_rich_payload_with_write_wire(
+            meter_rich_payload_with_write_wire_and_flags(
                 &TelemetryRichInput {
                     project_root: exec.project_root(),
                     file_label: exec.file_label(),
@@ -113,6 +113,7 @@ pub fn meter_and_seal_to(
                     should_meter_bpe: exec.should_meter_bpe(),
                 },
                 exec.write_wire_payloads(),
+                exec.read_flags(),
             )
             .summary
         } else if exec.wasted_input_tokens().is_some() {
@@ -147,7 +148,7 @@ pub fn meter_and_seal_to(
             .summary
         }
     } else {
-        meter_rich_payload_with_write_wire(
+        meter_rich_payload_with_write_wire_and_flags(
             &TelemetryRichInput {
                 project_root: exec.project_root(),
                 file_label: exec.file_label(),
@@ -167,6 +168,7 @@ pub fn meter_and_seal_to(
                 should_meter_bpe: exec.should_meter_bpe(),
             },
             exec.write_wire_payloads(),
+            exec.read_flags(),
         )
         .summary
     };
