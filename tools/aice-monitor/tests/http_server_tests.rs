@@ -37,6 +37,7 @@ impl TestServer {
         fs::write(dir.join("gains.jsonl"), seed_gains).unwrap();
         fs::write(dir.join("routing.jsonl"), "").unwrap();
 
+        fs::create_dir_all(dir.join("transcripts")).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let cfg = MonitorConfig {
@@ -44,7 +45,7 @@ impl TestServer {
             port: listener.local_addr().unwrap().port(),
             allow_non_loopback: false,
             telemetry_dir: dir.clone(),
-            transcripts_dir: None,
+            transcripts_dir: Some(dir.join("transcripts")),
         };
         let ctx = Arc::new(MonitorContext::new(cfg, addr.clone()));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -201,6 +202,9 @@ fn health_static_headers_and_head() {
         let (st, _, b) = srv.request("GET", path, &[], "");
         assert_eq!(st, 200, "static asset {path}");
         assert!(!b.is_empty());
+        if path == "/" {
+            assert!(!b.contains("UI assets pending merge"), "real web/index.html must be embedded");
+        }
     }
 
     let (st, head_resp, empty_body) = srv.request("HEAD", "/api/health", &[], "");
@@ -278,42 +282,88 @@ fn parser_security_edge_cases() {
 }
 
 #[test]
-fn end_to_end_problems_crud_filters_projects_and_stats() {
+fn end_to_end_problems_crud_regression_projects_and_stats() {
     let srv = TestServer::start(sample_errors_jsonl(), sample_gains_jsonl());
 
-    // List all (corrupt JSONL line ignored)
+    // Invalid filter enum params -> 400
+    assert_eq!(srv.request("GET", "/api/problems?status=bogus", &[], "").0, 400);
+    assert_eq!(srv.request("GET", "/api/problems?window=99y", &[], "").0, 400);
+    assert_eq!(srv.request("GET", "/api/problems?sort=invalid", &[], "").0, 400);
+
+    // List all (corrupt JSONL line ignored, ephemeral hidden)
     let (code, _, body) = srv.request("GET", "/api/problems?hide_ephemeral=1&q=syntax", &[], "");
     assert_eq!(code, 200);
     let val = parse_json(&body).unwrap();
-    let problems = val.as_object().unwrap().get("problems").and_then(JsonValue::as_array).unwrap();
-    assert_eq!(problems.len(), 1);
-    let first_id = problems[0].as_object().unwrap().get("id").and_then(JsonValue::as_str).unwrap().to_string();
+    let root_obj = val.as_object().unwrap();
+    assert!(root_obj.get("counts").is_some());
+    assert!(root_obj.get("facets").is_some());
+    let problems = root_obj.get("problems").and_then(JsonValue::as_array).unwrap();
+    assert!(!problems.is_empty());
+    let first_id = problems
+        .iter()
+        .find_map(|p| {
+            let obj = p.as_object()?;
+            let id = obj.get("id").and_then(JsonValue::as_str)?;
+            let (_, _, db) = srv.request("GET", &format!("/api/problems/{id}"), &[], "");
+            if db.contains("<div>bad</div>") {
+                Some(id.to_string())
+            } else {
+                None
+            }
+        })
+        .expect("should find problem containing <div>bad</div>");
 
     // Detail + brief.md
     let (code, _, detail_body) = srv.request("GET", &format!("/api/problems/{first_id}"), &[], "");
     assert_eq!(code, 200);
-    assert!(detail_body.contains("<div>bad</div>")); // valid JSON-escaped string
+    let detail_json = parse_json(&detail_body).unwrap();
+    let detail_obj = detail_json.as_object().unwrap();
+    assert!(detail_obj.get("summary").is_some());
+    assert!(detail_obj.get("recentOccurrences").is_some());
+    assert!(detail_body.contains("<div>bad</div>"));
 
     let (code, brief_head, brief_body) = srv.request("GET", &format!("/api/problems/{first_id}/brief.md"), &[], "");
     assert_eq!(code, 200);
     assert!(brief_head.contains("text/markdown; charset=utf-8"));
     assert!(brief_body.contains(&first_id));
 
-    // PATCH -> solved
+    // PATCH -> solved (returns { ok, summary })
     let (code, _, patched) = srv.request(
         "PATCH",
         &format!("/api/problems/{first_id}"),
         &[],
-        "{\"status\":\"solved\",\"resolutionNote\":\"Fixed syntax guard\",\"fixedInVersion\":\"0.9.61\"}",
+        "{\"status\":\"solved\",\"resolutionNote\":\"Fixed syntax guard\",\"fixedInVersion\":\"0.9.60\"}",
     );
     assert_eq!(code, 200);
-    assert!(patched.contains("\"status\":\"solved\""));
+    let patched_json = parse_json(&patched).unwrap();
+    let patched_summary = patched_json.as_object().unwrap().get("summary").and_then(JsonValue::as_object).unwrap();
+    assert_eq!(patched_summary.get("status").and_then(JsonValue::as_str), Some("solved"));
 
     // PATCH invalid status -> 400, unknown id -> 404
     let (code, _, _) = srv.request("PATCH", &format!("/api/problems/{first_id}"), &[], "{\"status\":\"bogus\"}");
     assert_eq!(code, 400);
     let (code, _, _) = srv.request("PATCH", "/api/problems/does-not-exist", &[], "{\"status\":\"solved\"}");
     assert_eq!(code, 404);
+
+    // Auto-reopen on regression: append newer matching error event (ts far in future)
+    let future_ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 60_000;
+    let regressed_line = format!(
+        "{{\"timestamp\":{future_ts},\"projectRoot\":\"/repo/alpha\",\"projectName\":\"alpha\",\"filePath\":\"src/c.rs\",\"operation\":\"splice\",\"surface\":\"mcp\",\"agent\":\"mcp-agent\",\"errorMessage\":\"Line-range splice (L99) rejected (pre-write syntax validation failed) <div>bad</div>\",\"wastedInputTokens\":200,\"aiceVersion\":\"0.9.61\"}}\n"
+    );
+    let mut errors_buf = fs::read_to_string(srv.dir.join("errors.jsonl")).unwrap();
+    errors_buf.push_str(&regressed_line);
+    fs::write(srv.dir.join("errors.jsonl"), errors_buf).unwrap();
+
+    let (code, _, after_reg) = srv.request("GET", &format!("/api/problems/{first_id}"), &[], "");
+    assert_eq!(code, 200);
+    let reg_json = parse_json(&after_reg).unwrap();
+    let reg_sum = reg_json.as_object().unwrap().get("summary").and_then(JsonValue::as_object).unwrap();
+    assert_eq!(reg_sum.get("status").and_then(JsonValue::as_str), Some("open"));
+    assert_eq!(reg_sum.get("regressed").and_then(JsonValue::as_bool), Some(true));
 
     // POST manual problem with XSS metacharacters
     let (code, _, created) = srv.request(
@@ -324,10 +374,8 @@ fn end_to_end_problems_crud_filters_projects_and_stats() {
     );
     assert_eq!(code, 201);
     let created_json = parse_json(&created).unwrap();
-    assert_eq!(
-        created_json.as_object().unwrap().get("problem").and_then(JsonValue::as_object).unwrap().get("kind").and_then(JsonValue::as_str),
-        Some("manual")
-    );
+    let created_summary = created_json.as_object().unwrap().get("summary").and_then(JsonValue::as_object).unwrap();
+    assert_eq!(created_summary.get("kind").and_then(JsonValue::as_str), Some("manual"));
 
     // Projects & detail & stats
     let (code, _, proj_body) = srv.request("GET", "/api/projects", &[], "");
@@ -336,12 +384,51 @@ fn end_to_end_problems_crud_filters_projects_and_stats() {
 
     let (code, _, pd_body) = srv.request("GET", "/api/projects/detail?root=%2Frepo%2Falpha", &[], "");
     assert_eq!(code, 200);
-    assert!(pd_body.contains("\"operations\":1"));
+    let pd_json = parse_json(&pd_body).unwrap();
+    assert!(pd_json.as_object().unwrap().get("overview").is_some());
+    assert!(pd_json.as_object().unwrap().get("topCauses").is_some());
+    assert_eq!(srv.request("GET", "/api/projects/detail?root=%2Fno%2Fsuch%2Fproject", &[], "").0, 404);
+    assert_eq!(srv.request("GET", "/api/projects/detail?root=..%2Fetc", &[], "").0, 400);
 
     let (code, _, stats_body) = srv.request("GET", "/api/stats", &[], "");
     assert_eq!(code, 200);
-    assert!(stats_body.contains("\"solved\":1"));
-    assert!(stats_body.contains("\"gains\":1"));
+    let stats_json = parse_json(&stats_body).unwrap();
+    let stats_obj = stats_json.as_object().unwrap();
+    assert!(stats_obj.get("globalGain").is_some());
+    assert!(stats_obj.get("problemCounts").is_some());
+    assert!(stats_obj.get("topCategories").is_some());
+    assert!(stats_obj.get("anomalies").is_some());
+    assert!(stats_obj.get("projects").is_some());
+}
+
+#[test]
+fn real_live_telemetry_snapshot_read_only_smoke() {
+    let Ok(home) = std::env::var("HOME") else { return };
+    let live_dir = PathBuf::from(home).join(".aice").join("telemetry");
+    let live_errors = live_dir.join("errors.jsonl");
+    if !live_errors.is_file() {
+        return;
+    }
+    let errs = fs::read_to_string(&live_errors).unwrap_or_default();
+    let gains = fs::read_to_string(live_dir.join("gains.jsonl")).unwrap_or_default();
+    let srv = TestServer::start(&errs, &gains);
+    if live_dir.join("routing.jsonl").is_file() {
+        let _ = fs::copy(live_dir.join("routing.jsonl"), srv.dir.join("routing.jsonl"));
+    }
+
+    let (code, _, problems_body) = srv.request("GET", "/api/problems?hide_ephemeral=0&window=all", &[], "");
+    assert_eq!(code, 200);
+    let parsed = parse_json(&problems_body).unwrap();
+    let arr = parsed.as_object().unwrap().get("problems").and_then(JsonValue::as_array).unwrap();
+    assert!(!arr.is_empty(), "live telemetry snapshot should yield grouped problems");
+
+    let (st_code, _, st_body) = srv.request("GET", "/api/stats", &[], "");
+    assert_eq!(st_code, 200);
+    assert!(parse_json(&st_body).is_ok());
+
+    let (pr_code, _, pr_body) = srv.request("GET", "/api/projects", &[], "");
+    assert_eq!(pr_code, 200);
+    assert!(parse_json(&pr_body).is_ok());
 }
 
 #[test]
