@@ -1,0 +1,12 @@
+# Step 26_04: Deterministic Gates (`15/15`), Live Proofs (`HO33–HO34`, `HO16–HO26`, Stress Arena) & Convergence Loop
+- **Type:** Child (Parent: 26)
+- **SSOT Target:** `SPEC.md` §4 (Zero regressions vs Step 25 `c970549`, `15/15` deterministic gates GREEN on ONE clean frozen commit, `0` AICE MCP spills across live smoke, Stress Arena, and Tier C holdouts)
+- **TDD (No Mocking Data):** Single clean 11-crate release build (`CARGO_TARGET_DIR=/home/forart/.cache/cargo-target cargo build --release`) + all `15/15` deterministic gates on ONE frozen clean commit (`git_dirty == False`).
+- **BDD / HEBAR (No Mocking Data):** Single-commit live proofs on exact binary SHA-256:
+  - Live Zero-Config Global MCP + Opt-Out `agy` smoke + live spill reproduction (`SPEC.md:L1-45`, `error_log.rs:L1-258`, `crates/` dir listing) proving `0` `output.txt` spills.
+  - Polyglot Stress Arena CLI + MCP `--wave all` (`21 + 21` pairs; `21/21` Pass, `0` AICE spills, `0` `server/discover`).
+  - Tier C sealed proofs (`--require-clean-proof`, `N=3` minimum, `N=5` on `HO33–HO34` if quota permits): `HO33–HO34` (incl. `gemini_native`, `gemini_native_coached`, `gemini_rtk`, `gemini_aice_mcp`, `gemini_aice_cli`) + `HO16–HO26` non-regression suite (+ `HO30–HO32` if quota permits; reserve `>= 2%` quota for hostile audit & final verification, stamping unrun suites `NOT RUN (quota constrained)`).
+  - Fix → Gate → Benchmark convergence loop (3-attempt circuit breaker per bug) for any spill, error, regression, or parity gap.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** All metrics derived strictly from raw `raw_runs.jsonl` and `transcript.jsonl` with signed deltas, worst individual cases, real denominators, and zero control-arm leaks.
+- **Verified Result:** `IN PROGRESS`

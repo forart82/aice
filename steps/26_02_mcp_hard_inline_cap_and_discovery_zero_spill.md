@@ -1,0 +1,10 @@
+# Step 26_02: Hard `8,800 B` MCP Zero-Spill Cap Across All `aice_read` & Discovery Paths
+- **Type:** Child (Parent: 26)
+- **SSOT Target:** `SPEC.md` §§1, 2, 4 (Rule 11 strict `8,800 B` MCP inline ceiling across file reads, single explicit `:L`/`:Symbol` slices, search, and directory discovery; metadata-first shedding + exact disk-line cursors; CLI explicit-slice preservation)
+- **TDD (No Mocking Data):**
+  - Red → Green → Refactor in `crates/aice-batch-read/tests/`: (a) single explicit `:Lstart-Lend` / `:Symbol` MCP slice `> 8,800 B` (dense Markdown >= 15 KB + `10.7 KB` Rust file) capped strictly `<= 8,800 B` with metadata-first shedding and authentic disk-line `next: <file>:Lx-Ly` cursor (never advancing on IR/folded text); (b) MCP `files_only` directory discovery on a large tree (`>= 14 KB`) capped strictly `<= 8,800 B` with MCP-accurate continuation hint (no CLI `use aice find <subdir>`); (c) zero misleading `[aice-tip] ... split 5+ targets` footer on single-file MCP outputs; (d) CLI `OutputSurface::Cli` explicit single-slice exemption preserved; (e) audit `search`, `render_large`, `render_large_outline`, `render_large_stream`, and `aice_splice` diagnostics so no normal MCP call unexpectedly spills `> 8,800 B`.
+  - Update Step 22_01 tests (`step22_read_ir.rs`, `cycle2_read_regressions.rs`) intentionally locking the old MCP single-slice bypass so they lock the new zero-spill MCP invariant while keeping CLI explicit-slice assertions intact.
+- **BDD / HEBAR (No Mocking Data):** Verified via `cargo test --workspace --release`, `aice benchmark`, `tier4_step26.py`, and live `agy` spill-repro checks in Child `26_04`.
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Verify `<= 300L` per `.rs` file, `0` clippy warnings, `0` `unsafe`, `8/8` `anti_bypass_audit`, `2/2` `modularity_gate`, and negative tests proving multi-byte UTF-8 and IR-folded slices never corrupt cursors or exceed `8,800 B`.
+- **Verified Result:** `IN PROGRESS`

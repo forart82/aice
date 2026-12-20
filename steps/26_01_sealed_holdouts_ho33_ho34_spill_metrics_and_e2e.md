@@ -1,0 +1,11 @@
+# Step 26_01: Sealed Holdouts (`HO33`, `HO34`), `aice_mcp_spills` Telemetry & Opaque-Box E2E (`tier4_step26.py`)
+- **Type:** Child (Parent: 26)
+- **SSOT Target:** `SPEC.md` §4 (Honest Benchmark Protocol v2.0, `HOLDOUT_LOCK.sha256` append-only integrity, loud `aice_mcp_spills` metering, opaque-box E2E `tier4_step26.py`)
+- **TDD (No Mocking Data):**
+  - Author `benchmarks/cases/HO33_rust_dense_spec_and_slice_audit/` (multi-crate/multi-module Rust repo with dense Markdown RFC ~45L >= 15 KB + `250–300L` `10–12 KB` source modules with cross-module contract bugs) and `benchmarks/cases/HO34_polyglot_large_tree_surgical_fix/` (deep/wide tree whose bare dir listing >= 14 KB + multiple `260–300L` `10–11 KB` modules with 2–3 targeted symbol bugs). Neutral `prompt.md` with ZERO tool/AICE/RTK/MCP names; verified failing pre-fix and passing post-fix in `/tmp`; validated via `python3 benchmarks/runner/run_bench.py --validate`; append-only lock in `benchmarks/HOLDOUT_LOCK.sha256` preserving all `148` existing lines byte-identically.
+  - Extend `benchmarks/runner/` and `benchmarks/stress_arena/analyzer.py` (with unit tests in `test_runner_hardening.py` / `test_stress_arena.py`) to explicitly count and surface `aice_mcp_spills` (`output.txt` spills from `aice_read`/`aice_splice`) loudly in reports and parity checks.
+  - Author opaque-box `tests/e2e/suites/tier4_step26.py` testing the real compiled `aice mcp` binary over JSON-RPC stdio across explicit slice (`>8.8KB` dense Markdown + `10.7KB` Rust), directory discovery (`>14KB` tree), and search — enforcing `<= 8,800 B` output, authentic disk-line continuation cursors, zero misleading `[aice-tip]` or CLI `aice find` hints on MCP, and `aice doctor` 150-line rule-collision detection without mutating `~/.gemini/GEMINI.md`.
+- **BDD / HEBAR (No Mocking Data):** Verified via `run_bench.py --validate`, `test_runner_hardening.py`, `test_qs_parity.py`, `pytest test_stress_arena.py`, and `tests/e2e/run_e2e.py --tier all` (post-fix).
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:** Verify zero solution leaks in fixtures, zero modification to prior `148` lock entries, and negative tests proving `aice_mcp_spills` triggers loudly when a synthetic MCP spill occurs.
+- **Verified Result:** `IN PROGRESS`
