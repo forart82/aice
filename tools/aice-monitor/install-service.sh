@@ -125,6 +125,7 @@ cmd_install() {
 
   systemctl --user daemon-reload
   systemctl --user enable --now "${SERVICE_NAME}"
+  systemctl --user restart "${SERVICE_NAME}"
 
   wait_for_health
   check_linger
