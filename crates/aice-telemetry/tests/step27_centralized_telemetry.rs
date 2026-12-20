@@ -475,6 +475,18 @@ fn real_live_telemetry_snapshot_smoke_readonly() {
         pre_write_clusters.iter().map(|p| (&p.title, p.occurrences)).collect::<Vec<_>>()
     );
     assert!(parse_json(&problems_list_to_json(&list)).is_ok());
-    assert!(parse_json(&build_central_stats_json(&snap, true)).is_ok());
+    let clean_stats_raw = build_central_stats_json(&snap, true);
+    let clean_stats = parse_json(&clean_stats_raw).expect("valid clean stats json");
+    let clean_gain_projs = clean_stats.as_object().unwrap().get("globalGain").unwrap().as_object().unwrap().get("projects").unwrap().as_array().unwrap();
+    assert!(
+        clean_gain_projs.iter().all(|p| {
+            let r = p.as_object().unwrap().get("projectRoot").unwrap().as_str().unwrap();
+            !r.starts_with("/tmp/") && !r.contains("/worktrees/")
+        }),
+        "clean stats globalGain.projects must exclude /tmp/ and /worktrees/"
+    );
+    let full_stats_raw = build_central_stats_json(&snap, false);
+    assert!(parse_json(&full_stats_raw).is_ok());
+    assert!(clean_stats_raw.len() <= full_stats_raw.len());
     let _ = fs::remove_dir_all(&dir);
 }

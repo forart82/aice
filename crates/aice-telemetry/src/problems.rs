@@ -45,7 +45,7 @@ struct DataStamps {
 struct BaseCache {
     stamps: DataStamps, tr_checked_at: Instant, raw_non_manual: Vec<RawProblemEvent>,
     gains_events: Arc<Vec<TelemetryEvent>>, routing_events: Arc<Vec<RoutingEvent>>,
-    gain_report: Arc<FullGainReport>, anomalies: Arc<Vec<SessionAnomaly>>,
+    gain_report: Arc<FullGainReport>, gain_report_clean: Arc<FullGainReport>, anomalies: Arc<Vec<SessionAnomaly>>,
 }
 
 #[derive(Debug, Default)]
@@ -69,7 +69,7 @@ pub struct CentralTelemetrySnapshot {
     pub telemetry_dir: PathBuf, pub state_path: PathBuf, pub state_corrupt: bool, pub now_ms: u64,
     pub(crate) grouped: Arc<Vec<GroupedProblem>>, pub(crate) state: ProblemsStateFile,
     pub(crate) gains_events: Arc<Vec<TelemetryEvent>>, pub(crate) routing_events: Arc<Vec<RoutingEvent>>,
-    pub(crate) gain_report: Arc<FullGainReport>, pub anomalies: Arc<Vec<SessionAnomaly>>,
+    pub(crate) gain_report: Arc<FullGainReport>, pub(crate) gain_report_clean: Arc<FullGainReport>, pub anomalies: Arc<Vec<SessionAnomaly>>,
 }
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
@@ -237,7 +237,10 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
         let gain_report = Arc::new(build_gain_report_core(&GainQuery {
             project: None, unique: false, telemetry_path: Some(gains_path.clone()), drop_ephemeral: false,
         }));
-        let b = BaseCache { stamps: data_stamps.clone(), tr_checked_at: Instant::now(), raw_non_manual, gains_events, routing_events, gain_report, anomalies };
+        let gain_report_clean = Arc::new(build_gain_report_core(&GainQuery {
+            project: None, unique: false, telemetry_path: Some(gains_path.clone()), drop_ephemeral: true,
+        }));
+        let b = BaseCache { stamps: data_stamps.clone(), tr_checked_at: Instant::now(), raw_non_manual, gains_events, routing_events, gain_report, gain_report_clean, anomalies };
         cache.base = Some(b.clone());
         b
     };
@@ -245,7 +248,7 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
     let grouped = Arc::new(build_grouped_problems(base.raw_non_manual, &state));
     let snap = CentralTelemetrySnapshot {
         telemetry_dir, state_path, state_corrupt, now_ms: current_epoch_ms(), grouped, state,
-        gains_events: base.gains_events, routing_events: base.routing_events, gain_report: base.gain_report, anomalies: base.anomalies,
+        gains_events: base.gains_events, routing_events: base.routing_events, gain_report: base.gain_report, gain_report_clean: base.gain_report_clean, anomalies: base.anomalies,
     };
     cache.last_snapshot = Some((data_stamps, state_stamp, snap.clone()));
     snap
