@@ -1,0 +1,8 @@
+# Step 27_04: Monitor Embedded Web UI & Playwright Visual Proof
+- **Type:** Child (Parent: 27)
+- **SSOT Target:** Centralized AICE Monitor Web UI (`tools/aice-monitor/web/`) and real-browser E2E/Visual Proof (`tools/aice-monitor/tests/e2e_playwright.py`)
+- **TDD (No Mocking Data):** Static CSP/XSS/JS syntax verification (`e2e_playwright.py --check-static-only`) + live-server Playwright assertions against real `aice-monitor` REST API (`/api/health`, `/api/problems`, `/api/problems/<id>`, `/api/problems/<id>/brief.md`, `PATCH /api/problems/<id>`, `POST /api/problems`, `/api/projects/detail`, `/api/stats`).
+- **BDD / HEBAR (No Mocking Data):** Real Chromium user journeys: bookmarkable URL filter persistence across reload, 1-click Solve/Reopen, slide-over drawer with `brief.md` preview & clipboard copy, Mini Turn Replay rendering, Project Detail modal, `+ Log Problem` modal with hostile XSS payloads (`<script>`, `<img onerror>`, `<batch-splice>`, `<|endoftext|>`, `<div>`, `</span>`), and lazy-loaded Telemetry & Gain tab.
+- **Visual Proof (No Mocking Data):** Full-window Chromium screenshots at desktop `1440x900` (Problems list, Problem drawer with brief preview, Project modal, Telemetry & Gain tab, hostile XSS drawer) and narrow `900x900` (zero horizontal overflow).
+- **Adversarial Honesty / Disproof & Limitations:** Pending live merge of `telemetry-core` + `monitor-server` for live server screenshots and mutation/XSS E2E run. Static UI enforces zero `innerHTML`, zero inline `style=` / `on*=` / `<script>`, and strict `textContent` DOM rendering to neutralize HTML/JS metacharacters observed in 587/595 real `errors.jsonl` rows (`#8`).
+- **Verified Result:** *Pending live server integration*
