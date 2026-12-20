@@ -84,6 +84,8 @@
     statsCategoriesBody: $("stats-categories-body"),
     statsAnomaliesMeta: $("stats-anomalies-meta"),
     statsAnomaliesBody: $("stats-anomalies-body"),
+    statsProjectsMeta: $("stats-projects-meta"),
+    btnStatsShowAllProjects: $("btn-stats-show-all-projects"),
     statsProjectsTbody: $("stats-projects-tbody"),
 
     drawerBackdrop: $("drawer-backdrop"),
@@ -1089,9 +1091,9 @@
     ovGrid.appendChild(makeKvItem("Open Problems", fmtInt(ov.openProblems)));
     ovGrid.appendChild(makeKvItem("Regressed", fmtInt(ov.regressedProblems)));
     ovGrid.appendChild(makeKvItem("Solved", fmtInt(ov.solvedProblems)));
-    ovGrid.appendChild(makeKvItem("Ops", fmtInt(gain.ops ?? ov.ops ?? ov.totalOps)));
-    ovGrid.appendChild(makeKvItem("Net Saved Tokens", fmtTokens(gain.netSavedTokens ?? gain.netSaved ?? ov.netSavedTokens)));
-    ovGrid.appendChild(makeKvItem("Routing Fallbacks", fmtInt(routing.fallbacks ?? routing.fallbackCount ?? ov.fallbacks)));
+    ovGrid.appendChild(makeKvItem("Calls", fmtInt(gain.calls ?? ov.totalCalls ?? gain.ops ?? ov.ops)));
+    ovGrid.appendChild(makeKvItem("Net Saved Tokens", fmtTokens(gain.netEndToEndTokens ?? ov.netSavedTokens ?? gain.savedCl100k ?? gain.netSaved)));
+    ovGrid.appendChild(makeKvItem("Routing Fallbacks", fmtInt(routing.fallbackOps ?? ov.fallbackOps ?? routing.fallbacks)));
     els.projectModalBody.appendChild(ovGrid);
 
     // Top causes
@@ -1238,16 +1240,19 @@
 
     // KPI strip
     clear(els.statsKpiStrip);
-    const totalOps = asNumber(gain.totalOps ?? gain.ops, 0);
-    const netSaved = asNumber(gain.netSavedTokens ?? gain.netSaved ?? gain.savedTokens, 0);
-    const errRate = gain.errorRatePct ?? gain.errorRate;
-    const fbRate = routing.fallbackRatePct ?? routing.fallbackRate;
+    const totalOps = asNumber(gain.totalOperations ?? gain.totalOps ?? gain.ops, 0);
+    const netSaved = asNumber(gain.netEndToEndSavedCl100k ?? gain.netSavedTokens ?? gain.savedCl100k ?? gain.netSaved, 0);
+    const errRate = gain.spliceErrorRatePct ?? gain.errorRatePct ?? gain.errorRate;
+    const fbRate = routing.fallbackPct ?? routing.fallbackRatePct ?? routing.fallbackRate;
+    const routingTotal = asNumber(routing.directOps, 0) + asNumber(routing.hookRoutedOps, 0) + asNumber(routing.hookBlockedOps, 0) + asNumber(routing.fallbackOps, 0);
+    const verdictStr = gain.endToEndVerdict ? String(gain.endToEndVerdict) : "";
+    const isConsuming = verdictStr.toUpperCase().includes("CONSUM");
 
     const kpis = [
-      { label: "Net Saved Tokens", val: fmtTokens(netSaved), sub: `Across ${fmtInt(totalOps)} recorded ops`, cls: "kpi-solved" },
-      { label: "Total Operations", val: fmtInt(totalOps), sub: `${fmtInt(pCounts.open ?? 0)} open problems`, cls: "" },
-      { label: "Error Rate", val: errRate !== undefined ? fmtPct(errRate) : "—", sub: `${fmtInt(pCounts.errors ?? 0)} error clusters`, cls: "kpi-open" },
-      { label: "Hook Fallback Rate", val: fbRate !== undefined ? fmtPct(fbRate) : fmtInt(routing.fallbacks ?? routing.fallbackCount ?? 0), sub: `${fmtInt(routing.total ?? routing.totalEvents ?? 0)} routing events`, cls: "kpi-repeating" },
+      { label: "Net End-to-End Saved", val: fmtTokens(netSaved), sub: `${verdictStr ? `Verdict: ${verdictStr} · ` : ""}Wire: ${fmtTokens(gain.savedCl100k ?? netSaved)}`, cls: (netSaved < 0) ? "kpi-regressed" : isConsuming ? "kpi-open" : "kpi-solved" },
+      { label: "Total Operations", val: fmtInt(totalOps), sub: `${fmtInt(pCounts.open ?? 0)} open · ${fmtInt(pCounts.regressed ?? 0)} regressed`, cls: "" },
+      { label: "Splice Error Rate", val: errRate !== undefined ? fmtPct(errRate) : "—", sub: `${fmtInt(pCounts.errors ?? 0)} error clusters`, cls: "kpi-open" },
+      { label: "Hook Fallback Rate", val: fbRate !== undefined ? fmtPct(fbRate) : fmtInt(routing.fallbackOps ?? routing.fallbacks ?? 0), sub: `${fmtInt(routing.fallbackOps ?? 0)} fallbacks / ${fmtInt(routingTotal)} routed`, cls: "kpi-repeating" },
     ];
     kpis.forEach((k) => {
       const card = el("div", `kpi-card is-static ${k.cls}`);
@@ -1258,10 +1263,42 @@
     });
 
     els.statsGainMeta.textContent = gain.window || "";
-    renderKvObject(els.statsGainBody, gain, "No global gain metrics available.");
+    clear(els.statsGainBody);
+    const curatedGain = [
+      ["Total Operations", fmtInt(gain.totalOperations)],
+      ["Read / Write Ops", `${fmtInt(gain.readOperations)} / ${fmtInt(gain.writeOperations)}`],
+      ["Repeat Read Calls", fmtInt(gain.repeatReadCalls)],
+      ["Overhead Calls", fmtInt(gain.overheadOperations ?? gain.overheadCalls)],
+      ["Native Cl100k", fmtTokens(gain.nativeCl100k)],
+      ["AICE Cl100k", fmtTokens(gain.aiceCl100k)],
+      ["Wire Saved Cl100k", `${fmtTokens(gain.savedCl100k)} (${fmtPct(gain.cl100kSavingsPct)})`],
+      ["Systemic Tax (Cl100k)", fmtTokens(gain.totalSystemicTaxCl100k)],
+      ["Net End-to-End Saved", fmtTokens(gain.netEndToEndSavedCl100k)],
+      ["End-to-End Verdict", gain.endToEndVerdict || "—"],
+      ["Turn Efficiency", gain.turnEfficiencyVerdict || "—"],
+      ["Est. Turns Saved", fmtInt(gain.estimatedTurnsSaved)],
+    ];
+    curatedGain.forEach(([k, v]) => els.statsGainBody.appendChild(makeKvItem(k, v)));
+
+    const oldRaw = els.statsGainBody.parentElement && els.statsGainBody.parentElement.querySelector(".raw-details");
+    if (oldRaw) oldRaw.remove();
+    if (els.statsGainBody.parentElement) {
+      const details = document.createElement("details");
+      details.className = "raw-details";
+      details.appendChild(el("summary", "", "Show all raw gain metrics"));
+      const rawGrid = el("div", "kv-grid");
+      renderKvObject(rawGrid, gain, "No global gain metrics available.");
+      details.appendChild(rawGrid);
+      els.statsGainBody.parentElement.appendChild(details);
+    }
 
     els.statsRoutingMeta.textContent = "";
     renderKvObject(els.statsRoutingBody, routing, "No routing fallback metrics available.");
+    if (routing.fallbackReasons && typeof routing.fallbackReasons === "object") {
+      Object.entries(routing.fallbackReasons).forEach(([reason, count]) => {
+        els.statsRoutingBody.appendChild(makeKvItem(`Fallback: ${reason}`, fmtInt(count), true));
+      });
+    }
 
     // Categories
     clear(els.statsCategoriesBody);
@@ -1300,30 +1337,54 @@
     } else {
       anomalies.slice(0, 12).forEach((a) => {
         const item = el("div", "anomaly-item");
-        const title = typeof a === "string" ? a : (a.title || a.summary || a.reason || a.sessionId || "Session anomaly");
+        const title = typeof a === "string"
+          ? a
+          : (a.title || a.summary || a.reason || (a.sessionId ? `Session ${String(a.sessionId).slice(0, 12)}` : "Session anomaly"));
         item.appendChild(el("div", "anomaly-title", title));
         if (a && typeof a === "object") {
           const parts = [];
           if (a.projectName || a.projectRoot) parts.push(projectShortName(a.projectRoot, a.projectName));
-          if (a.metric) parts.push(a.metric);
-          if (a.value !== undefined) parts.push(String(a.value));
-          if (a.filePath) parts.push(a.filePath);
+          if (a.turns !== undefined) parts.push(`${fmtInt(a.turns)} turns`);
+          if (a.filesTouched !== undefined) parts.push(`${fmtInt(a.filesTouched)} files`);
+          if (a.readCalls !== undefined) parts.push(`${fmtInt(a.readCalls)} reads`);
+          if (a.maxConsecutiveReadStreak !== undefined && a.maxConsecutiveReadStreak > 0) {
+            parts.push(`max streak ${fmtInt(a.maxConsecutiveReadStreak)}`);
+          }
+          if (a.extraReadTurns !== undefined && a.extraReadTurns > 0) {
+            parts.push(`+${fmtInt(a.extraReadTurns)} extra read turns`);
+          }
           if (parts.length) item.appendChild(el("div", "anomaly-meta", parts.join(" · ")));
         }
         els.statsAnomaliesBody.appendChild(item);
       });
     }
 
-    // Per-project table
-    clear(els.statsProjectsTbody);
-    if (projects.length === 0) {
-      const tr = document.createElement("tr");
-      const td = el("td", "muted-text", "No projects recorded.");
-      td.colSpan = 7;
-      tr.appendChild(td);
-      els.statsProjectsTbody.appendChild(tr);
-    } else {
-      projects.forEach((p) => {
+    // Per-project table (capped initially to top 25 to avoid giant 500+ row DOMs)
+    const PROJECT_CAP = 25;
+    let showAllProjects = false;
+    function renderStatsProjectsRows() {
+      clear(els.statsProjectsTbody);
+      if (projects.length === 0) {
+        els.statsProjectsMeta.textContent = "No projects recorded.";
+        els.btnStatsShowAllProjects.classList.add("is-hidden");
+        const tr = document.createElement("tr");
+        const td = el("td", "muted-text", "No projects recorded.");
+        td.colSpan = 7;
+        tr.appendChild(td);
+        els.statsProjectsTbody.appendChild(tr);
+        return;
+      }
+      const slice = showAllProjects ? projects : projects.slice(0, PROJECT_CAP);
+      els.statsProjectsMeta.textContent = `Showing ${fmtInt(slice.length)} of ${fmtInt(projects.length)} projects · Click any row to filter Problems`;
+      if (projects.length > PROJECT_CAP) {
+        els.btnStatsShowAllProjects.classList.remove("is-hidden");
+        els.btnStatsShowAllProjects.textContent = showAllProjects
+          ? `Show top ${PROJECT_CAP}`
+          : `Show all ${fmtInt(projects.length)} projects`;
+      } else {
+        els.btnStatsShowAllProjects.classList.add("is-hidden");
+      }
+      slice.forEach((p) => {
         const root = p.projectRoot || p.root || "";
         const tr = document.createElement("tr");
         tr.className = "is-clickable";
@@ -1335,8 +1396,8 @@
         tr.appendChild(el("td", "num", fmtInt(p.openProblems)));
         tr.appendChild(el("td", "num", fmtInt(p.regressedProblems)));
         tr.appendChild(el("td", "num", fmtInt(p.solvedProblems)));
-        tr.appendChild(el("td", "num", fmtInt(p.totalOps ?? p.ops)));
-        tr.appendChild(el("td", "num", fmtInt(p.errorCount ?? p.errors)));
+        tr.appendChild(el("td", "num", fmtInt(p.totalCalls ?? p.totalOps ?? p.ops)));
+        tr.appendChild(el("td", "num", fmtInt(p.totalOccurrences ?? p.errorCount ?? p.errors)));
         tr.appendChild(el("td", "num", fmtTokens(p.netSavedTokens ?? p.netSaved)));
         tr.addEventListener("click", () => {
           state.filters.tab = "problems";
@@ -1346,6 +1407,11 @@
         els.statsProjectsTbody.appendChild(tr);
       });
     }
+    els.btnStatsShowAllProjects.onclick = () => {
+      showAllProjects = !showAllProjects;
+      renderStatsProjectsRows();
+    };
+    renderStatsProjectsRows();
   }
 
   /* ---------------- Filter Actions & Events ---------------- */
