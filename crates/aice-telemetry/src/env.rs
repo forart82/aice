@@ -92,6 +92,8 @@ pub fn is_ephemeral_path(path: &Path) -> bool {
         || trim.ends_with("/.worktrees")
         || trim.contains("/.claude/worktrees/")
         || trim.ends_with("/.claude/worktrees")
+        || trim.contains("/worktrees/")
+        || trim.ends_with("/worktrees")
         || trim.contains("/scratch/teamwork")
     {
         return true;

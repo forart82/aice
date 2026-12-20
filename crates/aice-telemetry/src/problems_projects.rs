@@ -30,7 +30,7 @@ pub fn list_projects(snapshot: &CentralTelemetrySnapshot, hide_ephemeral: bool) 
         });
     }
     let mut by_proj: BTreeMap<String, Vec<(&GroupedProblem, Vec<&ProblemOccurrence>)>> = BTreeMap::new();
-    for g in &snapshot.grouped {
+    for g in snapshot.grouped.iter() {
         let mut grouped_occ: BTreeMap<String, Vec<&ProblemOccurrence>> = BTreeMap::new();
         for o in &g.occurrences {
             if o.project_root.is_empty() || (hide_ephemeral && is_ephemeral_path(Path::new(&o.project_root))) {

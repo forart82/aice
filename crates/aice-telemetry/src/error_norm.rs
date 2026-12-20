@@ -238,9 +238,14 @@ pub fn category_slug(cat: &str) -> String {
 
 pub fn fingerprint_error(operation: &str, error_message: &str) -> (String, String, String) {
     let category = classify_friction_cause_ext(error_message);
-    let norm = normalize_error_text(error_message);
     let op = operation.trim().to_ascii_lowercase();
-    let hash_input = format!("err|{op}|{category}|{norm}");
+    let hash_input = if category == "AICE execution / tool error" {
+        let norm = normalize_error_text(error_message);
+        format!("err|{op}|{category}|{norm}")
+    } else {
+        // Collapse well-known classified families so identical-titled clusters do not fragment.
+        format!("err|{op}|{category}")
+    };
     let digest = sha256_hex(hash_input.as_bytes());
     let fp = format!("err:{op}:{}:{}", category_slug(category), &digest[..12]);
     let title = format_clean_error_title(category, &op, error_message);

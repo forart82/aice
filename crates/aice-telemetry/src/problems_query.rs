@@ -20,11 +20,11 @@ const DAY_MS: u64 = 86_400_000;
 const SEVEN_DAYS_MS: u64 = 7 * DAY_MS;
 const MAX_DETAIL_OCCURRENCES: usize = 50;
 
-pub(crate) fn compute_session_anomalies(mut cands: Vec<SessionAnomaly>) -> Vec<SessionAnomaly> {
+pub(crate) fn compute_session_anomalies(mut cands: Vec<(SessionAnomaly, u64)>) -> Vec<(SessionAnomaly, u64)> {
     if cands.is_empty() {
         return Vec::new();
     }
-    cands.sort_by(|a, b| {
+    cands.sort_by(|(a, _), (b, _)| {
         b.turns_per_file
             .partial_cmp(&a.turns_per_file)
             .unwrap_or(std::cmp::Ordering::Equal)
@@ -39,10 +39,10 @@ pub(crate) fn compute_session_anomalies(mut cands: Vec<SessionAnomaly>) -> Vec<S
     cands
         .into_iter()
         .enumerate()
-        .filter(|(i, s)| {
+        .filter(|(i, (s, _))| {
             (eligible_top && *i < top_n.max(1)) || s.turns_per_file > 8.0 || s.reads_per_file > 10.0
         })
-        .map(|(_, s)| s)
+        .map(|(_, item)| item)
         .collect()
 }
 
@@ -177,7 +177,7 @@ pub fn query_problems(snapshot: &CentralTelemetrySnapshot, filter: &ProblemFilte
     let mut counts = ProblemCounts::default();
     let mut matched = Vec::new();
 
-    for g in &snapshot.grouped {
+    for g in snapshot.grouped.iter() {
         let occs: Vec<&ProblemOccurrence> = g.occurrences.iter().filter(|o| {
             if filter.hide_ephemeral && !o.project_root.is_empty() && is_ephemeral_path(Path::new(&o.project_root)) {
                 return false;

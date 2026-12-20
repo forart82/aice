@@ -23,7 +23,7 @@ pub(crate) struct CachedTranscriptPatterns {
     pub mtime_ns: u128,
     pub byte_len: u64,
     pub events: Vec<RawProblemEvent>,
-    pub anomaly_candidate: Option<SessionAnomaly>,
+    pub anomaly_candidate: Option<(SessionAnomaly, u64)>,
 }
 
 pub(crate) fn parse_transcript_patterns(
@@ -62,7 +62,7 @@ pub(crate) fn parse_transcript_patterns(
     }
     if project_root.is_empty() { project_root = infer_project_root(&records); }
     let project_name = Path::new(&project_root).file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("root").to_string();
-    let (events, anomaly_candidate) = analyze_records(&records, &session_id, &project_root, &project_name);
+    let (events, anomaly_candidate) = analyze_records(&records, &session_id, &project_root, &project_name, (mtime_ns / 1_000_000) as u64);
     Some(CachedTranscriptPatterns { mtime_ns, byte_len, events, anomaly_candidate })
 }
 
@@ -85,7 +85,8 @@ fn analyze_records(
     session_id: &str,
     project_root: &str,
     project_name: &str,
-) -> (Vec<RawProblemEvent>, Option<SessionAnomaly>) {
+    fallback_ts_ms: u64,
+) -> (Vec<RawProblemEvent>, Option<(SessionAnomaly, u64)>) {
     let mut events = Vec::new();
     let (mut cur_turn, mut last_ts, mut agent) = (0usize, 0u64, "transcript");
     let (mut read_calls, mut cur_streak, mut max_streak, mut extra_read_turns) = (0usize, 0usize, 0usize, 0usize);
@@ -211,15 +212,16 @@ fn analyze_records(
             cur_streak = 0;
         }
     }
+    let eff_ts = if last_ts > 0 { last_ts } else { fallback_ts_ms };
     if max_streak >= 3 || extra_read_turns >= 2 {
-        events.push(raw_pat_ev("pat:consecutive_read_streak", "Excessive consecutive read streak", "consecutive_read_streak", last_ts, project_root, project_name, session_id, "read", "transcript", agent, extra_read_turns * 200, extra_read_turns, format!("Session {session_id} hit max_consecutive_read_streak={max_streak}, extra_read_turns={extra_read_turns}"), Vec::new()));
+        events.push(raw_pat_ev("pat:consecutive_read_streak", "Excessive consecutive read streak", "consecutive_read_streak", eff_ts, project_root, project_name, session_id, "read", "transcript", agent, extra_read_turns * 200, extra_read_turns, format!("Session {session_id} hit max_consecutive_read_streak={max_streak}, extra_read_turns={extra_read_turns}"), Vec::new()));
     }
-    let anomaly = (!files_touched.is_empty() && cur_turn > 0).then(|| SessionAnomaly {
+    let anomaly = (!files_touched.is_empty() && cur_turn > 0).then(|| (SessionAnomaly {
         session_id: session_id.to_string(), project_root: project_root.to_string(), turns: cur_turn,
         files_touched: files_touched.len(), read_calls,
         turns_per_file: cur_turn as f64 / files_touched.len() as f64,
         reads_per_file: read_calls as f64 / files_touched.len() as f64,
         max_consecutive_read_streak: max_streak, extra_read_turns,
-    });
+    }, eff_ts));
     (events, anomaly)
 }
