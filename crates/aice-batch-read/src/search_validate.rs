@@ -196,6 +196,7 @@ pub(crate) fn error_pack_with_mode(
         has_expanded_context: true,
         preserved_trivia_tokens: 0,
         wasted_input_tokens: None,
+        read_flags: Vec::new(),
     }
 }
 

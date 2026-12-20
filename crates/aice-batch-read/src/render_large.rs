@@ -200,7 +200,7 @@ pub(crate) fn render_oversized_target(
         outline_text: String::new(),
         lang,
         error: None,
-        wasted_payload: None, native_alt: None,
+        wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir,
     }
 }
 

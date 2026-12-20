@@ -1,11 +1,90 @@
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use crate::env::{is_ephemeral_path, resolve_routing_path_with, std_env};
-use crate::ledger::resolve_gains_path;
+use crate::env::{is_ephemeral_path, is_ephemeral_workspace_with, resolve_gains_path_with, resolve_routing_path_with, std_env};
 use crate::record::TelemetryEvent;
 use crate::routing::{RoutingEvent, RoutingHealthSummary, compute_routing_stats};
+
+thread_local! {
+    static SUPPRESSION_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+struct SuppressionGuard;
+impl Drop for SuppressionGuard {
+    fn drop(&mut self) {
+        SUPPRESSION_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+pub fn with_suppressed_telemetry<F, R>(f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    SUPPRESSION_DEPTH.with(|d| d.set(d.get() + 1));
+    let _guard = SuppressionGuard;
+    f()
+}
+
+pub(crate) fn is_telemetry_suppressed() -> bool {
+    SUPPRESSION_DEPTH.with(|d| d.get() > 0)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionResult {
+    pub telemetry_path: PathBuf,
+    pub total_lines: usize,
+    pub kept_rows: usize,
+    pub dropped_ephemeral: usize,
+    pub dropped_invalid: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResetResult {
+    pub telemetry_path: PathBuf,
+    pub errors_path: PathBuf,
+    pub routing_path: PathBuf,
+    pub removed_gains: bool,
+    pub removed_errors: bool,
+    pub removed_routing: bool,
+}
+
+pub fn resolve_gains_path() -> PathBuf {
+    resolve_gains_path_with(None, &std_env)
+}
+
+pub(crate) fn resolve_problems_state_path_with(
+    explicit: Option<&Path>,
+    env_fn: &dyn Fn(&str) -> Option<String>,
+) -> PathBuf {
+    if let Some(p) = env_fn("AICE_PROBLEMS_STATE_PATH") {
+        return PathBuf::from(p);
+    }
+    let gains = resolve_gains_path_with(explicit, env_fn);
+    gains
+        .parent()
+        .map(|d| d.join("problems_state.json"))
+        .unwrap_or_else(|| PathBuf::from("problems_state.json"))
+}
+
+pub fn should_exclude_from_global_ledger_with(
+    project_root: &Path,
+    explicit_telemetry: Option<&Path>,
+    env_fn: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    is_ephemeral_workspace_with(None, Some(project_root), None, explicit_telemetry, env_fn)
+}
+
+pub(crate) fn empty_compaction(telemetry_path: PathBuf) -> CompactionResult {
+    CompactionResult {
+        telemetry_path,
+        total_lines: 0,
+        kept_rows: 0,
+        dropped_ephemeral: 0,
+        dropped_invalid: 0,
+    }
+}
 
 pub(crate) const DOCTOR_LEDGER_FAST_PATH_BYTES: u64 = 256 * 1024;
 const DOCTOR_TAIL_SAMPLE_BYTES: u64 = 64 * 1024;

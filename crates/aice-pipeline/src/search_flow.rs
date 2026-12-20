@@ -36,6 +36,7 @@ pub(crate) fn run_with_session(
             multi_files,
             language: pack.language.or_else(|| Some("Multi".to_string())),
             wasted_input_tokens: pack.wasted_input_tokens,
+            read_flags: pack.read_flags,
             ..SealRichMeta::default()
         },
     ))

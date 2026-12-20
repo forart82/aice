@@ -34,6 +34,8 @@ pub(crate) struct SingleRenderResult {
     pub wasted_payload: Option<String>,
     /// Native body (no IR / no idiom folding) with disk-line anchors when `emitted` is IR-compressed.
     pub native_alt: Option<String>,
+    pub auto_outlined: bool,
+    pub emitted_ir: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -83,7 +85,7 @@ pub(crate) fn render_resolved_target_enriched(
             outline_text: String::new(),
             lang: LanguageId::PlainText,
             error: None,
-            wasted_payload: None, native_alt: None,
+            wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false,
         };
     }
 
@@ -146,7 +148,7 @@ pub(crate) fn render_resolved_target_enriched(
         }
         return SingleRenderResult {
             header, raw_baseline: src, realistic_native: None, emitted, outline_text, lang,
-            error: None, wasted_payload: None, native_alt: None,
+            error: None, wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false,
         };
     }
 
@@ -162,19 +164,19 @@ pub(crate) fn render_resolved_target_enriched(
         let auto_out_with_imp = format_import_summary_if_hidden(&src, lang, None)
             .map(|imp| format!("{imp}{auto_out}"))
             .unwrap_or_else(|| auto_out.clone());
-        let (body, emitted_ir) = if is_reexport_only {
-            (auto_out, false)
+        let (body, emitted_ir, used_auto) = if is_reexport_only {
+            (auto_out, false, true)
         } else if use_ir {
             let (full_aice, used_ir) = transpile_full_aice_detailed(transpiler, tree.as_ref(), lang, &src, &opts);
             let saves_enough = full_aice.len().saturating_sub(auto_out.len()) >= 1_000;
             let use_auto = saves_enough
                 && auto_out.len() * 100 < full_aice.len() * 80
                 && auto_out.len() < src.len();
-            if use_auto { (auto_out_with_imp, false) } else { (full_aice, used_ir) }
+            if use_auto { (auto_out_with_imp, false, true) } else { (full_aice, used_ir, false) }
         } else {
             let saves_enough = src.len().saturating_sub(auto_out.len()) >= 1_000;
             let use_auto = saves_enough && auto_out.len() * 100 < src.len() * 80;
-            if use_auto { (auto_out_with_imp, false) } else { (src.clone(), false) }
+            if use_auto { (auto_out_with_imp, false, true) } else { (src.clone(), false, false) }
         };
         let native_alt = emitted_ir.then(|| src.clone());
         let meta = ReadTargetMeta { emitted_ir, ..ReadTargetMeta::default() };
@@ -183,7 +185,7 @@ pub(crate) fn render_resolved_target_enriched(
         if !emitted.ends_with('\n') { emitted.push('\n'); }
         return SingleRenderResult {
             header, raw_baseline: src, realistic_native: None, emitted, outline_text, lang,
-            error: None, wasted_payload: None, native_alt,
+            error: None, wasted_payload: None, native_alt, auto_outlined: used_auto, emitted_ir,
         };
     }
 
@@ -228,7 +230,7 @@ pub(crate) fn render_resolved_target_enriched(
     };
     SingleRenderResult {
         header, raw_baseline: src, realistic_native, emitted, outline_text, lang,
-        error: None, wasted_payload: None, native_alt,
+        error: None, wasted_payload: None, native_alt, auto_outlined: false, emitted_ir: target_meta.emitted_ir,
     }
 }
 
@@ -257,7 +259,7 @@ pub(crate) fn binary_skip_result(rel_path: &str, bytes: u64) -> SingleRenderResu
         outline_text: String::new(),
         lang: LanguageId::PlainText,
         error: None,
-        wasted_payload: None, native_alt: None,
+        wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false,
     }
 }
 
@@ -270,6 +272,6 @@ pub(crate) fn err_result(msg: String, wasted: Option<String>) -> SingleRenderRes
         outline_text: String::new(),
         lang: LanguageId::PlainText,
         error: Some(msg),
-        wasted_payload: wasted, native_alt: None,
+        wasted_payload: wasted, native_alt: None, auto_outlined: false, emitted_ir: false,
     }
 }

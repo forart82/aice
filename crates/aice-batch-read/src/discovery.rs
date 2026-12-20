@@ -238,6 +238,7 @@ fn finish_discovery_pack(
             &entries, &boundary_dirs, DiscoveryFmtOpts { depth, max_tokens, max_bytes, dirs_only, is_mcp },
         )
     };
+    let read_flags = crate::inline_cap_meta::collect_output_flags(emitted.contains("... ("), false, false, false, &emitted, Some("sel:find"));
     BatchReadPack {
         raw_baseline,
         emitted_output: emitted,
@@ -252,6 +253,7 @@ fn finish_discovery_pack(
         has_expanded_context: true,
         preserved_trivia_tokens: 0,
         wasted_input_tokens: None,
+        read_flags,
     }
 }
 

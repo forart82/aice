@@ -76,6 +76,7 @@ pub struct BatchReadPack {
     pub has_expanded_context: bool,
     pub preserved_trivia_tokens: usize,
     pub wasted_input_tokens: Option<usize>,
+    pub read_flags: Vec<String>,
 }
 
 pub(crate) fn verify_authorized_targets(

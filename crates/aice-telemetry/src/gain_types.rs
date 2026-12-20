@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use crate::economics::ProjectSystemicEconomics;
+use crate::problems_types::{ProblemCounts, ProblemSummary};
 use crate::record::TelemetryEvent;
 use crate::routing::RoutingStats;
 
@@ -116,6 +117,8 @@ pub struct ProjectDetailReport {
     pub by_operation: Vec<OperationBucket>,
     pub top_files: Vec<FileGainBucket>,
     pub recent_operations: Vec<TelemetryEvent>,
+    pub problem_counts: ProblemCounts,
+    pub top_problems: Vec<ProblemSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -153,4 +156,6 @@ pub struct FullGainReport {
     pub by_language: Vec<LanguageBucket>,
     pub projects: Vec<ProjectGainSummary>,
     pub project_detail: Option<ProjectDetailReport>,
+    pub problem_counts: ProblemCounts,
+    pub top_problems: Vec<ProblemSummary>,
 }

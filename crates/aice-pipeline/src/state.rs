@@ -25,6 +25,7 @@ pub struct Executed {
     wasted_input_tokens: Option<usize>,
     write_wire_payloads: Option<(String, String)>,
     verify_error_on_nonzero: bool,
+    read_flags: Vec<String>,
 }
 
 impl Executed {
@@ -52,6 +53,7 @@ impl Executed {
             .map(|(nw, aw)| (nw.as_str(), aw.as_str()))
     }
     pub(crate) fn verify_error_on_nonzero(&self) -> bool { self.verify_error_on_nonzero }
+    pub(crate) fn read_flags(&self) -> &[String] { &self.read_flags }
     pub(crate) fn into_streams(self) -> (String, String) {
         (self.emitted_payload, self.stderr_payload)
     }
@@ -68,6 +70,7 @@ pub(crate) struct SealRichMeta {
     pub(crate) wasted_input_tokens: Option<usize>,
     pub(crate) write_wire_payloads: Option<(String, String)>,
     pub(crate) verify_error_on_nonzero: bool,
+    pub(crate) read_flags: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -212,6 +215,7 @@ impl PipelineResult<Executed> {
                 wasted_input_tokens: meta.wasted_input_tokens,
                 write_wire_payloads: meta.write_wire_payloads,
                 verify_error_on_nonzero: meta.verify_error_on_nonzero,
+                read_flags: meta.read_flags,
             },
         }
     }

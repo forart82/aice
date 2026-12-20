@@ -54,6 +54,37 @@ pub(crate) fn shed_header_lines(header: &str, pred: fn(&str) -> bool) -> String 
     header.split_inclusive('\n').filter(|l| !pred(l.trim_end_matches(['\n', '\r']))).collect()
 }
 
+pub(crate) fn push_read_flag(flags: &mut Vec<String>, flag: &str) {
+    if !flag.is_empty() && !flags.iter().any(|f| f == flag) && flags.len() < 12 {
+        flags.push(flag.to_string());
+    }
+}
+
+pub(crate) fn collect_output_flags(
+    truncated: bool,
+    compacted: bool,
+    auto_outlined: bool,
+    ir_emitted: bool,
+    emitted: &str,
+    selector_kind: Option<&str>,
+) -> Vec<String> {
+    let mut flags = Vec::new();
+    if truncated { push_read_flag(&mut flags, "truncated"); }
+    if compacted { push_read_flag(&mut flags, "compacted"); }
+    if auto_outlined { push_read_flag(&mut flags, "auto_outlined"); }
+    if ir_emitted { push_read_flag(&mut flags, "ir_emitted"); }
+    if emitted.contains("[capped at inline limit")
+        || emitted.contains("saved to:")
+        || emitted.contains("narrow with ")
+    {
+        push_read_flag(&mut flags, "spill_tip");
+    }
+    if let Some(sel) = selector_kind {
+        push_read_flag(&mut flags, sel);
+    }
+    flags
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

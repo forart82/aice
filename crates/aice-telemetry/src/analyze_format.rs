@@ -48,13 +48,26 @@ pub fn format_analyze_report(r: &ProjectAnalyzeReport) -> String {
         e.single_call_token_overhead_cl100k,
         e.turn_efficiency_verdict
     );
+    let max_streak = r.sessions.iter().map(|s| s.max_consecutive_read_streak).max().unwrap_or(0);
+    let extra_reads: usize = r.sessions.iter().map(|s| s.extra_read_turns).sum();
     let _ = writeln!(
         out,
-        "Sessions: {} | Telemetry errors: {} | Transcript errors: {}",
+        "Sessions: {} | maxReadStreak={} | extraReadTurns={} | Telemetry errors: {} | Transcript errors: {}",
         r.sessions.len(),
+        max_streak,
+        extra_reads,
         r.telemetry_errors.len(),
         r.transcript_errors.len()
     );
+    let pc = &r.problem_counts;
+    let _ = writeln!(out, "Problems: open={} (regressed={}, repeating={}, silent={}, solved={})", pc.open, pc.regressed, pc.repeating, pc.silent_patterns, pc.solved);
+    if !r.top_problems.is_empty() {
+        let _ = writeln!(out, "Top Recurring Problems:");
+        for p in r.top_problems.iter().take(5) {
+            let tag = if p.regressed { "REGRESSED" } else { p.status.as_str() };
+            let _ = writeln!(out, "  - [{}] {} ({}x, {}t wasted)", tag, p.title, p.occurrences, p.wasted_tokens);
+        }
+    }
     let _ = writeln!(out, "{}", format_routing_summary_line(&r.routing_stats));
     if !r.top_causes.is_empty() {
         let _ = writeln!(out, "Top Friction Causes:");
@@ -95,6 +108,8 @@ pub(crate) fn write_sessions_json(sessions: &[AnalyzedSessionSummary], out: &mut
         let _ = writeln!(out, "      \"toolCalls\": {},", s.tool_calls_total);
         let _ = writeln!(out, "      \"toolCallsTotal\": {},", s.tool_calls_total);
         let _ = writeln!(out, "      \"readTurns\": {},", s.read_turns);
+        let _ = writeln!(out, "      \"maxConsecutiveReadStreak\": {},", s.max_consecutive_read_streak);
+        let _ = writeln!(out, "      \"extraReadTurns\": {},", s.extra_read_turns);
         let _ = writeln!(out, "      \"hookRoutedCalls\": {},", s.hook_routed_calls);
         out.push_str("      \"aiceSubcommands\": ");
         write_str_usize_map(&s.aice_subcommands, out);
@@ -153,11 +168,13 @@ pub fn analyze_report_to_json(r: &ProjectAnalyzeReport) -> String {
     let llm_turns: usize = r.sessions.iter().map(|s| s.llm_turns).sum();
     let tool_calls: usize = r.sessions.iter().map(|s| s.tool_calls_total).sum();
     let read_turns: usize = r.sessions.iter().map(|s| s.read_turns).sum();
+    let max_streak: usize = r.sessions.iter().map(|s| s.max_consecutive_read_streak).max().unwrap_or(0);
+    let extra_read_turns: usize = r.sessions.iter().map(|s| s.extra_read_turns).sum();
     let aice_calls: usize = r.sessions.iter().flat_map(|s| s.aice_subcommands.values()).sum();
     let bypass_calls: usize = r.sessions.iter().flat_map(|s| s.native_file_bypasses.values()).sum();
     let _ = writeln!(
         out,
-        "  \"transcriptSummary\": {{\n    \"llmTurns\": {llm_turns},\n    \"toolCallsTotal\": {tool_calls},\n    \"readTurns\": {read_turns},\n    \"aiceToolCalls\": {aice_calls},\n    \"nativeFileBypasses\": {bypass_calls}\n  }},",
+        "  \"transcriptSummary\": {{\n    \"llmTurns\": {llm_turns},\n    \"toolCallsTotal\": {tool_calls},\n    \"readTurns\": {read_turns},\n    \"maxConsecutiveReadStreak\": {max_streak},\n    \"extraReadTurns\": {extra_read_turns},\n    \"aiceToolCalls\": {aice_calls},\n    \"nativeFileBypasses\": {bypass_calls}\n  }},",
     );
     out.push_str("  \"sessions\": ");
     write_sessions_json(&r.sessions, &mut out);
@@ -175,6 +192,13 @@ pub fn analyze_report_to_json(r: &ProjectAnalyzeReport) -> String {
     let _ = writeln!(out, "    \"singleCallTokenOverheadCl100k\": {},", e.single_call_token_overhead_cl100k);
     out.push_str("    \"turnEfficiencyVerdict\": ");
     escape_json_str(e.turn_efficiency_verdict, &mut out);
-    out.push_str("\n  }\n}\n");
+    out.push_str("\n  },\n  \"problemCounts\": ");
+    crate::problems_json::write_problem_counts(&r.problem_counts, &mut out);
+    out.push_str(",\n  \"topProblems\": [");
+    for (i, p) in r.top_problems.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        crate::problems_json::write_problem_summary(p, &mut out);
+    }
+    out.push_str("]\n}\n");
     out
 }

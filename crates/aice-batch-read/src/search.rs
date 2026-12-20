@@ -273,10 +273,12 @@ fn run_search_core(
         );
     }
     let mcp_cap = DEFAULT_MCP_MULTI_BYTE_BUDGET.saturating_sub(if stderr_output.trim().is_empty() { 0 } else { stderr_output.trim().len() + 1 });
+    let mut mcp_capped = false;
     if governed.surface() == OutputSurface::Mcp && !params.json && params.max_tokens.is_none() && emitted_output.len() > mcp_cap {
         emitted_output = cap_mcp_search_output(&emitted_output, mcp_cap);
+        mcp_capped = true;
     }
-
+    let read_flags = crate::inline_cap_meta::collect_output_flags(mcp_capped, false, false, false, &emitted_output, Some("sel:search"));
     BatchReadPack {
         raw_baseline,
         emitted_output,
@@ -291,5 +293,6 @@ fn run_search_core(
         has_expanded_context: true,
         preserved_trivia_tokens: 0,
         wasted_input_tokens: None,
+        read_flags,
     }
 }

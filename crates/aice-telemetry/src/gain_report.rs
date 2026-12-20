@@ -47,6 +47,26 @@ pub fn matches_project_filter(ev: &TelemetryEvent, filter: &str, cwd: &Path) -> 
 }
 
 pub fn build_gain_report(query: &GainQuery) -> FullGainReport {
+    let mut report = build_gain_report_core(query);
+    let include_default_tr = !crate::env::has_telemetry_override_with(query.telemetry_path.as_deref(), &std_env)
+        || std_env("AICE_TRANSCRIPTS_DIR").is_some();
+    let (counts, top) = crate::problems::summarize_problems_for_cli(
+        query.telemetry_path.as_deref(),
+        None,
+        query.project.as_deref(),
+        query.drop_ephemeral && query.project.is_none(),
+        include_default_tr,
+    );
+    if let Some(ref mut d) = report.project_detail {
+        d.problem_counts = counts.clone();
+        d.top_problems = top.clone();
+    }
+    report.problem_counts = counts;
+    report.top_problems = top;
+    report
+}
+
+pub(crate) fn build_gain_report_core(query: &GainQuery) -> FullGainReport {
     let ledger_path = resolve_gains_path_with(query.telemetry_path.as_deref(), &std_env);
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let project_filter = query
@@ -269,5 +289,7 @@ pub fn build_gain_report(query: &GainQuery) -> FullGainReport {
         by_language,
         projects,
         project_detail,
+        problem_counts: Default::default(),
+        top_problems: Vec::new(),
     }
 }

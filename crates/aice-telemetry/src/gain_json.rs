@@ -50,7 +50,14 @@ pub fn gain_report_to_json(report: &FullGainReport) -> String {
     write_by_language(&report.by_language, "  ", &mut out);
     out.push_str(",\n  \"projects\": ");
     write_projects(&report.projects, "  ", &mut out);
-    out.push_str("\n}\n");
+    out.push_str(",\n  \"problemCounts\": ");
+    crate::problems_json::write_problem_counts(&report.problem_counts, &mut out);
+    out.push_str(",\n  \"topProblems\": [");
+    for (i, p) in report.top_problems.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        crate::problems_json::write_problem_summary(p, &mut out);
+    }
+    out.push_str("]\n}\n");
     out
 }
 
@@ -76,7 +83,14 @@ pub fn project_detail_to_json(telemetry_path: &std::path::Path, unique: bool, de
     write_by_command(&detail.summary.economics.by_command, "    ", &mut out);
     out.push_str(",\n    \"byOperation\": ");
     write_by_operation(&detail.by_operation, "    ", &mut out);
-    out.push_str("\n  }\n}\n");
+    out.push_str(",\n    \"problemCounts\": ");
+    crate::problems_json::write_problem_counts(&detail.problem_counts, &mut out);
+    out.push_str(",\n    \"topProblems\": [");
+    for (i, p) in detail.top_problems.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        crate::problems_json::write_problem_summary(p, &mut out);
+    }
+    out.push_str("]\n  }\n}\n");
     out
 }
 

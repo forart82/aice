@@ -137,6 +137,8 @@ pub(crate) fn build_project_detail(
         by_operation,
         top_files,
         recent_operations,
+        problem_counts: Default::default(),
+        top_problems: Vec::new(),
     }
 }
 

@@ -7,6 +7,7 @@ use crate::budget::{count_cl100k_exact, effective_read_token_budget};
 use crate::budget_fill::{BudgetCandidate, apply_water_fill_budget};
 use crate::enrich_ctx::WorkspaceEnrichCtx;
 use crate::inline_cap::{greedy_cap_bundle_to_bytes, resolve_inline_cap};
+use crate::inline_cap_meta::collect_output_flags;
 use crate::matcher::{ResolvedTarget, apply_cli_symbol_flag, resolve_targets_with_governance};
 use crate::read_enrich::{TIGHT_BUDGET_MIN_HEADER_TOKENS, expand_directory_targets};
 use crate::render_json::{
@@ -135,8 +136,11 @@ pub(crate) fn render_pack_with_session(
     let mut target_outline = String::new();
     let mut target_chars = 0usize;
 
+    let (mut any_auto_outline, mut any_ir) = (false, false);
     for idx in outcome.included_indices {
         let (t, s) = &rendered[idx];
+        any_auto_outline |= s.auto_outlined;
+        any_ir |= s.emitted_ir;
         multi_files.push(t.rel_path.clone());
         if !t.is_binary {
             detected_langs.push(s.lang);
@@ -202,6 +206,23 @@ pub(crate) fn render_pack_with_session(
         format!("{}\n", errors.join("\n"))
     };
 
+    let sel_kind = if op.outline || op.outline_target {
+        Some("sel:outline")
+    } else if specs.iter().any(|sp| sp.selectors.iter().any(|s| matches!(s, TargetSelector::LineRange { .. } | TargetSelector::InvertedLineRange { .. }))) {
+        Some("sel:lines")
+    } else if specs.iter().any(|sp| sp.selectors.iter().any(|s| matches!(s, TargetSelector::Symbol(_)))) {
+        Some("sel:symbol")
+    } else if specs.iter().any(|sp| sp.selectors.iter().any(|s| matches!(s, TargetSelector::Regex(_)))) {
+        Some("sel:regex")
+    } else if specs.iter().any(|sp| sp.selectors.iter().any(|s| matches!(s, TargetSelector::IntraBlock(_)))) {
+        Some("sel:intra")
+    } else {
+        Some("sel:full")
+    };
+    let read_flags = collect_output_flags(
+        outcome.any_truncated, outcome.any_compacted, any_auto_outline, any_ir, &emitted_output, sel_kind,
+    );
+
     BatchReadPack {
         raw_baseline,
         emitted_output,
@@ -216,6 +237,7 @@ pub(crate) fn render_pack_with_session(
         has_expanded_context: has_expanded,
         preserved_trivia_tokens,
         wasted_input_tokens: None,
+        read_flags,
     }
 }
 
@@ -237,5 +259,6 @@ fn error_pack(file_label: String, mut stderr: String, wasted: Option<usize>) -> 
         has_expanded_context: false,
         preserved_trivia_tokens: 0,
         wasted_input_tokens: wasted,
+        read_flags: Vec::new(),
     }
 }

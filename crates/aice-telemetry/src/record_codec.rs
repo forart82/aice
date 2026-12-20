@@ -73,6 +73,22 @@ impl TelemetryEvent {
             out.push_str(",\"h\":");
             escape_json_str(&self.content_hash, &mut out);
         }
+        if let Some(ref v) = self.aice_version
+            && !v.trim().is_empty()
+        {
+            out.push_str(",\"v\":");
+            escape_json_str(v, &mut out);
+        }
+        if !self.read_flags.is_empty() {
+            out.push_str(",\"fl\":[");
+            for (i, fl) in self.read_flags.iter().take(12).enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                escape_json_str(fl, &mut out);
+            }
+            out.push(']');
+        }
         out.push('}');
         out
     }
@@ -175,6 +191,21 @@ impl TelemetryEvent {
             content_hash: str_field(map, &["h", "contentHash"])
                 .unwrap_or("")
                 .to_string(),
+            aice_version: str_field(map, &["v", "aiceVersion"])
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string),
+            read_flags: map
+                .get("fl")
+                .or_else(|| map.get("readFlags"))
+                .and_then(JsonValue::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(JsonValue::as_str)
+                        .take(12)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 }

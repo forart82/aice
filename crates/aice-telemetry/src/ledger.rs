@@ -1,78 +1,26 @@
-use std::cell::Cell;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use crate::env::resolve_gains_path_with;
 use crate::env::{
-    is_ephemeral_path, is_ephemeral_workspace_with, resolve_errors_path_with,
-    resolve_routing_path_with, std_env,
+    is_ephemeral_path, resolve_errors_path_with, resolve_routing_path_with, std_env,
 };
-pub(crate) use crate::ledger_read::{load_routing_events_for_ledger, stream_jsonl_lines};
+pub(crate) use crate::ledger_read::{
+    empty_compaction, is_telemetry_suppressed, load_routing_events_for_ledger,
+    resolve_problems_state_path_with, stream_jsonl_lines,
+};
 pub use crate::ledger_read::{
-    check_routing_ledger_health, load_routing_events, load_telemetry_events,
+    CompactionResult, ResetResult, check_routing_ledger_health, load_routing_events,
+    load_telemetry_events, resolve_gains_path, should_exclude_from_global_ledger_with,
+    with_suppressed_telemetry,
 };
 use crate::record::TelemetryEvent;
 pub use crate::record_codec::CompactTelemetryRecord;
 use crate::routing::RoutingEvent;
 
 static COMPACT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-thread_local! {
-    static SUPPRESSION_DEPTH: Cell<usize> = const { Cell::new(0) };
-}
-
-struct SuppressionGuard;
-impl Drop for SuppressionGuard {
-    fn drop(&mut self) {
-        SUPPRESSION_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
-    }
-}
-
-pub fn with_suppressed_telemetry<F, R>(f: F) -> R
-where
-    F: FnOnce() -> R,
-{
-    SUPPRESSION_DEPTH.with(|d| d.set(d.get() + 1));
-    let _guard = SuppressionGuard;
-    f()
-}
-
-pub(crate) fn is_telemetry_suppressed() -> bool {
-    SUPPRESSION_DEPTH.with(|d| d.get() > 0)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompactionResult {
-    pub telemetry_path: PathBuf,
-    pub total_lines: usize,
-    pub kept_rows: usize,
-    pub dropped_ephemeral: usize,
-    pub dropped_invalid: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResetResult {
-    pub telemetry_path: PathBuf,
-    pub errors_path: PathBuf,
-    pub routing_path: PathBuf,
-    pub removed_gains: bool,
-    pub removed_errors: bool,
-    pub removed_routing: bool,
-}
-
-pub fn resolve_gains_path() -> PathBuf {
-    resolve_gains_path_with(None, &std_env)
-}
-
-pub fn should_exclude_from_global_ledger_with(
-    project_root: &Path,
-    explicit_telemetry: Option<&Path>,
-    env_fn: &dyn Fn(&str) -> Option<String>,
-) -> bool {
-    is_ephemeral_workspace_with(None, Some(project_root), None, explicit_telemetry, env_fn)
-}
 
 struct FileLockGuard {
     file: File,
@@ -152,14 +100,37 @@ pub fn record_hook_routing_event(event: &RoutingEvent) -> std::io::Result<()> {
     append_routing_event(&path, event)
 }
 
-fn empty_compaction(telemetry_path: PathBuf) -> CompactionResult {
-    CompactionResult {
-        telemetry_path,
-        total_lines: 0,
-        kept_rows: 0,
-        dropped_ephemeral: 0,
-        dropped_invalid: 0,
+pub(crate) fn update_atomic_json_locked<R>(
+    path: &Path,
+    f: impl FnOnce(Option<&str>) -> std::io::Result<(String, R)>,
+) -> std::io::Result<R> {
+    let _sidecar_lock = acquire_ledger_lock(path)?;
+    let existing = if path.is_file() {
+        let mut s = String::new();
+        File::open(path)?.read_to_string(&mut s)?;
+        Some(s)
+    } else {
+        None
+    };
+    let (next_json, out) = f(existing.as_deref())?;
+    write_atomic_unlocked(path, &next_json)?;
+    Ok(out)
+}
+
+fn write_atomic_unlocked(path: &Path, content: &str) -> std::io::Result<()> {
+    let tmp_path = unique_compact_tmp_path(path);
+    let mut file = File::create(&tmp_path)?;
+    if let Err(e) = file.write_all(content.as_bytes()).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
     }
+    drop(file);
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub fn compact_telemetry_ledger(explicit_path: Option<&Path>) -> std::io::Result<CompactionResult> {
@@ -256,6 +227,8 @@ pub fn reset_telemetry_history(explicit_path: Option<&Path>) -> std::io::Result<
     let removed_gains = remove_if_exists(&telemetry_path)?;
     let removed_errors = remove_if_exists(&errors_path)?;
     let removed_routing = remove_if_exists(&routing_path)?;
+    // Explicitly preserve problems_state.json so solved triage history and manual problems survive reset.
+    let _preserved_state = resolve_problems_state_path_with(explicit_path, &std_env);
     Ok(ResetResult {
         telemetry_path,
         errors_path,
