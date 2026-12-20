@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>AICE Monitor — Problems &amp; Telemetry</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand" id="brand-home" title="AICE Local Monitor">
+          <span class="brand-mark" aria-hidden="true">A</span>
+          <div class="brand-text">
+            <span class="brand-title">AICE Monitor</span>
+            <span class="brand-subtitle">Local problem &amp; telemetry triage</span>
+          </div>
+        </div>
+
+        <nav class="primary-tabs" role="tablist" aria-label="Monitor views">
+          <button
+            type="button"
+            class="tab-btn is-active"
+            id="tab-problems"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panel-problems"
+          >
+            <span>Problems &amp; Errors</span>
+            <span class="tab-badge badge-open" id="tab-open-count">0</span>
+            <span class="tab-badge badge-regressed is-hidden" id="tab-regressed-count" title="Regressed problems">0</span>
+          </button>
+          <button
+            type="button"
+            class="tab-btn"
+            id="tab-stats"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-stats"
+          >
+            <span>Telemetry &amp; Gain</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <div class="health-pill" id="health-pill" title="Checking local server health…">
+          <span class="health-dot" id="health-dot" aria-hidden="true"></span>
+          <span id="health-label">Connecting…</span>
+        </div>
+        <button type="button" class="btn btn-secondary" id="btn-refresh" title="Reload live data">
+          Refresh
+        </button>
+        <button type="button" class="btn btn-primary" id="btn-log-problem">
+          + Log Problem
+        </button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <div class="banner banner-error is-hidden" id="global-error" role="alert">
+        <span id="global-error-text"></span>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-retry">Retry</button>
+      </div>
+
+      <!-- TAB 1: Problems & Errors (Primary Default View) -->
+      <section id="panel-problems" class="tab-panel" role="tabpanel" aria-labelledby="tab-problems">
+        <div class="kpi-strip" aria-label="Problem summary metrics">
+          <button type="button" class="kpi-card kpi-open" id="kpi-open" title="Show open problems first">
+            <span class="kpi-label">Open Problems</span>
+            <span class="kpi-value" id="kpi-open-value">—</span>
+            <span class="kpi-sub" id="kpi-open-sub">Errors · Silent · Manual</span>
+          </button>
+          <button type="button" class="kpi-card kpi-regressed" id="kpi-regressed" title="Filter to regressed problems">
+            <span class="kpi-label">Regressed</span>
+            <span class="kpi-value" id="kpi-regressed-value">—</span>
+            <span class="kpi-sub">Reopened after being solved</span>
+          </button>
+          <button type="button" class="kpi-card kpi-repeating" id="kpi-repeating" title="Filter to repeating problems (2× or more)">
+            <span class="kpi-label">Repeating (≥ 2×)</span>
+            <span class="kpi-value" id="kpi-repeating-value">—</span>
+            <span class="kpi-sub">Patterns hitting repeatedly</span>
+          </button>
+          <button type="button" class="kpi-card kpi-solved" id="kpi-solved" title="Filter to solved problems">
+            <span class="kpi-label">Solved</span>
+            <span class="kpi-value" id="kpi-solved-value">—</span>
+            <span class="kpi-sub" id="kpi-occ7d-sub">Occurrences (7d): —</span>
+          </button>
+        </div>
+
+        <div class="filter-panel" aria-label="Problem filters">
+          <div class="filter-row filter-row-primary">
+            <div class="project-control">
+              <label class="sr-only" for="filter-project">Project folder</label>
+              <select id="filter-project" class="select-input select-project">
+                <option value="">All project folders</option>
+              </select>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                id="btn-inspect-project"
+                disabled
+                title="Select a project folder to inspect details"
+              >
+                Inspect Project
+              </button>
+            </div>
+
+            <div class="pill-group" role="group" aria-label="Status filter">
+              <button type="button" class="pill-btn is-active" data-status="all">Open First (All)</button>
+              <button type="button" class="pill-btn" data-status="open">Open Only</button>
+              <button type="button" class="pill-btn" data-status="solved">Solved Only</button>
+            </div>
+
+            <div class="pill-group" role="group" aria-label="Kind filter">
+              <button type="button" class="pill-btn is-active" data-kind="all">All</button>
+              <button type="button" class="pill-btn" data-kind="error">Errors</button>
+              <button type="button" class="pill-btn" data-kind="silent_pattern">Silent Turn-Tax</button>
+              <button type="button" class="pill-btn" data-kind="manual">Manual</button>
+            </div>
+          </div>
+
+          <div class="filter-row filter-row-secondary">
+            <div class="search-wrap">
+              <label class="sr-only" for="filter-q">Search problems</label>
+              <input
+                type="search"
+                id="filter-q"
+                class="text-input search-input"
+                placeholder="Search title, category, file, or error text… ( / )"
+                autocomplete="off"
+              >
+            </div>
+
+            <div class="select-group">
+              <label class="sr-only" for="filter-surface">Surface</label>
+              <select id="filter-surface" class="select-input">
+                <option value="">All surfaces</option>
+                <option value="mcp">mcp</option>
+                <option value="cli">cli</option>
+              </select>
+
+              <label class="sr-only" for="filter-operation">Operation</label>
+              <select id="filter-operation" class="select-input">
+                <option value="">All operations</option>
+              </select>
+
+              <label class="sr-only" for="filter-agent">Agent</label>
+              <select id="filter-agent" class="select-input">
+                <option value="">All agents</option>
+              </select>
+
+              <label class="sr-only" for="filter-window">Time range</label>
+              <select id="filter-window" class="select-input">
+                <option value="all">All time</option>
+                <option value="24h">Last 24h</option>
+                <option value="7d">Last 7d</option>
+                <option value="30d">Last 30d</option>
+              </select>
+
+              <label class="sr-only" for="filter-sort">Sort order</label>
+              <select id="filter-sort" class="select-input">
+                <option value="open_first">Sort: Open First</option>
+                <option value="recurrence">Sort: Most Repeating</option>
+                <option value="wasted">Sort: Most Wasted Tokens</option>
+                <option value="recent">Sort: Most Recent</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="filter-row filter-row-toggles">
+            <label class="toggle-chip">
+              <input type="checkbox" id="toggle-regressed">
+              <span>Regressed only</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="toggle-repeating">
+              <span>Repeating only (≥ 2×)</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="toggle-hide-ephemeral" checked>
+              <span>Hide temp/ephemeral</span>
+            </label>
+
+            <span class="filter-meta" id="results-summary">Loading problems…</span>
+            <button type="button" class="btn btn-link btn-sm is-hidden" id="btn-reset-filters">
+              Reset filters
+            </button>
+          </div>
+        </div>
+
+        <div class="list-header" aria-hidden="true">
+          <span>Status</span>
+          <span>Problem / Category</span>
+          <span>Recurrence &amp; 7d</span>
+          <span>Impact</span>
+          <span>Projects</span>
+          <span class="align-right">Action</span>
+        </div>
+
+        <div id="problems-list" class="problems-list" aria-live="polite"></div>
+      </section>
+
+      <!-- TAB 2: Telemetry & Gain (Secondary Lazy-Loaded View) -->
+      <section id="panel-stats" class="tab-panel is-hidden" role="tabpanel" aria-labelledby="tab-stats">
+        <div class="stats-loading is-hidden" id="stats-loading">Loading telemetry &amp; gain summary…</div>
+        <div id="stats-content" class="stats-content">
+          <div class="kpi-strip" id="stats-kpi-strip"></div>
+
+          <div class="stats-grid">
+            <div class="card">
+              <div class="card-head">
+                <h2>Token Savings &amp; Operations</h2>
+                <span class="card-meta" id="stats-gain-meta"></span>
+              </div>
+              <div id="stats-gain-body" class="kv-grid"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>Hook Routing &amp; Fallbacks</h2>
+                <span class="card-meta" id="stats-routing-meta"></span>
+              </div>
+              <div id="stats-routing-body" class="kv-grid"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>Top Recurring Categories</h2>
+                <span class="card-meta">Click a category to filter</span>
+              </div>
+              <div id="stats-categories-body" class="bar-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>Unclassified Session Anomalies</h2>
+                <span class="card-meta" id="stats-anomalies-meta"></span>
+              </div>
+              <div id="stats-anomalies-body" class="anomaly-list"></div>
+            </div>
+          </div>
+
+          <div class="card stats-projects-card">
+            <div class="card-head">
+              <h2>Per-Project Summary</h2>
+              <span class="card-meta">Click any project row to jump to its filtered Problems view</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Project Folder</th>
+                    <th class="num">Open</th>
+                    <th class="num">Regressed</th>
+                    <th class="num">Solved</th>
+                    <th class="num">Ops</th>
+                    <th class="num">Errors</th>
+                    <th class="num">Net Saved Tokens</th>
+                  </tr>
+                </thead>
+                <tbody id="stats-projects-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Slide-Over Problem Detail Drawer -->
+  <div class="overlay is-hidden" id="drawer-backdrop" aria-hidden="true"></div>
+  <aside
+    class="drawer is-hidden"
+    id="problem-drawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="drawer-title"
+  >
+    <div class="drawer-header">
+      <div class="drawer-title-block">
+        <div class="drawer-badges" id="drawer-badges"></div>
+        <h2 id="drawer-title" class="drawer-title">Problem Details</h2>
+        <div class="drawer-subtitle" id="drawer-subtitle"></div>
+      </div>
+      <button type="button" class="btn btn-icon" id="drawer-close" aria-label="Close drawer">✕</button>
+    </div>
+
+    <div class="drawer-actions">
+      <button type="button" class="btn btn-primary btn-sm" id="btn-copy-brief">
+        Copy AI Repair Brief
+      </button>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-preview-brief">
+        Preview brief.md
+      </button>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-drawer-quick-toggle">
+        Mark Solved
+      </button>
+    </div>
+
+    <div class="drawer-body" id="drawer-body">
+      <div class="drawer-brief-preview is-hidden" id="brief-preview-wrap">
+        <div class="section-head">
+          <h3>AI Repair Brief (Markdown)</h3>
+          <span class="muted-text" id="brief-preview-status"></span>
+        </div>
+        <pre class="code-block" id="brief-preview-text"></pre>
+      </div>
+
+      <section class="drawer-section">
+        <h3>Summary</h3>
+        <div class="kv-grid" id="drawer-meta-grid"></div>
+      </section>
+
+      <section class="drawer-section triage-box">
+        <div class="section-head">
+          <h3>Triage &amp; Resolution</h3>
+          <span class="muted-text" id="triage-feedback"></span>
+        </div>
+        <form id="triage-form" class="triage-form">
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="triage-status">Status</label>
+              <select id="triage-status" class="select-input">
+                <option value="open">Open</option>
+                <option value="solved">Solved</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="triage-version">Fixed in Version</label>
+              <input type="text" id="triage-version" class="text-input" placeholder="e.g. 0.9.61">
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="triage-commit">Fixed Commit</label>
+            <input type="text" id="triage-commit" class="text-input mono" placeholder="e.g. a1b2c3d">
+          </div>
+          <div class="form-field">
+            <label for="triage-note">Resolution Note</label>
+            <textarea id="triage-note" class="textarea-input" rows="3" placeholder="Root cause, fix summary, or verification note…"></textarea>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary btn-sm" id="btn-save-triage">
+              Save Triage
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section class="drawer-section is-hidden" id="drawer-replay-section">
+        <div class="section-head">
+          <h3>Mini Turn Replay</h3>
+          <span class="muted-text">Cause-and-effect sequence</span>
+        </div>
+        <div id="drawer-replay-list" class="replay-list"></div>
+      </section>
+
+      <section class="drawer-section">
+        <div class="section-head">
+          <h3>Affected Files</h3>
+          <span class="muted-text" id="drawer-files-count"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table compact">
+            <thead>
+              <tr>
+                <th>File Path</th>
+                <th class="num">Count</th>
+              </tr>
+            </thead>
+            <tbody id="drawer-files-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="drawer-section">
+        <div class="section-head">
+          <h3>Occurrence History</h3>
+          <span class="muted-text" id="drawer-occ-count"></span>
+        </div>
+        <div id="drawer-occurrences-list" class="occurrences-list"></div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- Project Detail Modal -->
+  <div class="modal-overlay is-hidden" id="project-modal" role="dialog" aria-modal="true" aria-labelledby="project-modal-title">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="project-modal-title">Project Detail</h2>
+          <div class="muted-text mono" id="project-modal-root"></div>
+        </div>
+        <button type="button" class="btn btn-icon" id="project-modal-close" aria-label="Close project detail">✕</button>
+      </div>
+      <div class="modal-body" id="project-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- + Log Problem Modal -->
+  <div class="modal-overlay is-hidden" id="manual-modal" role="dialog" aria-modal="true" aria-labelledby="manual-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="manual-modal-title">Log Manual Problem</h2>
+          <div class="muted-text">Track a recurring issue or hypothesis alongside auto-detected problems</div>
+        </div>
+        <button type="button" class="btn btn-icon" id="manual-modal-close" aria-label="Close modal">✕</button>
+      </div>
+      <form id="manual-form" class="modal-body manual-form">
+        <div class="banner banner-error is-hidden" id="manual-error" role="alert"></div>
+
+        <div class="form-field">
+          <label for="manual-title">Title <span class="req">*</span></label>
+          <input type="text" id="manual-title" class="text-input" required placeholder="Short, scannable problem title">
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="manual-project">Project Folder</label>
+            <input type="text" id="manual-project" class="text-input mono" list="known-projects-list" placeholder="/home/user/dev/project">
+            <datalist id="known-projects-list"></datalist>
+          </div>
+          <div class="form-field">
+            <label for="manual-category">Category</label>
+            <input type="text" id="manual-category" class="text-input" list="known-categories-list" placeholder="e.g. splice_mismatch">
+            <datalist id="known-categories-list">
+              <option value="manual"></option>
+              <option value="splice_mismatch"></option>
+              <option value="malformed_hunk"></option>
+              <option value="mcp_output_spill"></option>
+              <option value="aice_to_native_reread"></option>
+              <option value="silent_token_bloat"></option>
+              <option value="hook_fallback_spike"></option>
+              <option value="symbol_not_found"></option>
+            </datalist>
+          </div>
+        </div>
+
+        <div class="form-row-3">
+          <div class="form-field">
+            <label for="manual-file">File Path</label>
+            <input type="text" id="manual-file" class="text-input mono" placeholder="src/main.rs">
+          </div>
+          <div class="form-field">
+            <label for="manual-operation">Operation</label>
+            <select id="manual-operation" class="select-input">
+              <option value="read">read</option>
+              <option value="splice">splice</option>
+              <option value="context">context</option>
+              <option value="search">search</option>
+              <option value="outline">outline</option>
+              <option value="other">other</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="manual-surface">Surface</label>
+            <select id="manual-surface" class="select-input">
+              <option value="mcp">mcp</option>
+              <option value="cli">cli</option>
+              <option value="manual">manual</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="manual-description">Description</label>
+          <textarea id="manual-description" class="textarea-input" rows="4" placeholder="What happened, how to reproduce, and any extra context…"></textarea>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="manual-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="manual-submit">Create Problem</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-root" id="toast-root" aria-live="polite" aria-atomic="true"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
