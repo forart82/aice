@@ -246,7 +246,12 @@
           <div class="card stats-projects-card">
             <div class="card-head">
               <h2>Per-Project Summary</h2>
-              <span class="card-meta">Click any project row to jump to its filtered Problems view</span>
+              <div class="card-head-actions">
+                <span class="card-meta" id="stats-projects-meta">Click any project row to jump to its filtered Problems view</span>
+                <button type="button" class="btn btn-secondary btn-sm is-hidden" id="btn-stats-show-all-projects">
+                  Show all projects
+                </button>
+              </div>
             </div>
             <div class="table-wrap">
               <table class="data-table">
@@ -256,8 +261,8 @@
                     <th class="num">Open</th>
                     <th class="num">Regressed</th>
                     <th class="num">Solved</th>
-                    <th class="num">Ops</th>
-                    <th class="num">Errors</th>
+                    <th class="num">Calls</th>
+                    <th class="num">Occurrences</th>
                     <th class="num">Net Saved Tokens</th>
                   </tr>
                 </thead>

@@ -186,7 +186,7 @@ def run_browser_suite(
             page.wait_for_timeout(300)
 
             page.keyboard.press("Escape")
-            page.wait_for_selector("#problem-drawer.is-hidden", timeout=4000)
+            page.wait_for_selector("#problem-drawer.is-hidden", state="attached", timeout=4000)
 
         # 4. Project Detail Modal check (if any project option exists)
         proj_options = page.locator("#filter-project option")
@@ -206,7 +206,7 @@ def run_browser_suite(
                 page.screenshot(path=str(shot_proj), full_page=False)
                 saved.append(shot_proj)
                 page.keyboard.press("Escape")
-                page.wait_for_selector("#project-modal.is-hidden", timeout=4000)
+                page.wait_for_selector("#project-modal.is-hidden", state="attached", timeout=4000)
                 page.locator("#filter-project").select_option("")
                 page.wait_for_timeout(250)
 
@@ -215,9 +215,17 @@ def run_browser_suite(
         page.wait_for_selector("#panel-stats:not(.is-hidden)", timeout=5000)
         page.wait_for_selector("#stats-content:not(.is-hidden)", timeout=15000)
         assert "tab=stats" in page.url, f"Expected tab=stats in URL, got {page.url}"
+        kpi_text = page.locator("#stats-kpi-strip").text_content() or ""
+        gain_text = page.locator("#stats-gain-body").text_content() or ""
+        if "32,009" in gain_text:
+            assert "Net End-to-End Saved" in kpi_text, "Expected updated KPI label 'Net End-to-End Saved'"
+            assert "TotalOperations0" not in kpi_text.replace(" ", ""), "Stats KPI strip showed 0 despite non-zero gain!"
         shot3 = screenshots_dir / "monitor_stats_1440x900.png"
         page.screenshot(path=str(shot3), full_page=False)
         saved.append(shot3)
+        shot3_full = screenshots_dir / "monitor_stats_full_1440x900.png"
+        page.screenshot(path=str(shot3_full), full_page=True)
+        saved.append(shot3_full)
 
         # Return to Problems tab via project row click if available
         proj_rows = page.locator("#stats-projects-tbody tr.is-clickable")
@@ -231,22 +239,29 @@ def run_browser_suite(
             page.locator("#tab-problems").click()
             page.wait_for_selector("#panel-problems:not(.is-hidden)", timeout=5000)
 
-        # 5b. If any silent turn-tax problem exists, open its drawer for visual proof
+        # 5b. If any silent turn-tax problem exists, prefer spill_recovery_turn to prove Mini Turn Replay visually
         page.locator('[data-kind="silent_pattern"]').click()
         page.wait_for_timeout(300)
-        silent_rows = page.locator(".problem-row")
-        if silent_rows.count() > 0:
-            silent_rows.first.click()
+        spill_row = page.locator(".problem-row", has_text="spill_recovery_turn")
+        target_silent = spill_row.first if spill_row.count() > 0 else page.locator(".problem-row").first
+        if page.locator(".problem-row").count() > 0:
+            target_silent.click()
             page.wait_for_selector("#problem-drawer:not(.is-hidden)", timeout=8000)
             page.wait_for_function(
                 "() => !document.getElementById('drawer-title').textContent.includes('Loading')",
                 timeout=8000,
             )
+            page.wait_for_timeout(200)
+            if spill_row.count() > 0:
+                replay_el = page.locator("#drawer-replay-section")
+                if "is-hidden" not in (replay_el.get_attribute("class") or ""):
+                    replay_el.scroll_into_view_if_needed()
+                    page.wait_for_timeout(150)
             shot_silent = screenshots_dir / "monitor_silent_drawer_1440x900.png"
             page.screenshot(path=str(shot_silent), full_page=False)
             saved.append(shot_silent)
             page.keyboard.press("Escape")
-            page.wait_for_selector("#problem-drawer.is-hidden", timeout=4000)
+            page.wait_for_selector("#problem-drawer.is-hidden", state="attached", timeout=4000)
         page.locator('[data-kind="all"]').click()
         page.wait_for_timeout(250)
 
@@ -301,7 +316,7 @@ def run_browser_suite(
             page.screenshot(path=str(shot_xss), full_page=False)
             saved.append(shot_xss)
             page.keyboard.press("Escape")
-            page.wait_for_selector("#problem-drawer.is-hidden", timeout=4000)
+            page.wait_for_selector("#problem-drawer.is-hidden", state="attached", timeout=4000)
 
         # 7. Narrow viewport 900x900 check
         page.set_viewport_size({"width": 900, "height": 900})
