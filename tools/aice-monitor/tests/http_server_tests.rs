@@ -399,6 +399,38 @@ fn end_to_end_problems_crud_regression_projects_and_stats() {
     assert!(stats_obj.get("topCategories").is_some());
     assert!(stats_obj.get("anomalies").is_some());
     assert!(stats_obj.get("projects").is_some());
+
+    // Verify consistent hide_ephemeral=true default on /api/projects and /api/stats,
+    // and ?hide_ephemeral=0 includes /tmp/ephemeral-proj.
+    let (_, _, proj_default) = srv.request("GET", "/api/projects", &[], "");
+    let (_, _, proj_all) = srv.request("GET", "/api/projects?hide_ephemeral=0", &[], "");
+    assert!(!proj_default.contains("/tmp/ephemeral-proj"));
+    assert!(proj_all.contains("/tmp/ephemeral-proj"));
+
+    let (_, _, stats_all) = srv.request("GET", "/api/stats?hide_ephemeral=0", &[], "");
+    let stats_def_projects = stats_obj
+        .get("projects")
+        .and_then(JsonValue::as_array)
+        .unwrap();
+    let stats_all_json = parse_json(&stats_all).unwrap();
+    let stats_all_projects = stats_all_json
+        .as_object()
+        .unwrap()
+        .get("projects")
+        .and_then(JsonValue::as_array)
+        .unwrap();
+    assert!(
+        !stats_def_projects
+            .iter()
+            .any(|p| p.as_object().and_then(|o| o.get("projectRoot")).and_then(JsonValue::as_str) == Some("/tmp/ephemeral-proj")),
+        "default /api/stats projects must hide ephemeral"
+    );
+    assert!(
+        stats_all_projects
+            .iter()
+            .any(|p| p.as_object().and_then(|o| o.get("projectRoot")).and_then(JsonValue::as_str) == Some("/tmp/ephemeral-proj")),
+        "/api/stats?hide_ephemeral=0 projects must include ephemeral"
+    );
 }
 
 #[test]
@@ -416,15 +448,42 @@ fn real_live_telemetry_snapshot_read_only_smoke() {
         let _ = fs::copy(live_dir.join("routing.jsonl"), srv.dir.join("routing.jsonl"));
     }
 
+    // Cold prime
     let (code, _, problems_body) = srv.request("GET", "/api/problems?hide_ephemeral=0&window=all", &[], "");
     assert_eq!(code, 200);
     let parsed = parse_json(&problems_body).unwrap();
     let arr = parsed.as_object().unwrap().get("problems").and_then(JsonValue::as_array).unwrap();
     assert!(!arr.is_empty(), "live telemetry snapshot should yield grouped problems");
 
+    // Warm single-request latency (< 500ms) & 4 parallel requests (< 1500ms total)
+    let t0 = std::time::Instant::now();
     let (st_code, _, st_body) = srv.request("GET", "/api/stats", &[], "");
+    let warm_stats_ms = t0.elapsed().as_millis();
     assert_eq!(st_code, 200);
     assert!(parse_json(&st_body).is_ok());
+    assert!(warm_stats_ms < 500, "warm /api/stats took {warm_stats_ms}ms (expected < 500ms)");
+
+    let t_par = std::time::Instant::now();
+    let addr = srv.addr.clone();
+    let par_handles: Vec<_> = (0..4)
+        .map(|i| {
+            let addr = addr.clone();
+            let path = if i % 2 == 0 { "/api/problems" } else { "/api/stats" };
+            thread::spawn(move || {
+                let mut stream = TcpStream::connect(&addr).unwrap();
+                let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+                stream.write_all(req.as_bytes()).unwrap();
+                let mut buf = String::new();
+                stream.read_to_string(&mut buf).unwrap();
+                assert!(buf.starts_with("HTTP/1.1 200 OK"), "{path} failed");
+            })
+        })
+        .collect();
+    for h in par_handles {
+        h.join().unwrap();
+    }
+    let par_ms = t_par.elapsed().as_millis();
+    assert!(par_ms < 1500, "4 parallel warm reads took {par_ms}ms (expected < 1500ms)");
 
     let (pr_code, _, pr_body) = srv.request("GET", "/api/projects", &[], "");
     assert_eq!(pr_code, 200);
