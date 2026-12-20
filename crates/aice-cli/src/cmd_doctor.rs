@@ -13,7 +13,9 @@ pub use crate::cmd_doctor_checks::{
 };
 use crate::cmd_doctor_checks::{check_mcp_smoke, check_workspace_config};
 use crate::cmd_doctor_hooks::{check_telemetry_ledger, inspect_wired_hook_warnings};
-use crate::cmd_doctor_rules::check_agents_rules;
+use crate::cmd_doctor_rules::{
+    GEMINI_CONFLICT_FIX, GEMINI_CONFLICT_SUMMARY, check_agents_rules, check_global_gemini_conflict,
+};
 
 pub(crate) const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -136,6 +138,7 @@ fn check_agent_setup() -> DoctorCheck {
     let stale: Vec<&str> = res.agents.iter().filter(|a| a.prompt_configured && a.rules_up_to_date == Some(false)).map(|a| a.id.as_str()).collect();
     let no_card: Vec<&str> = res.agents.iter().filter(|a| a.id.as_str() == "agy" && a.binary_detected && !a.prompt_configured).map(|a| a.id.as_str()).collect();
     let hook_warns = inspect_wired_hook_warnings(&res);
+    let gemini_conflict = check_global_gemini_conflict(&res.home_dir);
     let mut warn_parts = Vec::new();
     let mut details = Vec::new();
     let mut fixes = Vec::new();
@@ -148,6 +151,11 @@ fn check_agent_setup() -> DoctorCheck {
         warn_parts.push("global ~/.gemini/GEMINI.md AICE card missing: agy".to_string());
         details.push("missing global GEMINI.md card: agy".to_string());
         fixes.push("aice agents setup");
+    }
+    if let Some(detail) = gemini_conflict {
+        warn_parts.push(GEMINI_CONFLICT_SUMMARY.to_string());
+        details.push(detail);
+        fixes.push(GEMINI_CONFLICT_FIX);
     }
     if !stale.is_empty() {
         warn_parts.push(format!("outdated rules: {}", stale.join(", ")));

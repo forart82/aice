@@ -956,13 +956,15 @@ fn mcp_inline_size_advisory_appends_only_on_large_non_json_mcp_reads_with_zero_d
     let small_txt = resp_text(&msgs[0]);
     assert!(!small_txt.contains("// [aice-tip]"), "small MCP read must not emit tip: {small_txt}");
 
-    // Step 22_01 / Rule 11: explicit single-file slice >9KB delivers all lines (zero data loss) + >9KB advisory tip.
+    // Step 26 / Rule 11: explicit single-file slice >8.8KB on MCP MUST obey the hard 8,800 B cap
+    // with an authentic disk-line continuation cursor and NO misleading `[aice-tip]` footer.
     let large_txt = resp_text(&msgs[1]);
+    assert!(large_txt.len() <= 8_800, "explicit single-file MCP slice bypassed 8,800 B cap: {}B", large_txt.len());
     assert!(large_txt.contains("record_000:"), "first line missing");
-    assert!(large_txt.contains("record_199:"), "last line missing (zero data loss violated)");
+    assert!(large_txt.contains("next: src/large.txt:L"), "missing continuation cursor:\n{large_txt}");
     assert!(
-        large_txt.contains("// [aice-tip] >9KB output may spill to output.txt"),
-        "expected >9KB MCP inline advisory footer"
+        !large_txt.contains("// [aice-tip]") && !large_txt.contains("split 5+ targets"),
+        "misleading single-file tip leaked into MCP output:\n{large_txt}"
     );
 
     // Audit B2 / Rule 11: bare un-sliced single-file MCP read >8.8KB MUST stay capped <= 8,800 B with continuation cursor.

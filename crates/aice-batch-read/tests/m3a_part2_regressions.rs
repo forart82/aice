@@ -280,7 +280,7 @@ fn d3_inline_cap_next_offsets_are_exact_across_slices_symbols_and_headers() {
     ws.write("src/engine_long_module.rs", &src);
     ws.write("src/tiny_companion.rs", "pub fn tiny() -> i32 { 1 }\n");
 
-    // 1. Multi-file batch with explicit :L20-L300 slice capped at MCP inline budget (Step 22_01: single-file explicit is exempt)
+    // 1. Multi-file batch with explicit :L20-L300 slice capped at MCP inline budget (Step 26: single-file explicit MCP is also capped)
     let p1 = ws.read(base_read(vec!["src/engine_long_module.rs:L20-L300", "src/tiny_companion.rs"]), OutputSurface::Mcp);
     assert_eq!(p1.exit_code, 0, "{}", p1.stderr_output);
     assert!(p1.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET);

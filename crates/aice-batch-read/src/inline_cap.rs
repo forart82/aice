@@ -15,16 +15,14 @@ pub(crate) fn resolve_inline_cap(
     op: &ReadOp,
     cand_count: usize,
     has_explicit_selectors: bool,
-    single_explicit_slice: bool,
 ) -> Option<usize> {
     if op.raw || op.json || op.max_tokens.is_some() {
         return None;
     }
-    // A single-file read with exactly ONE explicit `:Lstart-Lend` / `:Symbol` selector is exempt (the
-    // agent asked for exactly that slice); every other MCP read (bare single-file >8.8KB, multi-file,
-    // multi-slice, `full:true`) obeys the hard 8,800 B cap so host caps never spill to output.txt.
-    let exempt = cand_count == 1 && single_explicit_slice && !op.full;
-    if surface == OutputSurface::Mcp && !exempt {
+    // Enforce the hard 8,800 B zero-spill cap unconditionally on all non-JSON MCP reads
+    // (including single explicit `:Lstart-Lend` and `:Symbol` slices). CLI keeps its
+    // explicit-selector exemption so users can intentionally print full slices locally.
+    if surface == OutputSurface::Mcp {
         Some(DEFAULT_MCP_MULTI_BYTE_BUDGET)
     } else if (2..=3).contains(&cand_count) && !has_explicit_selectors {
         Some(DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET)
