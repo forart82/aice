@@ -91,11 +91,18 @@ cmd_install() {
   printf 'building aice-monitor (release)...\n'
   cargo build --release --manifest-path "${MANIFEST_PATH}"
 
-  local built_bin="${SCRIPT_DIR}/target/release/aice-monitor"
-  if [[ ! -x "${built_bin}" ]]; then
-    built_bin="${REPO_ROOT}/target/release/aice-monitor"
-  fi
-  [[ -x "${built_bin}" ]] || die "built binary not found at expected target/release/aice-monitor"
+  local built_bin=""
+  local candidate
+  for candidate in \
+    "${CARGO_TARGET_DIR:+${CARGO_TARGET_DIR}/release/aice-monitor}" \
+    "${SCRIPT_DIR}/target/release/aice-monitor" \
+    "${REPO_ROOT}/target/release/aice-monitor"; do
+    if [[ -n "${candidate}" && -x "${candidate}" ]]; then
+      built_bin="${candidate}"
+      break
+    fi
+  done
+  [[ -n "${built_bin}" && -x "${built_bin}" ]] || die "built binary not found at CARGO_TARGET_DIR or target/release/aice-monitor"
 
   mkdir -p "${BIN_DIR}" "${UNIT_DIR}"
 
