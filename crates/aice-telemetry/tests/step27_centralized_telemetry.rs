@@ -399,9 +399,38 @@ fn claude_codex_transcripts_anomalies_and_cache_refresh() {
     assert!(cats.contains(&"session_anomaly"), "got {cats:?}");
     assert!(l1.problems.iter().find(|p| p.category == "duplicate_file_read").unwrap().occurrences >= 1);
 
-    // Cache reuse + change detection on file update
+    // Blocker 2 regression test: pat:session_anomaly must have deterministic timestamp & stay Solved across reloads
+    let an_prob = l1.problems.iter().find(|p| p.category == "session_anomaly").unwrap().clone();
+    thread::sleep(std::time::Duration::from_millis(15));
+    let snap1b = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
+    let an_prob_b = get_problem_detail(&snap1b, &an_prob.id).expect("an detail").summary;
+    assert_eq!(an_prob_b.last_seen_ms, an_prob.last_seen_ms, "session_anomaly lastSeenMs must not drift on reload");
+    let solved_an = patch_problem_state(
+        &mut cache,
+        Some(&dir),
+        Some(&tr),
+        &an_prob.id,
+        &ProblemStatePatch { status: Some(ProblemStatus::Solved), fixed_in_version: Some("0.9.60".into()), ..Default::default() },
+    )
+    .expect("solve session_anomaly");
+    assert_eq!(solved_an.status, ProblemStatus::Solved);
+    assert!(!solved_an.regressed, "session_anomaly must stay Solved on immediate reload");
+    let snap1c = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
+    assert_eq!(get_problem_detail(&snap1c, &an_prob.id).unwrap().summary.status, ProblemStatus::Solved);
+
+    // High 5 regression test: antigravity-cli worktrees must be classified as ephemeral
+    assert!(aice_telemetry::env::is_ephemeral_path(std::path::Path::new(
+        "/home/forart/.gemini/antigravity-cli/worktrees/abc/swarm-foo-123"
+    )));
+    assert!(aice_telemetry::env::is_ephemeral_path(std::path::Path::new(
+        "/home/forart/dev/repo/worktrees/feature-x"
+    )));
+
+    // Cache reuse + change detection on file update (an_prob remains Solved)
     let snap2 = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
-    assert_eq!(query_problems(&snap2, &ProblemFilter { hide_ephemeral: false, ..Default::default() }).counts, l1.counts);
+    let c2 = query_problems(&snap2, &ProblemFilter { hide_ephemeral: false, ..Default::default() }).counts;
+    assert_eq!(c2.open, l1.counts.open - 1);
+    assert_eq!(c2.solved, 1);
     fs::write(
         dir.join("gains.jsonl"),
         format!(
@@ -411,7 +440,7 @@ fn claude_codex_transcripts_anomalies_and_cache_refresh() {
     )
     .unwrap();
     let snap3 = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
-    assert_eq!(query_problems(&snap3, &ProblemFilter { hide_ephemeral: false, ..Default::default() }).counts.open, l1.counts.open + 1);
+    assert_eq!(query_problems(&snap3, &ProblemFilter { hide_ephemeral: false, ..Default::default() }).counts.open, l1.counts.open);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -428,8 +457,23 @@ fn real_live_telemetry_snapshot_smoke_readonly() {
     fs::create_dir_all(&tr).unwrap();
     let mut cache = CentralTelemetryCache::default();
     let snap = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
-    let list = query_problems(&snap, &ProblemFilter::default());
+    let t0 = std::time::Instant::now();
+    let snap_warm = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
+    let warm_ms = t0.elapsed().as_millis();
+    assert!(warm_ms < 50, "warm cached snapshot must be < 50ms, took {warm_ms}ms");
+    let list = query_problems(&snap_warm, &ProblemFilter::default());
     assert!(list.counts.open > 0);
+    let pre_write_clusters: Vec<_> = list
+        .problems
+        .iter()
+        .filter(|p| p.category == "Pre-write syntax validation rejection")
+        .collect();
+    assert!(
+        pre_write_clusters.len() <= 2,
+        "Pre-write syntax errors must collapse cleanly, got {} clusters: {:?}",
+        pre_write_clusters.len(),
+        pre_write_clusters.iter().map(|p| (&p.title, p.occurrences)).collect::<Vec<_>>()
+    );
     assert!(parse_json(&problems_list_to_json(&list)).is_ok());
     assert!(parse_json(&build_central_stats_json(&snap, true)).is_ok());
     let _ = fs::remove_dir_all(&dir);
