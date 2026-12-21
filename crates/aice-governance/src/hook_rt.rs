@@ -240,9 +240,20 @@ pub fn format_hook_output_json(outcome: &HookOutcome) -> String {
         }
         HookDecision::Deny { mode, tool_label } => {
             let hint = match mode {
-                AiceSurfaceMode::Mcp => format!("AICE enabled (mode=mcp): Use aice_read/aice_splice instead of {tool_label}."),
-                AiceSurfaceMode::Both => format!("AICE enabled (mode=both): Use aice read/splice or aice_read/aice_splice instead of {tool_label}."),
-                AiceSurfaceMode::Cli => format!("AICE enabled (mode=cli): Use aice read/splice instead of {tool_label}."),
+                AiceSurfaceMode::Mcp => format!(
+                    "AICE enabled (mode=mcp): Use aice_read/aice_splice instead of {tool_label}. \
+                     MCP: aice_read({{paths:[\"f:outline\"]}} | {{path:\"f\",lines:\"1-80\"}} | {{search:\"pat\"}}), \
+                     aice_splice({{code:\"=== f ===\\n<<<\\nold\\n===\\nnew\\n>>>\"}})."
+                ),
+                AiceSurfaceMode::Both => format!(
+                    "AICE enabled (mode=both): Use aice read/splice or aice_read/aice_splice instead of {tool_label}. \
+                     CLI: aice read f[:outline|:sym|:L1-L80], aice search pat [dir], aice splice << 'EOF' (=== f === / <<< old === new >>>); \
+                     MCP: aice_read({{path:\"f\",lines:\"1-80\"}} | {{search:\"pat\"}}), aice_splice({{code:\"=== f ===\\n<<<\\nold\\n===\\nnew\\n>>>\"}})."
+                ),
+                AiceSurfaceMode::Cli => format!(
+                    "AICE enabled (mode=cli): Use aice read/splice instead of {tool_label}. \
+                     CLI: aice read f[:outline|:sym|:L1-L80], aice search pat [dir], aice splice << 'EOF' (=== f === / <<< old === new >>>)."
+                ),
             };
             if outcome.is_agy {
                 let mut m = BTreeMap::new();

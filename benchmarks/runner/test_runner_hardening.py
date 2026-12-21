@@ -4141,6 +4141,362 @@ class RunnerHardeningTests(unittest.TestCase):
             md_clean = report.generate_report(raw_clean, {"model": "test", "git_commit": "abc", "git_dirty": False, "aice_binary_sha256": "deadbeef"}, res_dir / "CLEAN.md")
             self.assertNotIn("AICE MCP Output Spill Alert", md_clean)
 
+    # ---- Step 28_02: McpStateGuard hooks.json restore, sandbox isolation & loud aice_cli_spills ----
+    def test_guard_snapshots_isolates_and_restores_hooks_json_byte_exact(self) -> None:
+        import hashlib  # noqa: PLC0415
+        import stat  # noqa: PLC0415
+
+        orig_hooks = (
+            json.dumps(
+                {
+                    "aice-guard": {
+                        "PreToolUse": [
+                            {
+                                "matcher": ".*",
+                                "hooks": [{"type": "command", "command": "aice agents hook --hook=active", "timeout": 5}],
+                            }
+                        ]
+                    },
+                    "rtk-token-optimizer": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "run_command",
+                                "hooks": [{"type": "command", "command": "rtk-agy-hook", "timeout": 5}],
+                            }
+                        ]
+                    },
+                    "view-file-guard": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "view_file",
+                                "hooks": [{"type": "command", "command": "view-file-guard", "timeout": 5}],
+                            }
+                        ]
+                    },
+                },
+                indent=2,
+            ).encode("utf-8")
+            + b"\n"
+        )
+        orig_sha = hashlib.sha256(orig_hooks).hexdigest()
+
+        for raise_exc in (False, True):
+            with tempfile.TemporaryDirectory(prefix="aice_s28_hooks_guard_") as td:
+                home = Path(td) / "home"
+                self._make_host(home)
+                hooks_p = home / ".gemini" / "config" / "hooks.json"
+                hooks_p.write_bytes(orig_hooks)
+                hooks_p.chmod(0o600)
+                before = self._fingerprint(home)
+                try:
+                    with self._guard(home, td) as guard:
+                        self.assertIn(hooks_p, guard._global_files)
+                        # Isolation strips aice-guard while keeping unrelated hooks intact
+                        cur = json.loads(hooks_p.read_text(encoding="utf-8"))
+                        self.assertNotIn("aice-guard", cur)
+                        self.assertIn("rtk-token-optimizer", cur)
+                        self.assertIn("view-file-guard", cur)
+                        self.assertEqual(stat.S_IMODE(hooks_p.stat().st_mode), 0o600)
+                        # Simulate external mutation (e.g. agents setup) during run
+                        hooks_p.write_bytes(b'{"mutated": true}\n')
+                        hooks_p.chmod(0o644)
+                        if raise_exc:
+                            raise RuntimeError("boom_hooks")
+                except RuntimeError:
+                    self.assertTrue(raise_exc)
+                self.assertEqual(hashlib.sha256(hooks_p.read_bytes()).hexdigest(), orig_sha)
+                self.assertEqual(stat.S_IMODE(hooks_p.stat().st_mode), 0o600)
+                self.assertEqual(self._fingerprint(home), before, f"raise_exc={raise_exc}")
+
+        # Negative: when hooks.json did NOT exist before, creating it mid-run must remove it on exit
+        with tempfile.TemporaryDirectory(prefix="aice_s28_hooks_absent_") as td:
+            home = Path(td) / "home"
+            self._make_host(home)
+            hooks_p = home / ".gemini" / "config" / "hooks.json"
+            self.assertFalse(hooks_p.exists())
+            with self._guard(home, td):
+                hooks_p.write_text('{"aice-guard": {}}\n', encoding="utf-8")
+            self.assertFalse(hooks_p.exists())
+
+    def test_guard_respects_sandbox_env_vars_and_warns_or_blocks_live_home(self) -> None:
+        import io  # noqa: PLC0415
+        import os  # noqa: PLC0415
+        from contextlib import redirect_stderr  # noqa: PLC0415
+        from unittest.mock import patch  # noqa: PLC0415
+        import arms  # noqa: PLC0415
+
+        class _NoopAgyGuard(arms.McpStateGuard):
+            def _query_aice_enabled(self) -> bool:
+                return False
+
+            def _apply_aice_mcp(self, enabled: bool) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory(prefix="aice_s28_sandbox_") as td:
+            root = Path(td)
+            fake_live_home = root / "live_home"
+            sandbox_agent_home = root / "sb_agent"
+            sandbox_app_dir = root / "sb_app" / ".gemini" / "antigravity-cli"
+            self._make_host(fake_live_home)
+            self._make_host(sandbox_agent_home)
+            self._make_host(root / "sb_app")
+            live_before = self._fingerprint(fake_live_home)
+
+            # 1. AICE_AGENT_HOME redirects McpStateGuard away from live $HOME/.gemini
+            with patch.object(Path, "home", return_value=fake_live_home), patch.dict(
+                os.environ,
+                {"AICE_AGENT_HOME": str(sandbox_agent_home)},
+                clear=False,
+            ):
+                os.environ.pop("ANTIGRAVITY_APP_DATA_DIR", None)
+                err_buf = io.StringIO()
+                with redirect_stderr(err_buf):
+                    with _NoopAgyGuard(
+                        lock_path=root / "sb1.lock", isolate_global_rules=True
+                    ) as g:
+                        self.assertTrue(g._sandboxed)
+                        self.assertFalse(g._mutating_live_home)
+                        self.assertEqual(g._gemini_home, sandbox_agent_home / ".gemini")
+                        self.assertIsNone(g.isolation_warning)
+                self.assertEqual(self._fingerprint(fake_live_home), live_before)
+                self.assertEqual(err_buf.getvalue(), "")
+
+            # 2. ANTIGRAVITY_APP_DATA_DIR redirects without AICE_AGENT_HOME
+            with patch.object(Path, "home", return_value=fake_live_home), patch.dict(
+                os.environ,
+                {"ANTIGRAVITY_APP_DATA_DIR": str(sandbox_app_dir)},
+                clear=False,
+            ):
+                os.environ.pop("AICE_AGENT_HOME", None)
+                with _NoopAgyGuard(
+                    lock_path=root / "sb2.lock", isolate_global_rules=True
+                ) as g:
+                    self.assertTrue(g._sandboxed)
+                    self.assertFalse(g._mutating_live_home)
+                    self.assertEqual(g._gemini_home, root / "sb_app" / ".gemini")
+                    self.assertEqual(g._mcp_schema_dir, sandbox_app_dir / "mcp" / "aice")
+                self.assertEqual(self._fingerprint(fake_live_home), live_before)
+
+            # 3. No sandbox env vars -> mutating live home emits explicit warning AND restores byte-exact
+            with patch.object(Path, "home", return_value=fake_live_home), patch.dict(
+                os.environ, {}, clear=False
+            ):
+                os.environ.pop("AICE_AGENT_HOME", None)
+                os.environ.pop("ANTIGRAVITY_APP_DATA_DIR", None)
+                os.environ.pop("AICE_BENCH_REQUIRE_SANDBOX", None)
+                err_buf = io.StringIO()
+                with redirect_stderr(err_buf):
+                    with _NoopAgyGuard(
+                        lock_path=root / "live.lock", isolate_global_rules=True
+                    ) as g:
+                        self.assertFalse(g._sandboxed)
+                        self.assertTrue(g._mutating_live_home)
+                        self.assertIsNotNone(g.isolation_warning)
+                self.assertIn("McpStateGuard WARNING", err_buf.getvalue())
+                self.assertIn("hooks.json", err_buf.getvalue())
+                self.assertEqual(self._fingerprint(fake_live_home), live_before)
+
+            # 4. AICE_BENCH_REQUIRE_SANDBOX=1 refuses to mutate live $HOME/.gemini
+            with patch.object(Path, "home", return_value=fake_live_home), patch.dict(
+                os.environ, {"AICE_BENCH_REQUIRE_SANDBOX": "1"}, clear=False
+            ):
+                os.environ.pop("AICE_AGENT_HOME", None)
+                os.environ.pop("ANTIGRAVITY_APP_DATA_DIR", None)
+                with self.assertRaisesRegex(RuntimeError, "refusing to mutate live"):
+                    with _NoopAgyGuard(
+                        lock_path=root / "block.lock", isolate_global_rules=True
+                    ):
+                        pass
+                self.assertEqual(self._fingerprint(fake_live_home), live_before)
+
+    def test_aice_cli_spills_counted_and_surfaced_loudly_in_driver_and_triage(self) -> None:
+        import io  # noqa: PLC0415
+        from contextlib import redirect_stdout  # noqa: PLC0415
+
+        import config  # noqa: PLC0415
+        import gemini_driver  # noqa: PLC0415
+        import triage  # noqa: PLC0415
+
+        self.assertEqual(config.CLI_SPILL_BYTE_LIMIT, 9_600)
+
+        with tempfile.TemporaryDirectory(prefix="aice_s28_cli_spill_") as td:
+            root = Path(td)
+            audit_log = root / "audit.jsonl"
+            audit_log.write_text(
+                json.dumps({
+                    "tool": "run_command",
+                    "hook_routed": True,
+                    "command": "cat src/huge.rs",
+                    "rewritten_command": "AICE_HOOK_ROUTED=1 aice read src/huge.rs",
+                }) + "\n",
+                encoding="utf-8",
+            )
+
+            # Boundary & negative controls:
+            # - aice read at exact 9,600 B -> 0 spills
+            # - unrelated cargo test at 15,000 B -> 0 aice_cli_spills
+            # - hook-denied aice read -> 0 aice_cli_spills
+            clean_stream = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "aice read src/exact.rs"},
+                            "output": "a" * 9_600,
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "cargo test"},
+                            "output": "z" * 15_000,
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "ERROR",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "aice read src/x.rs"},
+                            "output": "output.txt",
+                            "error": {"message": "tool call denied by pre-tool hook"},
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "result",
+                    "result": {
+                        "status": "SUCCESS",
+                        "conversation_id": "33333333-3333-4333-8333-333333333333",
+                        "usage": {"input_tokens": 10, "cache_read_tokens": 0, "output_tokens": 2},
+                    },
+                }),
+            ]
+            empty_audit = root / "empty.jsonl"
+            empty_audit.write_text("", encoding="utf-8")
+            clean_parsed = gemini_driver.parse_stream_and_audit(
+                clean_stream, "gemini_aice_cli", empty_audit, 0, 0
+            )
+            self.assertEqual(clean_parsed["turns_and_tools"]["aice_cli_spills"], 0)
+            self.assertEqual(clean_parsed["turns_and_tools"]["aice_cli_output_txt_spills"], 0)
+
+            # Real CLI spills:
+            # 1) direct aice read 9,601 B (> 9,600 B)
+            # 2) direct aice search with output.txt truncation banner
+            # 3) hook-routed cat -> AICE_HOOK_ROUTED=1 aice read 10,200 B
+            # 4) direct aice read at 9,000 B (between 8,800 and 9,600 -> NOT a CLI spill!)
+            spill_stream = [
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "aice read src/big.rs"},
+                            "output": "x" * 9_601,
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "aice search foo src/"},
+                            "output": "The tool's output was truncated. See file:///tmp/steps/8/output.txt",
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "cat src/huge.rs"},
+                            "output": "y" * 10_200,
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "aice read src/mid.rs"},
+                            "output": "m" * 9_000,
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "result",
+                    "result": {
+                        "status": "SUCCESS",
+                        "conversation_id": "44444444-4444-4444-8444-444444444444",
+                        "usage": {"input_tokens": 10, "cache_read_tokens": 0, "output_tokens": 2},
+                    },
+                }),
+            ]
+            spill_parsed = gemini_driver.parse_stream_and_audit(
+                spill_stream, "gemini_aice_cli", audit_log, 0, 0
+            )
+            self.assertEqual(spill_parsed["turns_and_tools"]["aice_cli_spills"], 3)
+            self.assertEqual(spill_parsed["turns_and_tools"]["aice_cli_output_txt_spills"], 1)
+            self.assertEqual(spill_parsed["turns_and_tools"]["aice_mcp_spills"], 0)
+
+            # triage.py counts direct aice_cli_* spills (> 9,600 B or output.txt) loudly
+            res_dir = root / "results"
+            art = res_dir / "artifacts" / "r_cli_spill"
+            art.mkdir(parents=True)
+            (art / "stream.jsonl").write_text("\n".join(spill_stream) + "\n", encoding="utf-8")
+            raw_row = {
+                "provenance": {"run_id": "r_cli_spill", "case_id": "HO33", "tier": "C", "arm": "gemini_aice_cli", "repeat_idx": 1, "git_commit": "abc", "git_dirty": False, "aice_binary_sha256": "deadbeef"},
+                "status": "PASS",
+                "correctness": {"oracle_passed": True, "compiler_ok": True, "tests_passed": 1, "tests_total": 1, "diff_scope_ok": True, "rollback_ok": True, "silent_corruptions": 0, "passthrough_count": 0, "changed_files": [], "errors": []},
+                "quality": {"visible_tests_passed": 1, "visible_tests_total": 1, "hidden_tests_passed": 0, "hidden_tests_total": 0, "new_tests_added": 0, "lint_ok": True, "lint_warnings": 0},
+                "turns_and_tools": spill_parsed["turns_and_tools"],
+                "surface_usage": spill_parsed["surface_usage"],
+                "provider_usage": spill_parsed["provider_usage"],
+                "timing": {"wall_ms": 100.0, "oracle_ms": 10.0},
+            }
+            (res_dir / "raw_runs.jsonl").write_text(json.dumps(raw_row) + "\n", encoding="utf-8")
+            t_rep = triage.analyze_results_dir(res_dir)
+            # In stream.jsonl alone, direct aice_cli_read (9,601B) + aice_cli_search (output.txt) = 2 (9,000B <= 9,600B excluded!)
+            self.assertEqual(t_rep["aice_cli_spills_count"], 2)
+            self.assertEqual(t_rep["aice_cli_output_txt_spills_count"], 1)
+            self.assertEqual(t_rep["arm_summary"]["gemini_aice_cli"]["aice_cli_spills"], 2)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                triage._print_human(t_rep)
+            out = buf.getvalue()
+            self.assertIn("LOUD WARNING: 2 AICE CLI spill(s) detected!", out)
+            self.assertIn("CLISpill=2", out)
+            self.assertIn("[AICE_CLI_SPILL]", out)
+
 
 if __name__ == "__main__":
     unittest.main()

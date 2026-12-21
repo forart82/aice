@@ -11,7 +11,13 @@ import time
 from pathlib import Path
 
 from arms import ArmProvisionResult
-from config import MCP_SPILL_BYTE_LIMIT, NATIVE_FILE_TOOLS, PINNED_MODEL, compute_billable_quota
+from config import (
+    CLI_SPILL_BYTE_LIMIT,
+    MCP_SPILL_BYTE_LIMIT,
+    NATIVE_FILE_TOOLS,
+    PINNED_MODEL,
+    compute_billable_quota,
+)
 from parity import find_real_agy_transcript
 
 ENV_ASSIGN_PREFIX_RE = r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+)\s+)*"
@@ -588,6 +594,8 @@ def parse_stream_and_audit(
     aice_read_failed = 0
     aice_mcp_spills = 0
     aice_mcp_output_txt_spills = 0
+    aice_cli_spills = 0
+    aice_cli_output_txt_spills = 0
     native_tool_failed = 0
     shell_cmd_failed = 0
     by_tool: dict[str, int] = {}
@@ -858,6 +866,12 @@ def parse_stream_and_audit(
                                 telemetry_subs.extend(["verify"] * delta_v)
                                 inferred_truncated_verifies += delta_v
                         aice_cli_calls += 1
+                        out_bytes_cli = len(out_txt.encode("utf-8"))
+                        has_output_txt_cli = "output.txt" in out_txt
+                        if out_bytes_cli > CLI_SPILL_BYTE_LIMIT or has_output_txt_cli:
+                            aice_cli_spills += 1
+                            if has_output_txt_cli:
+                                aice_cli_output_txt_spills += 1
                         is_hook_routed_cmd = bool(
                             hook_routed_rewr
                             or HOOK_ROUTED_CMD_RE.search(cmd)
@@ -1198,6 +1212,8 @@ def parse_stream_and_audit(
             "aice_read_failed": aice_read_failed,
             "aice_mcp_spills": aice_mcp_spills,
             "aice_mcp_output_txt_spills": aice_mcp_output_txt_spills,
+            "aice_cli_spills": aice_cli_spills,
+            "aice_cli_output_txt_spills": aice_cli_output_txt_spills,
             "native_tool_failed": native_tool_failed,
             "shell_cmd_failed": shell_cmd_failed,
             "retry_turns": retry_turns,

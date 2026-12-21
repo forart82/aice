@@ -240,11 +240,19 @@ fn build_agy_hook_group(aice_cmd: &str, mode: HookMode) -> JsonValue {
     JsonValue::Object(group)
 }
 
-fn agy_group_has_aice_hook(val: &JsonValue) -> bool {
-    val.as_object()
-        .and_then(|m| m.get("PreToolUse"))
-        .and_then(JsonValue::as_array)
-        .is_some_and(|arr| arr.iter().any(entry_is_aice_hook))
+fn prune_aice_hooks_in_agy_root(root: &mut BTreeMap<String, JsonValue>) -> bool {
+    let mut modified = root.remove(AGY_HOOK_GROUP_NAME).is_some();
+    root.retain(|_, val| {
+        let Some(g) = val.as_object_mut() else { return true; };
+        let Some(JsonValue::Array(pre)) = g.get_mut("PreToolUse") else { return true; };
+        let before = pre.len();
+        pre.retain(|entry| !entry_is_aice_hook(entry));
+        if pre.len() == before { return true; }
+        modified = true;
+        if pre.is_empty() { g.remove("PreToolUse"); }
+        !g.is_empty()
+    });
+    modified
 }
 
 pub(crate) fn upsert_agy_hooks_json_str(
@@ -254,29 +262,26 @@ pub(crate) fn upsert_agy_hooks_json_str(
     path_label: &str,
 ) -> Result<String, String> {
     let mut root = parse_json_object_or_empty(existing, path_label)?;
-    root.retain(|k, v| k != AGY_HOOK_GROUP_NAME && !agy_group_has_aice_hook(v));
+    prune_aice_hooks_in_agy_root(&mut root);
     root.insert(AGY_HOOK_GROUP_NAME.into(), build_agy_hook_group(aice_cmd, mode));
     Ok(format!("{}\n", JsonValue::Object(root).to_pretty_string()))
 }
 
 pub(crate) fn remove_agy_hooks_json_str(existing: &str) -> Option<String> {
     let stripped = strip_jsonc_comments(existing).trim().to_string();
-    if stripped.is_empty() {
-        return None;
-    }
+    if stripped.is_empty() { return None; }
     let mut root = parse_json_lenient_surrogates(&stripped).ok()?.as_object().cloned()?;
-    let before = root.len();
-    root.retain(|k, v| k != AGY_HOOK_GROUP_NAME && !agy_group_has_aice_hook(v));
-    (root.len() != before).then(|| format!("{}\n", JsonValue::Object(root).to_pretty_string()))
+    prune_aice_hooks_in_agy_root(&mut root)
+        .then(|| format!("{}\n", JsonValue::Object(root).to_pretty_string()))
 }
 
 pub fn detect_agy_hooks_json_mode(existing: &str) -> Option<HookMode> {
     let stripped = strip_jsonc_comments(existing).trim().to_string();
-    if stripped.is_empty() {
-        return None;
-    }
+    if stripped.is_empty() { return None; }
     let root = parse_json_lenient_surrogates(&stripped).ok()?.as_object().cloned()?;
     root.values().find_map(|group| {
-        group.as_object()?.get("PreToolUse")?.as_array()?.iter().find_map(extract_mode_from_entry)
+        let g = group.as_object()?;
+        if g.get("enabled").and_then(JsonValue::as_bool) == Some(false) { return None; }
+        g.get("PreToolUse")?.as_array()?.iter().find_map(extract_mode_from_entry)
     })
 }
