@@ -29,7 +29,7 @@
             aria-controls="panel-problems"
           >
             <span>Problems &amp; Errors</span>
-            <span class="tab-badge badge-open" id="tab-open-count">0</span>
+            <span class="tab-badge badge-open is-loading" id="tab-open-count" aria-label="Loading open problem count">…</span>
             <span class="tab-badge badge-regressed is-hidden" id="tab-regressed-count" title="Regressed problems">0</span>
           </button>
           <button
@@ -65,8 +65,24 @@
         <button type="button" class="btn btn-ghost btn-sm" id="btn-retry">Retry</button>
       </div>
 
+      <div class="health-warnings-banner is-hidden" id="system-health-banner" role="region" aria-label="System health and configuration warnings">
+        <div class="health-warnings-head">
+          <div class="health-warnings-title-wrap">
+            <span class="health-warnings-icon" aria-hidden="true">!</span>
+            <strong id="system-health-title">System Health &amp; Config Warnings</strong>
+            <span class="muted-text" id="system-health-meta"></span>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-health-banner" aria-expanded="true">
+            Hide
+          </button>
+        </div>
+        <div class="health-warnings-list" id="system-health-list"></div>
+      </div>
+
       <!-- TAB 1: Problems & Errors (Primary Default View) -->
       <section id="panel-problems" class="tab-panel" role="tabpanel" aria-labelledby="tab-problems">
+        <div class="history-banner is-hidden" id="history-coverage-banner" role="status" aria-live="polite"></div>
+
         <div class="kpi-strip" aria-label="Problem summary metrics">
           <button type="button" class="kpi-card kpi-open" id="kpi-open" title="Show open problems first">
             <span class="kpi-label">Open Problems</span>
@@ -135,6 +151,19 @@
             </div>
 
             <div class="select-group">
+              <label class="sr-only" for="filter-category">Detector category</label>
+              <select id="filter-category" class="select-input">
+                <option value="">All detectors</option>
+                <option value="cli_output_spill">CLI Output Spill</option>
+                <option value="hook_denial_storm">Hook Denial Storm</option>
+                <option value="hook_forced_help_turn">Hook-Forced Help Turn</option>
+                <option value="swarm_no_mcp_cli_fallback">Swarm No-MCP CLI Fallback</option>
+                <option value="sliced_read_framing_bloat">Sliced Read Framing Bloat</option>
+                <option value="cli_command_timeout_bg">CLI Command Timeout / BG</option>
+                <option value="disabled_project_turn1_trap">Disabled Project Turn-1 Trap</option>
+                <option value="config_and_rule_health">Config &amp; Rule Health</option>
+              </select>
+
               <label class="sr-only" for="filter-surface">Surface</label>
               <select id="filter-surface" class="select-input">
                 <option value="">All surfaces</option>
@@ -200,11 +229,46 @@
           <span class="align-right">Action</span>
         </div>
 
-        <div id="problems-list" class="problems-list" aria-live="polite"></div>
+        <div id="problems-list" class="problems-list" aria-live="polite">
+          <div class="problem-skeleton-row" aria-hidden="true">
+            <span class="skel-block skel-pill"></span>
+            <div class="skel-col">
+              <span class="skel-block skel-line"></span>
+              <span class="skel-block skel-line-short"></span>
+            </div>
+            <span class="skel-block skel-pill"></span>
+            <span class="skel-block skel-pill"></span>
+            <span class="skel-block skel-pill"></span>
+            <span class="skel-block skel-btn"></span>
+          </div>
+          <div class="problem-skeleton-row" aria-hidden="true">
+            <span class="skel-block skel-pill"></span>
+            <div class="skel-col">
+              <span class="skel-block skel-line"></span>
+              <span class="skel-block skel-line-short"></span>
+            </div>
+            <span class="skel-block skel-pill"></span>
+            <span class="skel-block skel-pill"></span>
+            <span class="skel-block skel-pill"></span>
+            <span class="skel-block skel-btn"></span>
+          </div>
+          <div class="problem-skeleton-row" aria-hidden="true">
+            <span class="skel-block skel-pill"></span>
+            <div class="skel-col">
+              <span class="skel-block skel-line"></span>
+              <span class="skel-block skel-line-short"></span>
+            </div>
+            <span class="skel-block skel-pill"></span>
+            <span class="skel-block skel-pill"></span>
+            <span class="skel-block skel-pill"></span>
+            <span class="skel-block skel-btn"></span>
+          </div>
+        </div>
       </section>
 
       <!-- TAB 2: Telemetry & Gain (Secondary Lazy-Loaded View) -->
       <section id="panel-stats" class="tab-panel is-hidden" role="tabpanel" aria-labelledby="tab-stats">
+        <div class="history-banner is-hidden" id="stats-history-banner" role="status" aria-live="polite"></div>
         <div class="stats-toolbar">
           <label class="toggle-chip">
             <input type="checkbox" id="toggle-stats-include-ephemeral">
@@ -225,6 +289,27 @@
               <div id="stats-gain-body" class="kv-grid"></div>
             </div>
 
+            <div class="card card-honest" id="stats-honest-card">
+              <div class="card-head">
+                <div class="card-head-title-row">
+                  <h2>Honest Economics Distribution</h2>
+                  <span class="honest-badge is-hidden" id="stats-honest-verdict"></span>
+                </div>
+                <span class="card-meta" id="stats-honest-meta">Rule 12 anti-illusion distribution</span>
+              </div>
+              <div class="honest-callout is-hidden" id="stats-honest-callout" role="status"></div>
+              <div class="honest-bar-wrap is-hidden" id="stats-honest-bar-wrap">
+                <div class="honest-bar-labels">
+                  <span id="stats-honest-win-label">Winning calls</span>
+                  <span id="stats-honest-loss-label">Losing calls (rs ≤ 0)</span>
+                </div>
+                <div class="honest-bar-track" aria-hidden="true">
+                  <div class="honest-bar-loss" id="stats-honest-loss-bar" data-level="0"></div>
+                </div>
+              </div>
+              <div id="stats-honest-body" class="kv-grid"></div>
+            </div>
+
             <div class="card">
               <div class="card-head">
                 <h2>Hook Routing &amp; Fallbacks</h2>
@@ -241,7 +326,7 @@
               <div id="stats-categories-body" class="bar-list"></div>
             </div>
 
-            <div class="card">
+            <div class="card card-span-2">
               <div class="card-head">
                 <h2>Unclassified Session Anomalies</h2>
                 <span class="card-meta" id="stats-anomalies-meta"></span>
@@ -321,6 +406,8 @@
         <pre class="code-block" id="brief-preview-text"></pre>
       </div>
 
+      <div class="detector-callout is-hidden" id="drawer-detector-callout"></div>
+
       <section class="drawer-section">
         <h3>Summary</h3>
         <div class="kv-grid" id="drawer-meta-grid"></div>
@@ -393,6 +480,12 @@
           <span class="muted-text" id="drawer-occ-count"></span>
         </div>
         <div id="drawer-occurrences-list" class="occurrences-list"></div>
+        <div class="drawer-occ-footer is-hidden" id="drawer-occ-footer">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-load-more-occ">
+            Load more
+          </button>
+          <span class="muted-text" id="drawer-occ-footer-meta"></span>
+        </div>
       </section>
     </div>
   </aside>
@@ -440,6 +533,14 @@
             <input type="text" id="manual-category" class="text-input" list="known-categories-list" placeholder="e.g. splice_mismatch">
             <datalist id="known-categories-list">
               <option value="manual"></option>
+              <option value="cli_output_spill"></option>
+              <option value="hook_denial_storm"></option>
+              <option value="hook_forced_help_turn"></option>
+              <option value="swarm_no_mcp_cli_fallback"></option>
+              <option value="sliced_read_framing_bloat"></option>
+              <option value="cli_command_timeout_bg"></option>
+              <option value="disabled_project_turn1_trap"></option>
+              <option value="config_and_rule_health"></option>
               <option value="splice_mismatch"></option>
               <option value="malformed_hunk"></option>
               <option value="mcp_output_spill"></option>

@@ -4,6 +4,50 @@ use aice_telemetry::{ProblemFilter, ProblemKind, ProblemSort, ProblemStatus};
 
 use crate::http::HttpRequest;
 
+pub const DEFAULT_DETAIL_LIMIT: usize = 50;
+pub const MAX_DETAIL_LIMIT: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailQuery {
+    pub offset: usize,
+    pub limit: usize,
+    pub filter: Option<ProblemFilter>,
+}
+
+pub fn parse_detail_query(req: &HttpRequest) -> Result<DetailQuery, String> {
+    let offset = match req.query_param("offset").map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => raw
+            .parse::<usize>()
+            .map_err(|_| format!("invalid offset: '{raw}'"))?,
+        None => 0,
+    };
+    let limit = match req.query_param("limit").map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let parsed = raw
+                .parse::<usize>()
+                .map_err(|_| format!("invalid limit: '{raw}'"))?;
+            if parsed == 0 {
+                return Err("invalid limit: must be >= 1".to_string());
+            }
+            parsed.min(MAX_DETAIL_LIMIT)
+        }
+        None => DEFAULT_DETAIL_LIMIT,
+    };
+    let has_filter = ["project", "window", "hide_ephemeral", "surface", "operation", "agent"]
+        .iter()
+        .any(|k| req.query_param(k).is_some());
+    let filter = if has_filter {
+        Some(parse_filter(req)?)
+    } else {
+        None
+    };
+    Ok(DetailQuery {
+        offset,
+        limit,
+        filter,
+    })
+}
+
 pub fn parse_filter(req: &HttpRequest) -> Result<ProblemFilter, String> {
     let status = match opt_non_all(req, "status") {
         Some(raw) => Some(ProblemStatus::from_str(raw).map_err(|_| format!("invalid status: '{raw}'"))?),

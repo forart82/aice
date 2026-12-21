@@ -57,6 +57,11 @@ def run_static_checks(web_dir: Path) -> None:
     if re.search(r'\.style\.', js):
         raise AssertionError("Direct .style.* mutation found in app.js (prefer CSS classes/data-attrs)")
 
+    # Strict offline CSP: zero external URLs in web assets
+    for fname, content in [("index.html", html), ("styles.css", css), ("app.js", js)]:
+        if re.search(r'https?://', content, re.IGNORECASE):
+            raise AssertionError(f"External URL found in {fname} (strict offline CSP requires zero external URLs)")
+
     # Basic balanced delimiters / syntax check via node --check when available
     if len(css.strip()) == 0:
         raise AssertionError("styles.css is empty")

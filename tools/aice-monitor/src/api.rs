@@ -1,5 +1,6 @@
 use std::str::FromStr;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aice_governance::{JsonValue, escape_json_str, parse_json};
 use aice_telemetry::{
@@ -10,7 +11,7 @@ use aice_telemetry::{
     projects_list_to_json, query_problems, render_problem_brief_md,
 };
 
-use crate::api_format::{parse_filter, parse_flag};
+use crate::api_format::{parse_detail_query, parse_filter, parse_flag};
 use crate::config::MonitorConfig;
 use crate::http::{HttpRequest, HttpResponse};
 
@@ -18,6 +19,7 @@ pub struct MonitorContext {
     pub config: MonitorConfig,
     pub bind_display: String,
     pub cache: Mutex<CentralTelemetryCache>,
+    cache_warmed: AtomicBool,
 }
 
 impl MonitorContext {
@@ -26,7 +28,16 @@ impl MonitorContext {
             config,
             bind_display,
             cache: Mutex::new(CentralTelemetryCache::default()),
+            cache_warmed: AtomicBool::new(false),
         }
+    }
+
+    pub fn warm_cache(&self) {
+        let _ = self.snapshot();
+    }
+
+    pub fn is_cache_warmed(&self) -> bool {
+        self.cache_warmed.load(Ordering::Acquire)
     }
 
     fn snapshot(&self) -> Result<aice_telemetry::CentralTelemetrySnapshot, HttpResponse> {
@@ -34,11 +45,13 @@ impl MonitorContext {
             .cache
             .lock()
             .map_err(|_| HttpResponse::error_json(500, "cache lock poisoned"))?;
-        Ok(load_central_problems_snapshot(
+        let snap = load_central_problems_snapshot(
             &mut cache,
             Some(&self.config.telemetry_dir),
             self.config.transcripts_dir.as_deref(),
-        ))
+        );
+        self.cache_warmed.store(true, Ordering::Release);
+        Ok(snap)
     }
 }
 
@@ -49,6 +62,8 @@ pub fn handle_health(ctx: &MonitorContext) -> HttpResponse {
     escape_json_str(&ctx.config.telemetry_dir.to_string_lossy(), &mut out);
     out.push_str(",\"bind\":");
     escape_json_str(&ctx.bind_display, &mut out);
+    out.push_str(",\"cacheWarmed\":");
+    out.push_str(if ctx.is_cache_warmed() { "true" } else { "false" });
     out.push('}');
     HttpResponse::json(200, out)
 }
@@ -66,13 +81,27 @@ pub fn handle_list_problems(req: &HttpRequest, ctx: &MonitorContext) -> HttpResp
     HttpResponse::json(200, problems_list_to_json(&resp))
 }
 
-pub fn handle_get_problem(id: &str, ctx: &MonitorContext) -> HttpResponse {
+pub fn handle_get_problem(id: &str, req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
+    let dq = match parse_detail_query(req) {
+        Ok(q) => q,
+        Err(msg) => return HttpResponse::error_json(400, &msg),
+    };
     let snap = match ctx.snapshot() {
         Ok(s) => s,
         Err(resp) => return resp,
     };
+    // Stage 2 wires `dq.filter` directly into `get_problem_detail_paged`.
+    let _ = &dq.filter;
     match get_problem_detail(&snap, id) {
-        Some(detail) => HttpResponse::json(200, problem_detail_to_json(&detail)),
+        Some(mut detail) => {
+            detail.recent_occurrences = detail
+                .recent_occurrences
+                .into_iter()
+                .skip(dq.offset)
+                .take(dq.limit)
+                .collect();
+            HttpResponse::json(200, problem_detail_to_json(&detail))
+        }
         None => HttpResponse::error_json(404, "problem not found"),
     }
 }
