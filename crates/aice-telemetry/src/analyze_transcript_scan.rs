@@ -15,31 +15,94 @@ const MAX_PER_DIR_SCAN_FILES: usize = 2048;
 const MAX_DIR_DEPTH: usize = 12;
 const MAX_TRANSCRIPT_LINE_BYTES: usize = 2 * 1024 * 1024;
 
-fn default_transcript_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    let push_uniq = |list: &mut Vec<PathBuf>, p: PathBuf| {
-        if !list.contains(&p) {
-            list.push(p);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TranscriptSource {
+    AntigravityCli,
+    AntigravityIde,
+    ClaudeCode,
+    Codex,
+    Explicit,
+}
+
+pub(crate) fn default_transcript_sources() -> Vec<(TranscriptSource, PathBuf)> {
+    let mut sources = Vec::new();
+    let push_uniq = |list: &mut Vec<(TranscriptSource, PathBuf)>, src: TranscriptSource, p: PathBuf| {
+        if !list.iter().any(|(_, existing)| existing == &p) {
+            list.push((src, p));
         }
     };
     if let Some(claude_cfg) = std_env("CLAUDE_CONFIG_DIR") {
-        push_uniq(&mut dirs, PathBuf::from(claude_cfg).join("projects"));
+        push_uniq(&mut sources, TranscriptSource::ClaudeCode, PathBuf::from(claude_cfg).join("projects"));
     }
     if let Some(agy_dir) = std_env("ANTIGRAVITY_APP_DATA_DIR") {
         let a = PathBuf::from(agy_dir);
-        push_uniq(&mut dirs, a.join("brain"));
-        push_uniq(&mut dirs, a.join("conversations"));
+        let src = if a.to_string_lossy().contains("antigravity-cli") {
+            TranscriptSource::AntigravityCli
+        } else {
+            TranscriptSource::AntigravityIde
+        };
+        push_uniq(&mut sources, src, a.join("brain"));
     }
     if let Some(home) = std_env("HOME") {
         let h = PathBuf::from(home);
-        push_uniq(&mut dirs, h.join(".gemini/antigravity-cli/brain"));
-        push_uniq(&mut dirs, h.join(".gemini/antigravity-cli/conversations"));
-        push_uniq(&mut dirs, h.join(".gemini/antigravity/brain"));
-        push_uniq(&mut dirs, h.join(".gemini/antigravity/conversations"));
-        push_uniq(&mut dirs, h.join(".claude/projects"));
-        push_uniq(&mut dirs, h.join(".codex/sessions"));
+        push_uniq(&mut sources, TranscriptSource::AntigravityCli, h.join(".gemini/antigravity-cli/brain"));
+        push_uniq(&mut sources, TranscriptSource::AntigravityIde, h.join(".gemini/antigravity/brain"));
+        push_uniq(&mut sources, TranscriptSource::ClaudeCode, h.join(".claude/projects"));
+        push_uniq(&mut sources, TranscriptSource::Codex, h.join(".codex/sessions"));
     }
-    dirs
+    sources
+}
+
+fn default_transcript_dirs() -> Vec<PathBuf> {
+    default_transcript_sources().into_iter().map(|(_, p)| p).collect()
+}
+
+pub(crate) fn is_agy_brain_dir(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|n| n == "brain")
+}
+
+pub(crate) fn collect_dir_transcripts(dir: &Path, out: &mut Vec<(Option<SystemTime>, PathBuf)>) {
+    if !dir.is_dir() {
+        return;
+    }
+    if is_agy_brain_dir(dir) {
+        collect_agy_brain_direct(dir, out);
+    } else {
+        let mut visited = BTreeSet::new();
+        collect_jsonl(dir, 0, &mut visited, out);
+    }
+}
+
+fn collect_agy_brain_direct(brain_dir: &Path, out: &mut Vec<(Option<SystemTime>, PathBuf)>) {
+    let Ok(entries) = std::fs::read_dir(brain_dir) else { return };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let is_dir = entry
+            .file_type()
+            .map(|ft| ft.is_dir() || (!ft.is_file() && p.is_dir()))
+            .unwrap_or_else(|_| p.is_dir());
+        if is_dir {
+            let logs = p.join(".system_generated").join("logs");
+            let primary = logs.join("transcript.jsonl");
+            if let Ok(meta) = std::fs::metadata(&primary)
+                && meta.is_file()
+            {
+                out.push((meta.modified().ok(), primary));
+                continue;
+            }
+            let fallback = logs.join("transcript_full.jsonl");
+            if let Ok(meta) = std::fs::metadata(&fallback)
+                && meta.is_file()
+            {
+                out.push((meta.modified().ok(), fallback));
+            }
+        } else if p.extension().and_then(|e| e.to_str()) == Some("jsonl")
+            && let Ok(meta) = std::fs::metadata(&p)
+            && meta.is_file()
+        {
+            out.push((meta.modified().ok(), p));
+        }
+    }
 }
 
 pub fn discover_transcript_files(explicit_dir: Option<&Path>) -> Vec<PathBuf> {
@@ -73,18 +136,17 @@ pub fn discover_transcript_files_in_dirs(
     } else {
         Default::default()
     };
-    let mut out = Vec::new();
+    let mut out: Vec<(Option<SystemTime>, PathBuf)> = Vec::new();
     let mut seen = BTreeSet::new();
     for dir in dirs {
         if !dir.is_dir() {
             continue;
         }
         let mut per_dir = Vec::new();
-        let mut visited = BTreeSet::new();
-        collect_jsonl(dir, 0, &mut visited, &mut per_dir);
+        collect_dir_transcripts(dir, &mut per_dir);
         per_dir.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let mut kept_unmatched = 0usize;
-        for (_, p) in per_dir {
+        for (mtime, p) in per_dir {
             let matches_hint = match (project_root, norm_root.as_deref()) {
                 (Some(pr), Some(nr)) => {
                     claude_encoded_dir_matches(&p, nr)
@@ -98,16 +160,16 @@ pub fn discover_transcript_files_in_dirs(
             };
             if matches_hint {
                 if seen.insert(p.clone()) {
-                    out.push(p);
+                    out.push((mtime, p));
                 }
             } else if kept_unmatched < MAX_PER_SOURCE_FILES && seen.insert(p.clone()) {
                 kept_unmatched += 1;
-                out.push(p);
+                out.push((mtime, p));
             }
         }
     }
-    sort_paths_by_mtime(&mut out, usize::MAX);
-    out
+    out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    out.into_iter().map(|(_, p)| p).collect()
 }
 
 fn collect_single_dir(dir: &Path, limit: usize) -> Vec<PathBuf> {
@@ -115,12 +177,9 @@ fn collect_single_dir(dir: &Path, limit: usize) -> Vec<PathBuf> {
         return Vec::new();
     }
     let mut per_dir = Vec::new();
-    let mut visited = BTreeSet::new();
-    collect_jsonl(dir, 0, &mut visited, &mut per_dir);
-    sort_and_truncate_by_mtime(&mut per_dir, MAX_PER_DIR_SCAN_FILES);
-    let mut paths: Vec<PathBuf> = per_dir.into_iter().map(|(_, p)| p).collect();
-    sort_paths_by_mtime(&mut paths, limit);
-    paths
+    collect_dir_transcripts(dir, &mut per_dir);
+    sort_and_truncate_by_mtime(&mut per_dir, MAX_PER_DIR_SCAN_FILES.min(limit));
+    per_dir.into_iter().map(|(_, p)| p).collect()
 }
 
 #[derive(Eq, PartialEq, Ord, PartialOrd)]
@@ -155,9 +214,7 @@ fn collect_jsonl(
     {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut has_primary_transcript = false;
     let mut local_files = Vec::new();
     let mut subdirs = Vec::new();
@@ -165,9 +222,7 @@ fn collect_jsonl(
         let p = entry.path();
         let name = entry.file_name();
         let name_s = name.to_string_lossy();
-        let Ok(meta) = std::fs::metadata(&p) else {
-            continue;
-        };
+        let Ok(meta) = std::fs::metadata(&p) else { continue };
         if meta.is_dir() {
             if name_s == "chunks" && dir.file_name().is_some_and(|n| n == "logs") {
                 continue;
@@ -194,15 +249,6 @@ fn collect_jsonl(
 fn sort_and_truncate_by_mtime(items: &mut Vec<(Option<SystemTime>, PathBuf)>, limit: usize) {
     items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     items.truncate(limit);
-}
-
-fn sort_paths_by_mtime(paths: &mut Vec<PathBuf>, limit: usize) {
-    let mut keyed: Vec<(Option<SystemTime>, PathBuf)> = paths
-        .drain(..)
-        .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).ok(), p))
-        .collect();
-    sort_and_truncate_by_mtime(&mut keyed, limit);
-    *paths = keyed.into_iter().map(|(_, p)| p).collect();
 }
 
 pub(crate) fn read_bounded_line(

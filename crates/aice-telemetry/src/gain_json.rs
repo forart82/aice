@@ -40,6 +40,8 @@ pub fn gain_report_to_json(report: &FullGainReport) -> String {
     let _ = writeln!(out, "  \"realisticSavedCl100kPct\": {},", fmt_num(report.realistic_saved_cl100k_pct));
     let _ = writeln!(out, "  \"totalPreservedTriviaTokens\": {},", report.total_preserved_trivia_tokens);
     write_econ_fields(&report.economics, "  ", &mut out);
+    out.push_str(",\n  \"honestDistribution\": ");
+    crate::economics_dist::write_honest_distribution(&report.economics.honest_distribution, "  ", &mut out);
     out.push_str(",\n  \"routingStats\": ");
     write_routing_stats(&report.routing_stats, "  ", &mut out);
     out.push_str(",\n  \"byCommand\": ");
@@ -272,6 +274,8 @@ fn write_project_summary(p: &ProjectGainSummary, indent: &str, out: &mut String)
         fmt_num(p.savings_pct), p.native_o200k, p.aice_o200k, p.saved_o200k, fmt_num(p.o200k_savings_pct)
     );
     write_econ_fields(&p.economics, &sub, out);
+    out.push_str(&format!(",\n{sub}\"honestDistribution\": "));
+    crate::economics_dist::write_honest_distribution(&p.economics.honest_distribution, &sub, out);
     out.push_str(&format!(",\n{sub}\"routingStats\": "));
     write_routing_stats(&p.routing_stats, &sub, out);
     let _ = write!(

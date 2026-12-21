@@ -1,62 +1,35 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::Instant;
 
-use crate::analyze_transcript_db::{agy_db_roots, load_agy_db_workspaces};
 use crate::analyze_transcript_scan::discover_transcript_files;
-use crate::env::{resolve_errors_path_with, resolve_gains_path_with, resolve_routing_path_with, std_env};
-use crate::error_log::TelemetryErrorEvent;
-use crate::gain_report::{FullGainReport, GainQuery, build_gain_report_core};
-use crate::ledger::{load_routing_events, load_telemetry_events, stream_jsonl_lines};
-use crate::ledger_read::resolve_problems_state_path_with;
-use crate::patterns::{
-    RawProblemEvent, detect_error_events, detect_gain_patterns, detect_routing_fallback_spikes,
+use crate::env::{
+    is_ephemeral_path, resolve_errors_path_with, resolve_gains_path_with, resolve_routing_path_with,
+    std_env,
 };
-use crate::patterns_transcript::{CachedTranscriptPatterns, parse_transcript_patterns};
+use crate::gain_report::{FullGainReport, GainQuery, build_gain_report_from_slices};
+use crate::ledger_read::resolve_problems_state_path_with;
+pub use crate::problems_cache::CentralTelemetryCache;
+use crate::problems_cache::{
+    DEFAULT_TRANSCRIPT_RESCAN_TTL, FileStamp, SnapshotKey, file_stamp, load_cached_errors,
+    load_cached_gains, load_cached_routing, load_cached_state, load_transcripts_cached,
+};
 pub use crate::problems_projects::{get_project_detail, list_projects};
-use crate::problems_query::{build_grouped_problems, compute_session_anomalies};
-pub use crate::problems_query::{get_problem_detail, query_problems};
+use crate::problems_query::build_grouped_problems;
+pub use crate::problems_query::{get_problem_detail, get_problem_detail_paged, query_problems};
 use crate::problems_types::{
-    ManualProblemInput, ProblemCounts, ProblemFilter, ProblemKind, ProblemOccurrence,
-    ProblemStatePatch, ProblemSummary, SessionAnomaly,
+    ConversationDbStatus, HistoryCoverage, ManualProblemInput, ProblemCounts, ProblemFilter,
+    ProblemKind, ProblemOccurrence, ProblemStatePatch, ProblemSummary, SessionAnomaly,
+    SystemHealthWarnings,
 };
 use crate::record::TelemetryEvent;
 use crate::routing::RoutingEvent;
+use crate::system_health::evaluate_system_health_with_events;
 use crate::time_hash::current_epoch_ms;
 use crate::triage_store::{
     ProblemsStateFile, apply_state_patch_locked, insert_manual_problem_locked,
-    load_problems_state_lenient,
 };
-
-const MAX_DEFAULT_LIVE_TRANSCRIPTS: usize = 150;
-const DEFAULT_TRANSCRIPT_RESCAN_TTL: Duration = Duration::from_secs(10);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FileStamp { path: PathBuf, mtime_ns: u128, byte_len: u64 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DataStamps {
-    gains: Option<FileStamp>, errors: Option<FileStamp>, routing: Option<FileStamp>,
-    explicit_tr: Vec<FileStamp>, transcripts_dir: Option<PathBuf>, include_default_tr: bool,
-}
-
-#[derive(Debug, Clone)]
-struct BaseCache {
-    stamps: DataStamps, tr_checked_at: Instant, raw_non_manual: Vec<RawProblemEvent>,
-    gains_events: Arc<Vec<TelemetryEvent>>, routing_events: Arc<Vec<RoutingEvent>>,
-    gain_report: Arc<FullGainReport>, gain_report_clean: Arc<FullGainReport>, anomalies: Arc<Vec<SessionAnomaly>>,
-}
-
-#[derive(Debug, Default)]
-pub struct CentralTelemetryCache {
-    gains: Option<(FileStamp, Arc<Vec<TelemetryEvent>>)>, errors: Option<(FileStamp, Vec<TelemetryErrorEvent>)>,
-    routing: Option<(FileStamp, Arc<Vec<RoutingEvent>>)>, state: Option<(FileStamp, ProblemsStateFile, bool)>,
-    db_stamps: Vec<FileStamp>, db_workspaces: BTreeMap<String, Vec<String>>,
-    transcripts: BTreeMap<PathBuf, CachedTranscriptPatterns>,
-    tr_cache: Option<(Instant, Vec<RawProblemEvent>, Arc<Vec<SessionAnomaly>>)>,
-    base: Option<BaseCache>, last_snapshot: Option<(DataStamps, Option<FileStamp>, CentralTelemetrySnapshot)>,
-}
 
 #[derive(Debug, Clone)]
 pub(crate) struct GroupedProblem {
@@ -66,16 +39,25 @@ pub(crate) struct GroupedProblem {
 
 #[derive(Debug, Clone)]
 pub struct CentralTelemetrySnapshot {
-    pub telemetry_dir: PathBuf, pub state_path: PathBuf, pub state_corrupt: bool, pub now_ms: u64,
-    pub(crate) grouped: Arc<Vec<GroupedProblem>>, pub(crate) state: ProblemsStateFile,
-    pub(crate) gains_events: Arc<Vec<TelemetryEvent>>, pub(crate) routing_events: Arc<Vec<RoutingEvent>>,
-    pub(crate) gain_report: Arc<FullGainReport>, pub(crate) gain_report_clean: Arc<FullGainReport>, pub anomalies: Arc<Vec<SessionAnomaly>>,
+    pub telemetry_dir: PathBuf,
+    pub state_path: PathBuf,
+    pub state_corrupt: bool,
+    pub now_ms: u64,
+    pub history_coverage: HistoryCoverage,
+    pub system_health: SystemHealthWarnings,
+    pub(crate) grouped: Arc<Vec<GroupedProblem>>,
+    pub(crate) state: ProblemsStateFile,
+    pub(crate) gains_events: Arc<Vec<TelemetryEvent>>,
+    pub(crate) routing_events: Arc<Vec<RoutingEvent>>,
+    pub(crate) gain_report: Arc<FullGainReport>,
+    pub(crate) gain_report_clean: Arc<FullGainReport>,
+    pub anomalies: Arc<Vec<SessionAnomaly>>,
 }
 
-fn file_stamp(path: &Path) -> Option<FileStamp> {
-    let meta = std::fs::metadata(path).ok()?;
-    let mtime_ns = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-    Some(FileStamp { path: path.to_path_buf(), mtime_ns, byte_len: meta.len() })
+impl CentralTelemetrySnapshot {
+    pub fn gains_arc_ptr(&self) -> usize {
+        Arc::as_ptr(&self.gains_events) as usize
+    }
 }
 
 pub(crate) fn normalize_gains_hint(telemetry_path_or_dir: Option<&Path>) -> Option<PathBuf> {
@@ -86,106 +68,6 @@ pub(crate) fn normalize_gains_hint(telemetry_path_or_dir: Option<&Path>) -> Opti
             p.to_path_buf()
         }
     })
-}
-
-fn load_cached_errors(cache: &mut CentralTelemetryCache, path: &Path) -> Vec<TelemetryErrorEvent> {
-    let Some(stamp) = file_stamp(path) else { cache.errors = None; return Vec::new(); };
-    if let Some((ref old, ref data)) = cache.errors && *old == stamp { return data.clone(); }
-    let mut data = Vec::new();
-    let _ = stream_jsonl_lines(path, |line| {
-        if let Some(ev) = TelemetryErrorEvent::from_json_line(line) { data.push(ev); }
-    });
-    cache.errors = Some((stamp, data.clone()));
-    data
-}
-
-fn load_cached_gains(cache: &mut CentralTelemetryCache, path: &Path) -> Arc<Vec<TelemetryEvent>> {
-    let Some(stamp) = file_stamp(path) else { cache.gains = None; return Arc::new(Vec::new()); };
-    if let Some((ref old, ref data)) = cache.gains && *old == stamp { return Arc::clone(data); }
-    let data = Arc::new(load_telemetry_events(path, false));
-    cache.gains = Some((stamp, Arc::clone(&data)));
-    data
-}
-
-fn load_cached_routing(cache: &mut CentralTelemetryCache, path: &Path) -> Arc<Vec<RoutingEvent>> {
-    let Some(stamp) = file_stamp(path) else { cache.routing = None; return Arc::new(Vec::new()); };
-    if let Some((ref old, ref data)) = cache.routing && *old == stamp { return Arc::clone(data); }
-    let data = Arc::new(load_routing_events(path, false));
-    cache.routing = Some((stamp, Arc::clone(&data)));
-    data
-}
-
-fn load_cached_state(cache: &mut CentralTelemetryCache, path: &Path) -> (ProblemsStateFile, bool) {
-    let Some(stamp) = file_stamp(path) else { cache.state = None; return (ProblemsStateFile::default(), false); };
-    if let Some((ref old, ref st, corrupt)) = cache.state && *old == stamp { return (st.clone(), corrupt); }
-    let (st, corrupt) = load_problems_state_lenient(path);
-    cache.state = Some((stamp, st.clone(), corrupt));
-    (st, corrupt)
-}
-
-fn refresh_db_workspaces(cache: &mut CentralTelemetryCache) {
-    let roots = agy_db_roots();
-    let stamps: Vec<FileStamp> = roots.iter().filter_map(|r| file_stamp(&r.join("conversation_summaries.db"))).collect();
-    if stamps != cache.db_stamps {
-        cache.db_workspaces = load_agy_db_workspaces(&roots);
-        cache.db_stamps = stamps;
-    }
-}
-
-fn load_transcript_patterns_cached(
-    cache: &mut CentralTelemetryCache,
-    transcripts_dir: Option<&Path>,
-    include_default_transcripts: bool,
-) -> (Vec<RawProblemEvent>, Arc<Vec<SessionAnomaly>>) {
-    let explicit_mode = transcripts_dir.is_some() || std_env("AICE_TRANSCRIPTS_DIR").is_some();
-    if !explicit_mode && !include_default_transcripts {
-        return (Vec::new(), Arc::new(Vec::new()));
-    }
-    if !explicit_mode && let Some((at, ref evs, ref ans)) = cache.tr_cache && at.elapsed() < DEFAULT_TRANSCRIPT_RESCAN_TTL {
-        return (evs.clone(), Arc::clone(ans));
-    }
-    let mut files = discover_transcript_files(transcripts_dir);
-    if !explicit_mode && files.len() > MAX_DEFAULT_LIVE_TRANSCRIPTS { files.truncate(MAX_DEFAULT_LIVE_TRANSCRIPTS); }
-    if files.iter().any(|p| p.to_string_lossy().contains(".system_generated")) { refresh_db_workspaces(cache); }
-    let (mut keep, mut raw_events, mut candidates) = (BTreeMap::new(), Vec::new(), Vec::new());
-    for path in files {
-        let Some(st) = file_stamp(&path) else { continue };
-        let parsed = match cache.transcripts.get(&path) {
-            Some(ex) if ex.mtime_ns == st.mtime_ns && ex.byte_len == st.byte_len => ex.clone(),
-            _ => match parse_transcript_patterns(&path, st.mtime_ns, st.byte_len, &cache.db_workspaces) {
-                Some(p) => p, None => continue,
-            },
-        };
-        raw_events.extend(parsed.events.iter().cloned());
-        if let Some(ref c) = parsed.anomaly_candidate { candidates.push(c.clone()); }
-        keep.insert(path, parsed);
-    }
-    cache.transcripts = keep;
-    let flagged = compute_session_anomalies(candidates);
-    let mut anomalies = Vec::with_capacity(flagged.len());
-    for (a, last_ts_ms) in flagged {
-        let name = Path::new(&a.project_root).file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("root").to_string();
-        raw_events.push(RawProblemEvent {
-            fingerprint: "pat:session_anomaly".to_string(),
-            title: "Outlier session anomaly (top 5% turns/reads per file)".to_string(),
-            category: "session_anomaly".to_string(),
-            kind: ProblemKind::SilentPattern,
-            occurrence: ProblemOccurrence {
-                timestamp_ms: last_ts_ms, project_root: a.project_root.clone(), project_name: name,
-                file_path: a.session_id.clone(), operation: "session".to_string(), surface: "transcript".to_string(),
-                agent: "transcript".to_string(), aice_version: None, wasted_tokens: a.extra_read_turns * 200,
-                extra_turns: a.extra_read_turns,
-                message: format!("Session {} used {:.1} turns/file ({} turns, {} files, {:.1} reads/file)", a.session_id, a.turns_per_file, a.turns, a.files_touched, a.reads_per_file),
-                turn_replay: Vec::new(),
-            },
-        });
-        anomalies.push(a);
-    }
-    let ans = Arc::new(anomalies);
-    if !explicit_mode {
-        cache.tr_cache = Some((Instant::now(), raw_events.clone(), Arc::clone(&ans)));
-    }
-    (raw_events, ans)
 }
 
 pub fn load_central_problems_snapshot(
@@ -208,49 +90,91 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
     let routing_path = resolve_routing_path_with(hint.as_deref(), &std_env);
     let state_path = resolve_problems_state_path_with(hint.as_deref(), &std_env);
     let explicit_tr = transcripts_dir.is_some() || std_env("AICE_TRANSCRIPTS_DIR").is_some();
-    let explicit_tr_files = if explicit_tr { discover_transcript_files(transcripts_dir) } else { Vec::new() };
-    let explicit_stamps: Vec<FileStamp> = explicit_tr_files.iter().filter_map(|p| file_stamp(p)).collect();
-    let data_stamps = DataStamps {
-        gains: file_stamp(&gains_path), errors: file_stamp(&errors_path), routing: file_stamp(&routing_path),
-        explicit_tr: explicit_stamps, transcripts_dir: transcripts_dir.map(Path::to_path_buf), include_default_tr: include_default_transcripts,
+    let explicit_stamps: Vec<FileStamp> = if explicit_tr {
+        discover_transcript_files(transcripts_dir).iter().filter_map(|p| file_stamp(p)).collect()
+    } else {
+        Vec::new()
     };
-    let state_stamp = file_stamp(&state_path);
-    let can_reuse_base = cache.base.as_ref().is_some_and(|b| {
-        b.stamps == data_stamps && (explicit_tr || !include_default_transcripts || b.tr_checked_at.elapsed() < DEFAULT_TRANSCRIPT_RESCAN_TTL)
-    });
-    if can_reuse_base && let Some((ref ds, ref ss, ref snap)) = cache.last_snapshot && *ds == data_stamps && *ss == state_stamp {
+    let key = SnapshotKey {
+        gains: file_stamp(&gains_path), errors: file_stamp(&errors_path),
+        routing: file_stamp(&routing_path), state: file_stamp(&state_path),
+        explicit_tr: explicit_stamps.clone(), transcripts_dir: transcripts_dir.map(Path::to_path_buf),
+        include_default_tr: include_default_transcripts,
+    };
+    if let Some((ref old_key, at, ref snap)) = cache.last_snapshot
+        && *old_key == key
+        && (explicit_tr || !include_default_transcripts || at.elapsed() < DEFAULT_TRANSCRIPT_RESCAN_TTL)
+    {
         return snap.clone();
     }
+
+    // Drop previous snapshot first so replaced Arcs release heap before allocating new reports.
+    cache.last_snapshot = None;
+
+    let (gains_events, gains_pats) = load_cached_gains(cache, &gains_path);
+    let (errors_events, errors_pats) = load_cached_errors(cache, &errors_path);
+    let (routing_events, routing_pats) = load_cached_routing(cache, &routing_path);
     let (state, state_corrupt) = load_cached_state(cache, &state_path);
-    let base = if can_reuse_base {
-        cache.base.as_ref().unwrap().clone()
-    } else {
-        let gains_events = load_cached_gains(cache, &gains_path);
-        let errors = load_cached_errors(cache, &errors_path);
-        let routing_events = load_cached_routing(cache, &routing_path);
-        let (tr_events, anomalies) = load_transcript_patterns_cached(cache, transcripts_dir, include_default_transcripts);
-        let mut raw_non_manual = Vec::new();
-        raw_non_manual.extend(detect_error_events(&errors));
-        raw_non_manual.extend(detect_gain_patterns(&gains_events));
-        raw_non_manual.extend(detect_routing_fallback_spikes(&routing_events));
-        raw_non_manual.extend(tr_events);
-        let gain_report = Arc::new(build_gain_report_core(&GainQuery {
-            project: None, unique: false, telemetry_path: Some(gains_path.clone()), drop_ephemeral: false,
-        }));
-        let gain_report_clean = Arc::new(build_gain_report_core(&GainQuery {
-            project: None, unique: false, telemetry_path: Some(gains_path.clone()), drop_ephemeral: true,
-        }));
-        let b = BaseCache { stamps: data_stamps.clone(), tr_checked_at: Instant::now(), raw_non_manual, gains_events, routing_events, gain_report, gain_report_clean, anomalies };
-        cache.base = Some(b.clone());
-        b
+    let tr = load_transcripts_cached(cache, transcripts_dir, include_default_transcripts, &explicit_stamps);
+
+    let rkey = (key.gains.clone(), key.errors.clone(), key.routing.clone());
+    let (gain_report, gain_report_clean) = match cache.gain_reports {
+        Some((ref old_rk, ref all_r, ref clean_r)) if *old_rk == rkey => (Arc::clone(all_r), Arc::clone(clean_r)),
+        _ => {
+            cache.gain_reports = None;
+            let all_r = Arc::new(build_gain_report_from_slices(
+                gains_path.clone(),
+                &GainQuery { project: None, unique: false, telemetry_path: Some(gains_path.clone()), drop_ephemeral: false },
+                &gains_events, &errors_events, &routing_events,
+            ));
+            let clean_r = Arc::new(build_gain_report_from_slices(
+                gains_path.clone(),
+                &GainQuery { project: None, unique: false, telemetry_path: Some(gains_path.clone()), drop_ephemeral: true },
+                &gains_events, &errors_events, &routing_events,
+            ));
+            cache.gain_reports = Some((rkey, Arc::clone(&all_r), Arc::clone(&clean_r)));
+            (all_r, clean_r)
+        }
     };
+
     let telemetry_dir = gains_path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
-    let grouped = Arc::new(build_grouped_problems(base.raw_non_manual, &state));
-    let snap = CentralTelemetrySnapshot {
-        telemetry_dir, state_path, state_corrupt, now_ms: current_epoch_ms(), grouped, state,
-        gains_events: base.gains_events, routing_events: base.routing_events, gain_report: base.gain_report, gain_report_clean: base.gain_report_clean, anomalies: base.anomalies,
+    let include_host_health = !is_ephemeral_path(&telemetry_dir) && !explicit_tr && include_default_transcripts;
+    let home_opt = include_host_health.then(|| std_env("HOME").map(PathBuf::from)).flatten();
+    let mut obs_roots = BTreeSet::new();
+    for p in &gain_report_clean.projects { obs_roots.insert(p.project_root.clone()); }
+    for r in &tr.observed_roots { obs_roots.insert(r.clone()); }
+    let obs_vec: Vec<String> = obs_roots.into_iter().collect();
+    let db_stat = if include_host_health { cache.db_status.clone() } else { ConversationDbStatus { status: "ok".into(), ..Default::default() } };
+    let (system_health, health_events) = evaluate_system_health_with_events(home_opt.as_deref(), &obs_vec, db_stat);
+
+    let mut raw_non_manual = Vec::with_capacity(errors_pats.len() + gains_pats.len() + routing_pats.len() + tr.raw_events.len() + health_events.len());
+    raw_non_manual.extend(errors_pats.iter().cloned());
+    raw_non_manual.extend(gains_pats.iter().cloned());
+    raw_non_manual.extend(routing_pats.iter().cloned());
+    raw_non_manual.extend(tr.raw_events.iter().cloned());
+    raw_non_manual.extend(health_events);
+
+    let (mut first_ms, mut last_ms) = (u64::MAX, 0u64);
+    let mut touch = |ts: u64| { if ts > 0 { first_ms = first_ms.min(ts); last_ms = last_ms.max(ts); } };
+    for e in gains_events.iter() { touch(e.timestamp_ms); }
+    for e in errors_events.iter() { touch(e.timestamp_ms); }
+    for e in routing_events.iter() { touch(e.timestamp_ms); }
+    for e in &raw_non_manual { touch(e.occurrence.timestamp_ms); }
+    if first_ms == u64::MAX { first_ms = 0; }
+    let history_coverage = HistoryCoverage {
+        first_seen_ms: first_ms, last_seen_ms: last_ms,
+        total_error_rows: errors_events.len(), total_gain_rows: gains_events.len(), total_routing_rows: routing_events.len(),
+        real_transcripts_scanned: tr.real_scanned, ephemeral_transcripts_skipped: tr.ephemeral_skipped,
+        db_workspace_entries_loaded: if explicit_tr { 0 } else { cache.db_workspaces.len() },
     };
-    cache.last_snapshot = Some((data_stamps, state_stamp, snap.clone()));
+
+    let grouped = Arc::new(build_grouped_problems(raw_non_manual, &state));
+    let snap = CentralTelemetrySnapshot {
+        telemetry_dir, state_path, state_corrupt, now_ms: current_epoch_ms(),
+        history_coverage, system_health, grouped, state,
+        gains_events, routing_events, gain_report, gain_report_clean, anomalies: tr.anomalies,
+    };
+    cache.last_snapshot = Some((key, Instant::now(), snap.clone()));
     snap
 }
 

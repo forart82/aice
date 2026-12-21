@@ -76,6 +76,7 @@ pub(crate) fn detect_error_events(errors: &[TelemetryErrorEvent]) -> Vec<RawProb
             },
         });
     }
+    out.extend(crate::patterns_extra::detect_disabled_project_errors(errors));
     out
 }
 
@@ -224,6 +225,7 @@ pub(crate) fn detect_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawProblemE
         }
     }
 
+    out.extend(crate::patterns_extra::detect_extra_gain_patterns(events));
     out
 }
 
@@ -269,10 +271,11 @@ pub(crate) fn detect_routing_fallback_spikes(routing: &[RoutingEvent]) -> Vec<Ra
             });
         }
     }
+    out.extend(crate::patterns_extra::detect_routing_denial_storms(routing));
     out
 }
 
-fn gain_occ(ev: &TelemetryEvent, wasted_tokens: usize, extra_turns: usize, message: String) -> ProblemOccurrence {
+pub(crate) fn gain_occ(ev: &TelemetryEvent, wasted_tokens: usize, extra_turns: usize, message: String) -> ProblemOccurrence {
     ProblemOccurrence {
         timestamp_ms: ev.timestamp_ms,
         project_root: ev.project_root.clone(),

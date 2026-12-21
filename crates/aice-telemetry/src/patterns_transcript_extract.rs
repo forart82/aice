@@ -22,6 +22,9 @@ pub(crate) struct TranscriptRecordLite {
     pub calls: Vec<TurnToolCall>,
     pub output_bytes: usize,
     pub output_text: String,
+    pub error_text: String,
+    pub is_swarm_marker: bool,
+    pub duration_secs: Option<u64>,
     pub explicit_workspaces: Vec<String>,
     pub workspace_candidates: Vec<String>,
     pub session_id: Option<String>,
@@ -93,13 +96,57 @@ fn read_usage(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRecordLite)
     }
 }
 
+fn extract_error_field(val: Option<&JsonValue>) -> String {
+    match val {
+        Some(JsonValue::String(s)) => s.chars().take(600).collect(),
+        Some(JsonValue::Object(m)) => m
+            .get("message")
+            .and_then(JsonValue::as_str)
+            .map(|s| s.chars().take(600).collect())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn parse_step_duration_secs(content: &str) -> Option<u64> {
+    let (mut created, mut completed) = (None, None);
+    for line in content.lines().take(6) {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Created At:") {
+            created = parse_iso_to_epoch_ms(rest.trim());
+        } else if let Some(rest) = t.strip_prefix("Completed At:") {
+            completed = parse_iso_to_epoch_ms(rest.trim());
+        }
+    }
+    match (created, completed) {
+        (Some(a), Some(b)) if b >= a => Some((b - a) / 1000),
+        _ => None,
+    }
+}
+
+fn has_swarm_text_marker(content: &str) -> bool {
+    let l = content.to_ascii_lowercase();
+    l.contains("<swarm_worker>")
+        || l.contains("one agent in a swarm")
+        || l.contains("recorded on the board as #")
+        || l.contains("you are a subagent")
+}
+
 fn extract_agy_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRecordLite) {
+    let err_s = extract_error_field(obj.get("error"));
+    if !err_s.is_empty() {
+        rec.error_text = err_s;
+    }
     if let Some(content) = obj.get("content").and_then(JsonValue::as_str) {
         if rtype == "GENERIC" {
             rec.output_bytes = content.len();
             rec.output_text = content.chars().take(1200).collect();
+            rec.duration_secs = parse_step_duration_secs(content);
         } else if matches!(rtype, "USER_INPUT" | "SYSTEM_MESSAGE") {
             extract_active_ws_into(content, &mut rec.explicit_workspaces);
+            if has_swarm_text_marker(content) {
+                rec.is_swarm_marker = true;
+            }
         }
     }
     read_usage(obj, rec);
@@ -112,6 +159,9 @@ fn extract_agy_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut Tr
     for c in calls {
         let Some(cobj) = c.as_object() else { continue };
         let Some(name) = cobj.get("name").and_then(JsonValue::as_str) else { continue };
+        if matches!(name, "read_board" | "post_message" | "swarm_wait" | "swarm") {
+            rec.is_swarm_marker = true;
+        }
         let args = cobj.get("args").and_then(JsonValue::as_object);
         if let Some(a) = args { collect_arg_paths(a, &mut rec.workspace_candidates); }
         if name == "call_mcp_tool" {
@@ -160,6 +210,9 @@ fn extract_claude_lite(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRe
                 }
                 Some("tool_result") => {
                     let txt = extract_content_str(b.get("content"));
+                    if b.get("is_error").and_then(JsonValue::as_bool) == Some(true) && rec.error_text.is_empty() {
+                        rec.error_text = txt.chars().take(600).collect();
+                    }
                     if txt.len() > rec.output_bytes {
                         rec.output_bytes = txt.len();
                         rec.output_text = txt.chars().take(1200).collect();

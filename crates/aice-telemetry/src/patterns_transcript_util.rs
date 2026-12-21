@@ -12,6 +12,8 @@ use crate::problems_types::{ProblemKind, ProblemOccurrence, TurnReplayStep};
 pub(crate) struct TurnToolCall {
     pub tool_name: String,
     pub is_aice: bool,
+    pub is_aice_mcp: bool,
+    pub is_aice_cli: bool,
     pub is_read: bool,
     pub is_write: bool,
     pub is_outline: bool,
@@ -20,6 +22,7 @@ pub(crate) struct TurnToolCall {
     pub targets: Vec<String>,
     pub line_range: Option<(usize, usize)>,
     pub raw_summary: String,
+    pub raw_cmd: String,
 }
 
 pub(crate) fn is_intentional_outside_read(path: &str) -> bool {
@@ -55,17 +58,23 @@ pub(crate) fn ranges_disjoint(r1: Option<(usize, usize)>, r2: Option<(usize, usi
 pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnToolCall>) {
     let found = classify_bash_commands_detailed(cmd);
     let is_test = is_test_command(cmd);
+    let raw_cmd: String = cmd.chars().take(300).collect();
     if found.is_empty() {
+        let lower = cmd.to_ascii_lowercase();
+        let is_aice_cli = lower.contains("aice ") && !lower.contains("which aice");
         out.push(TurnToolCall {
             tool_name: fallback.to_string(),
+            is_aice: is_aice_cli,
+            is_aice_cli,
             is_test_cmd: is_test,
             raw_summary: cmd.chars().take(140).collect(),
+            raw_cmd,
             ..TurnToolCall::default()
         });
         return;
     }
     let paths = extract_paths_from_shell_cmd(cmd);
-    for (tool, _) in found {
+    for (idx, (tool, _)) in found.into_iter().enumerate() {
         let is_aice = tool.starts_with("aice_") || tool.starts_with("aice ");
         let is_native_read = matches!(tool.as_str(), "cat" | "head" | "tail" | "nl" | "awk" | "grep" | "rg");
         let is_read = is_native_read || (is_aice && (tool.contains("read") || tool.contains("search") || tool.contains("find")));
@@ -73,6 +82,8 @@ pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnTool
         out.push(TurnToolCall {
             tool_name: tool,
             is_aice,
+            is_aice_mcp: false,
+            is_aice_cli: is_aice,
             is_read,
             is_write,
             is_outline: cmd.contains("--outline"),
@@ -81,6 +92,7 @@ pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnTool
             targets: paths.iter().take(4).cloned().collect(),
             line_range: extract_line_range(cmd),
             raw_summary: cmd.chars().take(140).collect(),
+            raw_cmd: if idx == 0 { raw_cmd.clone() } else { String::new() },
         });
     }
 }
@@ -110,11 +122,12 @@ pub(crate) fn build_tool_call(name: &str, args: Option<&BTreeMap<String, JsonVal
             || arg_str(a, &["symbol"]).is_some_and(|s| s.eq_ignore_ascii_case("outline"));
     }
     let is_aice = name.starts_with("aice_") || name.starts_with("aice ");
+    let is_aice_mcp = name.starts_with("aice_");
     let is_native_read = matches!(name, "read_file" | "view_file" | "Read" | "Grep" | "grep_search" | "search_file_content");
     let is_read = is_native_read || (is_aice && (name.contains("read") || name.contains("search")));
     let is_write = matches!(name, "aice_splice" | "edit_file" | "write_file" | "replace_file_content" | "Edit" | "Write");
     let summary = targets.first().map_or_else(|| name.to_string(), |f| format!("{name}({f})"));
-    TurnToolCall { tool_name: name.to_string(), is_aice, is_read, is_write, is_outline, is_test_cmd: false, is_native_read, targets, line_range, raw_summary: summary }
+    TurnToolCall { tool_name: name.to_string(), is_aice, is_aice_mcp, is_aice_cli: false, is_read, is_write, is_outline, is_test_cmd: false, is_native_read, targets, line_range, raw_summary: summary, raw_cmd: String::new() }
 }
 
 fn is_test_command(cmd: &str) -> bool {

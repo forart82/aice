@@ -99,12 +99,35 @@ pub fn is_ephemeral_path(path: &Path) -> bool {
         return true;
     }
     let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let lower = trim.to_ascii_lowercase();
     base.starts_with("swarm-")
         || trim.contains("/swarm-")
         || base.starts_with("aice_bench_")
         || trim.contains("/aice_bench_")
         || base.starts_with("aice_golden_")
         || trim.contains("/aice_golden_")
+        || lower.contains("stress-arena")
+        || lower.contains("stress_arena")
+        || has_holdout_bench_token(&lower)
+}
+
+fn has_holdout_bench_token(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len().saturating_sub(3) {
+        if bytes[i] == b'h'
+            && bytes[i + 1] == b'o'
+            && bytes[i + 2].is_ascii_digit()
+            && bytes[i + 3].is_ascii_digit()
+        {
+            let prev_sep = i == 0 || matches!(bytes[i - 1], b'/' | b'_' | b'-');
+            let next_sep = i + 4 == bytes.len() || matches!(bytes[i + 4], b'/' | b'_' | b'-');
+            let num = (bytes[i + 2] - b'0') * 10 + (bytes[i + 3] - b'0');
+            if prev_sep && next_sep && (1..=34).contains(&num) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub(crate) fn is_ephemeral_workspace_with(
@@ -124,32 +147,16 @@ pub(crate) fn is_ephemeral_workspace_with(
 }
 
 const ANTIGRAVITY_KEYS: &[&str] = &[
-    "ANTIGRAVITY_CLI",
-    "ANTIGRAVITY_AGENT",
-    "ANTIGRAVITY_AGENT_NAME",
-    "ANTIGRAVITY_CONVERSATION_ID",
-    "ANTIGRAVITY_APP_DATA_DIR",
-    "ANTIGRAVITY_SESSION",
-    "AGY_SESSION",
-    "AGY_CLI",
-    "AGY_CONVERSATION_ID",
-    "AGY_MODEL",
+    "ANTIGRAVITY_CLI", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_AGENT_NAME",
+    "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_SESSION",
+    "AGY_SESSION", "AGY_CLI", "AGY_CONVERSATION_ID", "AGY_MODEL",
 ];
 const CLAUDE_KEYS: &[&str] = &[
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_PROJECT_DIR",
-    "CLAUDE_AGENT_NAME",
-    "CLAUDE_SESSION_ID",
-    "CLAUDE_CODE",
-    "CLAUDE_CONFIG_DIR",
+    "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PROJECT_DIR",
+    "CLAUDE_AGENT_NAME", "CLAUDE_SESSION_ID", "CLAUDE_CODE", "CLAUDE_CONFIG_DIR",
 ];
 const CODEX_KEYS: &[&str] = &[
-    "CODEX_SANDBOX",
-    "CODEX_CLI",
-    "CODEX_THREAD_ID",
-    "CODEX_HOME",
-    "OPENAI_CODEX",
+    "CODEX_SANDBOX", "CODEX_CLI", "CODEX_THREAD_ID", "CODEX_HOME", "OPENAI_CODEX",
 ];
 
 pub fn detect_caller_agent_with(surface: &str, env_fn: &dyn Fn(&str) -> Option<String>) -> String {

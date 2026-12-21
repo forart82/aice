@@ -10,6 +10,7 @@ mod analyze_transcript_shell;
 mod analyze_transcript_shell_lex;
 mod bpe;
 pub mod economics;
+mod economics_dist;
 pub mod economics_reconcile;
 mod economics_turns;
 pub mod env;
@@ -24,26 +25,36 @@ pub mod ledger;
 mod ledger_read;
 pub mod meter;
 mod patterns;
+mod patterns_extra;
 mod patterns_transcript;
 mod patterns_transcript_extract;
 mod patterns_transcript_util;
+mod patterns_transcript_v2;
 pub mod problem_brief;
 pub mod problems;
+mod problems_cache;
 pub mod problems_json;
 mod problems_projects;
 mod problems_query;
+mod problems_transcripts;
 pub mod problems_types;
 mod project_filter;
 pub mod record;
 mod record_codec;
 pub mod routing;
+mod sqlite_btree;
+mod sqlite_wal;
+mod system_health;
 pub mod time_hash;
 mod triage_codec;
 mod triage_store;
 
 pub use analyze::{AnalyzeOptions, ProjectAnalyzeReport, analyze_project, analyze_report_to_json};
 pub use analyze_format::format_analyze_report;
+pub use analyze_transcript_db::load_agy_db_workspaces_with_status;
+pub use analyze_transcript_scan::TranscriptSource;
 pub use bpe::{BpeCounts, count_both, count_cl100k, count_lines, count_o200k};
+pub use economics::{HonestDistributionStats, compute_honest_distribution};
 pub use economics_reconcile::{
     QUOTA_W_CACHE_READ, QUOTA_W_OUTPUT, QUOTA_W_UNCACHED_IN, compute_billable_quota,
 };
@@ -60,7 +71,8 @@ pub use gain_json::{
     compact_result_to_json, gain_report_to_json, project_detail_to_json, reset_result_to_json,
 };
 pub use gain_report::{
-    FullGainReport, GainQuery, GainReport, build_gain_report, summarize_ledger,
+    FullGainReport, GainQuery, GainReport, build_gain_report, build_gain_report_from_slices,
+    summarize_ledger,
 };
 pub use ledger::{
     CompactionResult, ResetResult, append_routing_event, check_routing_ledger_health,
@@ -75,18 +87,20 @@ pub use meter::{
 pub use problem_brief::render_problem_brief_md;
 pub use problems::{
     CentralTelemetryCache, CentralTelemetrySnapshot, create_manual_problem, get_problem_detail,
-    get_project_detail, list_projects, load_central_problems_snapshot, patch_problem_state,
-    query_problems,
+    get_problem_detail_paged, get_project_detail, list_projects, load_central_problems_snapshot,
+    patch_problem_state, query_problems,
 };
 pub use problems_json::{
     build_central_stats_json, central_project_detail_to_json, problem_detail_to_json,
     problem_summary_to_json, problems_list_to_json, projects_list_to_json,
 };
+pub use problems_transcripts::select_live_transcripts_from_sources;
 pub use problems_types::{
-    AffectedFileCount, CategoryCount, ManualProblemInput, ProblemCounts, ProblemDetail,
-    ProblemFilter, ProblemKind, ProblemOccurrence, ProblemSort, ProblemStatePatch, ProblemStatus,
-    ProblemSummary, ProblemsFacets, ProblemsListResponse, ProjectDetailReport, ProjectOverview,
-    SessionAnomaly, TurnReplayStep,
+    AffectedFileCount, CategoryCount, ConversationDbStatus, HistoryCoverage, ManualProblemInput,
+    ProblemCounts, ProblemDetail, ProblemFilter, ProblemKind, ProblemOccurrence, ProblemSort,
+    ProblemStatePatch, ProblemStatus, ProblemSummary, ProblemsFacets, ProblemsListResponse, ProjectDetailReport,
+    ProjectOverview, SessionAnomaly, SystemHealthWarningItem, SystemHealthWarnings, TurnReplayStep,
 };
 pub use record::{CanonicalTelemetryCommand, TelemetryEvent, detect_language_name};
 pub use routing::{RoutingEvent, RoutingHealthSummary, RoutingStats, compute_routing_stats};
+pub use system_health::evaluate_system_health;

@@ -19,29 +19,20 @@ use crate::triage_store::{ProblemsStateFile, StoredProblemState, count_regressio
 const DAY_MS: u64 = 86_400_000;
 const SEVEN_DAYS_MS: u64 = 7 * DAY_MS;
 const MAX_DETAIL_OCCURRENCES: usize = 50;
+const MAX_PAGED_DETAIL_LIMIT: usize = 500;
 
 pub(crate) fn compute_session_anomalies(mut cands: Vec<(SessionAnomaly, u64)>) -> Vec<(SessionAnomaly, u64)> {
-    if cands.is_empty() {
-        return Vec::new();
-    }
+    if cands.is_empty() { return Vec::new(); }
     cands.sort_by(|(a, _), (b, _)| {
-        b.turns_per_file
-            .partial_cmp(&a.turns_per_file)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| {
-                b.reads_per_file
-                    .partial_cmp(&a.reads_per_file)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+        b.turns_per_file.partial_cmp(&a.turns_per_file).unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.reads_per_file.partial_cmp(&a.reads_per_file).unwrap_or(std::cmp::Ordering::Equal))
     });
     let top_n = ((cands.len() as f64) * 0.05).ceil() as usize;
     let eligible_top = cands.len() >= 10;
     cands
         .into_iter()
         .enumerate()
-        .filter(|(i, (s, _))| {
-            (eligible_top && *i < top_n.max(1)) || s.turns_per_file > 8.0 || s.reads_per_file > 10.0
-        })
+        .filter(|(i, (s, _))| (eligible_top && *i < top_n.max(1)) || s.turns_per_file > 8.0 || s.reads_per_file > 10.0)
         .map(|(_, item)| item)
         .collect()
 }
@@ -64,26 +55,15 @@ pub(crate) fn build_grouped_problems(
     }
     for m in &state.manual {
         let entry = map.entry(m.fingerprint.clone()).or_insert_with(|| GroupedProblem {
-            id: m.id.clone(),
-            fingerprint: m.fingerprint.clone(),
-            title: m.title.clone(),
-            category: m.category.clone(),
-            kind: ProblemKind::Manual,
-            occurrences: Vec::new(),
+            id: m.id.clone(), fingerprint: m.fingerprint.clone(), title: m.title.clone(),
+            category: m.category.clone(), kind: ProblemKind::Manual, occurrences: Vec::new(),
         });
         entry.occurrences.push(ProblemOccurrence {
-            timestamp_ms: m.created_at_ms,
-            project_root: m.project_root.clone(),
-            project_name: m.project_name.clone(),
-            file_path: m.file_path.clone(),
-            operation: m.operation.clone(),
-            surface: m.surface.clone(),
-            agent: "manual".to_string(),
-            aice_version: Some(m.aice_version.clone()),
-            wasted_tokens: 0,
-            extra_turns: 0,
-            message: m.description.clone(),
-            turn_replay: Vec::new(),
+            timestamp_ms: m.created_at_ms, project_root: m.project_root.clone(),
+            project_name: m.project_name.clone(), file_path: m.file_path.clone(),
+            operation: m.operation.clone(), surface: m.surface.clone(),
+            agent: "manual".to_string(), aice_version: Some(m.aice_version.clone()),
+            wasted_tokens: 0, extra_turns: 0, message: m.description.clone(), turn_replay: Vec::new(),
         });
     }
     map.into_values().collect()
@@ -162,6 +142,33 @@ pub(crate) fn summarize_group(
     }
 }
 
+fn matches_occ_filter(
+    o: &ProblemOccurrence,
+    f: &ProblemFilter,
+    proj_filter: Option<&str>,
+    cwd: &Path,
+    disambig: Option<&str>,
+    now_ms: u64,
+) -> bool {
+    if f.hide_ephemeral && !o.project_root.is_empty() && is_ephemeral_path(Path::new(&o.project_root)) {
+        return false;
+    }
+    if let Some(pf) = proj_filter
+        && !matches_project_with_disambiguated(&o.project_root, &o.project_name, pf, cwd, disambig)
+    {
+        return false;
+    }
+    if let Some(win) = f.window_ms
+        && (o.timestamp_ms == 0 || now_ms.saturating_sub(o.timestamp_ms) > win)
+    {
+        return false;
+    }
+    if let Some(ref s) = f.surface && !s.is_empty() && !o.surface.eq_ignore_ascii_case(s) { return false; }
+    if let Some(ref op) = f.operation && !op.is_empty() && !o.operation.eq_ignore_ascii_case(op) { return false; }
+    if let Some(ref ag) = f.agent && !ag.is_empty() && !o.agent.eq_ignore_ascii_case(ag) { return false; }
+    true
+}
+
 pub fn query_problems(snapshot: &CentralTelemetrySnapshot, filter: &ProblemFilter) -> ProblemsListResponse {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let proj_filter = filter.project.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -178,31 +185,11 @@ pub fn query_problems(snapshot: &CentralTelemetrySnapshot, filter: &ProblemFilte
     let mut matched = Vec::new();
 
     for g in snapshot.grouped.iter() {
-        let occs: Vec<&ProblemOccurrence> = g.occurrences.iter().filter(|o| {
-            if filter.hide_ephemeral && !o.project_root.is_empty() && is_ephemeral_path(Path::new(&o.project_root)) {
-                return false;
-            }
-            if let Some(pf) = proj_filter
-                && !matches_project_with_disambiguated(&o.project_root, &o.project_name, pf, &cwd, disambig.as_deref())
-            {
-                return false;
-            }
-            if let Some(win) = filter.window_ms
-                && (o.timestamp_ms == 0 || snapshot.now_ms.saturating_sub(o.timestamp_ms) > win)
-            {
-                return false;
-            }
-            if let Some(ref s) = filter.surface && !s.is_empty() && !o.surface.eq_ignore_ascii_case(s) {
-                return false;
-            }
-            if let Some(ref op) = filter.operation && !op.is_empty() && !o.operation.eq_ignore_ascii_case(op) {
-                return false;
-            }
-            if let Some(ref ag) = filter.agent && !ag.is_empty() && !o.agent.eq_ignore_ascii_case(ag) {
-                return false;
-            }
-            true
-        }).collect();
+        let occs: Vec<&ProblemOccurrence> = g
+            .occurrences
+            .iter()
+            .filter(|o| matches_occ_filter(o, filter, proj_filter, &cwd, disambig.as_deref(), snapshot.now_ms))
+            .collect();
         if occs.is_empty() { continue; }
         let sum = summarize_group(g, &occs, snapshot.state.states.get(&g.fingerprint), snapshot.now_ms);
         for s in &sum.surfaces { sf.insert(s.clone()); }
@@ -239,6 +226,8 @@ pub fn query_problems(snapshot: &CentralTelemetrySnapshot, filter: &ProblemFilte
         projects: list_projects(snapshot, filter.hide_ephemeral),
         facets: all_facets,
         problems: matched,
+        history_coverage: snapshot.history_coverage.clone(),
+        system_health: snapshot.system_health.clone(),
     }
 }
 
@@ -257,9 +246,33 @@ fn sort_summaries(items: &mut [ProblemSummary], sort: ProblemSort) {
 }
 
 pub fn get_problem_detail(snapshot: &CentralTelemetrySnapshot, id: &str) -> Option<ProblemDetail> {
+    get_problem_detail_paged(snapshot, id, None, 0, MAX_DETAIL_OCCURRENCES)
+}
+
+pub fn get_problem_detail_paged(
+    snapshot: &CentralTelemetrySnapshot,
+    id: &str,
+    filter: Option<&ProblemFilter>,
+    offset: usize,
+    limit: usize,
+) -> Option<ProblemDetail> {
     let g = snapshot.grouped.iter().find(|x| x.id == id || x.fingerprint == id)?;
-    let mut occs: Vec<&ProblemOccurrence> = g.occurrences.iter().collect();
+    let eff_limit = if limit == 0 { MAX_DETAIL_OCCURRENCES } else { limit.min(MAX_PAGED_DETAIL_LIMIT) };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let proj_filter = filter.and_then(|f| f.project.as_deref()).map(str::trim).filter(|s| !s.is_empty());
+    let disambig = proj_filter.and_then(|pf| {
+        let iter = snapshot.grouped.iter().flat_map(|gr| {
+            gr.occurrences.iter().map(|o| (o.project_root.as_str(), o.project_name.as_str(), o.timestamp_ms))
+        });
+        disambiguate_bare_project_filter(pf, &cwd, iter)
+    });
+    let mut occs: Vec<&ProblemOccurrence> = g
+        .occurrences
+        .iter()
+        .filter(|o| filter.is_none_or(|f| matches_occ_filter(o, f, proj_filter, &cwd, disambig.as_deref(), snapshot.now_ms)))
+        .collect();
     occs.sort_by_key(|o| std::cmp::Reverse(o.timestamp_ms));
+    let total_occurrences = occs.len();
     let mut files: BTreeMap<String, usize> = BTreeMap::new();
     for o in &occs { *files.entry(o.file_path.clone()).or_insert(0) += 1; }
     let mut affected_files: Vec<AffectedFileCount> =
@@ -267,6 +280,10 @@ pub fn get_problem_detail(snapshot: &CentralTelemetrySnapshot, id: &str) -> Opti
     affected_files.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.file.cmp(&b.file)));
     affected_files.truncate(25);
     let summary = summarize_group(g, &occs, snapshot.state.states.get(&g.fingerprint), snapshot.now_ms);
-    let recent_occurrences = occs.into_iter().take(MAX_DETAIL_OCCURRENCES).cloned().collect();
-    Some(ProblemDetail { summary, recent_occurrences, total_occurrences: g.occurrences.len(), affected_files })
+    let recent_occurrences: Vec<ProblemOccurrence> =
+        occs.into_iter().skip(offset).take(eff_limit).cloned().collect();
+    let has_more = offset.saturating_add(recent_occurrences.len()) < total_occurrences;
+    Some(ProblemDetail {
+        summary, recent_occurrences, total_occurrences, offset, limit: eff_limit, has_more, affected_files,
+    })
 }

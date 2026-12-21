@@ -6,6 +6,12 @@ use std::path::{Path, PathBuf};
 use aice_governance::{JsonValue, parse_json};
 
 use crate::env::std_env;
+use crate::sqlite_btree::scan_conversation_summaries_btree;
+use crate::system_health::ConversationDbStatus;
+
+const FALLBACK_RAW_SCAN_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const WAL_MAGIC_LE: [u8; 4] = [0x37, 0x7f, 0x06, 0x82];
+const WAL_MAGIC_BE: [u8; 4] = [0x37, 0x7f, 0x06, 0x83];
 
 pub(crate) fn agy_db_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
@@ -68,32 +74,102 @@ pub(crate) fn claude_encoded_dir_matches(path: &Path, norm_root: &str) -> bool {
 }
 
 pub(crate) fn load_agy_db_workspaces(db_roots: &[PathBuf]) -> BTreeMap<String, Vec<String>> {
+    load_agy_db_workspaces_with_status(db_roots).0
+}
+
+pub fn load_agy_db_workspaces_with_status(
+    db_roots: &[PathBuf],
+) -> (BTreeMap<String, Vec<String>>, ConversationDbStatus) {
     let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let (mut found_any, mut any_ok, mut any_err) = (false, false, false);
+    let (mut total_bytes, mut total_pages) = (0u64, 0usize);
+    let mut messages = Vec::new();
     for root in db_roots {
         let db = root.join("conversation_summaries.db");
-        if db.is_file() {
-            scan_sqlite_bytes_for_workspaces(&db, &mut map);
-            let wal = PathBuf::from(format!("{}-wal", db.display()));
+        if !db.is_file() {
+            continue;
+        }
+        found_any = true;
+        let wal = PathBuf::from(format!("{}-wal", db.display()));
+        let res = scan_conversation_summaries_btree(&db, decode_percent_uri);
+        total_bytes = total_bytes.saturating_add(res.db_bytes);
+        total_pages = total_pages.saturating_add(res.pages_read);
+        if res.ok {
+            any_ok = true;
+            map.extend(res.entries);
+            messages.push(res.message);
+            // If a synthetic test WAL (without SQLite WAL magic) exists, overlay it cleanly.
+            if wal.is_file() && !is_real_sqlite_wal(&wal) {
+                scan_raw_bytes_fallback(&wal, &mut map);
+            }
+        } else {
+            let before = map.len();
+            scan_raw_bytes_fallback(&db, &mut map);
             if wal.is_file() {
-                scan_sqlite_bytes_for_workspaces(&wal, &mut map);
+                scan_raw_bytes_fallback(&wal, &mut map);
+            }
+            if map.len() > before {
+                messages.push(format!("raw fallback ({} entries)", map.len() - before));
+            } else {
+                any_err = true;
+                messages.push(res.message);
             }
         }
     }
-    map
+    let status = if !found_any {
+        ConversationDbStatus {
+            status: "missing".into(),
+            db_bytes: 0,
+            entries_loaded: 0,
+            pages_read: 0,
+            message: "conversation_summaries.db not found".into(),
+        }
+    } else if any_ok && !any_err {
+        ConversationDbStatus {
+            status: "ok".into(),
+            db_bytes: total_bytes,
+            entries_loaded: map.len(),
+            pages_read: total_pages,
+            message: messages.join("; "),
+        }
+    } else if !map.is_empty() {
+        ConversationDbStatus {
+            status: "fallback".into(),
+            db_bytes: total_bytes,
+            entries_loaded: map.len(),
+            pages_read: total_pages,
+            message: messages.join("; "),
+        }
+    } else {
+        ConversationDbStatus {
+            status: "error".into(),
+            db_bytes: total_bytes,
+            entries_loaded: 0,
+            pages_read: total_pages,
+            message: messages.join("; "),
+        }
+    };
+    (map, status)
 }
 
-fn scan_sqlite_bytes_for_workspaces(path: &Path, out: &mut BTreeMap<String, Vec<String>>) {
+fn is_real_sqlite_wal(path: &Path) -> bool {
+    let Ok(mut f) = File::open(path) else { return false };
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic).is_ok() && (magic == WAL_MAGIC_LE || magic == WAL_MAGIC_BE)
+}
+
+fn scan_raw_bytes_fallback(path: &Path, out: &mut BTreeMap<String, Vec<String>>) {
     let Ok(mut file) = File::open(path) else { return };
     let Ok(meta) = file.metadata() else { return };
-    if meta.len() > 160 * 1024 * 1024 {
+    if meta.len() > FALLBACK_RAW_SCAN_MAX_BYTES {
         return;
     }
-    let mut buf = Vec::with_capacity(512 * 1024);
+    let mut buf = Vec::with_capacity(256 * 1024);
     let mut tail = Vec::new();
+    let mut chunk = vec![0u8; 256 * 1024];
     loop {
         buf.clear();
         buf.extend_from_slice(&tail);
-        let mut chunk = vec![0u8; 512 * 1024];
         let Ok(n) = file.read(&mut chunk) else { break };
         if n == 0 {
             break;
