@@ -1,13 +1,14 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use aice_ast_engine::EngineRegistry;
 use aice_ast_engine::dep_graph::{
     CallerHit, FileDepInput, find_workspace_callers, find_workspace_uses,
 };
 use aice_ast_engine::element_index::ElementIndex;
-use aice_ast_engine::git_meta::{GitBudget, has_git_root};
+use aice_ast_engine::git_meta::{GitBudget, PER_CALL_TIMEOUT_MS, has_git_root};
 use aice_governance::Governed;
 use aice_idioms::{
     IdiomOccurrence, IdiomSet, find_sibling_idiom_occurrences, index_idiom_occurrences,
@@ -23,7 +24,9 @@ use crate::topo_order::collect_workspace_text_paths;
 
 const MAX_ENRICH_WS_FILES: usize = 2_000;
 const MAX_IDIOM_INDEX_FILES: usize = 256;
+pub(crate) const READ_ENRICH_WALL_BUDGET_MS: u64 = 200;
 
+#[derive(Default)]
 pub(crate) struct RelationBundle {
     pub uses: Vec<RelationItem>,
     pub uses_overflow: usize,
@@ -42,20 +45,38 @@ pub(crate) struct WorkspaceEnrichCtx {
     idiom_index: Option<BTreeMap<String, Vec<IdiomOccurrence>>>,
     pub has_git: bool,
     pub git_budget: GitBudget,
+    deadline: Option<Instant>,
 }
 
 impl WorkspaceEnrichCtx {
     pub(crate) fn empty(project_root: PathBuf) -> Self {
+        Self::empty_with_idioms(project_root, IdiomSet::default())
+    }
+
+    fn empty_with_idioms(project_root: PathBuf, idioms: IdiomSet) -> Self {
         Self {
-            project_root,
-            ws_inputs: Vec::new(),
-            ws_files: Vec::new(),
-            element_index: ElementIndex::default(),
-            idioms: IdiomSet::default(),
-            idiom_index: None,
-            has_git: false,
-            git_budget: GitBudget::default(),
+            project_root, ws_inputs: Vec::new(), ws_files: Vec::new(),
+            element_index: ElementIndex::default(), idioms, idiom_index: None,
+            has_git: false, git_budget: GitBudget::default(), deadline: None,
         }
+    }
+
+    pub(crate) fn idioms_only(governed: &Governed) -> Self {
+        let project_root = governed.project_root().to_path_buf();
+        let idioms = if governed.config().idioms_enabled {
+            load_project_idioms(&project_root).unwrap_or_default()
+        } else { IdiomSet::default() };
+        Self::empty_with_idioms(project_root, idioms)
+    }
+
+    pub(crate) fn is_expired(&self) -> bool {
+        self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+
+    pub(crate) fn effective_git_budget(&self) -> Option<GitBudget> {
+        let Some(d) = self.deadline else { return Some(self.git_budget); };
+        let rem = d.checked_duration_since(Instant::now())?;
+        (!rem.is_zero()).then(|| GitBudget::new(rem.min(Duration::from_millis(PER_CALL_TIMEOUT_MS)), rem))
     }
 
     pub(crate) fn build(
@@ -64,39 +85,44 @@ impl WorkspaceEnrichCtx {
         existing_ws: Option<Vec<FileDepInput>>,
         skip_all: bool,
     ) -> Self {
+        Self::build_with_deadline(governed, registry, existing_ws, skip_all, None)
+    }
+
+    pub(crate) fn build_with_deadline(
+        governed: &Governed,
+        registry: &EngineRegistry,
+        existing_ws: Option<Vec<FileDepInput>>,
+        skip_all: bool,
+        deadline: Option<Instant>,
+    ) -> Self {
         let project_root = governed.project_root().to_path_buf();
-        if skip_all {
-            return Self::empty(project_root);
-        }
-        let has_git = has_git_root(&project_root).is_some();
+        if skip_all { return Self::empty(project_root); }
         let idioms = if governed.config().idioms_enabled {
             load_project_idioms(&project_root).unwrap_or_default()
-        } else {
-            IdiomSet::default()
-        };
+        } else { IdiomSet::default() };
+        let expired = || deadline.is_some_and(|d| Instant::now() >= d);
+        if expired() { return Self::empty_with_idioms(project_root, idioms); }
+        let has_git = has_git_root(&project_root).is_some();
         let ws_files = collect_workspace_text_paths(governed);
+        let mut timed_out = expired();
         let ws_inputs = if let Some(ws) = existing_ws {
             ws
-        } else if ws_files.len() <= 1 {
+        } else if ws_files.len() <= 1 || timed_out {
             Vec::new()
         } else {
-            ws_files
-                .iter()
-                .take(MAX_ENRICH_WS_FILES)
-                .filter_map(|(rel, abs)| get_or_parse_dep_input(rel, abs, registry))
-                .collect()
+            let mut out = Vec::new();
+            for (rel, abs) in ws_files.iter().take(MAX_ENRICH_WS_FILES) {
+                if expired() { timed_out = true; break; }
+                if let Some(inp) = get_or_parse_dep_input(rel, abs, registry) { out.push(inp); }
+            }
+            if timed_out { Vec::new() } else { out }
         };
-        let element_index = ElementIndex::build(&ws_inputs);
-        Self {
-            project_root,
-            ws_inputs,
-            ws_files,
-            element_index,
-            idioms,
-            idiom_index: None,
-            has_git,
-            git_budget: GitBudget::default(),
-        }
+        let element_index = if timed_out || expired() { ElementIndex::default() } else { ElementIndex::build(&ws_inputs) };
+        let git_budget = deadline.map_or_else(GitBudget::default, |d| {
+            let rem = d.saturating_duration_since(Instant::now());
+            GitBudget::new(rem.min(Duration::from_millis(PER_CALL_TIMEOUT_MS)), rem)
+        });
+        Self { project_root, ws_inputs, ws_files, element_index, idioms, idiom_index: None, has_git, git_budget, deadline }
     }
 
     pub(crate) fn symbols_for(&self, rel_path: &str) -> Option<&[SymbolNode]> {
@@ -148,49 +174,35 @@ impl WorkspaceEnrichCtx {
         folded_idioms: &[String],
         exclude_span: Option<(usize, usize)>,
     ) -> RelationBundle {
+        if self.is_expired() {
+            return RelationBundle::default();
+        }
         let mut caller_hits = Vec::new();
         if !self.ws_inputs.is_empty() {
             let bridge_target = matches!(
                 lang,
-                LanguageId::Twig
-                    | LanguageId::Html
-                    | LanguageId::Prisma
-                    | LanguageId::GraphQl
-                    | LanguageId::AnsiSql
-                    | LanguageId::PostgreSql
-                    | LanguageId::MySql
-                    | LanguageId::Sqlite
-                    | LanguageId::TSql
-                    | LanguageId::DbMigration
+                LanguageId::Twig | LanguageId::Html | LanguageId::Prisma | LanguageId::GraphQl
+                    | LanguageId::AnsiSql | LanguageId::PostgreSql | LanguageId::MySql
+                    | LanguageId::Sqlite | LanguageId::TSql | LanguageId::DbMigration
             );
             if bridge_target {
                 caller_hits = find_workspace_callers(rel_path, None, &self.ws_inputs, &self.project_root);
             } else {
                 let sym_q = enclosing_sym.map(|s| s.qualified_name.as_str());
-                merge_callers(
-                    &mut caller_hits,
-                    find_workspace_callers(rel_path, sym_q, &self.ws_inputs, &self.project_root),
-                );
+                merge_callers(&mut caller_hits, find_workspace_callers(rel_path, sym_q, &self.ws_inputs, &self.project_root));
                 if let Some(qi) = query_ident && sym_q.is_none_or(|sq| !sq.eq_ignore_ascii_case(qi)) {
-                    merge_callers(
-                        &mut caller_hits,
-                        find_workspace_callers(rel_path, Some(qi), &self.ws_inputs, &self.project_root),
-                    );
+                    merge_callers(&mut caller_hits, find_workspace_callers(rel_path, Some(qi), &self.ws_inputs, &self.project_root));
                 }
             }
         }
         let used_by_paths: HashSet<String> = caller_hits.iter().map(|h| h.caller_path.clone()).collect();
         let (used_by, used_by_overflow) = callers_to_relations(&caller_hits, query_ident);
-        let use_hits = if self.ws_inputs.is_empty() {
-            Vec::new()
-        } else {
-            find_workspace_uses(rel_path, &self.ws_inputs, &self.project_root)
-        };
+        let use_hits = if self.ws_inputs.is_empty() || self.is_expired() { Vec::new() }
+            else { find_workspace_uses(rel_path, &self.ws_inputs, &self.project_root) };
         let (uses, uses_overflow) = uses_to_relations(&use_hits, &used_by_paths);
-
-        let (also_in, also_in_overflow) = self.collect_siblings(
-            rel_path, lang, enclosing_sym, query_ident, folded_idioms, exclude_span, &used_by_paths,
-        );
+        let (also_in, also_in_overflow) = if self.is_expired() { (Vec::new(), 0) } else {
+            self.collect_siblings(rel_path, lang, enclosing_sym, query_ident, folded_idioms, exclude_span, &used_by_paths)
+        };
         RelationBundle { uses, uses_overflow, used_by, used_by_overflow, also_in, also_in_overflow }
     }
 

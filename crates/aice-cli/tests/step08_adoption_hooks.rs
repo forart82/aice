@@ -587,9 +587,9 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
     fs::write(ws_enabled.join("aice.config.json"), "{\"enabled\": true, \"mode\": \"cli\"}\n").unwrap();
     for bypass_cmd in [
         "cat src/app.ts",
-        "head -n 5 src/app.ts",
-        "tail -n 5 src/app.ts",
-        "sed -n '1,5p' src/app.ts",
+        "head -n 100 src/app.ts",
+        "tail -n 100 src/app.ts",
+        "sed -n '1,100p' src/app.ts",
         "grep export src/app.ts",
         "rg export",
         "find src -name '*.ts'",

@@ -445,7 +445,14 @@ fn f11_full_honors_uncapped_explicit_slices_get_24k_zero_sym_not_wiped_and_200_t
         "src/beta.ts:betaFn1", "src/beta.ts:betaFn2", "src/beta.ts:betaFn3", "src/beta.ts:betaFn4",
         "src/beta.ts:betaFn5", "src/beta.ts:betaFn6", "src/beta.ts:betaFn7", "src/beta.ts:betaFn8",
     ];
-    let p_multi = ws.run_read(read_op(sym_targets));
+    let p_multi_cap = ws.run_read(read_op(sym_targets.clone()));
+    assert_eq!(p_multi_cap.exit_code, 0);
+    assert!(p_multi_cap.emitted_output.len() <= aice_batch_read::budget::DEFAULT_CLI_AGENT_BYTE_BUDGET);
+    assert!(!p_multi_cap.emitted_output.contains("compacted to :outline"), "{}", p_multi_cap.emitted_output);
+
+    let mut multi_full = read_op(sym_targets);
+    multi_full.full = true;
+    let p_multi = ws.run_read(multi_full);
     assert_eq!(p_multi.exit_code, 0);
     assert!(count_cl100k_exact(&p_multi.emitted_output) > 5_000);
     assert!(!p_multi.emitted_output.contains("compacted to :outline"), "{}", p_multi.emitted_output);

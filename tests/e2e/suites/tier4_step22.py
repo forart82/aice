@@ -229,14 +229,23 @@ class TestTier4Step22(unittest.TestCase):
                 assert_exit_code(rr_cur, 0, f"cursor continuation read ({label})")
                 self.assertIn(big_lines[cs - 1].strip(), rr_cur.stdout)
 
-            # CLI explicit single-file :L1-L260 and :Symbol retain the > 8,800 B exemption.
-            cli_slice = self.adapter.read_file(sb, "src/big.rs:L1-L260")
-            assert_exit_code(cli_slice, 0, "CLI explicit slice")
-            self.assertGreater(len(cli_slice.stdout.encode("utf-8")), 8800, f"CLI explicit slice capped: {len(cli_slice.stdout)}B")
+            # Step 28_01 invariant: default agent/non-TTY CLI caps at <= 9,600 B with exact next: cursor,
+            # while explicit --full retains full uncapped output (> 8,800 B).
+            cli_slice_cap = self.adapter.read_file(sb, "src/big.rs:L1-L260")
+            assert_exit_code(cli_slice_cap, 0, "CLI explicit slice (agent-capped)")
+            self.assertLessEqual(len(cli_slice_cap.stdout.encode("utf-8")), 9600, f"agent CLI explicit slice spilled: {len(cli_slice_cap.stdout)}B")
+            self.assertRegex(cli_slice_cap.stdout, r"next: src/big\.rs:L(\d+)-L(\d+)")
+            cli_sym_cap = self.adapter.read_file(sb, "src/big.rs:big_router")
+            assert_exit_code(cli_sym_cap, 0, "CLI explicit symbol (agent-capped)")
+            self.assertLessEqual(len(cli_sym_cap.stdout.encode("utf-8")), 9600, f"agent CLI explicit symbol spilled: {len(cli_sym_cap.stdout)}B")
+
+            cli_slice = self.adapter.read_file(sb, "src/big.rs:L1-L260", full=True)
+            assert_exit_code(cli_slice, 0, "CLI --full explicit slice")
+            self.assertGreater(len(cli_slice.stdout.encode("utf-8")), 8800, f"CLI --full explicit slice capped: {len(cli_slice.stdout)}B")
             self.assertIn("route_handler_28(", cli_slice.stdout)
-            cli_sym = self.adapter.read_file(sb, "src/big.rs:big_router")
-            assert_exit_code(cli_sym, 0, "CLI explicit symbol")
-            self.assertGreater(len(cli_sym.stdout.encode("utf-8")), 8800, f"CLI explicit symbol capped: {len(cli_sym.stdout)}B")
+            cli_sym = self.adapter.read_file(sb, "src/big.rs:big_router", full=True)
+            assert_exit_code(cli_sym, 0, "CLI --full explicit symbol")
+            self.assertGreater(len(cli_sym.stdout.encode("utf-8")), 8800, f"CLI --full explicit symbol capped: {len(cli_sym.stdout)}B")
 
             # Negative gates: 2-file batch, non-adjacent multi-slice, and bare un-sliced >8.8KB MUST stay <= 8,800 B.
             self.assertLessEqual(len(t_multi.encode("utf-8")), 8800, f"multi batch exceeded 8800B: {len(t_multi)}B")

@@ -240,12 +240,18 @@ fn s23_untracked_zero_commit_line_and_symbol_reads_emit_git_meta() {
         "pub fn alpha(x: i32) -> i32 {\n    x + 1\n}\n\npub fn beta(y: i32) -> i32 {\n    y * 2\n}\n",
     );
 
-    // 1. Explicit :L range on untracked file MUST emit `// git:` (dirty/uncommitted)
+    // 1. Step 28_01 minimal framing gate: explicit :L range omits // git:, while whole-file untracked read emits // git:
     let line_pack = ws.read(&["src/brand_new.rs:L1-L3"]);
     assert!(
-        line_pack.emitted_output.contains("// git:"),
-        "explicit :L on untracked 0-commit file omitted // git::\n{}",
+        !line_pack.emitted_output.contains("// git:"),
+        "explicit :L slice must omit // git: under Step 28 minimal framing:\n{}",
         line_pack.emitted_output
+    );
+    let whole_pack = ws.read(&["src/brand_new.rs"]);
+    assert!(
+        whole_pack.emitted_output.contains("// git:"),
+        "whole-file read on untracked 0-commit file omitted // git::\n{}",
+        whole_pack.emitted_output
     );
 
     // 2. Focused single-symbol read on untracked file MUST emit `// git:` (dirty/uncommitted)

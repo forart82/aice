@@ -11,7 +11,7 @@ use aice_lang_registry::{
 use crate::SeenIdiomsMap;
 use crate::enrich_ctx::find_enclosing_symbol;
 use crate::idiom_fold::fold_code_with_idioms;
-use crate::import_summary::format_import_summary_if_hidden;
+use crate::import_summary::{format_import_summary_if_hidden, format_slice_import_summary};
 use crate::matcher::{ResolvedTarget, resolve_symbol_fuzzy};
 use crate::read_enrich::ReadTargetMeta;
 use crate::regex_compile::compile_slash_regex;
@@ -158,7 +158,7 @@ pub(crate) fn render_selector_part_enriched(
             out.meta.line_range = Some((slice.start_line, slice.end_line));
             out.realistic_parts.push(slice.content.clone());
             out.emitted.push_str(&format!("// slice: L{}-L{}\n", slice.start_line, slice.end_line));
-            if let Some(imp) = format_import_summary_if_hidden(ctx.src, ctx.lang, Some(slice.start_line)) { out.emitted.push_str(&imp); }
+            if let Some(imp) = format_slice_import_summary(ctx.src, ctx.lang, slice.start_line) { out.emitted.push_str(&imp); }
             emit_slice(ctx, &slice, ctx.tree, None, &[(slice.start_line, slice.end_line)], use_ir, out);
             if !out.emitted.ends_with('\n') { out.emitted.push('\n'); }
         }

@@ -10,7 +10,7 @@ use crate::budget::count_lines_exact;
 use crate::enrich_ctx::WorkspaceEnrichCtx;
 use crate::import_summary::format_import_summary_if_hidden;
 use crate::matcher::ResolvedTarget;
-use crate::read_enrich::{ReadTargetMeta, build_read_header, header_includes_lang};
+use crate::read_enrich::{ReadTargetMeta, build_read_header, header_includes_lang, is_line_range_only};
 use crate::render_large::render_oversized_target;
 use crate::render_selector::{SelectorCtx, SelectorOut, render_selector_part_enriched};
 use crate::selector::TargetSelector;
@@ -111,13 +111,21 @@ pub(crate) fn render_resolved_target_enriched(
         emit_module_header: !header_has_lang,
     };
     let total_lines = count_lines_exact(&src);
-    let syms: Vec<SymbolNode> = tree
-        .as_ref()
-        .and_then(|t| registry.adapter(lang).map(|a| a.extract_symbols(t, &src)))
-        .unwrap_or_default();
-    let outline_view = registry
-        .slicer(lang)
-        .and_then(|s| tree.as_ref().map(|t| s.outline(t, &src, op.depth.unwrap_or(0), op.include_types)));
+    let skip_ast_summary = !op.outline && !op.outline_target && !op.json && is_line_range_only(target);
+    let syms: Vec<SymbolNode> = if skip_ast_summary {
+        Vec::new()
+    } else {
+        tree.as_ref()
+            .and_then(|t| registry.adapter(lang).map(|a| a.extract_symbols(t, &src)))
+            .unwrap_or_default()
+    };
+    let outline_view = if skip_ast_summary {
+        None
+    } else {
+        registry
+            .slicer(lang)
+            .and_then(|s| tree.as_ref().map(|t| s.outline(t, &src, op.depth.unwrap_or(0), op.include_types)))
+    };
     let has_outline_content = outline_view.as_ref().is_some_and(|ov| {
         !ov.entries.is_empty() || !extract_ts_reexport_outline(lang, &src).is_empty()
     });

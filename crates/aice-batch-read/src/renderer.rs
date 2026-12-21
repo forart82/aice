@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use aice_aice_ir::DefaultAiceTranspiler;
 use aice_ast_engine::EngineRegistry;
 use aice_governance::{Governed, OutputSurface, ReadOp};
@@ -5,11 +7,13 @@ use aice_lang_registry::LanguageId;
 
 use crate::budget::{count_cl100k_exact, effective_read_token_budget};
 use crate::budget_fill::{BudgetCandidate, apply_water_fill_budget};
-use crate::enrich_ctx::WorkspaceEnrichCtx;
+use crate::enrich_ctx::{READ_ENRICH_WALL_BUDGET_MS, WorkspaceEnrichCtx};
 use crate::inline_cap::{greedy_cap_bundle_to_bytes, resolve_inline_cap};
 use crate::inline_cap_meta::collect_output_flags;
 use crate::matcher::{ResolvedTarget, apply_cli_symbol_flag, resolve_targets_with_governance};
-use crate::read_enrich::{TIGHT_BUDGET_MIN_HEADER_TOKENS, expand_directory_targets};
+use crate::read_enrich::{
+    TIGHT_BUDGET_MIN_HEADER_TOKENS, expand_directory_targets, is_line_range_only,
+};
 use crate::render_json::{
     ReadJsonInput, append_stats_footer_within_budget, format_read_json, resolve_pack_language,
     resolve_stats_fill_budget,
@@ -39,7 +43,20 @@ pub(crate) fn render_pack_with_session(
     let transpiler = DefaultAiceTranspiler;
     let topo = build_topo_pack(governed, expanded, &registry, op);
     let skip_enrich = op.raw || op.max_tokens.is_some_and(|mt| mt <= TIGHT_BUDGET_MIN_HEADER_TOKENS);
-    let mut enrich = WorkspaceEnrichCtx::build(governed, &registry, topo.ws_inputs, skip_enrich);
+    let all_line_ranges = !op.outline
+        && !op.outline_target
+        && !op.include_deps
+        && !op.include_callers
+        && !topo.ordered_targets.is_empty()
+        && topo.ordered_targets.iter().all(is_line_range_only);
+    let mut enrich = if skip_enrich {
+        WorkspaceEnrichCtx::empty(governed.project_root().to_path_buf())
+    } else if all_line_ranges {
+        WorkspaceEnrichCtx::idioms_only(governed)
+    } else {
+        let deadline = Instant::now() + Duration::from_millis(READ_ENRICH_WALL_BUDGET_MS);
+        WorkspaceEnrichCtx::build_with_deadline(governed, &registry, topo.ws_inputs, false, Some(deadline))
+    };
     let is_single_target = topo.ordered_targets.len() == 1;
 
     let mut rendered: Vec<(ResolvedTarget, SingleRenderResult)> = Vec::new();

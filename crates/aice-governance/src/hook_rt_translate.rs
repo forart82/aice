@@ -161,13 +161,17 @@ pub(crate) fn parse_grep_rewrite(cmd: &str, args: &[String]) -> Option<(Vec<Stri
     pat.filter(|p| !p.is_empty()).map(|p| (flags, p))
 }
 
+const SMALL_SLICE_PASSTHROUGH_MAX_LINES: usize = 80;
+
 pub(crate) fn has_safe_downstream(downstream_segs: &[String]) -> bool {
     for raw_seg in downstream_segs {
         let p = parse_redirs_and_tokens(&unwrap_group(raw_seg));
         if has_stdout_write_redir(&p.write_pairs) || !matches!(p.cmd.as_str(), "head" | "tail" | "grep" | "rg") {
             return false;
         }
-        if matches!(p.cmd.as_str(), "head" | "tail") && parse_head_tail_lines(&p.args).is_none() {
+        if matches!(p.cmd.as_str(), "head" | "tail")
+            && parse_head_tail_lines(&p.args).is_none_or(|n| n <= SMALL_SLICE_PASSTHROUGH_MAX_LINES)
+        {
             return false;
         }
         if matches!(p.cmd.as_str(), "grep" | "rg") && parse_grep_rewrite(&p.cmd, &p.args).is_none() {
@@ -216,6 +220,7 @@ pub(crate) fn translate_single_cmd(
         "head" | "tail" => {
             if args.iter().any(|a| a == "-") { return None; }
             let lines = parse_head_tail_lines(args)?;
+            if lines <= SMALL_SLICE_PASSTHROUGH_MAX_LINES { return None; }
             if cmd == "head" && ops.len() == 1 {
                 let target = format!("{}:L1-L{lines}", ops[0]);
                 return Some(format!("{base} read {}{wsfx}", shlex_quote(&target)));
@@ -232,6 +237,9 @@ pub(crate) fn translate_single_cmd(
             }
             if exprs.len() != 1 { return None; }
             let (s_ln, e_ln) = parse_sed_line_expr(exprs[0])?;
+            if e_ln.saturating_sub(s_ln).saturating_add(1) <= SMALL_SLICE_PASSTHROUGH_MAX_LINES {
+                return None;
+            }
             let target = format!("{}:L{s_ln}-L{e_ln}", ops[0]);
             Some(format!("{base} read {}{wsfx}", shlex_quote(&target)))
         }

@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use aice_aice_ir::{IR_READ_ONLY_TAG, ir_emit_gate_with, ir_quality_guard_with};
 use aice_ast_engine::git_meta::clear_git_meta_cache;
-use aice_batch_read::budget::{DEFAULT_MCP_MULTI_BYTE_BUDGET, count_cl100k_exact};
+use aice_batch_read::budget::{
+    DEFAULT_CLI_AGENT_BYTE_BUDGET, DEFAULT_MCP_MULTI_BYTE_BUDGET, count_cl100k_exact,
+};
 use aice_batch_read::search::execute_search_with_session;
 use aice_batch_read::{BatchReadPack, execute_batch_read_with_session};
 use aice_governance::{OutputSurface, PipelineRequest, ReadOp, SearchOp, authorize};
@@ -276,13 +278,23 @@ fn s22_single_file_explicit_selector_caps_on_mcp_and_stays_exempt_on_cli() {
     let sym = ws.read(read_op(&["src/big.rs:BigRouter"]), OutputSurface::Mcp);
     assert!(sym.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET, "mcp sym spilled: {}B", sym.emitted_output.len());
     assert!(sym.emitted_output.contains("pub struct BigRouter;"), "{}", sym.emitted_output);
-    // CLI explicit-selector exemption remains intact.
+    // Step 28_01: default agent/non-TTY CLI caps explicit slices at <= 9,600 B with next: cursor,
+    // while explicit --full preserves full uncapped output.
     let cli_single = ws.read(read_op(&["src/big.rs:L1-L260"]), OutputSurface::Cli);
-    assert!(cli_single.emitted_output.len() > DEFAULT_MCP_MULTI_BYTE_BUDGET, "cli slice capped: {}B", cli_single.emitted_output.len());
-    assert!(!cli_single.emitted_output.contains("capped at inline limit"), "{}", cli_single.emitted_output);
-    assert!(cli_single.emitted_output.contains("route_handler_28("), "lost tail of CLI explicit slice");
+    assert!(cli_single.emitted_output.len() <= DEFAULT_CLI_AGENT_BYTE_BUDGET, "agent CLI slice spilled: {}B", cli_single.emitted_output.len());
+    assert!(cli_single.emitted_output.contains("next: src/big.rs:L"), "{}", cli_single.emitted_output);
+    let mut cli_single_full_op = read_op(&["src/big.rs:L1-L260"]);
+    cli_single_full_op.full = true;
+    let cli_single_full = ws.read(cli_single_full_op, OutputSurface::Cli);
+    assert!(cli_single_full.emitted_output.len() > DEFAULT_MCP_MULTI_BYTE_BUDGET, "cli --full slice capped: {}B", cli_single_full.emitted_output.len());
+    assert!(!cli_single_full.emitted_output.contains("capped at inline limit"), "{}", cli_single_full.emitted_output);
+    assert!(cli_single_full.emitted_output.contains("route_handler_28("), "lost tail of CLI --full explicit slice");
     let cli_sym = ws.read(read_op(&["src/big.rs:BigRouter"]), OutputSurface::Cli);
-    assert!(!cli_sym.emitted_output.contains("capped at inline limit"), "{}", cli_sym.emitted_output);
+    assert!(cli_sym.emitted_output.len() <= DEFAULT_CLI_AGENT_BYTE_BUDGET, "agent CLI sym spilled: {}B", cli_sym.emitted_output.len());
+    let mut cli_sym_full_op = read_op(&["src/big.rs:BigRouter"]);
+    cli_sym_full_op.full = true;
+    let cli_sym_full = ws.read(cli_sym_full_op, OutputSurface::Cli);
+    assert!(!cli_sym_full.emitted_output.contains("capped at inline limit"), "{}", cli_sym_full.emitted_output);
     // Negative gate: 2-file explicit batch stays <= 8,800 B.
     let multi = ws.read(read_op(&["src/big.rs:L1-L260", "src/small.rs:L1-L3"]), OutputSurface::Mcp);
     assert!(multi.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET, "multi len={}", multi.emitted_output.len());

@@ -178,11 +178,12 @@ fn hook_passthrough_untranslatable_reads_and_prevents_pipe_redir_corruption() {
         }
     }
 
-    // Valid 1-based ranges and single-predicate find still rewrite cleanly
+    // Valid >80L 1-based ranges and single-predicate find still rewrite cleanly
+    // (Step 28_01: <=80L bounded slices pass through cleanly as shell_read_passthrough)
     for (cmd_in, expect_ow) in [
-        ("head -n 5 src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L1-L5"),
-        ("sed -n '1,5p' src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L1-L5"),
-        ("sed -n '3p' src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L3-L3"),
+        ("head -n 100 src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L1-L100"),
+        ("sed -n '1,100p' src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L1-L100"),
+        ("sed -n '10,120p' src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L10-L120"),
         ("find src -maxdepth 2 -name '*.rs'", "AICE_HOOK_ROUTED=1 aice find -d 2 '*.rs' src"),
     ] {
         let res = run_hook_rust(&repo, &envs, &agy_shell_payload(cmd_in));

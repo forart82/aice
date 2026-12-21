@@ -1,11 +1,86 @@
+use std::io::IsTerminal;
+
 use aice_governance::OutputSurface;
 use aice_telemetry::{count_cl100k, count_lines};
 
 pub const DEFAULT_MCP_MULTI_BYTE_BUDGET: usize = 8_800;
+pub const DEFAULT_CLI_AGENT_BYTE_BUDGET: usize = 9_600;
 pub(crate) const DEFAULT_CLI_MULTI_BYTE_BUDGET: usize = 8_800;
 pub(crate) const DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET: usize = 9_600;
 pub(crate) const DEFAULT_CLI_TOKEN_BUDGET: usize = 5_000;
 pub(crate) const DEFAULT_EXPLICIT_SLICE_TOKEN_BUDGET: usize = 24_000;
+
+fn is_truthy_env_val(val: &str) -> bool {
+    let t = val.trim();
+    !t.is_empty() && !t.eq_ignore_ascii_case("0") && !t.eq_ignore_ascii_case("false")
+}
+
+pub(crate) fn is_coding_agent_env() -> bool {
+    std::env::vars().any(|(k, v)| {
+        is_truthy_env_val(&v)
+            && (k.starts_with("ANTIGRAVITY_")
+                || k.starts_with("CLAUDE")
+                || k.starts_with("CODEX")
+                || matches!(k.as_str(), "AICE_CALLER_AGENT" | "AICE_HOOK_ROUTED"))
+    })
+}
+
+pub(crate) fn is_interactive_tty() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+pub(crate) fn is_cli_agent_or_non_tty() -> bool {
+    is_coding_agent_env() || !is_interactive_tty()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_cli_agent_cap_for_test(
+    surface: OutputSurface,
+    full: bool,
+    raw: bool,
+    json: bool,
+    has_max_tokens: bool,
+    cand_count: usize,
+    has_explicit_selectors: bool,
+    agent_env: bool,
+    stdout_is_tty: bool,
+) -> Option<usize> {
+    if raw || json || has_max_tokens {
+        return None;
+    }
+    if surface == OutputSurface::Mcp {
+        return Some(DEFAULT_MCP_MULTI_BYTE_BUDGET);
+    }
+    if !has_explicit_selectors && cand_count > 3 {
+        return Some(DEFAULT_CLI_MULTI_BYTE_BUDGET);
+    }
+    if !has_explicit_selectors && (2..=3).contains(&cand_count) {
+        return Some(DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET);
+    }
+    if !full && (agent_env || !stdout_is_tty) {
+        return Some(DEFAULT_CLI_AGENT_BYTE_BUDGET);
+    }
+    None
+}
+
+pub(crate) fn resolve_discovery_byte_cap(
+    surface: OutputSurface,
+    full: bool,
+    json: bool,
+    max_tokens: Option<usize>,
+    err_reserve: usize,
+) -> Option<usize> {
+    if json {
+        return None;
+    }
+    if surface == OutputSurface::Mcp {
+        return Some(DEFAULT_MCP_MULTI_BYTE_BUDGET.saturating_sub(err_reserve));
+    }
+    if !full && max_tokens.is_none() && is_cli_agent_or_non_tty() {
+        return Some(DEFAULT_CLI_AGENT_BYTE_BUDGET.saturating_sub(err_reserve));
+    }
+    None
+}
 
 pub(crate) fn effective_token_budget(_surface: OutputSurface, explicit_tokens: Option<usize>) -> usize {
     explicit_tokens.unwrap_or(DEFAULT_CLI_TOKEN_BUDGET)

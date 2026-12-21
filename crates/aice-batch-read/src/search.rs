@@ -3,10 +3,10 @@ use std::path::PathBuf;
 use aice_aice_ir::DefaultAiceTranspiler;
 use aice_ast_engine::EngineRegistry;
 use aice_governance::binary_probe::DEFAULT_MAX_TEXT_FILE_BYTES;
-use aice_governance::{Governed, OperationKind, OperationTargets, OutputSurface, ReadOp, SearchOp};
+use aice_governance::{Governed, OperationKind, OperationTargets, ReadOp, SearchOp};
 use aice_lang_registry::detect_language;
 
-use crate::budget::{DEFAULT_MCP_MULTI_BYTE_BUDGET, effective_token_budget};
+use crate::budget::effective_token_budget;
 use crate::enrich_ctx::WorkspaceEnrichCtx;
 use crate::gitignore::to_rel_posix;
 use crate::render_json::{append_stats_footer_within_budget, resolve_stats_fill_budget};
@@ -20,7 +20,7 @@ use crate::search_json::{budget_files_with_matches, build_budgeted_bundle, forma
 use crate::search_large::{SearchSource, build_mixed_rg_baseline, stream_search_large_file};
 use crate::search_rank::{SearchHit, build_windows, score_file_matches};
 use crate::search_validate::{
-    cap_mcp_search_output, compile_search_query, error_pack_with_mode, filter_lines_by_symbol,
+    cap_surface_search_output, compile_search_query, error_pack_with_mode, filter_lines_by_symbol,
     format_missing_targets_note, partition_explicit_targets,
 };
 use crate::{BatchReadPack, SeenIdiomsMap, verify_authorized_targets};
@@ -272,13 +272,11 @@ fn run_search_core(
             params.max_tokens,
         );
     }
-    let mcp_cap = DEFAULT_MCP_MULTI_BYTE_BUDGET.saturating_sub(if stderr_output.trim().is_empty() { 0 } else { stderr_output.trim().len() + 1 });
-    let mut mcp_capped = false;
-    if governed.surface() == OutputSurface::Mcp && !params.json && params.max_tokens.is_none() && emitted_output.len() > mcp_cap {
-        emitted_output = cap_mcp_search_output(&emitted_output, mcp_cap);
-        mcp_capped = true;
-    }
-    let read_flags = crate::inline_cap_meta::collect_output_flags(mcp_capped, false, false, false, &emitted_output, Some("sel:search"));
+    let capped = cap_surface_search_output(
+        governed.surface(), params.full, params.raw, params.json, params.max_tokens.is_some(),
+        &stderr_output, &mut emitted_output,
+    );
+    let read_flags = crate::inline_cap_meta::collect_output_flags(capped, false, false, false, &emitted_output, Some("sel:search"));
     BatchReadPack {
         raw_baseline,
         emitted_output,

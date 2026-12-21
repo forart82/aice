@@ -10,9 +10,9 @@ use aice_lang_registry::{LanguageId, SymbolKind, SymbolNode};
 
 use crate::context_frame::{
     ContextFrameData, FrameHeaderKind, format_symbol_label, lang_frame_name,
-    render_context_frame_header,
+    render_context_frame_header, render_minimal_slice_header,
 };
-use crate::enrich_ctx::{WorkspaceEnrichCtx, find_enclosing_symbol};
+use crate::enrich_ctx::WorkspaceEnrichCtx;
 use crate::gitignore::{filter_walk_output, to_rel_posix};
 use crate::matcher::ResolvedTarget;
 use crate::selector::{ParsedTargetSpec, TargetSelector};
@@ -51,6 +51,15 @@ impl ReadTargetMeta {
     }
 }
 
+pub(crate) fn is_line_range_only(target: &ResolvedTarget) -> bool {
+    !target.spec.selectors.is_empty()
+        && target
+            .spec
+            .selectors
+            .iter()
+            .all(|s| matches!(s, TargetSelector::LineRange { .. }))
+}
+
 pub(crate) fn header_includes_lang(lang: LanguageId, op: &ReadOp) -> bool {
     !op.raw
         && lang != LanguageId::PlainText
@@ -71,6 +80,20 @@ pub(crate) fn build_read_header(
     let minimal = op.raw || op.max_tokens.is_some_and(|mt| mt <= TIGHT_BUDGET_MIN_HEADER_TOKENS);
     if minimal {
         return with_fuzzy_note(format!("// file: {}\n", target.rel_path), target);
+    }
+
+    // Rule 04/06 minimal framing gate on explicit `:Lstart-Lend` slices: 1-line anchor only.
+    if !op.outline && !op.outline_target && is_line_range_only(target) {
+        if lang == LanguageId::PlainText && meta.idioms_legend.is_none() {
+            return with_fuzzy_note(format!("// file: {}\n", target.rel_path), target);
+        }
+        let frame = ContextFrameData {
+            path: target.rel_path.clone(),
+            line_range: (target.spec.selectors.len() == 1).then_some(meta.line_range).flatten(),
+            lang: lang_frame_name(lang), idioms_legend: meta.idioms_legend.clone(),
+            ir_shorthand: meta.emitted_ir, ..ContextFrameData::default()
+        };
+        return with_fuzzy_note(render_minimal_slice_header(&frame), target);
     }
 
     let has_git = enrich.as_deref().is_some_and(|e| e.has_git);
@@ -96,22 +119,8 @@ pub(crate) fn build_read_header(
             target.spec.selectors[0],
             TargetSelector::Symbol(_) | TargetSelector::IntraBlock(_)
         );
-    let is_line_sel = single_sel && matches!(target.spec.selectors[0], TargetSelector::LineRange { .. });
     let focused_single_symbol = is_single_target && !target.is_expanded && is_sym_sel;
-
-    let display_sym = if single_sel {
-        meta.focused_symbol.clone().or_else(|| {
-            if is_line_sel && let Some((s, e)) = line_range {
-                find_enclosing_symbol(syms, s)
-                    .filter(|sym| sym.start_line <= s && e <= sym.end_line)
-                    .cloned()
-            } else {
-                None
-            }
-        })
-    } else {
-        None
-    };
+    let display_sym = single_sel.then(|| meta.focused_symbol.clone()).flatten();
 
     let mut frame = ContextFrameData {
         path: target.rel_path.clone(),
@@ -123,9 +132,9 @@ pub(crate) fn build_read_header(
         ..ContextFrameData::default()
     };
 
-    if let Some(ctx) = enrich {
+    if let Some(ctx) = enrich && !ctx.is_expired() {
         let (git, expand_hist) =
-            query_read_git(ctx, &target.rel_path, line_range, focused_single_symbol, is_line_sel, total_lines);
+            query_read_git(ctx, &target.rel_path, line_range, focused_single_symbol, total_lines);
         frame.git = git;
         frame.expand_git_history = expand_hist;
 
@@ -173,15 +182,17 @@ fn query_read_git(
     rel_path: &str,
     line_range: Option<(usize, usize)>,
     focused_single_symbol: bool,
-    is_line_sel: bool,
     total_lines: usize,
 ) -> (Option<GitMetaReport>, bool) {
     if !enrich.has_git {
         return (None, false);
     }
+    let Some(budget) = enrich.effective_git_budget() else {
+        return (None, false);
+    };
     if focused_single_symbol && let Some((s, e)) = line_range {
-        let mut report = focused_symbol_git_meta(&enrich.project_root, rel_path, s, e, &enrich.git_budget);
-        if report.is_none() && is_file_dirty(&enrich.project_root, rel_path, &enrich.git_budget) {
+        let mut report = focused_symbol_git_meta(&enrich.project_root, rel_path, s, e, &budget);
+        if report.is_none() && is_file_dirty(&enrich.project_root, rel_path, &budget) {
             report = Some(uncommitted_dirty_report());
         }
         let expand = report
@@ -189,29 +200,20 @@ fn query_read_git(
             .is_some_and(|r| r.file_churn_30d >= HIGH_CHURN_THRESHOLD && !r.history.is_empty());
         return (report.filter(read_git_worth_showing), expand);
     }
-    let mut report = file_churn_and_latest(&enrich.project_root, rel_path, &enrich.git_budget);
+    let mut report = file_churn_and_latest(&enrich.project_root, rel_path, &budget);
     // Quiet (< 2 commits) files: fast `git status --porcelain -- <rel>` (~2ms, 0B on clean)
     // avoids whole-file `git blame` unless the working tree is actually dirty.
     let file_dirty = !report.as_ref().is_some_and(read_git_worth_showing)
-        && is_file_dirty(&enrich.project_root, rel_path, &enrich.git_budget);
-    if file_dirty && !is_line_sel {
+        && is_file_dirty(&enrich.project_root, rel_path, &budget);
+    if file_dirty {
         let dirty_blame = (report.is_some() && total_lines > 0)
-            .then(|| blame_line_span(&enrich.project_root, rel_path, 1, total_lines, &enrich.git_budget))
+            .then(|| blame_line_span(&enrich.project_root, rel_path, 1, total_lines, &budget))
             .flatten()
             .filter(|b| b.dirty);
         let latest = dirty_blame.unwrap_or_else(|| uncommitted_dirty_report().latest);
         match report.as_mut() {
             Some(r) => r.latest = latest,
             None => report = Some(GitMetaReport { latest, file_churn_30d: 0, history: Vec::new() }),
-        }
-    }
-    if is_line_sel && let Some((s, e)) = line_range {
-        if let Some(r) = report.as_mut() {
-            if let Some(blame) = blame_line_span(&enrich.project_root, rel_path, s, e, &enrich.git_budget) {
-                r.latest = blame;
-            }
-        } else if file_dirty {
-            report = Some(uncommitted_dirty_report());
         }
     }
     (report.filter(|r| file_dirty || read_git_worth_showing(r)), false)

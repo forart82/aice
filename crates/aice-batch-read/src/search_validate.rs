@@ -1,14 +1,16 @@
 use std::path::{Path, PathBuf};
 
 use aice_ast_engine::EngineRegistry;
-use aice_governance::Governed;
+use aice_governance::{Governed, OutputSurface, split_target_selector_in_dir};
 use aice_lang_registry::{AdapterLookup, LanguageId};
 
 use crate::BatchReadPack;
+use crate::budget::{DEFAULT_CLI_AGENT_BYTE_BUDGET, DEFAULT_MCP_MULTI_BYTE_BUDGET, is_cli_agent_or_non_tty};
 use crate::glob_expand::is_glob_pattern;
 use crate::regex_compile::{
     CompiledPattern, compile_search_pattern_with_warning, compile_slash_regex,
 };
+use crate::selector::{TargetSelector, parse_target_spec_in_dir};
 
 pub(crate) struct ValidatedQuery {
     pub compiled: CompiledPattern,
@@ -125,6 +127,12 @@ pub(crate) fn partition_explicit_targets(
                 continue;
             }
         }
+        if let Some(base) = strip_existing_line_range_target(raw, governed.cwd()) {
+            if !existing.iter().any(|e| e == &base) {
+                existing.push(base);
+            }
+            continue;
+        }
         missing.push(raw.clone());
     }
     if missing.is_empty() {
@@ -144,11 +152,43 @@ pub(crate) fn format_missing_targets_note(missing: &[String]) -> String {
     }
 }
 
-pub(crate) fn cap_mcp_search_output(text: &str, max_bytes: usize) -> String {
+pub(crate) fn cap_surface_search_output(
+    surface: OutputSurface,
+    full: bool,
+    raw: bool,
+    json: bool,
+    has_max_tokens: bool,
+    stderr_output: &str,
+    emitted: &mut String,
+) -> bool {
+    if json || has_max_tokens {
+        return false;
+    }
+    let err_res = if stderr_output.trim().is_empty() { 0 } else { stderr_output.trim().len() + 1 };
+    let (cap, footer) = if surface == OutputSurface::Mcp {
+        (
+            DEFAULT_MCP_MULTI_BYTE_BUDGET.saturating_sub(err_res),
+            "\n// ... [search capped at 8.8KB for MCP inline safety; narrow pattern or pass paths]\n",
+        )
+    } else if !full && !raw && is_cli_agent_or_non_tty() {
+        (
+            DEFAULT_CLI_AGENT_BYTE_BUDGET.saturating_sub(err_res),
+            "\n// ... [search capped at 9.6KB for CLI inline safety; narrow pattern or pass --full]\n",
+        )
+    } else {
+        return false;
+    };
+    if emitted.len() <= cap {
+        return false;
+    }
+    *emitted = cap_search_with_footer(emitted, cap, footer);
+    true
+}
+
+fn cap_search_with_footer(text: &str, max_bytes: usize, footer: &str) -> String {
     if text.len() <= max_bytes {
         return text.to_string();
     }
-    let footer = "\n// ... [search capped at 8.8KB for MCP inline safety; narrow pattern or pass paths]\n";
     let avail = max_bytes.saturating_sub(footer.len());
     let mut end = avail.min(text.len());
     while end > 0 && !text.is_char_boundary(end) {
@@ -158,6 +198,25 @@ pub(crate) fn cap_mcp_search_output(text: &str, max_bytes: usize) -> String {
         end = nl;
     }
     format!("{}{footer}", &text[..end])
+}
+
+fn strip_existing_line_range_target(raw: &str, cwd: &Path) -> Option<String> {
+    let (base, sel) = split_target_selector_in_dir(raw, cwd);
+    let _sel = sel?;
+    if base.is_empty() || base == raw {
+        return None;
+    }
+    let spec = parse_target_spec_in_dir(raw, cwd);
+    let all_ranges = !spec.selectors.is_empty()
+        && spec
+            .selectors
+            .iter()
+            .all(|s| matches!(s, TargetSelector::LineRange { .. }));
+    if !all_ranges {
+        return None;
+    }
+    let resolved = resolve_target_path(cwd, &spec.file_path);
+    path_entry_exists(&resolved).then_some(spec.file_path)
 }
 
 fn path_entry_exists(p: &Path) -> bool {
