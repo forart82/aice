@@ -65,12 +65,12 @@ AICE exposes strictly 2 stdio tools: `aice_read` (read/outline/search/find) and 
 - Keys (exact): `path`, `paths` (array batch), `search`, `glob`, `lines`, `symbol` (never `f`/`file`). Binary/outside (`../`): native read_file.
 
 ## Partial-Commit Edits (`aice_splice`)
-- Batch `2-4` files in `code`: `=== file ===` + `<<<\\nold\\n===\\nnew\\n>>>` hunks, or `=== file:sym ===` / `:eof` / `:overwrite` / `:delete`.
+- Batch `2-4` files in `code`: `=== file ===` + `<<<\\nold\\n===\\nnew\\n>>>` hunks, or `=== file:sym ===` / `:eof` / `:overwrite` / `:sym:delete` (`:delete --force` to truncate file).
 - Keys (exact): `code`, `filePath` (single file), `symbol`, `delete`, `dryRun`, `diff` (never `f`/`file`/`path`).
 - Write native code (active `$idiom(...)` auto-expands before the syntax firewall). Valid files commit atomically; broken files stay untouched with `ERR file:line:col` (exit `0` ok, `1` partial, `2` none).
 
 ## Gate
-- Enforced via `aice.config.json` (do not read it first); use native tools or `aice disable`/`aice enable` if disabled.
+- Active globally by default; opt out via `aice.config.json` `{\"enabled\": false}`. Use native tools or `aice disable`/`aice enable` if disabled.
 ";
 
 pub fn build_tools_list_result() -> JsonValue {

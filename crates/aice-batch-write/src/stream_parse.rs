@@ -9,8 +9,8 @@ use aice_governance::{WriteOp, split_target_selector_in_dir};
 
 use crate::hunk::has_hunk_markers;
 use crate::manifest::validate_selector;
-use crate::stream_header::{HeaderMods, parse_header_with_ctx};
-use crate::types::BatchSpliceItem;
+use crate::stream_header::{HeaderMods, malformed_header_label, parse_header_with_ctx};
+use crate::types::{BatchSpliceItem, FileSpliceFailure, ParsedManifest};
 
 fn split_lines_norm(raw: &str) -> Vec<&str> {
     let s = raw.trim_start_matches('\u{FEFF}');
@@ -22,21 +22,13 @@ fn split_lines_norm(raw: &str) -> Vec<&str> {
 }
 
 fn path_ext(p: &Path, cwd: &Path) -> String {
-    let raw = p
-        .to_str()
-        .map(|s| Path::new(split_target_selector_in_dir(s, cwd).0))
-        .unwrap_or(p);
-    raw.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_default()
+    let raw = p.to_str().map(|s| Path::new(split_target_selector_in_dir(s, cwd).0)).unwrap_or(p);
+    raw.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default()
 }
 
 fn clean_body(lines: &[&str]) -> String {
     let mut end = lines.len();
-    while end > 0 && lines[end - 1].trim().is_empty() {
-        end -= 1;
-    }
+    while end > 0 && lines[end - 1].trim().is_empty() { end -= 1; }
     if end > 0 {
         let last = lines[end - 1].trim();
         let is_shell_eof_tail = last
@@ -45,18 +37,12 @@ fn clean_body(lines: &[&str]) -> String {
             .is_some_and(|r| r.starts_with("&&") || r.starts_with("||") || r.starts_with(';'));
         if is_shell_eof_tail {
             end -= 1;
-            while end > 0 && lines[end - 1].trim().is_empty() {
-                end -= 1;
-            }
+            while end > 0 && lines[end - 1].trim().is_empty() { end -= 1; }
         }
     }
     let mut start = 0;
-    while start < end && lines[start].trim().is_empty() {
-        start += 1;
-    }
-    if start >= end {
-        return String::new();
-    }
+    while start < end && lines[start].trim().is_empty() { start += 1; }
+    if start >= end { return String::new(); }
     let mut out = lines[start..end].join("\n");
     out.push('\n');
     out
@@ -67,6 +53,18 @@ pub fn parse_heredoc_stream_in_dir(
     op: &WriteOp,
     cwd: &Path,
 ) -> Result<Vec<BatchSpliceItem>, String> {
+    let parsed = parse_heredoc_stream_partial_in_dir(raw, op, cwd)?;
+    if let Some(first) = parsed.parse_failures.into_iter().next() {
+        return Err(first.message);
+    }
+    Ok(parsed.items)
+}
+
+pub(crate) fn parse_heredoc_stream_partial_in_dir(
+    raw: &str,
+    op: &WriteOp,
+    cwd: &Path,
+) -> Result<ParsedManifest, String> {
     let lines = split_lines_norm(raw);
     if lines.iter().all(|l| l.trim().is_empty()) {
         return Err("Empty heredoc stream".into());
@@ -83,36 +81,28 @@ pub fn parse_heredoc_stream_in_dir(
     let mut ext = op.path.as_deref().map(|p| path_ext(p, cwd)).unwrap_or_default();
     let (mut sec_first, mut in_fence, mut hunk_stage, mut in_tq, mut code_st) =
         (op.path.is_some(), None::<(u8, usize)>, 0u8, None, CodeLexState::default());
-    let mut sections: Vec<(String, HeaderMods, Vec<&str>)> = Vec::new();
+    let mut sections: Vec<(usize, String, HeaderMods, Vec<&str>)> = Vec::new();
+    let mut parse_failures: Vec<FileSpliceFailure> = Vec::new();
+    let mut discarding_malformed = false;
     for (idx, &line) in lines.iter().enumerate() {
         let trimmed = line.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
         if let Some((fch, flen)) = in_fence {
-            if is_md_fence_close(trimmed, fch, flen) {
-                in_fence = None;
-            }
-            if let Some(sec) = sections.last_mut() {
-                sec.2.push(line);
-            }
+            if is_md_fence_close(trimmed, fch, flen) { in_fence = None; }
+            if !discarding_malformed && let Some(sec) = sections.last_mut() { sec.3.push(line); }
             continue;
         }
         if in_tq.is_none() && !code_st.is_active() {
             match step_hunk_scan(&lines, idx, trimmed, &ext, &mut hunk_stage) {
                 HunkScanAction::Consume => {
-                    if let Some(sec) = sections.last_mut() {
-                        sec.2.push(line);
-                    }
+                    if !discarding_malformed && let Some(sec) = sections.last_mut() { sec.3.push(line); }
                     continue;
                 }
                 HunkScanAction::ReplaceWithClose => {
-                    if let Some(sec) = sections.last_mut() {
-                        sec.2.push(">>>");
-                    }
+                    if !discarding_malformed && let Some(sec) = sections.last_mut() { sec.3.push(">>>"); }
                     continue;
                 }
                 HunkScanAction::CloseBeforeHeader => {
-                    if let Some(sec) = sections.last_mut() {
-                        sec.2.push(">>>");
-                    }
+                    if !discarding_malformed && let Some(sec) = sections.last_mut() { sec.3.push(">>>"); }
                 }
                 HunkScanAction::NotInHunk => {}
             }
@@ -127,117 +117,127 @@ pub fn parse_heredoc_stream_in_dir(
             let started = in_tq.is_some();
             scan_triple_quote_line(line, &mut in_tq, true);
             if started || in_tq.is_some() {
-                if let Some(sec) = sections.last_mut() {
-                    sec.2.push(line);
-                }
+                if !discarding_malformed && let Some(sec) = sections.last_mut() { sec.3.push(line); }
                 continue;
             }
         }
         if scan_code_lex_line(line, &ext, &mut code_st) {
-            if let Some(sec) = sections.last_mut() {
-                sec.2.push(line);
-            }
+            if !discarding_malformed && let Some(sec) = sections.last_mut() { sec.3.push(line); }
             continue;
         }
         if matches!(ext.as_str(), "md" | "markdown")
             && let Some(fence) = parse_md_fence_open(trimmed)
         {
             in_fence = Some(fence);
-            if let Some(sec) = sections.last_mut() {
-                sec.2.push(line);
-            }
+            if !discarding_malformed && let Some(sec) = sections.last_mut() { sec.3.push(line); }
             continue;
         }
         let no_bom = line.trim_start_matches('\u{FEFF}');
         let is_indented = no_bom.starts_with(|c: char| c.is_whitespace());
         let allow_header = !has_unindented || no_bom.starts_with('=');
-        if allow_header
-            && !trimmed.bytes().all(|b| b == b'=')
-            && let Some((target, mods)) = parse_header_with_ctx(
-                trimmed,
-                op.preserve_docs,
-                is_indented,
-                sections.is_empty(),
-                op.path.is_some(),
-                &ext,
-                cwd,
-            )?
-        {
-            in_fence = None;
-            sec_first = true;
-            hunk_stage = 0;
-            in_tq = None;
-            code_st = CodeLexState::default();
-            if !(target.starts_with(':') || target.starts_with('#')) {
-                ext = path_ext(Path::new(&target), cwd);
+        if allow_header && !trimmed.bytes().all(|b| b == b'=') {
+            match parse_header_with_ctx(
+                trimmed, op.preserve_docs, is_indented,
+                sections.is_empty() && parse_failures.is_empty(),
+                op.path.is_some(), &ext, cwd,
+            ) {
+                Ok(Some((target, mods))) => {
+                    (discarding_malformed, in_fence, sec_first, hunk_stage, in_tq, code_st) =
+                        (false, None, true, 0, None, CodeLexState::default());
+                    if !(target.starts_with(':') || target.starts_with('#')) {
+                        ext = path_ext(Path::new(&target), cwd);
+                    }
+                    sections.push((idx + 1, target, mods, Vec::new()));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(msg) => {
+                    parse_failures.push(FileSpliceFailure {
+                        path: malformed_header_label(trimmed, cwd), line: idx + 1, column: 1,
+                        message: msg, context: format!("{}│ {line}\n", idx + 1),
+                    });
+                    (discarding_malformed, in_fence, sec_first, hunk_stage, in_tq, code_st) =
+                        (true, None, false, 0, None, CodeLexState::default());
+                    ext.clear();
+                    continue;
+                }
             }
-            sections.push((target, mods, Vec::new()));
-            continue;
         }
-        if let Some(sec) = sections.last_mut() {
-            sec.2.push(line);
+        if discarding_malformed {
+            continue;
+        } else if let Some(sec) = sections.last_mut() {
+            sec.3.push(line);
         } else if !trimmed.is_empty() {
             return Err("Heredoc stream must start with a '=== <file>:<symbol> ===' header".into());
         }
     }
-    if sections.is_empty() {
+    if sections.is_empty() && parse_failures.is_empty() {
         return Err("No valid '=== <file> ===' sections found in heredoc stream".into());
     }
-    build_items(sections, op, cwd)
+    let items = build_items_partial(sections, op, cwd, &mut parse_failures);
+    Ok(ParsedManifest { items, parse_failures })
 }
 
-fn build_items(
-    sections: Vec<(String, HeaderMods, Vec<&str>)>,
+fn push_sec_fail(failures: &mut Vec<FileSpliceFailure>, path: String, line: usize, message: String) {
+    failures.push(FileSpliceFailure { path, line, column: 1, message, context: String::new() });
+}
+
+fn build_items_partial(
+    sections: Vec<(usize, String, HeaderMods, Vec<&str>)>,
     op: &WriteOp,
     cwd: &Path,
-) -> Result<Vec<BatchSpliceItem>, String> {
+    failures: &mut Vec<FileSpliceFailure>,
+) -> Vec<BatchSpliceItem> {
     let mut last_file: Option<PathBuf> = op.path.clone();
     let mut items = Vec::with_capacity(sections.len());
-    for (target, mut mods, body_lines) in sections {
+    for (hdr_ln, target, mut mods, body_lines) in sections {
         let (file_path, symbol) =
             if let Some(rest) = target.strip_prefix(':').or_else(|| target.strip_prefix('#')) {
-                let fp = last_file.clone().ok_or_else(|| {
-                    format!("Relative selector '{target}' has no default or preceding file")
-                })?;
+                let Some(fp) = last_file.clone() else {
+                    push_sec_fail(failures, "<heredoc-header>".into(), hdr_ln, format!("Relative selector '{target}' has no default or preceding file"));
+                    continue;
+                };
                 let sel = rest.trim();
                 if sel.is_empty() || sel == "+" {
-                    return Err(format!("Malformed empty selector in header '{target}'"));
+                    push_sec_fail(failures, fp.display().to_string(), hdr_ln, format!("Malformed empty selector in header '{target}'"));
+                    continue;
                 }
                 (fp, Some(sel.to_string()))
             } else if target.ends_with(':') || target.ends_with('#') {
-                return Err(format!(
-                    "Malformed heredoc header '{target}': trailing selector delimiter with empty symbol"
-                ));
+                let lbl = target.trim_end_matches([':', '#']);
+                push_sec_fail(
+                    failures,
+                    if lbl.is_empty() { "<heredoc-header>".into() } else { lbl.to_string() },
+                    hdr_ln,
+                    format!("Malformed heredoc header '{target}': trailing selector delimiter with empty symbol"),
+                );
+                continue;
             } else {
                 let (fp_str, sel_opt) = split_target_selector_in_dir(&target, cwd);
                 if fp_str.is_empty() {
-                    return Err(format!("Missing file path in header '{target}'"));
+                    push_sec_fail(failures, "<heredoc-header>".into(), hdr_ln, format!("Missing file path in header '{target}'"));
+                    continue;
                 }
                 let fp = PathBuf::from(fp_str);
                 last_file = Some(fp.clone());
                 (fp, sel_opt.map(str::to_string))
             };
-        if let Some(ref sym) = symbol {
-            validate_selector(sym)?;
+        let mut sel_err = None;
+        if let Some(ref sym) = symbol && let Err(e) = validate_selector(sym) { sel_err = Some(e); }
+        for opt_sel in [&mods.insert_after, &mods.insert_before, &mods.clone_from].into_iter().flatten() {
+            if sel_err.is_none() && !opt_sel.is_empty() && let Err(e) = validate_selector(opt_sel) { sel_err = Some(e); }
         }
-        for opt_sel in [&mods.insert_after, &mods.insert_before, &mods.clone_from]
-            .into_iter()
-            .flatten()
-        {
-            if !opt_sel.is_empty() {
-                validate_selector(opt_sel)?;
-            }
+        if let Some(e) = sel_err {
+            push_sec_fail(failures, file_path.display().to_string(), hdr_ln, e);
+            continue;
         }
         let no_rel_mods =
             mods.insert_after.is_none() && mods.insert_before.is_none() && !mods.delete;
         let (mut symbol, mut body_slice) = (symbol, body_lines.as_slice());
         let header_sym_none = symbol.is_none();
         if symbol.is_none() && no_rel_mods {
-            if mods.eof {
-                symbol = Some("eof".to_string());
-            } else if mods.overwrite {
-                symbol = Some("overwrite".to_string());
-            }
+            if mods.eof { symbol = Some("eof".to_string()); }
+            else if mods.overwrite { symbol = Some("overwrite".to_string()); }
         }
         if symbol.is_none()
             && no_rel_mods
@@ -247,7 +247,8 @@ fn build_items(
             if matches!(first_t.to_ascii_lowercase().as_str(), ":overwrite" | ":create" | ":eof") {
                 let rest = &body_slice[first_idx + 1..];
                 if !rest.iter().any(|l| !l.trim().is_empty()) {
-                    return Err(format!("Empty body after standalone '{first_t}' directive"));
+                    push_sec_fail(failures, file_path.display().to_string(), hdr_ln, format!("Empty body after standalone '{first_t}' directive"));
+                    continue;
                 }
                 symbol = Some(first_t.to_ascii_lowercase());
                 body_slice = rest;
@@ -281,5 +282,5 @@ fn build_items(
             kw_symbol,
         });
     }
-    Ok(items)
+    items
 }

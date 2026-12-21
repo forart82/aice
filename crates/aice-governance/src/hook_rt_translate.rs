@@ -1,11 +1,9 @@
 use crate::hook_rt_operands::extract_operands;
-use crate::hook_rt_shell::unwrap_group;
+use crate::hook_rt_shell::{has_unexpanded_cmd_tokens, unwrap_group};
 use crate::hook_rt_tokens::{parse_redirs_and_tokens, shlex_quote};
 
 pub(crate) fn format_env_prefix(env_assigns: &[String]) -> String {
-    if env_assigns.is_empty() {
-        return String::new();
-    }
+    if env_assigns.is_empty() { return String::new(); }
     let parts: Vec<String> = env_assigns
         .iter()
         .filter_map(|e| e.split_once('='))
@@ -17,10 +15,7 @@ pub(crate) fn format_env_prefix(env_assigns: &[String]) -> String {
 pub(crate) fn format_write_redirs(w_pairs: &[(String, String)]) -> String {
     let mut out = String::new();
     for (op, t) in w_pairs {
-        out.push(' ');
-        out.push_str(op);
-        out.push(' ');
-        out.push_str(&shlex_quote(t));
+        out.push_str(&format!(" {op} {}", shlex_quote(t)));
     }
     out
 }
@@ -166,7 +161,10 @@ const SMALL_SLICE_PASSTHROUGH_MAX_LINES: usize = 80;
 pub(crate) fn has_safe_downstream(downstream_segs: &[String]) -> bool {
     for raw_seg in downstream_segs {
         let p = parse_redirs_and_tokens(&unwrap_group(raw_seg));
-        if has_stdout_write_redir(&p.write_pairs) || !matches!(p.cmd.as_str(), "head" | "tail" | "grep" | "rg") {
+        if has_stdout_write_redir(&p.write_pairs)
+            || has_unexpanded_cmd_tokens(&[], &p.read_redirs, &p.write_pairs, &p.args, &p.env_assigns)
+            || !matches!(p.cmd.as_str(), "head" | "tail" | "grep" | "rg")
+        {
             return false;
         }
         if matches!(p.cmd.as_str(), "head" | "tail")
@@ -205,7 +203,11 @@ pub(crate) fn translate_single_cmd(
     let base = format!("{}AICE_HOOK_ROUTED=1 aice", format_env_prefix(env_assigns));
     let wsfx = format_write_redirs(ext_w_pairs);
     let (ops, _) = extract_operands(cmd, args, read_redirs, &[], false);
-    if ops.is_empty() || has_stdout_write_redir(ext_w_pairs) || !has_safe_downstream(downstream_segs) {
+    if ops.is_empty()
+        || has_unexpanded_cmd_tokens(&ops, read_redirs, ext_w_pairs, args, env_assigns)
+        || has_stdout_write_redir(ext_w_pairs)
+        || !has_safe_downstream(downstream_segs)
+    {
         return None;
     }
     let q_ops: Vec<String> = ops.iter().map(|o| shlex_quote(o)).collect();

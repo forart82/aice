@@ -97,8 +97,8 @@ pub fn execute_batch_write(governed: &Governed, op: &WriteOp) -> Result<BatchWri
     if authorized.iter().any(|p| p.is_binary) {
         return Err(format!("ERR {label}:1:1 - governance rejected binary write targets"));
     }
-    let items = match manifest::parse_manifest_in_dir(op, governed.cwd()) {
-        Ok(items) => items,
+    let parsed = match manifest::parse_manifest_partial_in_dir(op, governed.cwd()) {
+        Ok(parsed) => parsed,
         Err(msg) => {
             let failure = tx_report::make_failure_from_error(label.clone(), msg, None);
             let emitted = tx_report::format_failure_block(&failure);
@@ -123,7 +123,7 @@ pub fn execute_batch_write(governed: &Governed, op: &WriteOp) -> Result<BatchWri
             });
         }
     };
-    Ok(tx_commit::run_transaction(governed, op, &items, label))
+    Ok(tx_commit::run_transaction(governed, op, &parsed.items, parsed.parse_failures, label))
 }
 
 #[cfg(test)]

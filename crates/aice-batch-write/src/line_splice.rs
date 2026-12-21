@@ -238,14 +238,18 @@ pub fn apply_line_range_with_idioms(
         let hunks = prepare_hunk_blocks_native(hunks, lang, force_aice_ir, display_path, idioms)?;
         let (scope, fb, fa) = slice_enclosing(&lines, start, end, trailing_nl, eol);
         let ctx = EnclosingContext { full_before: &fb, full_after: &fa, orig_disk };
-        if let Ok(updated_scope) = apply_hunk_blocks(&scope, &hunks, display_path, lang, eol, start, &ctx) {
-            let (rep, _) = split_lines_keep(&updated_scope);
-            let mut next = Vec::with_capacity(total);
-            next.extend_from_slice(&lines[..start - 1]);
-            next.extend(rep);
-            next.extend_from_slice(&lines[end..]);
-            let new_src = restore_bom_if_needed(src, join_lines_keep(&next, trailing_nl, eol));
-            return Ok(LineSpliceOutcome { new_src, original_snippet: orig_snippet, new_snippet: updated_scope, start_line: start, end_line: end });
+        match apply_hunk_blocks(&scope, &hunks, display_path, lang, eol, start, &ctx) {
+            Ok(updated_scope) => {
+                let (rep, _) = split_lines_keep(&updated_scope);
+                let mut next = Vec::with_capacity(total);
+                next.extend_from_slice(&lines[..start - 1]);
+                next.extend(rep);
+                next.extend_from_slice(&lines[end..]);
+                let new_src = restore_bom_if_needed(src, join_lines_keep(&next, trailing_nl, eol));
+                return Ok(LineSpliceOutcome { new_src, original_snippet: orig_snippet, new_snippet: updated_scope, start_line: start, end_line: end });
+            }
+            Err(scoped_err) if !scoped_err.contains("did not match") => return Err(scoped_err),
+            Err(_) => {}
         }
         let (win_s, win_e) = (start.saturating_sub(40).max(1), (end + 40).min(total));
         let (win_scope, w_fb, w_fa) = slice_enclosing(&lines, win_s, win_e, trailing_nl, eol);

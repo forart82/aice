@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use aice_governance::agents_hooks::{
     extract_native_hook_binary, extract_wired_hook_commands, is_legacy_python_hook_command,
 };
-use aice_governance::{AgentActionResult, HookMode, hook_script_path};
+use aice_governance::{
+    AgentActionResult, HookMode, JsonValue, hook_script_path, parse_json, strip_jsonc_comments,
+};
 use aice_telemetry::{RoutingHealthSummary, ledger::resolve_gains_path, load_telemetry_events};
 
 use crate::cmd_doctor::{CheckStatus, DoctorCheck, make_check};
@@ -40,6 +42,9 @@ pub(crate) fn inspect_wired_hook_warnings(res: &AgentActionResult) -> Vec<String
     ];
     for (p, agy_fmt) in hook_cfg_files {
         let Ok(raw) = std::fs::read_to_string(&p) else { continue; };
+        if agy_fmt && let Some(w) = inspect_dead_view_file_guard(&p, &raw) {
+            warns.push(w);
+        }
         for cmd in extract_wired_hook_commands(&raw, agy_fmt) {
             if is_legacy_python_hook_command(&cmd) {
                 saw_legacy_ref = true;
@@ -85,7 +90,82 @@ pub(crate) fn inspect_wired_hook_warnings(res: &AgentActionResult) -> Vec<String
         ));
     }
 
+    if let Some(w) = inspect_context_economics_conflict(&res.home_dir) {
+        warns.push(w);
+    }
+
     warns
+}
+
+fn inspect_dead_view_file_guard(path: &Path, raw: &str) -> Option<String> {
+    let cleaned = strip_jsonc_comments(raw.trim_start_matches('\u{feff}'));
+    let val = parse_json(&cleaned).ok()?;
+    let entry = val.as_object()?.get("view-file-guard")?.as_object()?;
+    if entry.is_empty() || entry.get("enabled").and_then(JsonValue::as_bool) == Some(false) {
+        return None;
+    }
+    Some(format!(
+        "dead external hook 'view-file-guard' in {} (legacy view_file/AbsolutePath guard is a no-op on AGY read_file/Path; safe to remove)",
+        path.display()
+    ))
+}
+
+fn has_word_token(line: &str, token: &str) -> bool {
+    let bytes = line.as_bytes();
+    let tlen = token.len();
+    let mut start = 0;
+    while let Some(rel) = line[start..].find(token) {
+        let abs = start + rel;
+        let prev_ok = abs == 0
+            || !(bytes[abs - 1].is_ascii_alphanumeric() || matches!(bytes[abs - 1], b'_' | b'-'));
+        let end = abs + tlen;
+        let next_ok = end == bytes.len()
+            || !(bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'-'));
+        if prev_ok && next_ok {
+            return true;
+        }
+        start = abs + tlen;
+    }
+    false
+}
+
+fn inspect_context_economics_conflict(home: &Path) -> Option<String> {
+    let ce_path = home.join(".gemini/config/rules/context-economics.md");
+    let raw = std::fs::read_to_string(&ce_path).ok()?;
+    let mut fence: Option<(char, usize)> = None;
+    let (mut has_rg, mut has_fd, mut has_vf) = (false, false, false);
+    for line in raw.lines() {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if let Some(ch) = trimmed.chars().next().filter(|&c| c == '`' || c == '~') {
+            let count = trimmed.chars().take_while(|&c| c == ch).count();
+            let rest = &trimmed[count..];
+            if count >= 3 {
+                match fence {
+                    None if ch == '~' || !rest.contains('`') => { fence = Some((ch, count)); continue; }
+                    Some((fch, flen)) if ch == fch && count >= flen && rest.trim().is_empty() => { fence = None; continue; }
+                    _ => {}
+                }
+            }
+        }
+        if fence.is_some() {
+            continue;
+        }
+        has_rg |= has_word_token(line, "rg");
+        has_fd |= has_word_token(line, "fd");
+        has_vf |= has_word_token(line, "view_file");
+    }
+    let mut found = Vec::new();
+    if has_rg { found.push("rg"); }
+    if has_fd { found.push("fd"); }
+    if has_vf { found.push("view_file"); }
+    if found.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "conflicting external rule in {} instructs {} (conflicts with AICE MCP; remove or narrow for AICE workspaces)",
+        ce_path.display(),
+        found.join("/")
+    ))
 }
 
 fn find_link_in_chain(path: &Path) -> Option<(PathBuf, PathBuf)> {
