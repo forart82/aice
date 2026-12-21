@@ -7,7 +7,12 @@
     cli_output_spill: Object.freeze({
       label: "CLI Output Spill",
       tone: "tone-danger",
-      description: "CLI aice output exceeded 8.8 KB and spilled to output.txt, triggering re-read cascades.",
+      description: "CLI aice output exceeded the inline spill cap and spilled to output.txt, triggering re-read cascades.",
+    }),
+    client_mcp_error: Object.freeze({
+      label: "Client MCP Error",
+      tone: "tone-danger",
+      description: "Client-side MCP failure (disabled tool, server error, or schema rejection) never logged in errors.jsonl.",
     }),
     hook_denial_storm: Object.freeze({
       label: "Hook Denial Storm",
@@ -81,6 +86,7 @@
     surface: "",
     operation: "",
     agent: "",
+    version: "",
     window: "all",
     q: "",
     hide_ephemeral: true,
@@ -89,7 +95,12 @@
 
   const state = {
     filters: { ...DEFAULT_FILTERS },
+    serverVersion: "",
+    availableVersions: [],
+    bulkTargetVersion: "",
+    bulkEligibleCount: 0,
     lastProblemsData: null,
+    problemsDirty: false,
     statsLoaded: false,
     statsIncludeEphemeral: false,
     healthBannerCollapsed: false,
@@ -100,9 +111,10 @@
     activeTotalOccurrences: 0,
     activeOccOffset: 0,
     activeOccLoadingMore: false,
-    activeDetailParams: "",
+    activeDetailIgnoreFilters: false,
     problemsReqSeq: 0,
     detailReqSeq: 0,
+    statsReqSeq: 0,
     searchDebounce: null,
     knownProjects: [],
   };
@@ -150,20 +162,25 @@
     filterSurface: $("filter-surface"),
     filterOperation: $("filter-operation"),
     filterAgent: $("filter-agent"),
+    filterVersion: $("filter-version"),
     filterWindow: $("filter-window"),
     filterSort: $("filter-sort"),
     toggleRegressed: $("toggle-regressed"),
     toggleRepeating: $("toggle-repeating"),
     toggleHideEphemeral: $("toggle-hide-ephemeral"),
     resultsSummary: $("results-summary"),
+    btnBulkSolve: $("btn-bulk-solve"),
     btnResetFilters: $("btn-reset-filters"),
     problemsList: $("problems-list"),
 
     statsLoading: $("stats-loading"),
     statsContent: $("stats-content"),
+    statsFilterVersion: $("stats-filter-version"),
+    statsFilterWindow: $("stats-filter-window"),
     toggleStatsIncludeEphemeral: $("toggle-stats-include-ephemeral"),
     statsScopeNote: $("stats-scope-note"),
     statsKpiStrip: $("stats-kpi-strip"),
+    statsGainVerdict: $("stats-gain-verdict"),
     statsGainMeta: $("stats-gain-meta"),
     statsGainBody: $("stats-gain-body"),
     statsHonestCard: $("stats-honest-card"),
@@ -235,6 +252,17 @@
     manualDescription: $("manual-description"),
     manualSubmit: $("manual-submit"),
     knownProjectsList: $("known-projects-list"),
+
+    bulkSolveModal: $("bulk-solve-modal"),
+    bulkSolveClose: $("bulk-solve-close"),
+    bulkSolveCancel: $("bulk-solve-cancel"),
+    bulkSolveForm: $("bulk-solve-form"),
+    bulkSolveError: $("bulk-solve-error"),
+    bulkSolveSummary: $("bulk-solve-summary"),
+    bulkSolveVersion: $("bulk-solve-version"),
+    bulkSolveHideEphemeral: $("bulk-solve-hide-ephemeral"),
+    bulkSolveNote: $("bulk-solve-note"),
+    bulkSolveConfirm: $("bulk-solve-confirm"),
 
     toastRoot: $("toast-root"),
   };
@@ -385,6 +413,46 @@
     return parts[parts.length - 1] || cleaned;
   }
 
+  function compareSemver(a, b) {
+    const parse = (raw) => {
+      const cleaned = String(raw || "").trim().replace(/^v/i, "").split("-")[0];
+      const parts = cleaned.split(".");
+      if (parts.length < 2 || parts.length > 3) return null;
+      const nums = parts.map((x) => Number(x));
+      if (nums.some((n) => !Number.isInteger(n) || n < 0)) return null;
+      return [nums[0] || 0, nums[1] || 0, nums[2] || 0];
+    };
+    const pa = parse(a);
+    const pb = parse(b);
+    if (!pa || !pb) return null;
+    for (let i = 0; i < 3; i += 1) {
+      if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+    }
+    return 0;
+  }
+
+  function formatVersionScope(version) {
+    const v = String(version || "").trim();
+    if (!v) return "All versions";
+    if (v.toLowerCase() === "unversioned") return "Unversioned / legacy";
+    if (/^[<>]=?/.test(v) || /^v/i.test(v)) return v;
+    return `v${v}`;
+  }
+
+  function formatWindowScope(win) {
+    if (win === "24h") return "Last 24h";
+    if (win === "7d") return "Last 7d";
+    if (win === "30d") return "Last 30d";
+    return "All time";
+  }
+
+  function statsScopeLabel() {
+    const ver = formatVersionScope(state.filters.version);
+    const win = formatWindowScope(state.filters.window);
+    const eph = state.statsIncludeEphemeral ? "incl. temp/worktree" : "real repos only";
+    return `${ver} · ${win} · ${eph}`;
+  }
+
   function makeBadgeStatus(problem) {
     const solved = normStatus(problem.status) === "solved";
     const regressed = !solved && Boolean(problem.regressed);
@@ -438,6 +506,10 @@
     if (params.has("surface")) f.surface = params.get("surface") || "";
     if (params.has("operation")) f.operation = params.get("operation") || "";
     if (params.has("agent")) f.agent = params.get("agent") || "";
+    if (params.has("version")) {
+      const rawVer = (params.get("version") || "").trim();
+      f.version = rawVer.toLowerCase() === "all" ? "" : rawVer;
+    }
     const win = params.get("window");
     if (win === "24h" || win === "7d" || win === "30d" || win === "all") f.window = win;
     if (params.has("q")) f.q = params.get("q") || "";
@@ -461,6 +533,7 @@
     if (f.surface) p.set("surface", f.surface);
     if (f.operation) p.set("operation", f.operation);
     if (f.agent) p.set("agent", f.agent);
+    if (f.version) p.set("version", f.version);
     if (f.window !== DEFAULT_FILTERS.window) p.set("window", f.window);
     if (f.q) p.set("q", f.q);
     if (!f.hide_ephemeral) p.set("hide_ephemeral", "0");
@@ -481,6 +554,7 @@
       f.surface ||
       f.operation ||
       f.agent ||
+      f.version ||
       f.window !== "all" ||
       f.q ||
       !f.hide_ephemeral ||
@@ -499,7 +573,10 @@
     els.filterSurface.value = f.surface;
     els.filterOperation.value = f.operation;
     els.filterAgent.value = f.agent;
+    els.filterVersion.value = f.version;
     els.filterWindow.value = f.window;
+    els.statsFilterVersion.value = f.version;
+    els.statsFilterWindow.value = f.window;
     els.filterSort.value = f.sort;
     els.toggleRegressed.checked = f.regressed;
     els.toggleRepeating.checked = f.repeating;
@@ -568,6 +645,10 @@
       els.healthPill.classList.toggle("is-ok", ok);
       els.healthPill.classList.toggle("is-bad", !ok);
       const ver = h && h.version ? `v${h.version}` : "live";
+      if (h && h.version) {
+        state.serverVersion = String(h.version).trim().replace(/^v/i, "");
+        updateBulkSolveButton();
+      }
       els.healthLabel.textContent = ok ? `Connected · ${ver}` : "Degraded";
       els.healthPill.title = h
         ? `${h.service || "aice-monitor"} (${h.bind || "localhost"}) — ${h.telemetryDir || ""}`
@@ -595,8 +676,13 @@
     const ops = asNumber(cov.totalGainRows ?? cov.total_gain_rows, 0);
     const routingRows = asNumber(cov.totalRoutingRows ?? cov.total_routing_rows, 0);
     const realSessions = asNumber(cov.realTranscriptsScanned ?? cov.real_transcripts_scanned, 0);
+    const totalRealFound = Math.max(
+      realSessions,
+      asNumber(cov.totalRealTranscriptsFound ?? cov.total_real_transcripts_found, realSessions)
+    );
     const ephSkipped = asNumber(cov.ephemeralTranscriptsSkipped ?? cov.ephemeral_transcripts_skipped, 0);
     const dbEntries = asNumber(cov.dbWorkspaceEntriesLoaded ?? cov.db_workspace_entries_loaded, 0);
+    const isCapped = totalRealFound > realSessions;
 
     clear(targetEl);
     targetEl.appendChild(el("span", "history-banner-label", "History:"));
@@ -613,13 +699,18 @@
       el(
         "span",
         "history-banner-stat",
-        `${fmtInt(realSessions)} real sessions (${fmtInt(ephSkipped)} ephemeral excluded)`
+        `${fmtInt(realSessions)} / ${fmtInt(totalRealFound)} real sessions (${fmtInt(ephSkipped)} ephemeral excluded)`
       )
     );
+    if (isCapped) {
+      targetEl.appendChild(
+        el("span", "history-banner-chip is-capped", `capped: newest ${fmtInt(realSessions)} of ${fmtInt(totalRealFound)}`)
+      );
+    }
     if (dbEntries > 0) {
       targetEl.appendChild(el("span", "history-banner-chip", `DB: ${fmtInt(dbEntries)} workspaces`));
     }
-    targetEl.title = `Routing rows: ${fmtInt(routingRows)} · DB workspaces loaded: ${fmtInt(dbEntries)}`;
+    targetEl.title = `Scanned ${fmtInt(realSessions)} of ${fmtInt(totalRealFound)} discovered real sessions · Routing rows: ${fmtInt(routingRows)} · DB workspaces loaded: ${fmtInt(dbEntries)}`;
     targetEl.classList.remove("is-hidden");
   }
 
@@ -766,6 +857,7 @@
     if (f.surface) p.set("surface", f.surface);
     if (f.operation) p.set("operation", f.operation);
     if (f.agent) p.set("agent", f.agent);
+    if (f.version) p.set("version", f.version);
     p.set("window", f.window);
     if (f.q.trim()) p.set("q", f.q.trim());
     p.set("hide_ephemeral", f.hide_ephemeral ? "1" : "0");
@@ -787,13 +879,16 @@
       if (seq !== state.problemsReqSeq) return;
       showGlobalError("");
       state.lastProblemsData = data;
+      state.problemsDirty = false;
       renderHistoryCoverage(data.historyCoverage || data.history_coverage, els.historyCoverageBanner);
       if (data.systemHealth !== undefined || data.system_health !== undefined) {
         renderSystemHealth(data.systemHealth ?? data.system_health);
       }
       renderProblemsCounts(data.counts || {});
+      syncVersionSelectors(data.availableVersions || (data.facets && data.facets.versions) || []);
       syncFacetsAndProjects(data.projects || [], data.facets || {}, data.problems || []);
       renderProblemsList(data.problems || []);
+      updateBulkSolveButton();
     } catch (err) {
       if (seq !== state.problemsReqSeq) return;
       showGlobalError(`Failed to load problems: ${err.message || err}`);
@@ -920,6 +1015,53 @@
     els.filterAgent.value = state.filters.agent;
   }
 
+  function syncVersionSelectors(versions) {
+    const clean = Array.isArray(versions)
+      ? versions.map((v) => String(v || "").trim()).filter(Boolean)
+      : [];
+    state.availableVersions = clean;
+    const items = clean.map((v) => ({ value: v, label: `v${v}` }));
+    items.push({ value: "unversioned", label: "Unversioned / legacy" });
+    if (state.filters.version && !items.some((i) => i.value === state.filters.version)) {
+      items.push({
+        value: state.filters.version,
+        label: formatVersionScope(state.filters.version),
+      });
+    }
+    populateSelectPreserve(els.filterVersion, items, "All versions");
+    populateSelectPreserve(els.statsFilterVersion, items, "All versions");
+    els.filterVersion.value = state.filters.version;
+    els.statsFilterVersion.value = state.filters.version;
+  }
+
+  function updateBulkSolveButton() {
+    const targetVer = state.serverVersion || state.availableVersions[0] || "";
+    const problems = state.lastProblemsData && Array.isArray(state.lastProblemsData.problems)
+      ? state.lastProblemsData.problems
+      : [];
+    let eligible = 0;
+    if (targetVer) {
+      for (const p of problems) {
+        if (normStatus(p.status) !== "open") continue;
+        const versions = Array.isArray(p.versionsSeen) ? p.versionsSeen : [];
+        const activeOnTarget = versions.some((v) => {
+          const cmp = compareSemver(v, targetVer);
+          return cmp !== null && cmp >= 0;
+        });
+        if (!activeOnTarget) eligible += 1;
+      }
+    }
+    state.bulkTargetVersion = targetVer;
+    state.bulkEligibleCount = eligible;
+    if (targetVer && eligible > 0) {
+      els.btnBulkSolve.textContent = `Archive Pre-v${targetVer} History (${fmtInt(eligible)})`;
+      els.btnBulkSolve.title = `Mark ${fmtInt(eligible)} open historical problem(s) prior to v${targetVer} as solved (auto-reopens on recurrence)`;
+      els.btnBulkSolve.classList.remove("is-hidden");
+    } else {
+      els.btnBulkSolve.classList.add("is-hidden");
+    }
+  }
+
   function renderSparkline(trend7d, isRegressed) {
     const arr = Array.isArray(trend7d) && trend7d.length > 0 ? trend7d.slice(-7) : [0, 0, 0, 0, 0, 0, 0];
     while (arr.length < 7) arr.unshift(0);
@@ -1044,16 +1186,19 @@
     impactCol.appendChild(el("span", "impact-tokens", `${fmtTokens(tokens)} wasted tok`));
     row.appendChild(impactCol);
 
-    // Projects col
+    // Projects col (lockstep-paired projects[idx] <-> projectNames[idx])
     const projCol = el("div", "projects-col");
     const projects = Array.isArray(p.projects) ? p.projects : [];
     const projNames = Array.isArray(p.projectNames) ? p.projectNames : [];
+    const hasLockstepNames = projNames.length === projects.length;
     if (projects.length === 0) {
       projCol.appendChild(el("span", "muted-text", "—"));
     } else {
       projects.slice(0, 3).forEach((root, idx) => {
-        const chip = el("button", "project-chip", projectShortName(root, projNames[idx]));
+        const pairedLabel = hasLockstepNames ? projNames[idx] : "";
+        const chip = el("button", "project-chip", projectShortName(root, pairedLabel));
         chip.type = "button";
+        chip.dataset.projectRoot = root;
         chip.title = `Filter by ${root}`;
         chip.addEventListener("click", (ev) => {
           ev.stopPropagation();
@@ -1140,18 +1285,30 @@
     state.activeTotalOccurrences = 0;
     state.activeOccOffset = 0;
     state.activeOccLoadingMore = false;
-    state.activeDetailParams = "";
+    state.activeDetailIgnoreFilters = false;
   }
 
-  function buildDetailQueryParams(offset, includeFilters) {
+  function buildActiveScopeParams(ignoreFilters) {
     const p = new URLSearchParams();
+    if (ignoreFilters) {
+      p.set("hide_ephemeral", "0");
+      return p;
+    }
+    const f = state.filters;
+    p.set("hide_ephemeral", f.hide_ephemeral ? "1" : "0");
+    if (f.project) p.set("project", f.project);
+    if (f.window && f.window !== "all") p.set("window", f.window);
+    if (f.surface) p.set("surface", f.surface);
+    if (f.operation) p.set("operation", f.operation);
+    if (f.agent) p.set("agent", f.agent);
+    if (f.version) p.set("version", f.version);
+    return p;
+  }
+
+  function buildDetailQueryParams(offset, ignoreFilters) {
+    const p = buildActiveScopeParams(ignoreFilters);
     p.set("offset", String(offset));
     p.set("limit", String(DETAIL_PAGE_SIZE));
-    if (includeFilters) {
-      if (state.filters.project) p.set("project", state.filters.project);
-      if (state.filters.window && state.filters.window !== "all") p.set("window", state.filters.window);
-      if (!state.filters.hide_ephemeral) p.set("hide_ephemeral", "0");
-    }
     return p.toString();
   }
 
@@ -1164,8 +1321,7 @@
     state.activeTotalOccurrences = 0;
     state.activeOccOffset = 0;
     state.activeOccLoadingMore = false;
-    const includeFilters = options.ignoreFilters ? false : Boolean(state.filters.project || state.filters.window !== "all");
-    state.activeDetailParams = includeFilters ? "filtered" : "unfiltered";
+    state.activeDetailIgnoreFilters = Boolean(options.ignoreFilters);
 
     els.drawer.classList.remove("is-hidden");
     els.drawerBackdrop.classList.remove("is-hidden");
@@ -1186,7 +1342,7 @@
     els.drawerReplaySection.classList.add("is-hidden");
 
     try {
-      const qs = buildDetailQueryParams(0, includeFilters);
+      const qs = buildDetailQueryParams(0, state.activeDetailIgnoreFilters);
       const data = await apiFetchJson(`/api/problems/${encodeURIComponent(id)}?${qs}`);
       if (seq !== state.detailReqSeq) return;
       renderDrawer(data);
@@ -1381,12 +1537,11 @@
     const problemId = state.activeProblemId;
     const seq = state.detailReqSeq;
     const offset = state.activeOccOffset;
-    const includeFilters = state.activeDetailParams === "filtered";
     state.activeOccLoadingMore = true;
     els.btnLoadMoreOcc.disabled = true;
     els.btnLoadMoreOcc.textContent = "Loading…";
     try {
-      const qs = buildDetailQueryParams(offset, includeFilters);
+      const qs = buildDetailQueryParams(offset, state.activeDetailIgnoreFilters);
       const data = await apiFetchJson(`/api/problems/${encodeURIComponent(problemId)}?${qs}`);
       if (seq !== state.detailReqSeq || state.activeProblemId !== problemId) return;
       const nextOccs = Array.isArray(data.recentOccurrences) ? data.recentOccurrences : [];
@@ -1413,7 +1568,9 @@
 
   async function fetchBriefMarkdown(id) {
     if (state.activeBriefMd && state.activeProblemId === id) return state.activeBriefMd;
-    const text = await apiFetchText(`/api/problems/${encodeURIComponent(id)}/brief.md`);
+    const qs = buildActiveScopeParams(state.activeDetailIgnoreFilters).toString();
+    const url = `/api/problems/${encodeURIComponent(id)}/brief.md${qs ? "?" + qs : ""}`;
+    const text = await apiFetchText(url);
     if (state.activeProblemId === id) state.activeBriefMd = text;
     return text;
   }
@@ -1642,25 +1799,91 @@
     }
   }
 
+  /* ---------------- Bulk-Solve Historical Problems Modal ---------------- */
+
+  function openBulkSolveModal() {
+    const targetVer = state.bulkTargetVersion || state.serverVersion || state.availableVersions[0] || "";
+    els.bulkSolveError.classList.add("is-hidden");
+    els.bulkSolveError.textContent = "";
+    els.bulkSolveVersion.value = targetVer;
+    els.bulkSolveHideEphemeral.checked = state.filters.hide_ephemeral;
+    els.bulkSolveNote.value = targetVer ? `Archived pre-v${targetVer} historical issues` : "Archived historical issues";
+    const countNote = state.bulkEligibleCount > 0
+      ? `${fmtInt(state.bulkEligibleCount)} currently open historical problem(s) will be archived as solved.`
+      : "Open historical problems older than the target version will be archived as solved.";
+    els.bulkSolveSummary.textContent = `${countNote} Active v${targetVer || "current"}+ issues remain open, and any archived problem automatically reopens as REGRESSED if it recurs.`;
+    els.bulkSolveModal.classList.remove("is-hidden");
+    els.bulkSolveConfirm.focus();
+  }
+
+  function closeBulkSolveModal() {
+    els.bulkSolveModal.classList.add("is-hidden");
+  }
+
+  async function handleBulkSolveSubmit(ev) {
+    ev.preventDefault();
+    const beforeVersion = els.bulkSolveVersion.value.trim().replace(/^v/i, "");
+    if (!beforeVersion) {
+      els.bulkSolveError.textContent = "Please enter a target version (e.g. 0.9.62).";
+      els.bulkSolveError.classList.remove("is-hidden");
+      return;
+    }
+    els.bulkSolveError.classList.add("is-hidden");
+    els.bulkSolveConfirm.disabled = true;
+    try {
+      const res = await apiFetchJson("/api/problems/bulk-solve", {
+        method: "POST",
+        body: JSON.stringify({
+          beforeVersion,
+          hideEphemeral: els.bulkSolveHideEphemeral.checked,
+          note: els.bulkSolveNote.value.trim(),
+        }),
+      });
+      closeBulkSolveModal();
+      const solved = asNumber(res.solvedCount, 0);
+      const skipped = asNumber(res.skippedActiveCount, 0);
+      toast(
+        `Archived ${fmtInt(solved)} pre-v${beforeVersion} problem${solved === 1 ? "" : "s"} (${fmtInt(skipped)} active kept open).`,
+        "success"
+      );
+      state.statsLoaded = false;
+      await loadProblems();
+    } catch (err) {
+      els.bulkSolveError.textContent = `Archive failed: ${err.message || err}`;
+      els.bulkSolveError.classList.remove("is-hidden");
+    } finally {
+      els.bulkSolveConfirm.disabled = false;
+    }
+  }
+
   /* ---------------- Telemetry & Gain Tab ---------------- */
 
   async function loadStats() {
+    const seq = ++state.statsReqSeq;
     els.statsLoading.classList.remove("is-hidden");
     els.statsContent.classList.add("is-hidden");
-    const hideEph = state.statsIncludeEphemeral ? "0" : "1";
-    els.statsScopeNote.textContent = state.statsIncludeEphemeral
-      ? "Including temp/ephemeral & worktree directories"
-      : "Hiding temp/ephemeral & worktree directories (matches Problems tab)";
+    const params = new URLSearchParams();
+    params.set("hide_ephemeral", state.statsIncludeEphemeral ? "0" : "1");
+    if (state.filters.version) params.set("version", state.filters.version);
+    if (state.filters.window && state.filters.window !== "all") params.set("window", state.filters.window);
+    els.statsScopeNote.textContent = `Scope: ${statsScopeLabel()}`;
     try {
-      const data = await apiFetchJson(`/api/stats?hide_ephemeral=${hideEph}`);
+      const data = await apiFetchJson(`/api/stats?${params.toString()}`);
+      if (seq !== state.statsReqSeq) return;
       showGlobalError("");
       state.statsLoaded = true;
+      if (Array.isArray(data.availableVersions)) {
+        syncVersionSelectors(data.availableVersions);
+      }
       renderStats(data);
       els.statsContent.classList.remove("is-hidden");
     } catch (err) {
+      if (seq !== state.statsReqSeq) return;
       showGlobalError(`Failed to load telemetry stats: ${err.message || err}`);
     } finally {
-      els.statsLoading.classList.add("is-hidden");
+      if (seq === state.statsReqSeq) {
+        els.statsLoading.classList.add("is-hidden");
+      }
     }
   }
 
@@ -1718,22 +1941,33 @@
     const cliCalls = asNumber(hd.cliCalls ?? hd.cli_calls, 0);
     const outlierSharePct = asNumber(hd.top50OutlierSharePct ?? hd.top50_outlier_share_pct, NaN);
 
+    const scopeText = statsScopeLabel();
     els.statsHonestMeta.textContent = totalCalls > 0
-      ? `Rule 12 · ${fmtInt(totalCalls)} metered calls`
-      : "Rule 12 anti-illusion distribution";
+      ? `Rule 12 · ${fmtInt(totalCalls)} calls · ${scopeText}`
+      : `Rule 12 · ${scopeText}`;
 
     const surfaceTotal = mcpCalls + cliCalls;
     const mcpPct = surfaceTotal > 0 ? (mcpCalls * 100) / surfaceTotal : 0;
     const cliPct = surfaceTotal > 0 ? (cliCalls * 100) / surfaceTotal : 0;
 
-    const isDanger = (Number.isFinite(losingPct) && losingPct >= 50) || (Number.isFinite(p50) && p50 < 0);
-    const isWarn = !isDanger && (
+    const gainVerdictUpper = String((gain && gain.endToEndVerdict) || "").toUpperCase();
+    const isHighSpliceWarn = gainVerdictUpper.includes("HIGH SPLICE ERR") || gainVerdictUpper.includes("NET-POSITIVE");
+    const spliceErrPct = asNumber(gain && (gain.spliceErrorRatePct ?? gain.errorRatePct), 0);
+
+    const isDanger = totalCalls > 0 && (
+      (Number.isFinite(losingPct) && losingPct >= 50)
+      || (Number.isFinite(p50) && p50 < 0)
+    );
+    const isWarn = totalCalls > 0 && !isDanger && (
       (Number.isFinite(p50) && p50 <= 0)
       || (Number.isFinite(losingPct) && losingPct >= 30)
       || (Number.isFinite(outlierSharePct) && outlierSharePct >= 75)
     );
 
-    if (isDanger) {
+    if (totalCalls === 0) {
+      els.statsHonestVerdict.textContent = "NO CALLS IN SCOPE";
+      els.statsHonestVerdict.className = "honest-badge is-neutral";
+    } else if (isDanger) {
       els.statsHonestCard.classList.add("is-danger");
       els.statsHonestVerdict.textContent = Number.isFinite(losingPct) && losingPct >= 50
         ? "MAJORITY LOSING (≥50%)"
@@ -1748,6 +1982,12 @@
         : "OUTLIER-SKEWED";
       els.statsHonestVerdict.className = "honest-badge is-warn";
       els.statsHonestCallout.textContent = `Watch distribution skew: median p50 is ${fmtSignedTokens(p50)} tok, ${fmtPct(losingPct)} losing calls, top 50 calls = ${fmtPct(outlierSharePct)} of gross savings.`;
+      els.statsHonestCallout.className = "honest-callout is-warn";
+    } else if (isHighSpliceWarn) {
+      els.statsHonestCard.classList.add("is-warn");
+      els.statsHonestVerdict.textContent = "PER-CALL OK · HIGH SPLICE ERR";
+      els.statsHonestVerdict.className = "honest-badge is-warn";
+      els.statsHonestCallout.textContent = `Per-call savings are healthy (median ${fmtSignedTokens(p50)} tok), while overall verdict is NET-POSITIVE (HIGH SPLICE ERR) due to ${fmtPct(spliceErrPct)} splice error rate (> 5.0%) in this scope.`;
       els.statsHonestCallout.className = "honest-callout is-warn";
     } else if (Number.isFinite(p50) || Number.isFinite(losingPct)) {
       els.statsHonestCard.classList.add("is-healthy");
@@ -1838,22 +2078,33 @@
     const fbRate = routing.fallbackPct ?? routing.fallbackRatePct ?? routing.fallbackRate;
     const routingTotal = asNumber(routing.directOps, 0) + asNumber(routing.hookRoutedOps, 0) + asNumber(routing.hookBlockedOps, 0) + asNumber(routing.fallbackOps, 0);
     const verdictStr = gain.endToEndVerdict ? String(gain.endToEndVerdict) : "";
-    const isConsuming = verdictStr.toUpperCase().includes("CONSUM");
+    const verdictUpper = verdictStr.toUpperCase();
+    const isHighSpliceWarn = verdictUpper.includes("HIGH SPLICE ERR") || verdictUpper.includes("NET-POSITIVE");
+    const isConsuming = verdictUpper.includes("CONSUM");
+    const isReducing = verdictUpper.includes("REDUC");
     const errRateNum = asNumber(errRate, 0);
     const cwNetNum = asNumber(gain.costWeightedNetDeltaCl100k, 1);
     let savedSub = `Wire: ${fmtTokens(gain.savedCl100k ?? netSaved)}`;
-    if (isConsuming && netSaved > 0 && errRateNum > 5.0) {
-      savedSub = `Verdict: TOKEN-CONSUMING (splice error rate ${fmtPct(errRateNum)} > 5.0%)`;
+    if (isHighSpliceWarn) {
+      savedSub = `Verdict: NET-POSITIVE (HIGH SPLICE ERR: ${fmtPct(errRateNum)} > 5.0%) · ${savedSub}`;
     } else if (isConsuming && netSaved > 0 && cwNetNum <= 0) {
       savedSub = `Verdict: TOKEN-CONSUMING (cost-weighted net ${fmtTokens(cwNetNum)})`;
     } else if (verdictStr) {
       savedSub = `Verdict: ${verdictStr} · ${savedSub}`;
     }
 
+    const savedKpiCls = (isConsuming || netSaved < 0)
+      ? "kpi-regressed"
+      : isHighSpliceWarn
+        ? "kpi-open"
+        : isReducing
+          ? "kpi-solved"
+          : "";
+
     const kpis = [
-      { label: "Net End-to-End Saved", val: fmtTokens(netSaved), sub: savedSub, cls: (netSaved < 0) ? "kpi-regressed" : isConsuming ? "kpi-open" : "kpi-solved" },
+      { label: "Net End-to-End Saved", val: fmtTokens(netSaved), sub: savedSub, cls: savedKpiCls },
       { label: "Total Operations", val: fmtInt(totalOps), sub: `${fmtInt(pCounts.open ?? 0)} open · ${fmtInt(pCounts.regressed ?? 0)} regressed`, cls: "" },
-      { label: "Splice Error Rate", val: errRate !== undefined ? fmtPct(errRate) : "—", sub: `${fmtInt(pCounts.errors ?? 0)} error clusters`, cls: "kpi-open" },
+      { label: "Splice Error Rate", val: errRate !== undefined ? fmtPct(errRate) : "—", sub: `${fmtInt(pCounts.errors ?? 0)} error clusters`, cls: errRateNum > 5.0 ? "kpi-open" : "" },
       { label: "Hook Fallback Rate", val: fbRate !== undefined ? fmtPct(fbRate) : fmtInt(routing.fallbackOps ?? routing.fallbacks ?? 0), sub: `${fmtInt(routing.fallbackOps ?? 0)} fallbacks / ${fmtInt(routingTotal)} routed`, cls: "kpi-repeating" },
     ];
     kpis.forEach((k) => {
@@ -1864,23 +2115,33 @@
       els.statsKpiStrip.appendChild(card);
     });
 
-    els.statsGainMeta.textContent = gain.window || "";
+    if (verdictStr) {
+      els.statsGainVerdict.textContent = verdictStr;
+      els.statsGainVerdict.className = `honest-badge ${
+        isConsuming ? "is-danger" : isHighSpliceWarn ? "is-warn" : isReducing ? "is-healthy" : "is-neutral"
+      }`;
+    } else {
+      els.statsGainVerdict.className = "honest-badge is-hidden";
+      els.statsGainVerdict.textContent = "";
+    }
+    els.statsGainMeta.textContent = `Scope: ${statsScopeLabel()}`;
     clear(els.statsGainBody);
+    const verdictKvClass = isConsuming ? "is-danger" : isHighSpliceWarn ? "is-warn" : isReducing ? "is-good" : "";
     const curatedGain = [
-      ["Total Operations", fmtInt(gain.totalOperations)],
-      ["Read / Write Ops", `${fmtInt(gain.readOperations)} / ${fmtInt(gain.writeOperations)}`],
-      ["Repeat Read Calls", fmtInt(gain.repeatReadCalls)],
-      ["Overhead Calls", fmtInt(gain.overheadOperations ?? gain.overheadCalls)],
-      ["Native Cl100k", fmtTokens(gain.nativeCl100k)],
-      ["AICE Cl100k", fmtTokens(gain.aiceCl100k)],
-      ["Wire Saved Cl100k", `${fmtTokens(gain.savedCl100k)} (${fmtPct(gain.cl100kSavingsPct)})`],
-      ["Systemic Tax (Cl100k)", fmtTokens(gain.totalSystemicTaxCl100k)],
-      ["Net End-to-End Saved", fmtTokens(gain.netEndToEndSavedCl100k)],
-      ["End-to-End Verdict", gain.endToEndVerdict || "—"],
-      ["Turn Efficiency", gain.turnEfficiencyVerdict || "—"],
-      ["Est. Turns Saved", fmtInt(gain.estimatedTurnsSaved)],
+      ["Total Operations", fmtInt(gain.totalOperations), ""],
+      ["Read / Write Ops", `${fmtInt(gain.readOperations)} / ${fmtInt(gain.writeOperations)}`, ""],
+      ["Repeat Read Calls", fmtInt(gain.repeatReadCalls), ""],
+      ["Overhead Calls", fmtInt(gain.overheadOperations ?? gain.overheadCalls), ""],
+      ["Native Cl100k", fmtTokens(gain.nativeCl100k), ""],
+      ["AICE Cl100k", fmtTokens(gain.aiceCl100k), ""],
+      ["Wire Saved Cl100k", `${fmtTokens(gain.savedCl100k)} (${fmtPct(gain.cl100kSavingsPct)})`, ""],
+      ["Systemic Tax (Cl100k)", fmtTokens(gain.totalSystemicTaxCl100k), ""],
+      ["Net End-to-End Saved", fmtTokens(gain.netEndToEndSavedCl100k), netSaved < 0 ? "is-danger" : netSaved > 0 ? "is-good" : ""],
+      ["End-to-End Verdict", verdictStr || "—", verdictKvClass],
+      ["Turn Efficiency", gain.turnEfficiencyVerdict || "—", ""],
+      ["Est. Turns Saved", fmtInt(gain.estimatedTurnsSaved), ""],
     ];
-    curatedGain.forEach(([k, v]) => els.statsGainBody.appendChild(makeKvItem(k, v)));
+    curatedGain.forEach(([k, v, cls]) => els.statsGainBody.appendChild(makeKvItem(k, v, false, cls)));
 
     const oldRaw = els.statsGainBody.parentElement && els.statsGainBody.parentElement.querySelector(".raw-details");
     if (oldRaw) oldRaw.remove();
@@ -2024,6 +2285,7 @@
   function resetFilters() {
     const tab = state.filters.tab;
     state.filters = { ...DEFAULT_FILTERS, tab };
+    state.statsLoaded = false;
     loadProblems();
   }
 
@@ -2033,6 +2295,8 @@
     applyFiltersToControls();
     if (state.filters.tab === "stats" && !state.statsLoaded) {
       loadStats();
+    } else if (state.filters.tab === "problems" && state.problemsDirty) {
+      loadProblems();
     }
   }
 
@@ -2041,6 +2305,20 @@
     els.tabStats.addEventListener("click", () => switchTab("stats"));
     els.toggleStatsIncludeEphemeral.addEventListener("change", () => {
       state.statsIncludeEphemeral = els.toggleStatsIncludeEphemeral.checked;
+      loadStats();
+    });
+    els.statsFilterVersion.addEventListener("change", () => {
+      state.filters.version = els.statsFilterVersion.value;
+      state.problemsDirty = true;
+      syncUrlFromFilters();
+      applyFiltersToControls();
+      loadStats();
+    });
+    els.statsFilterWindow.addEventListener("change", () => {
+      state.filters.window = els.statsFilterWindow.value;
+      state.problemsDirty = true;
+      syncUrlFromFilters();
+      applyFiltersToControls();
       loadStats();
     });
 
@@ -2136,8 +2414,14 @@
       state.filters.agent = els.filterAgent.value;
       loadProblems();
     });
+    els.filterVersion.addEventListener("change", () => {
+      state.filters.version = els.filterVersion.value;
+      state.statsLoaded = false;
+      loadProblems();
+    });
     els.filterWindow.addEventListener("change", () => {
       state.filters.window = els.filterWindow.value;
+      state.statsLoaded = false;
       loadProblems();
     });
     els.filterSort.addEventListener("change", () => {
@@ -2164,6 +2448,13 @@
       }, 180);
     });
     els.btnResetFilters.addEventListener("click", resetFilters);
+    els.btnBulkSolve.addEventListener("click", openBulkSolveModal);
+    els.bulkSolveClose.addEventListener("click", closeBulkSolveModal);
+    els.bulkSolveCancel.addEventListener("click", closeBulkSolveModal);
+    els.bulkSolveForm.addEventListener("submit", handleBulkSolveSubmit);
+    els.bulkSolveModal.addEventListener("click", (ev) => {
+      if (ev.target === els.bulkSolveModal) closeBulkSolveModal();
+    });
 
     // Drawer
     els.drawerClose.addEventListener("click", closeDrawer);
@@ -2181,7 +2472,8 @@
     // Keyboard shortcuts
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
-        if (!els.manualModal.classList.contains("is-hidden")) closeManualModal();
+        if (!els.bulkSolveModal.classList.contains("is-hidden")) closeBulkSolveModal();
+        else if (!els.manualModal.classList.contains("is-hidden")) closeManualModal();
         else if (!els.projectModal.classList.contains("is-hidden")) closeProjectModal();
         else if (isDrawerOpen()) closeDrawer();
         return;

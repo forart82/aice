@@ -1,6 +1,8 @@
 use std::str::FromStr;
 
-use aice_telemetry::{ProblemFilter, ProblemKind, ProblemSort, ProblemStatus};
+use aice_telemetry::{
+    ProblemFilter, ProblemKind, ProblemQueryExtra, ProblemSort, ProblemStatus, StatsFilter,
+};
 
 use crate::http::HttpRequest;
 
@@ -11,7 +13,8 @@ pub const MAX_DETAIL_LIMIT: usize = 500;
 pub struct DetailQuery {
     pub offset: usize,
     pub limit: usize,
-    pub filter: Option<ProblemFilter>,
+    pub filter: ProblemFilter,
+    pub extra: ProblemQueryExtra,
 }
 
 pub fn parse_detail_query(req: &HttpRequest) -> Result<DetailQuery, String> {
@@ -33,18 +36,13 @@ pub fn parse_detail_query(req: &HttpRequest) -> Result<DetailQuery, String> {
         }
         None => DEFAULT_DETAIL_LIMIT,
     };
-    let has_filter = ["project", "window", "hide_ephemeral", "surface", "operation", "agent"]
-        .iter()
-        .any(|k| req.query_param(k).is_some());
-    let filter = if has_filter {
-        Some(parse_filter(req)?)
-    } else {
-        None
-    };
+    let filter = parse_filter(req)?;
+    let extra = parse_query_extra(req)?;
     Ok(DetailQuery {
         offset,
         limit,
         filter,
+        extra,
     })
 }
 
@@ -61,13 +59,7 @@ pub fn parse_filter(req: &HttpRequest) -> Result<ProblemFilter, String> {
         Some(raw) => ProblemSort::from_str(raw).map_err(|_| format!("invalid sort: '{raw}'"))?,
         None => ProblemSort::OpenFirst,
     };
-    let window_ms = match opt_non_all(req, "window") {
-        Some("24h") => Some(86_400_000),
-        Some("7d") => Some(604_800_000),
-        Some("30d") => Some(2_592_000_000),
-        Some(other) => return Err(format!("invalid window: '{other}'")),
-        None => None,
-    };
+    let window_ms = parse_window_ms(req)?;
     let hide_ephemeral = req
         .query_param("hide_ephemeral")
         .and_then(parse_flag)
@@ -89,11 +81,51 @@ pub fn parse_filter(req: &HttpRequest) -> Result<ProblemFilter, String> {
     })
 }
 
+pub fn parse_query_extra(req: &HttpRequest) -> Result<ProblemQueryExtra, String> {
+    Ok(ProblemQueryExtra {
+        version: opt_non_all(req, "version").map(str::to_string),
+        since_ms: parse_opt_u64(req, "since_ms")?,
+    })
+}
+
+pub fn parse_stats_filter(req: &HttpRequest) -> Result<StatsFilter, String> {
+    let hide_ephemeral = req
+        .query_param("hide_ephemeral")
+        .and_then(parse_flag)
+        .unwrap_or(true);
+    Ok(StatsFilter {
+        hide_ephemeral,
+        version: opt_non_all(req, "version").map(str::to_string),
+        window_ms: parse_window_ms(req)?,
+        since_ms: parse_opt_u64(req, "since_ms")?,
+    })
+}
+
 pub fn parse_flag(s: &str) -> Option<bool> {
     match s.trim() {
         "1" | "true" | "TRUE" | "yes" => Some(true),
         "0" | "false" | "FALSE" | "no" => Some(false),
         _ => None,
+    }
+}
+
+fn parse_window_ms(req: &HttpRequest) -> Result<Option<u64>, String> {
+    match opt_non_all(req, "window") {
+        Some("24h") => Ok(Some(86_400_000)),
+        Some("7d") => Ok(Some(604_800_000)),
+        Some("30d") => Ok(Some(2_592_000_000)),
+        Some(other) => Err(format!("invalid window: '{other}'")),
+        None => Ok(None),
+    }
+}
+
+fn parse_opt_u64(req: &HttpRequest, key: &str) -> Result<Option<u64>, String> {
+    match req.query_param(key).map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => raw
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| format!("invalid {key}: '{raw}'")),
+        None => Ok(None),
     }
 }
 

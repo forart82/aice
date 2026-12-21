@@ -867,7 +867,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   font-size: 11px;
   padding: 2px 8px;
   cursor: pointer;
-  max-width: 165px;
+  max-width: 210px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -938,7 +938,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
   margin-bottom: 12px;
 }
 
@@ -951,6 +952,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .card-meta {
   font-size: 12px;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .card-head-actions {
@@ -1662,6 +1664,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--text-muted);
 }
 
+.history-banner-chip.is-capped {
+  margin-left: 0;
+  background: var(--open-bg);
+  border-color: var(--open-border);
+  color: #fcd34d;
+  font-weight: 600;
+}
+
 /* System Health & Config Warnings Banner */
 .health-warnings-banner {
   background: rgba(245, 158, 11, 0.09);
@@ -1926,6 +1936,27 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: #6ee7b7;
 }
 
+.honest-badge.is-neutral {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.bulk-solve-summary {
+  background: var(--bg-inset);
+  border: 1px solid var(--open-border);
+  border-left: 3px solid var(--open);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.bulk-solve-toggle-wrap {
+  justify-content: flex-end;
+}
+
 .honest-callout {
   padding: 8px 11px;
   border-radius: var(--radius-sm);
@@ -2084,5 +2115,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 @media (max-width: 600px) {
   .form-row-2, .kv-grid {
     grid-template-columns: 1fr;
+  }
+  .card-meta {
+    white-space: normal;
   }
 }

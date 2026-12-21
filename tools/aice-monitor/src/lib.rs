@@ -1,4 +1,5 @@
 pub mod api;
+pub mod api_bulk;
 pub mod api_format;
 pub mod config;
 pub mod http;

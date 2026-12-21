@@ -138,11 +138,19 @@ def run_browser_suite(
         tab_count_text = (page.locator("#tab-open-count").text_content() or "").strip()
         assert tab_count_text not in {"", "…"}, f"Tab open count stuck on cold-start placeholder: {tab_count_text!r}"
 
-        # History coverage banner visible when historyCoverage is present
+        # History coverage banner visible when historyCoverage is present (honest scanned / total real ratio)
         hist_el = page.locator("#history-coverage-banner")
         if "is-hidden" not in (hist_el.get_attribute("class") or ""):
             hist_text = hist_el.text_content() or ""
             assert "History:" in hist_text and "real sessions" in hist_text, f"Unexpected history banner text: {hist_text}"
+            assert re.search(r"\d[\d,]*\s*/\s*\d[\d,]*\s+real sessions", hist_text), (
+                f"History banner must show honest scanned / total real sessions ratio: {hist_text}"
+            )
+
+        # Verify client_mcp_error option exists in detector filter dropdown
+        assert page.locator('#filter-category option[value="client_mcp_error"]').count() == 1, (
+            "Missing client_mcp_error option in #filter-category"
+        )
 
         # Verify zero XSS execution even on real telemetry containing <...>
         xss_val = page.evaluate("() => window.__xss")
@@ -174,22 +182,88 @@ def run_browser_suite(
         page.locator('[data-kind="all"]').click()
         page.wait_for_timeout(250)
 
-        # Detector dropdown filter check
+        # Detector dropdown filter check (including new client_mcp_error)
+        page.locator("#filter-category").select_option("client_mcp_error")
+        page.wait_for_timeout(200)
+        assert "q=client_mcp_error" in page.url, f"Expected q=client_mcp_error in URL, got {page.url}"
         page.locator("#filter-category").select_option("cli_output_spill")
-        page.wait_for_timeout(250)
+        page.wait_for_timeout(200)
         assert "q=cli_output_spill" in page.url, f"Expected q=cli_output_spill in URL, got {page.url}"
         page.locator("#filter-category").select_option("")
         page.wait_for_timeout(250)
 
-        # 3. Open first problem drawer if any exist (and exercise Load more pagination if >50 occurrences)
+        # 2b. Version dropdown URL-sync + Stats tab sync check
+        ver_opts = page.locator("#filter-version option")
+        assert ver_opts.count() >= 2, "Version dropdown must have All versions + at least unversioned"
+        first_ver = ver_opts.nth(1).get_attribute("value") or ""
+        if first_ver:
+            page.locator("#filter-version").select_option(first_ver)
+            page.wait_for_timeout(300)
+            assert f"version={urllib.parse.quote(first_ver, safe='')}" in page.url or f"version={first_ver}" in page.url, (
+                f"Expected version={first_ver} in URL, got {page.url}"
+            )
+            page.reload(wait_until="networkidle")
+            page.wait_for_selector("#health-pill.is-ok", timeout=10000)
+            assert page.locator("#filter-version").input_value() == first_ver, (
+                "Version filter did not persist across reload"
+            )
+            # Switch to Stats and confirm version + window sync across tabs
+            page.locator("#tab-stats").click()
+            page.wait_for_selector("#stats-content:not(.is-hidden)", timeout=15000)
+            assert page.locator("#stats-filter-version").input_value() == first_ver, (
+                "Stats version dropdown did not stay synced with Problems tab"
+            )
+            gain_meta = page.locator("#stats-gain-meta").text_content() or ""
+            honest_meta = page.locator("#stats-honest-meta").text_content() or ""
+            expected_ver_label = "Unversioned" if first_ver == "unversioned" else f"v{first_ver}"
+            assert expected_ver_label in gain_meta and expected_ver_label in honest_meta, (
+                f"Both Stats cards must display active version scope ({expected_ver_label}): gain={gain_meta!r} honest={honest_meta!r}"
+            )
+            page.locator("#stats-filter-window").select_option("7d")
+            page.wait_for_selector("#stats-content:not(.is-hidden)", timeout=15000)
+            assert "window=7d" in page.url, f"Expected window=7d in URL from Stats tab, got {page.url}"
+            assert "Last 7d" in (page.locator("#stats-gain-meta").text_content() or "")
+            assert "Last 7d" in (page.locator("#stats-honest-meta").text_content() or "")
+            # Reset version & window back to all
+            page.locator("#stats-filter-version").select_option("")
+            page.locator("#stats-filter-window").select_option("all")
+            page.wait_for_selector("#stats-content:not(.is-hidden)", timeout=15000)
+            page.locator("#tab-problems").click()
+            page.wait_for_selector("#panel-problems:not(.is-hidden)", timeout=5000)
+            page.wait_for_timeout(250)
+            assert page.locator("#filter-version").input_value() == ""
+            assert page.locator("#filter-window").input_value() == "all"
+
+        # 2c. Project pill click matches exact data-project-root (0 wrong-click mismatches)
+        first_chip = page.locator(".problem-row .project-chip").first
+        if first_chip.count() > 0:
+            chip_root = first_chip.get_attribute("data-project-root") or ""
+            assert chip_root, "Project chip missing data-project-root attribute"
+            first_chip.click()
+            page.wait_for_timeout(300)
+            assert page.locator("#filter-project").input_value() == chip_root, (
+                f"Clicking project chip selected {page.locator('#filter-project').input_value()!r}, expected {chip_root!r}"
+            )
+            page.locator("#filter-project").select_option("")
+            page.wait_for_timeout(250)
+
+        # 3. Open first problem drawer if any exist (verify 1:1 list-vs-drawer count parity + zero /tmp/ leak in brief.md)
         rows = page.locator(".problem-row")
         if rows.count() > 0:
+            list_occ_text = (rows.first.locator(".recurrence-badge").text_content() or "").replace("×", "").replace(",", "").strip()
             rows.first.click()
             page.wait_for_selector("#problem-drawer:not(.is-hidden)", timeout=8000)
             page.wait_for_function(
                 "() => !document.getElementById('drawer-title').textContent.includes('Loading')",
                 timeout=8000,
             )
+            if list_occ_text.isdigit():
+                drawer_occ_val = (
+                    page.locator("#drawer-meta-grid .kv-item").first.locator(".kv-val").text_content() or ""
+                ).replace(",", "").strip()
+                assert drawer_occ_val == list_occ_text, (
+                    f"List vs Drawer occurrence mismatch: list={list_occ_text} drawer={drawer_occ_val}"
+                )
             # Test Load more button when problem has >50 occurrences
             load_more_footer = page.locator("#drawer-occ-footer")
             if "is-hidden" not in (load_more_footer.get_attribute("class") or ""):
@@ -204,13 +278,18 @@ def run_browser_suite(
                 assert after_occ > before_occ, f"Load more did not append occurrences ({before_occ} -> {after_occ})"
                 page.locator("#drawer-body").evaluate("el => { el.scrollTop = 0; }")
 
-            # Preview brief.md
+            # Preview brief.md (verify zero /tmp/ project leak when hide_ephemeral=1)
             page.locator("#btn-preview-brief").click()
             page.wait_for_selector("#brief-preview-wrap:not(.is-hidden)", timeout=8000)
             page.wait_for_function(
                 "() => document.getElementById('brief-preview-text').textContent.length > 0",
                 timeout=8000,
             )
+            brief_txt = page.locator("#brief-preview-text").text_content() or ""
+            if page.locator("#toggle-hide-ephemeral").is_checked():
+                assert "\n- `/tmp/" not in brief_txt and "Project: `/tmp/" not in brief_txt, (
+                    "brief.md leaked /tmp/ ephemeral path while hide_ephemeral is checked!"
+                )
             shot2 = screenshots_dir / "monitor_drawer_1440x900.png"
             page.screenshot(path=str(shot2), full_page=False)
             saved.append(shot2)
@@ -244,17 +323,35 @@ def run_browser_suite(
                 page.locator("#filter-project").select_option("")
                 page.wait_for_timeout(250)
 
-        # 5. Telemetry & Gain Tab (lazy load)
+        # 5. Telemetry & Gain Tab (lazy load + prove no stale race after rapid version/window toggles)
         page.locator("#tab-stats").click()
         page.wait_for_selector("#panel-stats:not(.is-hidden)", timeout=5000)
         page.wait_for_selector("#stats-content:not(.is-hidden)", timeout=15000)
+        page.wait_for_timeout(150)
         assert "tab=stats" in page.url, f"Expected tab=stats in URL, got {page.url}"
+        with urllib.request.urlopen(f"{base_url}/api/stats?hide_ephemeral=1", timeout=10) as sr:
+            api_stats_all = json.loads(sr.read().decode("utf-8"))
+        expected_ops_str = f"{int(api_stats_all.get('globalGain', {}).get('totalOperations', 0)):,}"
         kpi_text = page.locator("#stats-kpi-strip").text_content() or ""
         gain_text = page.locator("#stats-gain-body").text_content() or ""
         honest_text = page.locator("#stats-honest-body").text_content() or ""
+        assert expected_ops_str in gain_text, (
+            f"Stats All-time view showed stale filtered ops! expected {expected_ops_str} in {gain_text!r}"
+        )
         assert "Median Delta (p50)" in honest_text, f"Honest Economics Distribution missing Median Delta: {honest_text}"
         assert "% Calls Losing Tokens" in honest_text, f"Honest Economics Distribution missing losing %: {honest_text}"
         assert "Outlier Concentration" in honest_text, f"Honest Economics Distribution missing outlier concentration: {honest_text}"
+        gain_verdict_el = page.locator("#stats-gain-verdict")
+        gain_verdict_txt = (gain_verdict_el.text_content() or "").strip()
+        gain_verdict_cls = gain_verdict_el.get_attribute("class") or ""
+        if "NET-POSITIVE (HIGH SPLICE ERR)" in gain_verdict_txt:
+            assert "is-warn" in gain_verdict_cls and "is-danger" not in gain_verdict_cls, (
+                f"NET-POSITIVE (HIGH SPLICE ERR) must render amber warning badge, got: {gain_verdict_cls}"
+            )
+            honest_verdict_cls = page.locator("#stats-honest-verdict").get_attribute("class") or ""
+            assert "is-healthy" not in honest_verdict_cls, (
+                "Honest Distribution card must not contradict NET-POSITIVE (HIGH SPLICE ERR) with a green healthy badge"
+            )
         if "32,009" in gain_text:
             assert "Net End-to-End Saved" in kpi_text, "Expected updated KPI label 'Net End-to-End Saved'"
             assert "TotalOperations0" not in kpi_text.replace(" ", ""), "Stats KPI strip showed 0 despite non-zero gain!"
@@ -356,14 +453,35 @@ def run_browser_suite(
             page.keyboard.press("Escape")
             page.wait_for_selector("#problem-drawer.is-hidden", state="attached", timeout=4000)
 
-        # 7. Narrow viewport 900x900 check
+            # 6b. 1-Click Archive Pre-Version History modal & POST /api/problems/bulk-solve
+            bulk_btn = page.locator("#btn-bulk-solve")
+            if "is-hidden" not in (bulk_btn.get_attribute("class") or ""):
+                bulk_btn.click()
+                page.wait_for_selector("#bulk-solve-modal:not(.is-hidden)", timeout=4000)
+                shot_bulk = screenshots_dir / "monitor_bulk_solve_modal_1440x900.png"
+                page.screenshot(path=str(shot_bulk), full_page=False)
+                saved.append(shot_bulk)
+                page.locator("#bulk-solve-confirm").click()
+                page.wait_for_selector("#bulk-solve-modal.is-hidden", state="attached", timeout=10000)
+                page.wait_for_timeout(350)
+
+        # 7. Narrow viewport 900x900 check (BOTH Problems & Stats tabs)
         page.set_viewport_size({"width": 900, "height": 900})
         page.wait_for_timeout(300)
         overflow_900 = page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
-        assert overflow_900 <= 2, f"Horizontal overflow at 900x900: {overflow_900}px"
+        assert overflow_900 <= 2, f"Horizontal overflow at 900x900 (Problems): {overflow_900}px"
         shot4 = screenshots_dir / "monitor_problems_900x900.png"
         page.screenshot(path=str(shot4), full_page=False)
         saved.append(shot4)
+
+        page.locator("#tab-stats").click()
+        page.wait_for_selector("#stats-content:not(.is-hidden)", timeout=15000)
+        page.wait_for_timeout(250)
+        overflow_stats_900 = page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        assert overflow_stats_900 <= 2, f"Horizontal overflow at 900x900 (Stats): {overflow_stats_900}px"
+        shot5 = screenshots_dir / "monitor_stats_900x900.png"
+        page.screenshot(path=str(shot5), full_page=False)
+        saved.append(shot5)
 
         browser.close()
 
