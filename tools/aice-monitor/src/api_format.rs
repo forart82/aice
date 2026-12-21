@@ -5,7 +5,7 @@ use aice_telemetry::{ProblemFilter, ProblemKind, ProblemSort, ProblemStatus};
 use crate::http::HttpRequest;
 
 pub const DEFAULT_DETAIL_LIMIT: usize = 50;
-pub const MAX_DETAIL_LIMIT: usize = 200;
+pub const MAX_DETAIL_LIMIT: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetailQuery {

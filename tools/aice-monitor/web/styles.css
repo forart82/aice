@@ -2014,6 +2014,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: #6ee7b7;
 }
 
+.kv-item.is-span-2 {
+  grid-column: 1 / -1;
+}
+
 /* Occurrence History Pagination Footer */
 .drawer-occ-footer {
   display: flex;

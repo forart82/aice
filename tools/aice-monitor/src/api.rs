@@ -6,9 +6,10 @@ use aice_governance::{JsonValue, escape_json_str, parse_json};
 use aice_telemetry::{
     CentralTelemetryCache, ManualProblemInput, ProblemStatePatch, ProblemStatus,
     build_central_stats_json, central_project_detail_to_json, create_manual_problem,
-    get_problem_detail, get_project_detail, list_projects, load_central_problems_snapshot,
-    patch_problem_state, problem_detail_to_json, problem_summary_to_json, problems_list_to_json,
-    projects_list_to_json, query_problems, render_problem_brief_md,
+    get_problem_detail, get_problem_detail_paged, get_project_detail, list_projects,
+    load_central_problems_snapshot, patch_problem_state, problem_detail_to_json,
+    problem_summary_to_json, problems_list_to_json, projects_list_to_json, query_problems,
+    render_problem_brief_md,
 };
 
 use crate::api_format::{parse_detail_query, parse_filter, parse_flag};
@@ -90,18 +91,8 @@ pub fn handle_get_problem(id: &str, req: &HttpRequest, ctx: &MonitorContext) -> 
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    // Stage 2 wires `dq.filter` directly into `get_problem_detail_paged`.
-    let _ = &dq.filter;
-    match get_problem_detail(&snap, id) {
-        Some(mut detail) => {
-            detail.recent_occurrences = detail
-                .recent_occurrences
-                .into_iter()
-                .skip(dq.offset)
-                .take(dq.limit)
-                .collect();
-            HttpResponse::json(200, problem_detail_to_json(&detail))
-        }
+    match get_problem_detail_paged(&snap, id, dq.filter.as_ref(), dq.offset, dq.limit) {
+        Some(detail) => HttpResponse::json(200, problem_detail_to_json(&detail)),
         None => HttpResponse::error_json(404, "problem not found"),
     }
 }

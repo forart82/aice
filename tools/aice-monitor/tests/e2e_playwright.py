@@ -131,10 +131,18 @@ def run_browser_suite(
             timeout=10000,
         )
 
-        # Default controls sanity
+        # Default controls sanity + Step 28 anti-illusion checks
         assert page.locator("#toggle-hide-ephemeral").is_checked(), "Hide temp/ephemeral should default checked"
         assert "is-active" in (page.locator('[data-status="all"]').get_attribute("class") or ""), "Open First (All) should default active"
         assert "is-active" in (page.locator("#tab-problems").get_attribute("class") or ""), "Problems tab should default active"
+        tab_count_text = (page.locator("#tab-open-count").text_content() or "").strip()
+        assert tab_count_text not in {"", "…"}, f"Tab open count stuck on cold-start placeholder: {tab_count_text!r}"
+
+        # History coverage banner visible when historyCoverage is present
+        hist_el = page.locator("#history-coverage-banner")
+        if "is-hidden" not in (hist_el.get_attribute("class") or ""):
+            hist_text = hist_el.text_content() or ""
+            assert "History:" in hist_text and "real sessions" in hist_text, f"Unexpected history banner text: {hist_text}"
 
         # Verify zero XSS execution even on real telemetry containing <...>
         xss_val = page.evaluate("() => window.__xss")
@@ -166,7 +174,14 @@ def run_browser_suite(
         page.locator('[data-kind="all"]').click()
         page.wait_for_timeout(250)
 
-        # 3. Open first problem drawer if any exist
+        # Detector dropdown filter check
+        page.locator("#filter-category").select_option("cli_output_spill")
+        page.wait_for_timeout(250)
+        assert "q=cli_output_spill" in page.url, f"Expected q=cli_output_spill in URL, got {page.url}"
+        page.locator("#filter-category").select_option("")
+        page.wait_for_timeout(250)
+
+        # 3. Open first problem drawer if any exist (and exercise Load more pagination if >50 occurrences)
         rows = page.locator(".problem-row")
         if rows.count() > 0:
             rows.first.click()
@@ -175,6 +190,20 @@ def run_browser_suite(
                 "() => !document.getElementById('drawer-title').textContent.includes('Loading')",
                 timeout=8000,
             )
+            # Test Load more button when problem has >50 occurrences
+            load_more_footer = page.locator("#drawer-occ-footer")
+            if "is-hidden" not in (load_more_footer.get_attribute("class") or ""):
+                before_occ = page.locator("#drawer-occurrences-list .occ-card").count()
+                page.locator("#btn-load-more-occ").scroll_into_view_if_needed()
+                page.locator("#btn-load-more-occ").click()
+                page.wait_for_function(
+                    f"() => document.querySelectorAll('#drawer-occurrences-list .occ-card').length > {before_occ}",
+                    timeout=8000,
+                )
+                after_occ = page.locator("#drawer-occurrences-list .occ-card").count()
+                assert after_occ > before_occ, f"Load more did not append occurrences ({before_occ} -> {after_occ})"
+                page.locator("#drawer-body").evaluate("el => { el.scrollTop = 0; }")
+
             # Preview brief.md
             page.locator("#btn-preview-brief").click()
             page.wait_for_selector("#brief-preview-wrap:not(.is-hidden)", timeout=8000)
@@ -222,6 +251,10 @@ def run_browser_suite(
         assert "tab=stats" in page.url, f"Expected tab=stats in URL, got {page.url}"
         kpi_text = page.locator("#stats-kpi-strip").text_content() or ""
         gain_text = page.locator("#stats-gain-body").text_content() or ""
+        honest_text = page.locator("#stats-honest-body").text_content() or ""
+        assert "Median Delta (p50)" in honest_text, f"Honest Economics Distribution missing Median Delta: {honest_text}"
+        assert "% Calls Losing Tokens" in honest_text, f"Honest Economics Distribution missing losing %: {honest_text}"
+        assert "Outlier Concentration" in honest_text, f"Honest Economics Distribution missing outlier concentration: {honest_text}"
         if "32,009" in gain_text:
             assert "Net End-to-End Saved" in kpi_text, "Expected updated KPI label 'Net End-to-End Saved'"
             assert "TotalOperations0" not in kpi_text.replace(" ", ""), "Stats KPI strip showed 0 despite non-zero gain!"
