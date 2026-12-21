@@ -372,25 +372,38 @@ fn claude_codex_transcripts_anomalies_and_cache_refresh() {
     ];
     fs::write(tr.join("codex.jsonl"), format!("{}\n", codex.join("\n"))).unwrap();
 
-    // 10 normal sessions + 1 high-turns-per-file outlier session -> session_anomaly
+    // 10 normal sessions + 1 high-turns-per-file AICE outlier session -> session_anomaly
+    // Plus 1 zero-AICE outlier session that MUST NOT fire session_anomaly (Step 29 AICE-session gate)
     for i in 0..10 {
         let s = format!(
             r#"{{"type":"USER_INPUT","content":"Active Workspaces:\n- /home/u/an"}}
-{{"type":"PLANNER_RESPONSE","step_index":1,"tool_calls":[{{"name":"read_file","args":{{"Path":"/home/u/an/f{i}.rs"}}}}]}}"#
+{{"type":"PLANNER_RESPONSE","step_index":1,"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"paths\":[\"/home/u/an/f{i}.rs\"]}}"}}}}]}}"#
         );
         fs::write(tr.join(format!("norm_{i}.jsonl")), s).unwrap();
     }
     let mut outlier = String::from("{\"type\":\"USER_INPUT\",\"content\":\"Active Workspaces:\\n- /home/u/an\"}\n");
     for s in 1..=10 {
         outlier.push_str(&format!(
-            r#"{{"type":"PLANNER_RESPONSE","step_index":{s},"tool_calls":[{{"name":"read_file","args":{{"Path":"/home/u/an/hot.rs"}}}}]}}
+            r#"{{"type":"PLANNER_RESPONSE","step_index":{s},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"paths\":[\"/home/u/an/hot.rs\"]}}"}}}}]}}
 "#
         ));
     }
     fs::write(tr.join("outlier.jsonl"), outlier).unwrap();
+    let mut zero_aice_outlier = String::from("{\"type\":\"USER_INPUT\",\"content\":\"Active Workspaces:\\n- /home/u/no_aice\"}\n");
+    for s in 1..=12 {
+        zero_aice_outlier.push_str(&format!(
+            r#"{{"type":"PLANNER_RESPONSE","step_index":{s},"tool_calls":[{{"name":"read_file","args":{{"Path":"/home/u/no_aice/cold.rs"}}}}]}}
+"#
+        ));
+    }
+    fs::write(tr.join("zero_aice_outlier.jsonl"), zero_aice_outlier).unwrap();
 
     let mut cache = CentralTelemetryCache::default();
     let snap1 = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
+    assert!(
+        snap1.anomalies.iter().all(|a| a.session_id != "zero_aice_outlier"),
+        "0-AICE session must NEVER fire session_anomaly"
+    );
     let l1 = query_problems(&snap1, &ProblemFilter { hide_ephemeral: false, ..Default::default() });
     let cats: Vec<&str> = l1.problems.iter().map(|p| p.category.as_str()).collect();
     assert!(cats.contains(&"duplicate_file_read"), "got {cats:?}");

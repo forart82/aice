@@ -126,6 +126,50 @@ pub(crate) fn apply_state_patch_locked(
     .map_err(|e| format!("failed updating problems_state.json: {e}"))
 }
 
+pub(crate) fn apply_bulk_solve_locked(
+    state_path: &Path,
+    targets: &[(String, u64)],
+    fixed_in_version: &str,
+    resolution_note: Option<&str>,
+    now_ms: u64,
+) -> Result<usize, String> {
+    if targets.is_empty() {
+        return Ok(0);
+    }
+    let clean_ver = fixed_in_version.trim().trim_start_matches(['v', 'V']).to_string();
+    let clean_note = resolution_note
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    update_atomic_json_locked(state_path, |existing| {
+        let mut st = match existing {
+            Some(raw) => parse_problems_state_json(raw)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?,
+            None => ProblemsStateFile::default(),
+        };
+        let mut count = 0usize;
+        for (fp, max_ts) in targets {
+            let prev = st.states.get(fp).cloned();
+            let rec = StoredProblemState {
+                status: ProblemStatus::Solved,
+                solved_at_ms: Some(now_ms.max(*max_ts)),
+                fixed_in_version: Some(clean_ver.clone()),
+                fixed_commit: prev.as_ref().and_then(|p| p.fixed_commit.clone()),
+                resolution_note: clean_note
+                    .clone()
+                    .or_else(|| prev.as_ref().and_then(|p| p.resolution_note.clone()))
+                    .or_else(|| Some(format!("Bulk-solved historical pre-{clean_ver} problem"))),
+                regression_count: prev.as_ref().map_or(0, |p| p.regression_count),
+                updated_at_ms: now_ms,
+            };
+            st.states.insert(fp.clone(), rec);
+            count += 1;
+        }
+        Ok((serialize_problems_state(&st), count))
+    })
+    .map_err(|e| format!("failed bulk-solving problems_state.json: {e}"))
+}
+
 pub(crate) fn insert_manual_problem_locked(
     state_path: &Path,
     input: &ManualProblemInput,

@@ -9,6 +9,18 @@ use crate::patterns::{RawProblemEvent, is_sentinel_path};
 use crate::problems_types::{ProblemKind, ProblemOccurrence, TurnReplayStep};
 
 #[derive(Debug, Clone, Default)]
+pub(crate) struct PendingInvocation {
+    pub tool_name: String,
+    pub raw_cmd: String,
+    pub is_aice: bool,
+    pub is_aice_mcp: bool,
+    pub is_aice_cli: bool,
+    pub targets: Vec<String>,
+    pub summary: String,
+    pub input_tokens: usize,
+}
+
+#[derive(Debug, Clone, Default)]
 pub(crate) struct TurnToolCall {
     pub tool_name: String,
     pub is_aice: bool,
@@ -23,6 +35,39 @@ pub(crate) struct TurnToolCall {
     pub line_range: Option<(usize, usize)>,
     pub raw_summary: String,
     pub raw_cmd: String,
+}
+
+pub(crate) fn invocation_from_call(call: &TurnToolCall, input_tokens: usize) -> PendingInvocation {
+    PendingInvocation {
+        tool_name: call.tool_name.clone(),
+        raw_cmd: call.raw_cmd.clone(),
+        is_aice: call.is_aice,
+        is_aice_mcp: call.is_aice_mcp,
+        is_aice_cli: call.is_aice_cli,
+        targets: call.targets.clone(),
+        summary: call.raw_summary.clone(),
+        input_tokens,
+    }
+}
+
+pub(crate) fn invocation_from_shell(
+    cmd: &str,
+    fallback: &str,
+    pushed: &[TurnToolCall],
+    input_tokens: usize,
+) -> PendingInvocation {
+    let is_aice = pushed.iter().any(|c| c.is_aice || c.is_aice_cli);
+    let targets: Vec<String> = pushed.iter().flat_map(|c| c.targets.iter().cloned()).take(6).collect();
+    PendingInvocation {
+        tool_name: fallback.to_string(),
+        raw_cmd: cmd.chars().take(300).collect(),
+        is_aice,
+        is_aice_mcp: false,
+        is_aice_cli: is_aice,
+        targets,
+        summary: cmd.chars().take(160).collect(),
+        input_tokens,
+    }
 }
 
 pub(crate) fn is_intentional_outside_read(path: &str) -> bool {
@@ -89,7 +134,7 @@ pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnTool
             is_outline: cmd.contains("--outline"),
             is_test_cmd: is_test,
             is_native_read,
-            targets: paths.iter().take(4).cloned().collect(),
+            targets: paths.iter().take(4).map(|p| strip_selector_suffix(p)).collect(),
             line_range: extract_line_range(cmd),
             raw_summary: cmd.chars().take(140).collect(),
             raw_cmd: if idx == 0 { raw_cmd.clone() } else { String::new() },
@@ -138,7 +183,10 @@ fn is_test_command(cmd: &str) -> bool {
 fn strip_selector_suffix(s: &str) -> String {
     if let Some((base, tail)) = s.rsplit_once(':')
         && !base.is_empty()
-        && (tail.starts_with('L') || tail.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        && (tail.starts_with('L')
+            || tail.eq_ignore_ascii_case("outline")
+            || tail.eq_ignore_ascii_case("imports")
+            || tail.chars().next().is_some_and(|c| c.is_ascii_digit()))
     {
         return base.to_string();
     }

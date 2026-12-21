@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::economics_dist::is_ranged_sliced_read;
 use crate::error_log::TelemetryErrorEvent;
-use crate::patterns::{MCP_SPILL_BYTE_LIMIT, RawProblemEvent, gain_occ};
+use crate::patterns::{CLI_SPILL_BYTE_LIMIT, RawProblemEvent, gain_occ};
 use crate::problems_types::{ProblemKind, ProblemOccurrence};
 use crate::record::TelemetryEvent;
 use crate::routing::RoutingEvent;
@@ -17,13 +17,13 @@ pub(crate) fn detect_extra_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawPr
         if ev.is_cli_error() {
             continue;
         }
-        // 1. CLI output spill (surface == "cli" & ac > 8,800)
-        if ev.surface == "cli" && ev.aice_chars > MCP_SPILL_BYTE_LIMIT {
+        // 1. CLI output spill (surface == "cli", read-only, ac > 9,600)
+        if !ev.is_write && ev.surface == "cli" && ev.aice_chars > CLI_SPILL_BYTE_LIMIT {
             let op = ev.operation.as_str();
-            let wasted = ev.aice_cl100k.saturating_sub(2_200).max(1);
+            let wasted = ev.aice_cl100k.saturating_sub(2_400).max(1);
             out.push(RawProblemEvent {
                 fingerprint: format!("pat:cli_output_spill:{op}"),
-                title: format!("CLI output spill > 8.8KB ({op})"),
+                title: format!("CLI output spill > 9.6KB ({op})"),
                 category: "cli_output_spill".to_string(),
                 kind: ProblemKind::SilentPattern,
                 occurrence: gain_occ(
@@ -31,7 +31,7 @@ pub(crate) fn detect_extra_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawPr
                     wasted,
                     1,
                     format!(
-                        "CLI {op} emitted {} chars ({} tok) exceeding 8,800 B spill cap on {}",
+                        "CLI {op} emitted {} chars ({} tok) exceeding 9,600 B spill cap on {}",
                         ev.aice_chars, ev.aice_cl100k, ev.file_path
                     ),
                 ),
@@ -79,12 +79,18 @@ pub(crate) fn detect_extra_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawPr
     out
 }
 
-pub(crate) fn detect_routing_denial_storms(routing: &[RoutingEvent]) -> Vec<RawProblemEvent> {
-    let mut buckets: BTreeMap<(&str, u64), Vec<&RoutingEvent>> = BTreeMap::new();
-    for rev in routing {
+type VersionedRoutingRef<'a> = (&'a RoutingEvent, Option<&'a str>);
+
+pub(crate) fn detect_routing_denial_storms(
+    routing: &[RoutingEvent],
+    versions: &[Option<String>],
+) -> Vec<RawProblemEvent> {
+    let mut buckets: BTreeMap<(&str, u64), Vec<VersionedRoutingRef<'_>>> = BTreeMap::new();
+    for (idx, rev) in routing.iter().enumerate() {
         if rev.routing == "hook_blocked" {
             let win = rev.timestamp_ms / ROUTING_DENIAL_BUCKET_MS;
-            buckets.entry((rev.project_root.as_str(), win)).or_default().push(rev);
+            let ver = versions.get(idx).and_then(|v| v.as_deref());
+            buckets.entry((rev.project_root.as_str(), win)).or_default().push((rev, ver));
         }
     }
     let mut out = Vec::new();
@@ -92,8 +98,8 @@ pub(crate) fn detect_routing_denial_storms(routing: &[RoutingEvent]) -> Vec<RawP
         if evs.len() < 3 {
             continue;
         }
-        evs.sort_by_key(|e| e.timestamp_ms);
-        let last = evs[evs.len() - 1];
+        evs.sort_by_key(|(e, _)| e.timestamp_ms);
+        let (last, last_ver) = evs[evs.len() - 1];
         out.push(RawProblemEvent {
             fingerprint: "pat:hook_denial_storm".to_string(),
             title: "Pre-tool hook denial storm in session".to_string(),
@@ -107,7 +113,7 @@ pub(crate) fn detect_routing_denial_storms(routing: &[RoutingEvent]) -> Vec<RawP
                 operation: "hook_blocked".to_string(),
                 surface: last.surface.clone(),
                 agent: last.agent.clone(),
-                aice_version: None,
+                aice_version: last_ver.map(str::to_string),
                 wasted_tokens: evs.len() * 150,
                 extra_turns: evs.len().min(5),
                 message: format!(

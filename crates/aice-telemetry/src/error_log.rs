@@ -5,7 +5,7 @@ use aice_governance::{JsonValue, escape_json_str, find_project_root, parse_json}
 
 use crate::env::{
     detect_caller_agent_with, is_ephemeral_path, is_ephemeral_workspace_with,
-    resolve_errors_path_with, std_env,
+    resolve_effective_project_root, resolve_errors_path_with, std_env,
 };
 use crate::error_norm::classify_friction_cause_ext;
 use crate::ledger::{append_jsonl_line, is_telemetry_suppressed, stream_jsonl_lines};
@@ -126,11 +126,12 @@ pub fn record_error_event_with(
     if is_telemetry_suppressed() {
         return None;
     }
-    let root = input
+    let raw_root = input
         .project_root
         .map(Path::to_path_buf)
         .or_else(|| input.target_path.map(find_project_root))
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let root = resolve_effective_project_root(&raw_root);
     if is_ephemeral_workspace_with(None, Some(&root), input.target_path, input.explicit_telemetry_path, env_fn) {
         return None;
     }

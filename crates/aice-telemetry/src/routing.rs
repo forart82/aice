@@ -46,6 +46,10 @@ pub struct RoutingHealthSummary {
 
 impl RoutingEvent {
     pub fn to_json_line(&self) -> String {
+        self.to_json_line_with_version(Some(env!("CARGO_PKG_VERSION")))
+    }
+
+    pub fn to_json_line_with_version(&self, aice_version: Option<&str>) -> String {
         let mut out = format!("{{\"timestamp\":{},\"projectRoot\":", self.timestamp_ms);
         escape_json_str(&self.project_root, &mut out);
         out.push_str(",\"projectName\":");
@@ -62,93 +66,115 @@ impl RoutingEvent {
         escape_json_str(&self.reason, &mut out);
         out.push_str(&format!(",\"voluntary\":{},\"surface\":", self.voluntary));
         escape_json_str(&self.surface, &mut out);
+        if let Some(v) = aice_version.map(str::trim).filter(|s| !s.is_empty()) {
+            out.push_str(",\"aiceVersion\":");
+            escape_json_str(v, &mut out);
+        }
         out.push('}');
         out
     }
 
     pub fn from_json_line(line: &str) -> Option<Self> {
-        let val = parse_json(line.trim()).ok()?;
-        let map = val.as_object()?;
-        let routing = map.get("routing").and_then(JsonValue::as_str)?.trim().to_string();
-        if routing.is_empty() {
-            return None;
-        }
-        let timestamp_ms = match map.get("timestamp").or_else(|| map.get("t")) {
-            Some(JsonValue::Number(n)) if n.is_finite() && *n >= 0.0 => *n as u64,
-            Some(JsonValue::String(s)) => parse_iso_to_epoch_ms(s).unwrap_or(0),
-            _ => 0,
-        };
-        let project_root = map
-            .get("projectRoot")
-            .or_else(|| map.get("r"))
+        parse_routing_line_with_version(line).map(|(ev, _)| ev)
+    }
+}
+
+pub fn parse_routing_line_with_version(line: &str) -> Option<(RoutingEvent, Option<String>)> {
+    let val = parse_json(line.trim()).ok()?;
+    let map = val.as_object()?;
+    let routing = map.get("routing").and_then(JsonValue::as_str)?.trim().to_string();
+    if routing.is_empty() {
+        return None;
+    }
+    let timestamp_ms = match map.get("timestamp").or_else(|| map.get("t")) {
+        Some(JsonValue::Number(n)) if n.is_finite() && *n >= 0.0 => *n as u64,
+        Some(JsonValue::String(s)) => parse_iso_to_epoch_ms(s).unwrap_or(0),
+        _ => 0,
+    };
+    let project_root = map
+        .get("projectRoot")
+        .or_else(|| map.get("r"))
+        .and_then(JsonValue::as_str)
+        .unwrap_or("")
+        .to_string();
+    let project_name = map
+        .get("projectName")
+        .or_else(|| map.get("p"))
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            Path::new(&project_root)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("root")
+                .to_string()
+        });
+    let voluntary = map
+        .get("voluntary")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or_else(|| routing == "direct");
+    let aice_version = map
+        .get("aiceVersion")
+        .or_else(|| map.get("v"))
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let ev = RoutingEvent {
+        timestamp_ms,
+        project_root,
+        project_name,
+        agent: map
+            .get("agent")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("hook")
+            .to_string(),
+        tool: map
+            .get("tool")
             .and_then(JsonValue::as_str)
             .unwrap_or("")
-            .to_string();
-        let project_name = map
-            .get("projectName")
-            .or_else(|| map.get("p"))
+            .to_string(),
+        target: map
+            .get("target")
             .and_then(JsonValue::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                Path::new(&project_root)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("root")
-                    .to_string()
-            });
-        let voluntary = map
-            .get("voluntary")
-            .and_then(JsonValue::as_bool)
-            .unwrap_or_else(|| routing == "direct");
-        Some(Self {
-            timestamp_ms,
-            project_root,
-            project_name,
-            agent: map
-                .get("agent")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("hook")
-                .to_string(),
-            tool: map
-                .get("tool")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("")
-                .to_string(),
-            target: map
-                .get("target")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("")
-                .to_string(),
-            routing,
-            reason: map
-                .get("reason")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("")
-                .to_string(),
-            voluntary,
-            surface: map
-                .get("surface")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("hook")
-                .to_string(),
-        })
-    }
+            .unwrap_or("")
+            .to_string(),
+        routing,
+        reason: map
+            .get("reason")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_string(),
+        voluntary,
+        surface: map
+            .get("surface")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("hook")
+            .to_string(),
+    };
+    Some((ev, aice_version))
 }
 
 pub fn compute_routing_stats(
     events: &[TelemetryEvent],
     routing_events: &[RoutingEvent],
 ) -> RoutingStats {
-    let gains_direct = events
-        .iter()
-        .filter(|ev| !ev.is_cli_error() && !ev.hook_routed)
-        .count();
-    let gains_hook_routed = events
-        .iter()
-        .filter(|ev| !ev.is_cli_error() && ev.hook_routed)
-        .count();
+    compute_routing_stats_refs(events.iter(), routing_events.iter())
+}
+
+pub(crate) fn compute_routing_stats_refs<'a>(
+    events: impl Iterator<Item = &'a TelemetryEvent>,
+    routing_events: impl Iterator<Item = &'a RoutingEvent>,
+) -> RoutingStats {
+    let mut gains_direct = 0usize;
+    let mut gains_hook_routed = 0usize;
+    for ev in events {
+        if !ev.is_cli_error() {
+            if ev.hook_routed { gains_hook_routed += 1; } else { gains_direct += 1; }
+        }
+    }
     let mut routing_direct = 0usize;
     let mut routing_hook_routed = 0usize;
     let mut hook_blocked_ops = 0usize;

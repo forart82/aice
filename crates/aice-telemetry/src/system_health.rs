@@ -43,6 +43,7 @@ pub struct HistoryCoverage {
     pub total_gain_rows: usize,
     pub total_routing_rows: usize,
     pub real_transcripts_scanned: usize,
+    pub total_real_transcripts_found: usize,
     pub ephemeral_transcripts_skipped: usize,
     pub db_workspace_entries_loaded: usize,
 }
@@ -226,10 +227,10 @@ fn health_problem_event(
 pub(crate) fn write_history_coverage_json(c: &HistoryCoverage, out: &mut String) {
     let _ = write!(
         out,
-        "{{\"firstSeenMs\":{},\"lastSeenMs\":{},\"totalErrorRows\":{},\"totalGainRows\":{},\"totalRoutingRows\":{},\"realTranscriptsScanned\":{},\"ephemeralTranscriptsSkipped\":{},\"dbWorkspaceEntriesLoaded\":{}}}",
+        "{{\"firstSeenMs\":{},\"lastSeenMs\":{},\"totalErrorRows\":{},\"totalGainRows\":{},\"totalRoutingRows\":{},\"realTranscriptsScanned\":{},\"totalRealTranscriptsFound\":{},\"ephemeralTranscriptsSkipped\":{},\"dbWorkspaceEntriesLoaded\":{}}}",
         c.first_seen_ms, c.last_seen_ms, c.total_error_rows, c.total_gain_rows,
-        c.total_routing_rows, c.real_transcripts_scanned, c.ephemeral_transcripts_skipped,
-        c.db_workspace_entries_loaded
+        c.total_routing_rows, c.real_transcripts_scanned, c.total_real_transcripts_found,
+        c.ephemeral_transcripts_skipped, c.db_workspace_entries_loaded
     );
 }
 

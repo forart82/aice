@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::bpe::{count_both, count_cl100k, count_lines};
-use crate::env::{detect_caller_agent_with, std_env};
+use crate::env::{detect_caller_agent_with, resolve_effective_project_root, std_env};
 use crate::ledger::{
     append_event, is_telemetry_suppressed, resolve_gains_path_with,
     should_exclude_from_global_ledger_with,
@@ -118,9 +118,10 @@ fn meter_rich_payload_inner(
     read_flags: &[String],
     env_fn: &dyn Fn(&str) -> Option<String>,
 ) -> TelemetryRichSummary {
+    let eff_root = resolve_effective_project_root(input.project_root);
     let suppressed = is_telemetry_suppressed();
     let excluded = should_exclude_from_global_ledger_with(
-        input.project_root,
+        &eff_root,
         input.explicit_telemetry_path,
         env_fn,
     );
@@ -156,9 +157,8 @@ fn meter_rich_payload_inner(
     let mut ledger_path = None;
     if input.record_ledger && !suppressed && !excluded {
         let ts_ms = current_epoch_ms();
-        let proj_str = input.project_root.display().to_string();
-        let proj_name = input
-            .project_root
+        let proj_str = eff_root.display().to_string();
+        let proj_name = eff_root
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("root")

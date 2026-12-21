@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use crate::env::{is_ephemeral_path, is_ephemeral_workspace_with, resolve_gains_path_with, resolve_routing_path_with, std_env};
 use crate::record::TelemetryEvent;
-use crate::routing::{RoutingEvent, RoutingHealthSummary, compute_routing_stats};
+use crate::routing::{
+    RoutingEvent, RoutingHealthSummary, compute_routing_stats, parse_routing_line_with_version,
+};
 
 thread_local! {
     static SUPPRESSION_DEPTH: Cell<usize> = const { Cell::new(0) };
@@ -108,6 +110,23 @@ pub(crate) fn stream_jsonl_lines(path: &Path, mut on_line: impl FnMut(&str)) -> 
         }
     }
     Ok(())
+}
+
+pub fn load_routing_events_with_versions(
+    routing_path: &Path,
+    drop_ephemeral: bool,
+) -> Vec<(RoutingEvent, Option<String>)> {
+    let mut events = Vec::new();
+    let _ = stream_jsonl_lines(routing_path, |trimmed| {
+        if let Some((ev, ver)) = parse_routing_line_with_version(trimmed)
+            && !(drop_ephemeral
+                && !ev.project_root.is_empty()
+                && is_ephemeral_path(Path::new(&ev.project_root)))
+        {
+            events.push((ev, ver));
+        }
+    });
+    events
 }
 
 pub fn load_telemetry_events(ledger_path: &Path, drop_ephemeral: bool) -> Vec<TelemetryEvent> {

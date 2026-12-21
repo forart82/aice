@@ -15,7 +15,7 @@ pub(crate) fn classify_friction_cause_ext(error_text: &str) -> &'static str {
         "Access denied: path escapes workspace"
     } else if lower.contains("method not found") && lower.contains("server/discover") {
         "MCP client capability probe"
-    } else if lower.contains("did not match target scope") || lower.contains("search block did not match") {
+    } else if lower.contains("did not match target scope") || lower.contains("search block did not match") || lower.contains("search block not found") {
         "Hunk search block mismatch"
     } else if lower.contains("malformed hunk") || lower.contains("missing closing '>>>'") || lower.contains("without matching '==='") {
         "Malformed hunk delimiter / terminator"
@@ -29,7 +29,7 @@ pub(crate) fn classify_friction_cause_ext(error_text: &str) -> &'static str {
         "CLI unknown option / subcommand"
     } else if lower.contains("already exists") && lower.contains("lines") {
         "Pre-existing file overwrite guard"
-    } else if lower.contains("file not found") || lower.contains("no such file") || lower.contains("failed reading") || lower.contains("failed to stat") {
+    } else if lower.contains("file not found") || lower.contains("path not found") || lower.contains("target path does not exist") || lower.contains("no such file") || lower.contains("failed reading") || lower.contains("failed to stat") {
         "File read / path not found"
     } else if lower.contains("verify command exited") || lower.contains("exited non-zero") {
         "Verify command failure"
@@ -254,12 +254,12 @@ pub fn fingerprint_error(operation: &str, error_message: &str) -> (String, Strin
 
 fn format_clean_error_title(category: &str, op: &str, raw: &str) -> String {
     if category == "AICE execution / tool error" {
-        let first = raw
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty() && !l.starts_with("Context around"))
+        let lines: Vec<&str> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let best = lines.iter().copied().find(|l| l.starts_with("ERR "))
+            .or_else(|| lines.iter().copied().find(|l| !l.starts_with("Context around") && !l.starts_with("❌ Error splicing ") && !l.starts_with("Error splicing ") && !l.starts_with("PARTIAL ")))
+            .or_else(|| lines.first().copied())
             .unwrap_or("Tool error");
-        let clipped: String = first.chars().take(72).collect();
+        let clipped: String = best.chars().take(72).collect();
         return format!("{op}: {clipped}");
     }
     format!("{category} ({op})")

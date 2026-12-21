@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use aice_governance::find_project_root;
@@ -28,6 +28,25 @@ pub(crate) fn canonical_root_str(raw: &str) -> String {
     normalize_root(&canonicalize_or_normalize(Path::new(&norm)).to_string_lossy())
 }
 
+pub(crate) fn canonical_root_matches<'a>(raw: &'a str, target: &str, memo: &mut HashMap<&'a str, String>) -> bool {
+    if let Some(hit) = memo.get(raw) {
+        return hit == target;
+    }
+    let canon = canonical_root_str(raw);
+    let eq = canon == target;
+    memo.insert(raw, canon);
+    eq
+}
+
+pub(crate) fn canonical_root_cached_owned(raw: &str, memo: &mut HashMap<String, String>) -> String {
+    if let Some(hit) = memo.get(raw) {
+        return hit.clone();
+    }
+    let canon = canonical_root_str(raw);
+    memo.insert(raw.to_string(), canon.clone());
+    canon
+}
+
 pub(crate) fn roots_refer_to_same_project(a: &str, b: &str) -> bool {
     let na = normalize_root(a);
     let nb = normalize_root(b);
@@ -41,6 +60,80 @@ pub(crate) fn roots_refer_to_same_project(a: &str, b: &str) -> bool {
         return canonical_root_str(&na) == canonical_root_str(&nb);
     }
     false
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ExplicitPathMatcher {
+    is_dot: bool,
+    dot_cwd_root: String,
+    dot_target_root: String,
+    cand_raw: String,
+    cand_lex: String,
+    cand_proj_root: String,
+    cand_norm: String,
+    cand_root: String,
+}
+
+impl ExplicitPathMatcher {
+    pub(crate) fn new(filter: &str, cwd: &Path) -> Self {
+        let trimmed = filter.trim();
+        if trimmed == "." {
+            let cwd_root = normalize_root(&find_project_root(cwd).to_string_lossy());
+            let target_root = normalize_root(&resolve_project_filter_target(Some("."), cwd).to_string_lossy());
+            return Self {
+                is_dot: true,
+                dot_cwd_root: cwd_root,
+                dot_target_root: target_root,
+                cand_raw: String::new(),
+                cand_lex: String::new(),
+                cand_proj_root: String::new(),
+                cand_norm: String::new(),
+                cand_root: String::new(),
+            };
+        }
+        let cand = if Path::new(trimmed).is_absolute() {
+            PathBuf::from(trimmed)
+        } else {
+            cwd.join(trimmed)
+        };
+        let cand_raw = normalize_root(&cand.to_string_lossy());
+        let cand_norm = normalize_root(&canonicalize_or_normalize(&cand).to_string_lossy());
+        let cand_root = normalize_root(&resolve_project_filter_target(Some(trimmed), cwd).to_string_lossy());
+        let cand_proj_root = normalize_root(&find_project_root(&cand).to_string_lossy());
+        Self {
+            is_dot: false,
+            dot_cwd_root: String::new(),
+            dot_target_root: String::new(),
+            cand_raw: cand_raw.clone(),
+            cand_lex: cand_raw,
+            cand_proj_root,
+            cand_norm,
+            cand_root,
+        }
+    }
+
+    pub(crate) fn matches<'a>(&self, project_root: &'a str, memo: &mut HashMap<&'a str, String>) -> bool {
+        let ev_norm = normalize_root(project_root);
+        if self.is_dot {
+            if ev_norm == self.dot_cwd_root || ev_norm == self.dot_target_root {
+                return true;
+            }
+            return !ev_norm.is_empty() && canonical_root_matches(project_root, &self.dot_target_root, memo);
+        }
+        if ev_norm == self.cand_lex
+            || ev_norm == self.cand_raw
+            || ev_norm == self.cand_proj_root
+            || ev_norm == self.cand_norm
+            || ev_norm == self.cand_root
+        {
+            return true;
+        }
+        if ev_norm.is_empty() {
+            return false;
+        }
+        canonical_root_matches(project_root, &self.cand_norm, memo)
+            || canonical_root_matches(project_root, &self.cand_root, memo)
+    }
 }
 
 pub(crate) fn matches_explicit_path_filter(
@@ -123,31 +216,6 @@ where
         .into_iter()
         .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
         .map(|(k, _)| k)
-}
-
-pub(crate) fn find_covered_root_key<'a, T>(
-    proj_events: &'a std::collections::BTreeMap<String, Vec<T>>,
-    cand_root: &str,
-    cand_name: &str,
-    get_name: impl Fn(&T) -> &str,
-) -> Option<&'a str> {
-    if proj_events.contains_key(cand_root) {
-        return proj_events.get_key_value(cand_root).map(|(k, _)| k.as_str());
-    }
-    let norm_cand = normalize_root(cand_root);
-    let is_bare = !cand_root.contains('/') && !cand_root.contains('\\') && cand_root != "<unknown>";
-    proj_events
-        .iter()
-        .find(|(existing_root, pevs)| {
-            (!norm_cand.is_empty() && normalize_root(existing_root) == norm_cand)
-                || roots_refer_to_same_project(existing_root, cand_root)
-                || (is_bare
-                    && pevs.first().is_some_and(|e| {
-                        let pn = get_name(e);
-                        pn.eq_ignore_ascii_case(cand_root) || pn.eq_ignore_ascii_case(cand_name)
-                    }))
-        })
-        .map(|(k, _)| k.as_str())
 }
 
 pub(crate) fn matches_project_with_disambiguated(
