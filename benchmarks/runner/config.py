@@ -47,6 +47,8 @@ QUOTA_W_OUTPUT = 4.0
 
 # Zero-spill MCP inline output ceiling (Rule 11)
 MCP_SPILL_BYTE_LIMIT = 8_800
+# Zero-spill CLI agent inline output ceiling (Rule 11 / Step 28)
+CLI_SPILL_BYTE_LIMIT = 9_600
 
 NATIVE_FILE_TOOLS = frozenset({
     "view_file",

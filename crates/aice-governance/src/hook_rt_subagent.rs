@@ -12,16 +12,16 @@ fn parse_tool_list_val(raw: &JsonValue) -> HashSet<String> {
     match raw {
         JsonValue::Array(arr) => {
             for x in arr {
-                if let Some(s) = x.as_str()
-                    && !s.trim().is_empty()
-                {
+                let name = x.as_str().or_else(|| {
+                    let obj = x.as_object()?;
+                    obj.get("name").or_else(|| obj.get("toolName")).and_then(JsonValue::as_str)
+                });
+                if let Some(s) = name && !s.trim().is_empty() {
                     items.insert(s.trim().to_ascii_lowercase());
                 }
             }
         }
-        JsonValue::String(s) => {
-            parse_tool_list_str(s, &mut items);
-        }
+        JsonValue::String(s) => parse_tool_list_str(s, &mut items),
         _ => {}
     }
     items
@@ -104,17 +104,34 @@ fn has_mcp_aice_configured(is_agy: bool, env: EnvFn<'_>) -> bool {
     false
 }
 
+fn toolset_has_mcp(tset: &HashSet<String>) -> bool {
+    tset.iter().any(|t| t.contains("aice_") || t == "call_mcp_tool")
+}
+
 fn toolset_lacks_surface(tset: &HashSet<String>, mode: AiceSurfaceMode) -> bool {
     if tset.is_empty() {
         return false;
     }
-    let has_mcp = tset.iter().any(|t| t.contains("aice_") || t == "call_mcp_tool");
+    let has_mcp = toolset_has_mcp(tset);
     let has_sh = tset.iter().any(|t| SHELL_TOOLS.contains(&t.as_str()));
     match mode {
         AiceSurfaceMode::Mcp => !has_mcp,
         AiceSurfaceMode::Cli => !has_sh,
         AiceSurfaceMode::Both => !has_mcp && !has_sh,
     }
+}
+
+fn is_non_main_subagent(raw: &str) -> bool {
+    let t = raw.trim();
+    !t.is_empty() && !t.eq_ignore_ascii_case("main")
+}
+
+fn payload_disables_mcp(payload: &BTreeMap<String, JsonValue>, env: EnvFn<'_>) -> bool {
+    ["mcp_enabled", "mcpEnabled", "has_mcp", "hasMcp"]
+        .iter()
+        .any(|k| payload.get(*k).and_then(JsonValue::as_bool) == Some(false))
+        || matches!(env("AICE_NO_MCP").as_deref(), Some("1"))
+        || matches!(env("ANTIGRAVITY_NO_MCP").as_deref(), Some("1"))
 }
 
 fn is_readonly_last_user_input(raw: &str) -> bool {
@@ -150,9 +167,16 @@ pub(crate) fn is_subagent_no_aice(
     is_agy: bool,
     env: EnvFn<'_>,
 ) -> bool {
-    for k in ["available_tools", "availableTools", "tools", "allowed_tools", "allowedTools"] {
+    let mut declared_has_mcp = false;
+    for k in [
+        "available_tools", "availableTools", "tools",
+        "allowed_tools", "allowedTools", "declared_tools", "declaredTools",
+    ] {
         if let Some(v) = payload.get(k) {
             let tset = parse_tool_list_val(v);
+            if toolset_has_mcp(&tset) {
+                declared_has_mcp = true;
+            }
             if toolset_lacks_surface(&tset, mode) {
                 return true;
             }
@@ -161,15 +185,25 @@ pub(crate) fn is_subagent_no_aice(
     if let Some(raw_env) = env("AICE_CALLER_TOOLS") {
         let mut tset = HashSet::new();
         parse_tool_list_str(&raw_env, &mut tset);
+        if toolset_has_mcp(&tset) {
+            declared_has_mcp = true;
+        }
         if toolset_lacks_surface(&tset, mode) {
             return true;
         }
     }
+    if mode == AiceSurfaceMode::Mcp && !declared_has_mcp && payload_disables_mcp(payload, env) {
+        return true;
+    }
+    let agy_mcp_subagent_ok = is_agy && mode == AiceSurfaceMode::Mcp && !declared_has_mcp;
     for k in ["agent_name", "agentName", "subagent_type", "subagentType", "role"] {
-        if let Some(v) = payload.get(k).and_then(JsonValue::as_str)
-            && READONLY_SUBAGENT_ROLES.contains(&v.trim().to_ascii_lowercase().as_str())
-        {
-            return true;
+        if let Some(v) = payload.get(k).and_then(JsonValue::as_str) {
+            let low = v.trim().to_ascii_lowercase();
+            if READONLY_SUBAGENT_ROLES.contains(&low.as_str())
+                || (agy_mcp_subagent_ok && is_non_main_subagent(v))
+            {
+                return true;
+            }
         }
     }
     let perm = payload
@@ -183,10 +217,13 @@ pub(crate) fn is_subagent_no_aice(
         return true;
     }
     for ek in ["ANTIGRAVITY_AGENT_NAME", "AICE_AGENT_ROLE", "CLAUDE_AGENT_NAME"] {
-        if let Some(ev) = env(ek)
-            && READONLY_SUBAGENT_ROLES.contains(&ev.trim().to_ascii_lowercase().as_str())
-        {
-            return true;
+        if let Some(ev) = env(ek) {
+            let low = ev.trim().to_ascii_lowercase();
+            if READONLY_SUBAGENT_ROLES.contains(&low.as_str())
+                || (agy_mcp_subagent_ok && ek != "CLAUDE_AGENT_NAME" && is_non_main_subagent(&ev))
+            {
+                return true;
+            }
         }
     }
     let last_in = payload
@@ -208,10 +245,13 @@ pub(crate) fn is_subagent_no_aice(
         let db_path = env("AICE_CONVERSATION_DB")
             .map(|v| PathBuf::from(expand_tilde(v.trim(), env)))
             .unwrap_or_else(|| app_data_dir(env).join("conversation_summaries.db"));
-        if let Some(agent_name) = lookup_conversation_agent_name(&db_path, &cid)
-            && READONLY_SUBAGENT_ROLES.contains(&agent_name.trim().to_ascii_lowercase().as_str())
-        {
-            return true;
+        if let Some(agent_name) = lookup_conversation_agent_name(&db_path, &cid) {
+            let low = agent_name.trim().to_ascii_lowercase();
+            if READONLY_SUBAGENT_ROLES.contains(&low.as_str())
+                || (agy_mcp_subagent_ok && is_non_main_subagent(&agent_name))
+            {
+                return true;
+            }
         }
     }
     mode == AiceSurfaceMode::Mcp && !has_mcp_aice_configured(is_agy, env)

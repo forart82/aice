@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::hook_rt_sqlite_wal::{load_wal_overlay, parse_table_col_indices};
 
-const MAX_VISITED_PAGES: usize = 8192;
+const MAX_VISITED_PAGES: usize = 16384;
 const MAX_OVERFLOW_HOPS: usize = 256;
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 
@@ -126,17 +126,18 @@ impl SqliteReader {
             if ptype == 0x05 {
                 if hdr_off + 12 + cells * 2 > page.len() { continue; }
                 let right = u32::from_be_bytes(page[hdr_off + 8..hdr_off + 12].try_into().ok()?);
-                stack.push(right);
-                for c in (0..cells).rev() {
+                for c in 0..cells {
                     let po = hdr_off + 12 + c * 2;
                     let ptr = u16::from_be_bytes([page[po], page[po + 1]]) as usize;
                     if ptr + 4 <= page.len() {
                         stack.push(u32::from_be_bytes(page[ptr..ptr + 4].try_into().ok()?));
                     }
                 }
+                // Visit rightmost (newest rowid) leaves first for O(height) live-session lookups.
+                stack.push(right);
             } else if ptype == 0x0d {
                 if hdr_off + 8 + cells * 2 > page.len() { continue; }
-                for c in 0..cells {
+                for c in (0..cells).rev() {
                     let po = hdr_off + 8 + c * 2;
                     let ptr = u16::from_be_bytes([page[po], page[po + 1]]) as usize;
                     if let Some(payload) = self.read_leaf_cell(&page, ptr)

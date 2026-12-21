@@ -40,11 +40,12 @@ pub const GLOBAL_GEMINI_RULES_MARKDOWN: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " -->\n",
     "## AICE\n",
-    "- AICE MCP is globally active by default; no aice.config.json needed. Opt out per project via aice.config.json {\"enabled\": false}.\n",
-    "- ONLY MCP aice_read/aice_splice; no native/cat/sed/grep/find/python3. Binary (.png/.pdf) or outside (../): native read_file. Use absolute project paths.\n",
-    "- Turn-First: read all targets in parallel upfront (no re-reads); plan edits upfront.\n",
-    "- Read: :outline/search/symbol first (no chunked full-file reads); 2-4 targets (`<8KB`) (paths, path:\"dir/\", glob, search, symbol, lines:\"1-80\", a.rs:outline); 5+: parallel aice_read.\n",
-    "- Splice: 1 `aice_splice` for 2-4 files (=== a.rs ===\\n<<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:delete, === a.rs:overwrite ===, NEVER wrap full replacements in `<<< >>>`); 5+: parallel, then verify.\n",
+    "- AICE MCP is globally active by default (no aice.config.json); opt out via aice.config.json {\"enabled\": false}. If disabled, use native tools immediately.\n",
+    "- ONLY MCP aice_read/aice_splice; no native/cat/sed/grep/find/python3. Binary/outside (../): native read_file. Abs project paths.\n",
+    "- Turn-First: read targets in parallel upfront (no re-reads); plan edits upfront.\n",
+    "- Read: :outline/search/symbol first (no chunked full-file reads); 2-4 targets (<8KB) (paths, path:\"dir/\", glob, search, symbol, lines:\"1-80\"); 5+: parallel.\n",
+    "- Splice: 1 aice_splice 2-4 files (=== f ===\\n<<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:delete, === f:overwrite ===, NEVER wrap full replacements in <<< >>>); 5+: parallel, verify.\n",
+    "- No MCP? aice read f:outline|f:L1-L80, aice search pat, aice splice << 'EOF'.\n",
     "<!-- AICE:END -->"
 );
 

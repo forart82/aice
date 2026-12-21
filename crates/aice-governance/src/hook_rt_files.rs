@@ -132,17 +132,19 @@ pub(crate) fn handle_file_or_search_tool(
             .map(|r| make_routing(fb_root.as_deref().unwrap_or(cwd), tool, &fb_target, "fallback", r, is_agy));
         return HookOutcome { is_agy, decision: HookDecision::Allow, routing };
     }
-    let (gov_target, gov_root, gov_mode) = governed.remove(0);
-    if is_subagent_no_aice(payload, gov_mode, is_agy, env) {
+    let mut first_fallback: Option<(PathBuf, PathBuf)> = None;
+    for (gov_target, gov_root, gov_mode) in governed {
+        if is_subagent_no_aice(payload, gov_mode, is_agy, env) {
+            first_fallback.get_or_insert((gov_root, gov_target));
+            continue;
+        }
         return HookOutcome {
             is_agy,
-            decision: HookDecision::Allow,
-            routing: Some(make_routing(&gov_root, tool, &gov_target, "fallback", "subagent_no_aice", is_agy)),
+            decision: HookDecision::Deny { mode: gov_mode, tool_label: tool.to_string() },
+            routing: Some(make_routing(&gov_root, tool, &gov_target, "hook_blocked", "native_file_tool", is_agy)),
         };
     }
-    HookOutcome {
-        is_agy,
-        decision: HookDecision::Deny { mode: gov_mode, tool_label: tool.to_string() },
-        routing: Some(make_routing(&gov_root, tool, &gov_target, "hook_blocked", "native_file_tool", is_agy)),
-    }
+    let routing = first_fallback
+        .map(|(r, t)| make_routing(&r, tool, &t, "fallback", "subagent_no_aice", is_agy));
+    HookOutcome { is_agy, decision: HookDecision::Allow, routing }
 }

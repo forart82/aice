@@ -14,7 +14,7 @@ RUNNER_DIR = Path(__file__).resolve().parent
 if str(RUNNER_DIR) not in sys.path:
     sys.path.insert(0, str(RUNNER_DIR))
 
-from config import MCP_SPILL_BYTE_LIMIT, NATIVE_FILE_TOOLS, TIER_C_ARMS
+from config import CLI_SPILL_BYTE_LIMIT, MCP_SPILL_BYTE_LIMIT, NATIVE_FILE_TOOLS, TIER_C_ARMS
 from gemini_driver import _extract_aice_subcommands, _extract_error_text, _output_indicates_failure
 
 SPILL_BYTE_LIMIT = MCP_SPILL_BYTE_LIMIT
@@ -166,16 +166,24 @@ def _analyze_stream(run_id: str, arm: str, stream_path: Path) -> dict:
                     "error": snippet,
                 })
 
-            if out_bytes > SPILL_BYTE_LIMIT or "output.txt" in out_txt:
-                is_aice_mcp_spill = cat in ("aice_read", "aice_splice", "aice_mcp")
+            has_output_txt = "output.txt" in out_txt
+            hook_denied_cmd = failed and "denied by pre-tool hook" in err_txt.lower()
+            is_aice_mcp_spill = cat in ("aice_read", "aice_splice", "aice_mcp") and (
+                out_bytes > MCP_SPILL_BYTE_LIMIT or has_output_txt
+            )
+            is_aice_cli_spill = (not hook_denied_cmd) and cat.startswith("aice_cli_") and (
+                out_bytes > CLI_SPILL_BYTE_LIMIT or has_output_txt
+            )
+            if out_bytes > SPILL_BYTE_LIMIT or has_output_txt:
                 spills.append({
                     "run_id": run_id,
                     "arm": arm,
                     "turn": cur_turn,
                     "tool": cat,
                     "out_bytes": out_bytes,
-                    "has_output_txt": "output.txt" in out_txt,
+                    "has_output_txt": has_output_txt,
                     "is_aice_mcp": is_aice_mcp_spill,
+                    "is_aice_cli": is_aice_cli_spill,
                 })
 
             targets, is_outline = _extract_read_targets(tname, params)
@@ -211,6 +219,11 @@ def _analyze_stream(run_id: str, arm: str, stream_path: Path) -> dict:
         "aice_mcp_spills_count": sum(1 for x in spills if x.get("is_aice_mcp")),
         "aice_mcp_output_txt_spills_count": sum(
             1 for x in spills if x.get("is_aice_mcp") and x.get("has_output_txt")
+        ),
+        "aice_cli_spills": [x for x in spills if x.get("is_aice_cli")],
+        "aice_cli_spills_count": sum(1 for x in spills if x.get("is_aice_cli")),
+        "aice_cli_output_txt_spills_count": sum(
+            1 for x in spills if x.get("is_aice_cli") and x.get("has_output_txt")
         ),
         "redundant_reads": redundant_reads,
         "uncached_spikes": uncached_spikes,
@@ -352,6 +365,10 @@ def analyze_results_dir(results_dir: Path) -> dict:
             "aice_mcp_output_txt_spills": sum(
                 1 for x in spills if x["arm"] == arm and x.get("is_aice_mcp") and x.get("has_output_txt")
             ),
+            "aice_cli_spills": sum(1 for x in spills if x["arm"] == arm and x.get("is_aice_cli")),
+            "aice_cli_output_txt_spills": sum(
+                1 for x in spills if x["arm"] == arm and x.get("is_aice_cli") and x.get("has_output_txt")
+            ),
             "redundant_reads_count": sum(1 for x in redundant_reads if x["arm"] == arm),
             "uncached_spikes_count": sum(1 for x in uncached_spikes if x["arm"] == arm),
         }
@@ -369,6 +386,11 @@ def analyze_results_dir(results_dir: Path) -> dict:
         "aice_mcp_output_txt_spills_count": sum(
             1 for x in spills if x.get("is_aice_mcp") and x.get("has_output_txt")
         ),
+        "aice_cli_spills": [x for x in spills if x.get("is_aice_cli")],
+        "aice_cli_spills_count": sum(1 for x in spills if x.get("is_aice_cli")),
+        "aice_cli_output_txt_spills_count": sum(
+            1 for x in spills if x.get("is_aice_cli") and x.get("has_output_txt")
+        ),
         "redundant_reads": redundant_reads,
         "uncached_spikes": uncached_spikes,
     }
@@ -385,7 +407,7 @@ def _print_human(report: dict) -> None:
             f"  {arm:17s} | Q={s['sum_med_Q']:9.1f} (vsNat {s['delta_Q_vs_native_pct']:+6.2f}% | vsRTK {s['delta_Q_vs_rtk_pct']:+6.2f}%) "
             f"| T={s['sum_med_turns']:4.1f} | In={s['sum_med_uncached_in']:7.0f} | CR={s['sum_med_cache_read']:8.0f} "
             f"| Out={s['sum_med_output']:6.0f} | Thk={s['sum_med_thinking']:5.0f} ({s['delta_thinking_vs_native']:+.0f}) "
-            f"| Err={int(s['aice_err'])} Exp={s['ir_expansions_count']} Spill={s['spills_count']} MCPSpill={s['aice_mcp_spills']} DupRd={s['redundant_reads_count']} UncSpk={s['uncached_spikes_count']}"
+            f"| Err={int(s['aice_err'])} Exp={s['ir_expansions_count']} Spill={s['spills_count']} MCPSpill={s['aice_mcp_spills']} CLISpill={s['aice_cli_spills']} DupRd={s['redundant_reads_count']} UncSpk={s['uncached_spikes_count']}"
         )
 
     print("\n2. PER-CASE DELTA BREAKDOWN (ΔQ vs Native | Turns | Think Δ | AICE Err):")
@@ -407,14 +429,22 @@ def _print_human(report: dict) -> None:
         print(f"  - {e['run_id']} [{e['lang']}] {e['file']} ({e['raw_cl100k']} -> {e['aice_cl100k']}, +{e['delta_tok']} tok / {e['pct']:+.1f}%)")
 
     mcp_spills = report.get("aice_mcp_spills") or []
+    cli_spills = report.get("aice_cli_spills") or []
     print(
-        f"\n5. OUTPUT SPILLS >{SPILL_BYTE_LIMIT}B OR output.txt ({len(report['spills'])}, "
-        f"aice_mcp_spills={len(mcp_spills)}, output_txt={report.get('aice_mcp_output_txt_spills_count', 0)}):"
+        f"\n5. OUTPUT SPILLS >{SPILL_BYTE_LIMIT}B (CLI>{CLI_SPILL_BYTE_LIMIT}B) OR output.txt ({len(report['spills'])}, "
+        f"aice_mcp_spills={len(mcp_spills)}, output_txt={report.get('aice_mcp_output_txt_spills_count', 0)}, "
+        f"aice_cli_spills={len(cli_spills)}, cli_output_txt={report.get('aice_cli_output_txt_spills_count', 0)}):"
     )
     if mcp_spills:
         print(f"  [!] LOUD WARNING: {len(mcp_spills)} AICE MCP spill(s) detected!")
+    if cli_spills:
+        print(f"  [!] LOUD WARNING: {len(cli_spills)} AICE CLI spill(s) detected!")
     for sp in report["spills"][:15]:
-        tag = " [AICE_MCP_SPILL]" if sp.get("is_aice_mcp") else ""
+        tag = (
+            " [AICE_MCP_SPILL]"
+            if sp.get("is_aice_mcp")
+            else (" [AICE_CLI_SPILL]" if sp.get("is_aice_cli") else "")
+        )
         print(f"  - {sp['run_id']} T{sp['turn']} [{sp['tool']}]{tag} {sp['out_bytes']}B output.txt={sp['has_output_txt']}")
 
     print(f"\n6. REDUNDANT READS / POST-READ OUTLINES ({len(report['redundant_reads'])}):")
