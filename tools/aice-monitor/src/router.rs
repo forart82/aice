@@ -85,7 +85,7 @@ fn route_problem_item(req: &HttpRequest, ctx: &MonitorContext, tail: &str) -> Ht
         Err(e) => return HttpResponse::error_json(400, &e),
     };
     match method {
-        "GET" | "HEAD" => handle_get_problem(&id, ctx),
+        "GET" | "HEAD" => handle_get_problem(&id, req, ctx),
         "PATCH" => handle_patch_problem(&id, req, ctx),
         _ => HttpResponse::method_not_allowed("GET, HEAD, PATCH"),
     }

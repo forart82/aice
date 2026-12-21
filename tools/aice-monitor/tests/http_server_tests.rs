@@ -1,21 +1,22 @@
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aice_governance::{JsonValue, parse_json};
 use aice_monitor::api::MonitorContext;
 use aice_monitor::config::{MonitorConfig, is_loopback_host};
 use aice_monitor::http::CSP_HEADER;
-use aice_monitor::server::run_server;
+use aice_monitor::server::{ShutdownHandle, run_server, trigger_shutdown};
 use aice_monitor::url::{decode_path_segment, has_traversal_in_path, parse_query, percent_decode};
 
 struct TestServer {
     addr: String,
+    sock_addr: SocketAddr,
     dir: PathBuf,
     shutdown: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
@@ -39,10 +40,11 @@ impl TestServer {
 
         fs::create_dir_all(dir.join("transcripts")).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
+        let sock_addr = listener.local_addr().unwrap();
+        let addr = sock_addr.to_string();
         let cfg = MonitorConfig {
             host: "127.0.0.1".to_string(),
-            port: listener.local_addr().unwrap().port(),
+            port: sock_addr.port(),
             allow_non_loopback: false,
             telemetry_dir: dir.clone(),
             transcripts_dir: Some(dir.join("transcripts")),
@@ -55,6 +57,7 @@ impl TestServer {
         });
         Self {
             addr,
+            sock_addr,
             dir,
             shutdown,
             handle: Some(handle),
@@ -91,7 +94,7 @@ impl TestServer {
 
 impl Drop for TestServer {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
+        trigger_shutdown(&self.shutdown, self.sock_addr);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -510,4 +513,174 @@ fn concurrent_requests_succeed() {
     for h in handles {
         h.join().unwrap();
     }
+}
+
+#[test]
+fn blocking_accept_has_zero_busy_poll_and_fast_graceful_shutdown() {
+    let server_src = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/server.rs"))
+        .expect("read src/server.rs");
+    assert!(
+        !server_src.contains("set_nonblocking(true)"),
+        "server.rs must use blocking accept(), not set_nonblocking(true)"
+    );
+    assert!(
+        !server_src.contains("thread::sleep"),
+        "server.rs must not busy-poll with thread::sleep"
+    );
+
+    let mut srv = TestServer::start(sample_errors_jsonl(), sample_gains_jsonl());
+    let (code, _, _) = srv.request("GET", "/api/health", &[], "");
+    assert_eq!(code, 200);
+
+    let handle_ctrl = ShutdownHandle::new(Arc::clone(&srv.shutdown), srv.sock_addr);
+    assert_eq!(handle_ctrl.bound_addr(), srv.sock_addr);
+    assert!(!handle_ctrl.is_requested());
+
+    let t0 = Instant::now();
+    handle_ctrl.trigger();
+    assert!(handle_ctrl.is_requested());
+    let handle = srv.handle.take().expect("server thread handle");
+    handle.join().expect("server thread exited cleanly");
+    let elapsed_ms = t0.elapsed().as_millis();
+    assert!(
+        elapsed_ms < 200,
+        "graceful shutdown took {elapsed_ms}ms (expected < 200ms via loopback unblock)"
+    );
+}
+
+#[test]
+fn startup_background_cache_warmup_primes_first_request() {
+    let srv = TestServer::start(sample_errors_jsonl(), sample_gains_jsonl());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut warmed = false;
+    while Instant::now() < deadline {
+        let (code, _, body) = srv.request("GET", "/api/health", &[], "");
+        assert_eq!(code, 200);
+        let json = parse_json(&body).unwrap();
+        if json
+            .as_object()
+            .and_then(|o| o.get("cacheWarmed"))
+            .and_then(JsonValue::as_bool)
+            == Some(true)
+        {
+            warmed = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(warmed, "background warmup thread did not set cacheWarmed=true on startup");
+
+    let t0 = Instant::now();
+    let (code, _, body) = srv.request("GET", "/api/problems", &[], "");
+    let first_ms = t0.elapsed().as_millis();
+    assert_eq!(code, 200);
+    assert!(parse_json(&body).is_ok());
+    assert!(
+        first_ms < 20,
+        "very first /api/problems after background warmup took {first_ms}ms (expected < 20ms)"
+    );
+}
+
+#[test]
+fn problem_detail_pagination_and_filter_validation() {
+    let mut multi_errors = String::new();
+    for i in 0..5u64 {
+        multi_errors.push_str(&format!(
+            "{{\"timestamp\":{},\"projectRoot\":\"/repo/alpha\",\"projectName\":\"alpha\",\"filePath\":\"src/f{i}.rs\",\"operation\":\"splice\",\"surface\":\"cli\",\"agent\":\"cli\",\"errorMessage\":\"Line-range splice (L{i}) rejected (pre-write syntax validation failed) occ-{i}\",\"wastedInputTokens\":100}}\n",
+            1797600000000u64 + i * 1000
+        ));
+    }
+    let srv = TestServer::start(&multi_errors, sample_gains_jsonl());
+    let (code, _, list_body) = srv.request("GET", "/api/problems", &[], "");
+    assert_eq!(code, 200);
+    let list_json = parse_json(&list_body).unwrap();
+    let id = list_json
+        .as_object()
+        .unwrap()
+        .get("problems")
+        .and_then(JsonValue::as_array)
+        .unwrap()[0]
+        .as_object()
+        .unwrap()
+        .get("id")
+        .and_then(JsonValue::as_str)
+        .unwrap()
+        .to_string();
+
+    let (c0, _, b0) = srv.request("GET", &format!("/api/problems/{id}?offset=0&limit=2"), &[], "");
+    assert_eq!(c0, 200);
+    let j0 = parse_json(&b0).unwrap();
+    let o0 = j0.as_object().unwrap().get("recentOccurrences").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(o0.len(), 2);
+    assert_eq!(j0.as_object().unwrap().get("totalOccurrences").and_then(JsonValue::as_u64), Some(5));
+
+    let (c1, _, b1) = srv.request("GET", &format!("/api/problems/{id}?offset=2&limit=2"), &[], "");
+    assert_eq!(c1, 200);
+    let j1 = parse_json(&b1).unwrap();
+    let o1 = j1.as_object().unwrap().get("recentOccurrences").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(o1.len(), 2);
+    let ts0 = o0[0].as_object().unwrap().get("timestampMs").and_then(JsonValue::as_u64);
+    let ts1 = o1[0].as_object().unwrap().get("timestampMs").and_then(JsonValue::as_u64);
+    assert_ne!(ts0, ts1, "page 1 must not duplicate page 0 occurrences");
+
+    let (c2, _, b2) = srv.request("GET", &format!("/api/problems/{id}?offset=100&limit=50"), &[], "");
+    assert_eq!(c2, 200);
+    let j2 = parse_json(&b2).unwrap();
+    let o2 = j2.as_object().unwrap().get("recentOccurrences").and_then(JsonValue::as_array).unwrap();
+    assert!(o2.is_empty());
+
+    // Optional filter passthrough params must be accepted
+    let (cf, _, _) = srv.request(
+        "GET",
+        &format!("/api/problems/{id}?offset=0&limit=50&project=%2Frepo%2Falpha&window=all&hide_ephemeral=1"),
+        &[],
+        "",
+    );
+    assert_eq!(cf, 200);
+
+    // Hostile / invalid pagination & filter params MUST fail with 400
+    for bad_qs in ["offset=-1", "offset=abc", "limit=0", "limit=abc", "window=99y"] {
+        let (bad_code, _, _) = srv.request("GET", &format!("/api/problems/{id}?{bad_qs}"), &[], "");
+        assert_eq!(bad_code, 400, "expected 400 for ?{bad_qs}");
+    }
+}
+
+#[test]
+fn ui_assets_anti_illusion_and_new_detectors_static_contract() {
+    let srv = TestServer::start(sample_errors_jsonl(), sample_gains_jsonl());
+    let (st_html, _, html) = srv.request("GET", "/", &[], "");
+    assert_eq!(st_html, 200);
+    assert!(
+        !html.contains("id=\"tab-open-count\">0<"),
+        "cold-start hardcoded 0 in tab-open-count must be replaced with ellipsis"
+    );
+    for needle in [
+        "id=\"history-coverage-banner\"",
+        "id=\"system-health-banner\"",
+        "id=\"stats-honest-card\"",
+        "id=\"btn-load-more-occ\"",
+        "problem-skeleton-row",
+    ] {
+        assert!(html.contains(needle), "index.html missing {needle}");
+    }
+    assert!(!html.contains("http://") && !html.contains("https://"), "index.html must contain zero external URLs");
+
+    let (st_js, _, js) = srv.request("GET", "/app.js", &[], "");
+    assert_eq!(st_js, 200);
+    for detector in [
+        "cli_output_spill",
+        "hook_denial_storm",
+        "hook_forced_help_turn",
+        "swarm_no_mcp_cli_fallback",
+        "sliced_read_framing_bloat",
+        "cli_command_timeout_bg",
+        "disabled_project_turn1_trap",
+        "config_and_rule_health",
+        "honestDistribution",
+        "historyCoverage",
+        "systemHealth",
+    ] {
+        assert!(js.contains(detector), "app.js missing {detector}");
+    }
+    assert!(!js.contains("http://") && !js.contains("https://"), "app.js must contain zero external URLs");
 }

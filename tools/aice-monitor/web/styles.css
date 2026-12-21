@@ -485,6 +485,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   max-width: 440px;
 }
 
+#filter-category {
+  max-width: 220px;
+}
+
 .pill-group {
   display: inline-flex;
   align-items: center;
@@ -1542,9 +1546,484 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .badge-regressed, .status-regressed {
+  .badge-regressed, .status-regressed, .skel-block, .tab-badge.is-loading {
     animation: none;
   }
+}
+
+/* Cold-Start Loading Badge & Skeleton Rows */
+.tab-badge.is-loading {
+  opacity: 0.7;
+  animation: pulse-skeleton 1.3s ease-in-out infinite;
+}
+
+.problem-skeleton-row {
+  display: grid;
+  grid-template-columns: 118px minmax(260px, 2.4fr) 150px 140px minmax(150px, 1.1fr) 118px;
+  gap: 12px;
+  align-items: center;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 15px 16px;
+}
+
+.skel-col {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.skel-block {
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(90deg, rgba(32, 45, 66, 0.55) 25%, rgba(56, 189, 248, 0.12) 50%, rgba(32, 45, 66, 0.55) 75%);
+  background-size: 200% 100%;
+  animation: shimmer-skeleton 1.4s ease-in-out infinite;
+}
+
+.skel-pill {
+  height: 22px;
+  width: 82%;
+  border-radius: 999px;
+}
+
+.skel-line {
+  height: 15px;
+  width: 88%;
+}
+
+.skel-line-short {
+  height: 12px;
+  width: 54%;
+}
+
+.skel-btn {
+  height: 28px;
+  width: 96px;
+  justify-self: end;
+}
+
+@keyframes pulse-skeleton {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.9; }
+}
+
+@keyframes shimmer-skeleton {
+  0% { background-position: 180% 0; }
+  100% { background-position: -20% 0; }
+}
+
+/* History Coverage Banner */
+.history-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  margin-bottom: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.history-banner-label {
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: 0.02em;
+}
+
+.history-banner-span {
+  font-family: var(--font-mono);
+  color: #7dd3fc;
+  font-weight: 600;
+}
+
+.history-banner-sep {
+  color: var(--border-strong);
+}
+
+.history-banner-stat {
+  color: var(--text-secondary);
+}
+
+.history-banner-chip {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* System Health & Config Warnings Banner */
+.health-warnings-banner {
+  background: rgba(245, 158, 11, 0.09);
+  border: 1px solid var(--open-border);
+  border-left: 4px solid var(--open);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.health-warnings-banner.is-critical {
+  background: rgba(251, 63, 92, 0.1);
+  border-color: var(--regressed-border);
+  border-left-color: var(--regressed);
+}
+
+.health-warnings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.health-warnings-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.health-warnings-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--open-bg);
+  border: 1px solid var(--open-border);
+  color: #fcd34d;
+  font-weight: 800;
+  font-size: 12px;
+}
+
+.health-warnings-banner.is-critical .health-warnings-icon {
+  background: var(--regressed-bg);
+  border-color: var(--regressed-border);
+  color: #ff8095;
+}
+
+.health-warnings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.health-warning-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  background: rgba(11, 15, 23, 0.55);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.health-warning-item.is-clickable {
+  cursor: pointer;
+}
+
+.health-warning-item.is-clickable:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-hover);
+}
+
+.severity-pill {
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.severity-pill.sev-error {
+  background: var(--regressed-bg);
+  border: 1px solid var(--regressed-border);
+  color: #ff8095;
+}
+
+.severity-pill.sev-warn {
+  background: var(--open-bg);
+  border: 1px solid var(--open-border);
+  color: #fcd34d;
+}
+
+.severity-pill.sev-info {
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  color: #7dd3fc;
+}
+
+.health-warning-title {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.health-warning-detail {
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+/* First-Class Detector Tags & Drawer Callout */
+.detector-tag {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter 0.12s ease;
+}
+
+.detector-tag:hover {
+  filter: brightness(1.15);
+}
+
+.detector-tag.tone-danger {
+  background: var(--regressed-bg);
+  border: 1px solid var(--regressed-border);
+  color: #ff8ea1;
+}
+
+.detector-tag.tone-warn {
+  background: var(--open-bg);
+  border: 1px solid var(--open-border);
+  color: #fcd34d;
+}
+
+.detector-tag.tone-purple {
+  background: var(--silent-bg);
+  border: 1px solid rgba(192, 132, 252, 0.45);
+  color: var(--silent-text);
+}
+
+.detector-tag.tone-cyan {
+  background: var(--manual-bg);
+  border: 1px solid var(--manual-border);
+  color: #67e8f9;
+}
+
+.detector-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.detector-callout {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-inset);
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+}
+
+.detector-callout.tone-danger {
+  border-color: var(--regressed-border);
+  background: rgba(251, 63, 92, 0.08);
+}
+
+.detector-callout.tone-warn {
+  border-color: var(--open-border);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.detector-callout.tone-purple {
+  border-color: rgba(192, 132, 252, 0.45);
+  background: rgba(192, 132, 252, 0.08);
+}
+
+.detector-callout.tone-cyan {
+  border-color: var(--manual-border);
+  background: rgba(34, 211, 238, 0.08);
+}
+
+.detector-callout-title {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.detector-callout-desc {
+  color: var(--text-secondary);
+}
+
+/* Honest Economics Distribution Card (Rule 12 Anti-Illusion) */
+.card-span-2 {
+  grid-column: 1 / -1;
+}
+
+.card-head-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.card-honest.is-danger {
+  border-color: var(--regressed-border);
+  background: linear-gradient(180deg, rgba(251, 63, 92, 0.08), var(--bg-elevated) 38%);
+}
+
+.card-honest.is-warn {
+  border-color: var(--open-border);
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.08), var(--bg-elevated) 38%);
+}
+
+.card-honest.is-healthy {
+  border-color: var(--solved-border);
+}
+
+.honest-badge {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.honest-badge.is-danger {
+  background: var(--regressed-bg);
+  border: 1px solid var(--regressed-border);
+  color: #ff8095;
+}
+
+.honest-badge.is-warn {
+  background: var(--open-bg);
+  border: 1px solid var(--open-border);
+  color: #fcd34d;
+}
+
+.honest-badge.is-healthy {
+  background: var(--solved-bg);
+  border: 1px solid var(--solved-border);
+  color: #6ee7b7;
+}
+
+.honest-callout {
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  margin-bottom: 10px;
+  line-height: 1.4;
+}
+
+.honest-callout.is-danger {
+  background: var(--regressed-bg);
+  border: 1px solid var(--regressed-border);
+  color: #fecdd3;
+}
+
+.honest-callout.is-warn {
+  background: var(--open-bg);
+  border: 1px solid var(--open-border);
+  color: #fde68a;
+}
+
+.honest-bar-wrap {
+  margin-bottom: 12px;
+}
+
+.honest-bar-labels {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.honest-bar-track {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.45);
+  overflow: hidden;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.honest-bar-loss {
+  height: 100%;
+  background: linear-gradient(90deg, #f59e0b, #fb3f5c);
+  border-radius: 999px;
+}
+
+.honest-bar-loss[data-level="0"] { width: 0%; }
+.honest-bar-loss[data-level="1"] { width: 10%; }
+.honest-bar-loss[data-level="2"] { width: 20%; }
+.honest-bar-loss[data-level="3"] { width: 30%; }
+.honest-bar-loss[data-level="4"] { width: 40%; }
+.honest-bar-loss[data-level="5"] { width: 50%; }
+.honest-bar-loss[data-level="6"] { width: 60%; }
+.honest-bar-loss[data-level="7"] { width: 70%; }
+.honest-bar-loss[data-level="8"] { width: 80%; }
+.honest-bar-loss[data-level="9"] { width: 90%; }
+.honest-bar-loss[data-level="10"] { width: 100%; }
+
+.kv-item.is-danger {
+  border-color: var(--regressed-border);
+  background: rgba(251, 63, 92, 0.1);
+}
+
+.kv-item.is-danger .kv-val {
+  color: #ff8095;
+}
+
+.kv-item.is-warn {
+  border-color: var(--open-border);
+  background: rgba(245, 158, 11, 0.09);
+}
+
+.kv-item.is-warn .kv-val {
+  color: #fcd34d;
+}
+
+.kv-item.is-good {
+  border-color: var(--solved-border);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.kv-item.is-good .kv-val {
+  color: #6ee7b7;
+}
+
+/* Occurrence History Pagination Footer */
+.drawer-occ-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 
 /* Responsive Breakpoints (Clean at 900x900 and smaller!) */
@@ -1560,6 +2039,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
       "title title"
       "recurrence impact"
       "projects projects";
+    gap: 10px 14px;
+  }
+
+  .problem-skeleton-row {
+    grid-template-columns: 110px 1fr;
     gap: 10px 14px;
   }
 

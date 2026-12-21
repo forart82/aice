@@ -1,6 +1,76 @@
 "use strict";
 
 (() => {
+  const DETAIL_PAGE_SIZE = 50;
+
+  const DETECTOR_CATALOG = Object.freeze({
+    cli_output_spill: Object.freeze({
+      label: "CLI Output Spill",
+      tone: "tone-danger",
+      description: "CLI aice output exceeded 8.8 KB and spilled to output.txt, triggering re-read cascades.",
+    }),
+    hook_denial_storm: Object.freeze({
+      label: "Hook Denial Storm",
+      tone: "tone-danger",
+      description: "Repeated pre-tool hook denials blocked native file operations within a session.",
+    }),
+    hook_forced_help_turn: Object.freeze({
+      label: "Hook-Forced Help Turn",
+      tone: "tone-warn",
+      description: "Hook denial forced wasted turns running which aice, aice --help, or invalid CLI flags.",
+    }),
+    swarm_no_mcp_cli_fallback: Object.freeze({
+      label: "Swarm No-MCP CLI Fallback",
+      tone: "tone-purple",
+      description: "Swarm or subagent without MCP tools was forced onto CLI via pre-tool hook denials.",
+    }),
+    sliced_read_framing_bloat: Object.freeze({
+      label: "Sliced Read Framing Bloat",
+      tone: "tone-warn",
+      description: "Ranged line-slice reads emitted more AICE tokens than raw slice bytes (a1 > rn).",
+    }),
+    cli_command_timeout_bg: Object.freeze({
+      label: "CLI Command Timeout / BG",
+      tone: "tone-danger",
+      description: "An aice CLI command ran > 5s and was backgrounded into a slow async task.",
+    }),
+    disabled_project_turn1_trap: Object.freeze({
+      label: "Disabled Project Turn-1 Trap",
+      tone: "tone-cyan",
+      description: "Turn-1 MCP calls were rejected because project opted out via aice.config.json (enabled: false).",
+    }),
+    config_and_rule_health: Object.freeze({
+      label: "Config & Rule Health",
+      tone: "tone-cyan",
+      description: "Global rule conflict, project opt-out trap, DB size issue, or active pre-tool hook warning.",
+    }),
+    spill_recovery_turn: Object.freeze({
+      label: "Spill Recovery Turn",
+      tone: "tone-danger",
+      description: "Oversized tool output spilled to disk and forced an extra turn reading output.txt.",
+    }),
+    mcp_output_spill: Object.freeze({
+      label: "MCP Output Spill",
+      tone: "tone-danger",
+      description: "MCP tool response exceeded the inline byte cap and spilled to disk.",
+    }),
+    aice_to_native_reread: Object.freeze({
+      label: "AICE → Native Re-Read",
+      tone: "tone-warn",
+      description: "Agent followed an AICE read with a redundant native read of the same file.",
+    }),
+    silent_token_bloat: Object.freeze({
+      label: "Silent Token Bloat",
+      tone: "tone-warn",
+      description: "AICE output exceeded raw native baseline tokens without surfacing an explicit error.",
+    }),
+    hook_fallback_spike: Object.freeze({
+      label: "Hook Fallback Spike",
+      tone: "tone-purple",
+      description: "Elevated pre-tool hook fallbacks back to native tools.",
+    }),
+  });
+
   const DEFAULT_FILTERS = Object.freeze({
     tab: "problems",
     project: "",
@@ -22,9 +92,15 @@
     lastProblemsData: null,
     statsLoaded: false,
     statsIncludeEphemeral: false,
+    healthBannerCollapsed: false,
     activeProblemId: null,
     activeProblemSummary: null,
     activeBriefMd: null,
+    activeOccurrences: [],
+    activeTotalOccurrences: 0,
+    activeOccOffset: 0,
+    activeOccLoadingMore: false,
+    activeDetailParams: "",
     problemsReqSeq: 0,
     detailReqSeq: 0,
     searchDebounce: null,
@@ -48,6 +124,13 @@
     globalError: $("global-error"),
     globalErrorText: $("global-error-text"),
     btnRetry: $("btn-retry"),
+    systemHealthBanner: $("system-health-banner"),
+    systemHealthTitle: $("system-health-title"),
+    systemHealthMeta: $("system-health-meta"),
+    btnToggleHealthBanner: $("btn-toggle-health-banner"),
+    systemHealthList: $("system-health-list"),
+    historyCoverageBanner: $("history-coverage-banner"),
+    statsHistoryBanner: $("stats-history-banner"),
 
     kpiOpen: $("kpi-open"),
     kpiOpenValue: $("kpi-open-value"),
@@ -63,6 +146,7 @@
     filterProject: $("filter-project"),
     btnInspectProject: $("btn-inspect-project"),
     filterQ: $("filter-q"),
+    filterCategory: $("filter-category"),
     filterSurface: $("filter-surface"),
     filterOperation: $("filter-operation"),
     filterAgent: $("filter-agent"),
@@ -82,6 +166,15 @@
     statsKpiStrip: $("stats-kpi-strip"),
     statsGainMeta: $("stats-gain-meta"),
     statsGainBody: $("stats-gain-body"),
+    statsHonestCard: $("stats-honest-card"),
+    statsHonestVerdict: $("stats-honest-verdict"),
+    statsHonestMeta: $("stats-honest-meta"),
+    statsHonestCallout: $("stats-honest-callout"),
+    statsHonestBarWrap: $("stats-honest-bar-wrap"),
+    statsHonestWinLabel: $("stats-honest-win-label"),
+    statsHonestLossLabel: $("stats-honest-loss-label"),
+    statsHonestLossBar: $("stats-honest-loss-bar"),
+    statsHonestBody: $("stats-honest-body"),
     statsRoutingMeta: $("stats-routing-meta"),
     statsRoutingBody: $("stats-routing-body"),
     statsCategoriesBody: $("stats-categories-body"),
@@ -103,6 +196,7 @@
     briefPreviewWrap: $("brief-preview-wrap"),
     briefPreviewStatus: $("brief-preview-status"),
     briefPreviewText: $("brief-preview-text"),
+    drawerDetectorCallout: $("drawer-detector-callout"),
     drawerMetaGrid: $("drawer-meta-grid"),
     triageForm: $("triage-form"),
     triageStatus: $("triage-status"),
@@ -117,6 +211,9 @@
     drawerFilesTbody: $("drawer-files-tbody"),
     drawerOccCount: $("drawer-occ-count"),
     drawerOccurrencesList: $("drawer-occurrences-list"),
+    drawerOccFooter: $("drawer-occ-footer"),
+    btnLoadMoreOcc: $("btn-load-more-occ"),
+    drawerOccFooterMeta: $("drawer-occ-footer-meta"),
 
     projectModal: $("project-modal"),
     projectModalTitle: $("project-modal-title"),
@@ -203,6 +300,25 @@
     return `${n.toFixed(1)}%`;
   }
 
+  function fmtSignedTokens(val) {
+    const n = asNumber(val, NaN);
+    if (!Number.isFinite(n)) return "—";
+    const prefix = n > 0 ? "+" : "";
+    return `${prefix}${fmtTokens(n)}`;
+  }
+
+  function fmtDateUtc(raw) {
+    const ms = parseTimestampMs(raw);
+    if (!ms) return "—";
+    return new Date(ms).toISOString().slice(0, 10);
+  }
+
+  function detectorMeta(category) {
+    if (!category) return null;
+    const key = String(category).trim().toLowerCase();
+    return DETECTOR_CATALOG[key] || null;
+  }
+
   function parseTimestampMs(raw) {
     if (typeof raw === "number" && Number.isFinite(raw)) {
       return raw < 10_000_000_000 ? raw * 1000 : raw;
@@ -282,12 +398,18 @@
     return el("span", "status-pill status-open", "OPEN");
   }
 
-  function makeKvItem(key, value, mono = false) {
-    const box = el("div", "kv-item");
+  function makeKvItem(key, value, mono = false, statusClass = "") {
+    const box = el("div", `kv-item${statusClass ? " " + statusClass : ""}`);
     box.appendChild(el("div", "kv-key", key));
     const valText = value === undefined || value === null || value === "" ? "—" : String(value);
     box.appendChild(el("div", `kv-val${mono ? " mono" : ""}`, valText));
     return box;
+  }
+
+  function pctLevel(pct) {
+    const n = asNumber(pct, 0);
+    if (n <= 0) return "0";
+    return String(Math.max(1, Math.min(10, Math.round(n / 10))));
   }
 
   function barLevel(value, max) {
@@ -371,6 +493,9 @@
     els.filterProject.value = f.project;
     els.btnInspectProject.disabled = !f.project;
     els.filterQ.value = f.q;
+    const qTrim = f.q.trim().toLowerCase();
+    const hasCatOpt = Array.from(els.filterCategory.options).some((o) => o.value === qTrim);
+    els.filterCategory.value = hasCatOpt ? qTrim : "";
     els.filterSurface.value = f.surface;
     els.filterOperation.value = f.operation;
     els.filterAgent.value = f.agent;
@@ -455,7 +580,180 @@
     }
   }
 
+  /* ---------------- History Coverage & System Health Banners ---------------- */
+
+  function renderHistoryCoverage(cov, targetEl) {
+    if (!targetEl) return;
+    if (!cov || typeof cov !== "object") {
+      targetEl.classList.add("is-hidden");
+      clear(targetEl);
+      return;
+    }
+    const firstMs = parseTimestampMs(cov.firstSeenMs ?? cov.first_seen_ms);
+    const lastMs = parseTimestampMs(cov.lastSeenMs ?? cov.last_seen_ms);
+    const errors = asNumber(cov.totalErrorRows ?? cov.total_error_rows, 0);
+    const ops = asNumber(cov.totalGainRows ?? cov.total_gain_rows, 0);
+    const routingRows = asNumber(cov.totalRoutingRows ?? cov.total_routing_rows, 0);
+    const realSessions = asNumber(cov.realTranscriptsScanned ?? cov.real_transcripts_scanned, 0);
+    const ephSkipped = asNumber(cov.ephemeralTranscriptsSkipped ?? cov.ephemeral_transcripts_skipped, 0);
+    const dbEntries = asNumber(cov.dbWorkspaceEntriesLoaded ?? cov.db_workspace_entries_loaded, 0);
+
+    clear(targetEl);
+    targetEl.appendChild(el("span", "history-banner-label", "History:"));
+    const dateRange = firstMs > 0 || lastMs > 0
+      ? `${fmtDateUtc(firstMs)} → ${fmtDateUtc(lastMs)}`
+      : "No events recorded";
+    targetEl.appendChild(el("span", "history-banner-span", dateRange));
+    targetEl.appendChild(el("span", "history-banner-sep", "·"));
+    targetEl.appendChild(el("span", "history-banner-stat", `${fmtInt(errors)} errors`));
+    targetEl.appendChild(el("span", "history-banner-sep", "·"));
+    targetEl.appendChild(el("span", "history-banner-stat", `${fmtInt(ops)} ops`));
+    targetEl.appendChild(el("span", "history-banner-sep", "·"));
+    targetEl.appendChild(
+      el(
+        "span",
+        "history-banner-stat",
+        `${fmtInt(realSessions)} real sessions (${fmtInt(ephSkipped)} ephemeral excluded)`
+      )
+    );
+    if (dbEntries > 0) {
+      targetEl.appendChild(el("span", "history-banner-chip", `DB: ${fmtInt(dbEntries)} workspaces`));
+    }
+    targetEl.title = `Routing rows: ${fmtInt(routingRows)} · DB workspaces loaded: ${fmtInt(dbEntries)}`;
+    targetEl.classList.remove("is-hidden");
+  }
+
+  function extractSystemHealthWarnings(sh) {
+    if (!sh || typeof sh !== "object") return [];
+    const out = [];
+    const seenKeys = new Set();
+
+    function pushItem(key, severity, title, detail, filterQuery) {
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      out.push({ severity, title, detail, filterQuery: filterQuery || "" });
+    }
+
+    const rawList = Array.isArray(sh) ? sh : (Array.isArray(sh.warnings) ? sh.warnings : null);
+    if (rawList) {
+      rawList.forEach((w, idx) => {
+        if (typeof w === "string" && w.trim()) {
+          pushItem(`raw-${idx}`, "warn", "Config Warning", w.trim(), "config_and_rule_health");
+        } else if (w && typeof w === "object") {
+          const sevRaw = String(w.severity || w.level || "warn").toLowerCase();
+          const sev = sevRaw.includes("err") || sevRaw.includes("crit") ? "error" : sevRaw.includes("info") ? "info" : "warn";
+          const code = String(w.code || w.id || `w-${idx}`);
+          const title = String(w.title || w.code || "System Health Warning");
+          const detail = String(w.detail || w.message || w.summary || "");
+          pushItem(code, sev, title, detail, String(w.category || "config_and_rule_health"));
+        }
+      });
+    }
+
+    const geminiConflict = sh.gemini150LineConflict ?? sh.gemini_150_line_conflict;
+    if (geminiConflict) {
+      const detail = typeof geminiConflict === "string"
+        ? geminiConflict
+        : "Global GEMINI.md contains a 150-line read rule conflicting with AICE rules.";
+      pushItem("gemini_150_line_conflict", "warn", "GEMINI.md 150-line rule conflict", detail, "config_and_rule_health");
+    }
+
+    const disabledProjects = sh.disabledProjects ?? sh.disabled_projects;
+    if (Array.isArray(disabledProjects) && disabledProjects.length > 0) {
+      const preview = disabledProjects.slice(0, 4).join(", ");
+      const more = disabledProjects.length > 4 ? ` (+${disabledProjects.length - 4} more)` : "";
+      pushItem(
+        "disabled_projects",
+        "warn",
+        `Disabled project opt-outs (${disabledProjects.length})`,
+        `aice.config.json disables AICE in: ${preview}${more}`,
+        "disabled_project_turn1_trap"
+      );
+    }
+
+    const dbStatus = sh.conversationDbStatus ?? sh.conversation_db_status;
+    if (dbStatus) {
+      const statusStr = typeof dbStatus === "string"
+        ? dbStatus.trim()
+        : String(dbStatus.status || dbStatus.message || "").trim();
+      const statusLower = statusStr.toLowerCase();
+      const isOk = !statusStr || statusLower === "ok" || statusLower === "healthy" || statusLower === "loaded" || statusLower === "not_found" || statusLower === "absent";
+      if (!isOk) {
+        const sev = statusLower.includes("abort") || statusLower.includes("err") || statusLower.includes("corrupt") || statusLower.includes("fail")
+          ? "error"
+          : "warn";
+        const detail = typeof dbStatus === "object" && dbStatus.detail ? String(dbStatus.detail) : statusStr;
+        pushItem("conversation_db_status", sev, "Conversation DB status", detail, "config_and_rule_health");
+      }
+    }
+
+    const activeHook = sh.activeHookWarning ?? sh.active_hook_warning;
+    if (activeHook) {
+      const detail = typeof activeHook === "string"
+        ? activeHook
+        : "Pre-tool aice-guard hook is active; Rule 10 recommends --hook=off unless explicitly opted in.";
+      pushItem("active_hook_warning", "info", "Active pre-tool hook notice", detail, "hook_denial_storm");
+    }
+
+    return out;
+  }
+
+  function renderSystemHealth(sh) {
+    const items = extractSystemHealthWarnings(sh);
+    if (items.length === 0) {
+      els.systemHealthBanner.classList.add("is-hidden");
+      clear(els.systemHealthList);
+      return;
+    }
+    const hasError = items.some((i) => i.severity === "error");
+    els.systemHealthBanner.classList.toggle("is-critical", hasError);
+    els.systemHealthBanner.classList.remove("is-hidden");
+    els.systemHealthMeta.textContent = `${fmtInt(items.length)} active ${items.length === 1 ? "notice" : "notices"}`;
+    els.systemHealthList.classList.toggle("is-hidden", state.healthBannerCollapsed);
+    els.btnToggleHealthBanner.textContent = state.healthBannerCollapsed ? "Show" : "Hide";
+    els.btnToggleHealthBanner.setAttribute("aria-expanded", String(!state.healthBannerCollapsed));
+
+    clear(els.systemHealthList);
+    items.forEach((item) => {
+      const row = el("div", `health-warning-item${item.filterQuery ? " is-clickable" : ""}`);
+      const sevClass = item.severity === "error" ? "sev-error" : item.severity === "info" ? "sev-info" : "sev-warn";
+      const sevLabel = item.severity === "error" ? "CRITICAL" : item.severity === "info" ? "NOTICE" : "WARN";
+      row.appendChild(el("span", `severity-pill ${sevClass}`, sevLabel));
+      row.appendChild(el("span", "health-warning-title", item.title));
+      if (item.detail) row.appendChild(el("span", "health-warning-detail", item.detail));
+      if (item.filterQuery) {
+        row.title = `Click to filter problems by ${item.filterQuery}`;
+        row.addEventListener("click", () => {
+          state.filters.tab = "problems";
+          state.filters.q = item.filterQuery;
+          loadProblems();
+        });
+      }
+      els.systemHealthList.appendChild(row);
+    });
+  }
+
   /* ---------------- Problems List ---------------- */
+
+  function renderProblemsSkeleton() {
+    clear(els.problemsList);
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < 4; i += 1) {
+      const row = el("div", "problem-skeleton-row");
+      row.setAttribute("aria-hidden", "true");
+      row.appendChild(el("span", "skel-block skel-pill"));
+      const col = el("div", "skel-col");
+      col.appendChild(el("span", "skel-block skel-line"));
+      col.appendChild(el("span", "skel-block skel-line-short"));
+      row.appendChild(col);
+      row.appendChild(el("span", "skel-block skel-pill"));
+      row.appendChild(el("span", "skel-block skel-pill"));
+      row.appendChild(el("span", "skel-block skel-pill"));
+      row.appendChild(el("span", "skel-block skel-btn"));
+      frag.appendChild(row);
+    }
+    els.problemsList.appendChild(frag);
+  }
 
   function buildProblemsQueryString() {
     const f = state.filters;
@@ -479,19 +777,32 @@
     const seq = ++state.problemsReqSeq;
     syncUrlFromFilters();
     applyFiltersToControls();
+    if (state.lastProblemsData === null) {
+      els.resultsSummary.textContent = "Loading problems…";
+      renderProblemsSkeleton();
+    }
 
     try {
       const data = await apiFetchJson(`/api/problems?${buildProblemsQueryString()}`);
       if (seq !== state.problemsReqSeq) return;
       showGlobalError("");
       state.lastProblemsData = data;
+      renderHistoryCoverage(data.historyCoverage || data.history_coverage, els.historyCoverageBanner);
+      if (data.systemHealth !== undefined || data.system_health !== undefined) {
+        renderSystemHealth(data.systemHealth ?? data.system_health);
+      }
       renderProblemsCounts(data.counts || {});
-      syncFacetsAndProjects(data.projects || [], data.facets || {});
+      syncFacetsAndProjects(data.projects || [], data.facets || {}, data.problems || []);
       renderProblemsList(data.problems || []);
     } catch (err) {
       if (seq !== state.problemsReqSeq) return;
       showGlobalError(`Failed to load problems: ${err.message || err}`);
       els.resultsSummary.textContent = "Error loading problems";
+      if (state.lastProblemsData === null) {
+        els.tabOpenCount.textContent = "—";
+        els.tabOpenCount.classList.remove("is-loading");
+        clear(els.problemsList);
+      }
     }
   }
 
@@ -506,6 +817,8 @@
     const occ7d = asNumber(counts.occurrences7d, 0);
 
     els.tabOpenCount.textContent = fmtInt(open);
+    els.tabOpenCount.classList.remove("is-loading");
+    els.tabOpenCount.removeAttribute("aria-label");
     if (regressed > 0) {
       els.tabRegressedCount.textContent = `${fmtInt(regressed)}!`;
       els.tabRegressedCount.classList.remove("is-hidden");
@@ -540,7 +853,7 @@
     selectEl.value = current;
   }
 
-  function syncFacetsAndProjects(projects, facets) {
+  function syncFacetsAndProjects(projects, facets, problems = []) {
     state.knownProjects = Array.isArray(projects) ? projects : [];
 
     const projOptions = state.knownProjects.map((p) => {
@@ -564,6 +877,21 @@
       opt.value = p.projectRoot || p.root || "";
       els.knownProjectsList.appendChild(opt);
     }
+
+    // Populate detector/category selector (always includes all 8 new detectors + any live categories)
+    const catKeys = new Set(Object.keys(DETECTOR_CATALOG));
+    if (Array.isArray(problems)) {
+      problems.forEach((p) => {
+        if (p && p.category) catKeys.add(String(p.category));
+      });
+    }
+    const catItems = Array.from(catKeys).map((k) => {
+      const meta = detectorMeta(k);
+      return { value: k, label: meta ? meta.label : k };
+    });
+    populateSelectPreserve(els.filterCategory, catItems, "All detectors");
+    const qLower = state.filters.q.trim().toLowerCase();
+    els.filterCategory.value = catKeys.has(qLower) ? qLower : "";
 
     const surfaces = Array.isArray(facets.surfaces) && facets.surfaces.length
       ? facets.surfaces
@@ -662,8 +990,24 @@
     const titleCol = el("div", "title-col");
     const titleLine = el("div", "title-line");
     titleLine.appendChild(el("span", `kind-badge ${kindClass(p.kind)}`, kindLabel(p.kind)));
+    const dMeta = detectorMeta(p.category);
+    if (dMeta) {
+      const dBtn = el("button", `detector-tag ${dMeta.tone}`, dMeta.label);
+      dBtn.type = "button";
+      dBtn.title = `${dMeta.description} (${p.category}) — Click to filter`;
+      dBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        state.filters.q = p.category;
+        loadProblems();
+      });
+      titleLine.appendChild(dBtn);
+    }
     titleLine.appendChild(el("span", "problem-title", p.title || p.category || "(untitled problem)"));
     titleCol.appendChild(titleLine);
+
+    if (dMeta) {
+      titleCol.appendChild(el("div", "detector-hint", dMeta.description));
+    }
 
     const metaLine = el("div", "meta-line");
     if (p.category) metaLine.appendChild(el("span", "category-tag", p.category));
@@ -792,13 +1136,35 @@
     state.activeProblemId = null;
     state.activeProblemSummary = null;
     state.activeBriefMd = null;
+    state.activeOccurrences = [];
+    state.activeTotalOccurrences = 0;
+    state.activeOccOffset = 0;
+    state.activeOccLoadingMore = false;
+    state.activeDetailParams = "";
   }
 
-  async function openProblemDrawer(id) {
+  function buildDetailQueryParams(offset, includeFilters) {
+    const p = new URLSearchParams();
+    p.set("offset", String(offset));
+    p.set("limit", String(DETAIL_PAGE_SIZE));
+    if (includeFilters) {
+      if (state.filters.project) p.set("project", state.filters.project);
+      if (state.filters.window && state.filters.window !== "all") p.set("window", state.filters.window);
+    }
+    return p.toString();
+  }
+
+  async function openProblemDrawer(id, options = {}) {
     if (!id) return;
     const seq = ++state.detailReqSeq;
     state.activeProblemId = id;
     state.activeBriefMd = null;
+    state.activeOccurrences = [];
+    state.activeTotalOccurrences = 0;
+    state.activeOccOffset = 0;
+    state.activeOccLoadingMore = false;
+    const includeFilters = options.ignoreFilters ? false : Boolean(state.filters.project || state.filters.window !== "all");
+    state.activeDetailParams = includeFilters ? "filtered" : "unfiltered";
 
     els.drawer.classList.remove("is-hidden");
     els.drawerBackdrop.classList.remove("is-hidden");
@@ -806,6 +1172,9 @@
     els.briefPreviewWrap.classList.add("is-hidden");
     els.briefPreviewText.textContent = "";
     els.triageFeedback.textContent = "";
+    els.drawerDetectorCallout.classList.add("is-hidden");
+    clear(els.drawerDetectorCallout);
+    els.drawerOccFooter.classList.add("is-hidden");
     els.drawerTitle.textContent = "Loading problem details…";
     els.drawerSubtitle.textContent = "";
     clear(els.drawerBadges);
@@ -816,7 +1185,8 @@
     els.drawerReplaySection.classList.add("is-hidden");
 
     try {
-      const data = await apiFetchJson(`/api/problems/${encodeURIComponent(id)}`);
+      const qs = buildDetailQueryParams(0, includeFilters);
+      const data = await apiFetchJson(`/api/problems/${encodeURIComponent(id)}?${qs}`);
       if (seq !== state.detailReqSeq) return;
       renderDrawer(data);
     } catch (err) {
@@ -835,6 +1205,17 @@
     clear(els.drawerBadges);
     els.drawerBadges.appendChild(makeBadgeStatus(s));
     els.drawerBadges.appendChild(el("span", `kind-badge ${kindClass(s.kind)}`, kindLabel(s.kind)));
+    const dMeta = detectorMeta(s.category);
+    if (dMeta) {
+      els.drawerBadges.appendChild(el("span", `detector-tag ${dMeta.tone}`, dMeta.label));
+      clear(els.drawerDetectorCallout);
+      els.drawerDetectorCallout.className = `detector-callout ${dMeta.tone}`;
+      els.drawerDetectorCallout.appendChild(el("div", "detector-callout-title", `${dMeta.label} (${s.category})`));
+      els.drawerDetectorCallout.appendChild(el("div", "detector-callout-desc", dMeta.description));
+    } else {
+      els.drawerDetectorCallout.className = "detector-callout is-hidden";
+      clear(els.drawerDetectorCallout);
+    }
     if (s.category) els.drawerBadges.appendChild(el("span", "category-tag", s.category));
     if (asNumber(s.regressionCount, 0) > 0) {
       els.drawerBadges.appendChild(el("span", "reg-count", `reopened ×${s.regressionCount}`));
@@ -918,51 +1299,114 @@
       });
     }
 
-    // Occurrences
-    els.drawerOccCount.textContent = `${fmtInt(occs.length)} shown of ${fmtInt(detail.totalOccurrences ?? occs.length)}`;
+    // Occurrences (with incremental Load More pagination beyond 50)
+    state.activeOccurrences = [...occs];
+    state.activeTotalOccurrences = asNumber(detail.totalOccurrences, occs.length);
+    state.activeOccOffset = occs.length;
     clear(els.drawerOccurrencesList);
     if (occs.length === 0) {
       els.drawerOccurrencesList.appendChild(el("div", "muted-text", "No raw occurrences recorded."));
     } else {
-      occs.forEach((o, idx) => {
-        const card = el("div", "occ-card");
-        const head = el("div", "occ-head");
-        head.appendChild(el("strong", "", fmtTimeExact(o.timestampMs)));
-        const rightMeta = [];
-        if (asNumber(o.extraTurns, 0) > 0) rightMeta.push(`+${fmtInt(o.extraTurns)} turns`);
-        if (asNumber(o.wastedTokens, 0) > 0) rightMeta.push(`${fmtTokens(o.wastedTokens)} wasted tok`);
-        head.appendChild(el("span", "muted-text", rightMeta.join(" · ") || "—"));
-        card.appendChild(head);
+      appendOccurrenceCards(occs, 0);
+    }
+    const explicitHasMore = typeof detail.hasMore === "boolean" ? detail.hasMore : undefined;
+    updateOccurrencesFooter(explicitHasMore);
+  }
 
-        const tags = el("div", "occ-tags");
-        if (o.projectRoot) {
-          const pChip = el("button", "project-chip", projectShortName(o.projectRoot, o.projectName));
-          pChip.type = "button";
-          pChip.title = `Filter by ${o.projectRoot}`;
-          pChip.addEventListener("click", () => {
-            closeDrawer();
-            state.filters.project = o.projectRoot;
-            loadProblems();
-          });
-          tags.appendChild(pChip);
-        }
-        if (o.filePath) tags.appendChild(el("span", "occ-tag", o.filePath));
-        if (o.operation) tags.appendChild(el("span", "occ-tag", `op:${o.operation}`));
-        if (o.surface) tags.appendChild(el("span", "occ-tag", `surface:${o.surface}`));
-        if (o.agent) tags.appendChild(el("span", "occ-tag", `agent:${o.agent}`));
-        if (o.aiceVersion) tags.appendChild(el("span", "occ-tag", `v${o.aiceVersion}`));
-        card.appendChild(tags);
+  function appendOccurrenceCards(occs, startIdx) {
+    const frag = document.createDocumentFragment();
+    occs.forEach((o, i) => {
+      const idx = startIdx + i;
+      const card = el("div", "occ-card");
+      const head = el("div", "occ-head");
+      head.appendChild(el("strong", "", fmtTimeExact(o.timestampMs)));
+      const rightMeta = [];
+      if (asNumber(o.extraTurns, 0) > 0) rightMeta.push(`+${fmtInt(o.extraTurns)} turns`);
+      if (asNumber(o.wastedTokens, 0) > 0) rightMeta.push(`${fmtTokens(o.wastedTokens)} wasted tok`);
+      head.appendChild(el("span", "muted-text", rightMeta.join(" · ") || "—"));
+      card.appendChild(head);
 
-        if (o.message) {
-          const details = document.createElement("details");
-          details.className = "occ-details";
-          if (idx === 0) details.open = true;
-          details.appendChild(el("summary", "", "Raw message / payload"));
-          details.appendChild(el("pre", "code-block", o.message));
-          card.appendChild(details);
-        }
-        els.drawerOccurrencesList.appendChild(card);
-      });
+      const tags = el("div", "occ-tags");
+      if (o.projectRoot) {
+        const pChip = el("button", "project-chip", projectShortName(o.projectRoot, o.projectName));
+        pChip.type = "button";
+        pChip.title = `Filter by ${o.projectRoot}`;
+        pChip.addEventListener("click", () => {
+          closeDrawer();
+          state.filters.project = o.projectRoot;
+          loadProblems();
+        });
+        tags.appendChild(pChip);
+      }
+      if (o.filePath) tags.appendChild(el("span", "occ-tag", o.filePath));
+      if (o.operation) tags.appendChild(el("span", "occ-tag", `op:${o.operation}`));
+      if (o.surface) tags.appendChild(el("span", "occ-tag", `surface:${o.surface}`));
+      if (o.agent) tags.appendChild(el("span", "occ-tag", `agent:${o.agent}`));
+      if (o.aiceVersion) tags.appendChild(el("span", "occ-tag", `v${o.aiceVersion}`));
+      card.appendChild(tags);
+
+      if (o.message) {
+        const details = document.createElement("details");
+        details.className = "occ-details";
+        if (idx === 0) details.open = true;
+        details.appendChild(el("summary", "", "Raw message / payload"));
+        details.appendChild(el("pre", "code-block", o.message));
+        card.appendChild(details);
+      }
+      frag.appendChild(card);
+    });
+    els.drawerOccurrencesList.appendChild(frag);
+  }
+
+  function updateOccurrencesFooter(explicitHasMore) {
+    const shown = state.activeOccurrences.length;
+    const total = Math.max(shown, state.activeTotalOccurrences);
+    els.drawerOccCount.textContent = `${fmtInt(shown)} shown of ${fmtInt(total)}`;
+    const remaining = Math.max(0, total - shown);
+    const hasMore = explicitHasMore !== undefined ? (explicitHasMore && remaining > 0) : remaining > 0;
+    if (hasMore) {
+      const nextBatch = Math.min(DETAIL_PAGE_SIZE, remaining);
+      els.btnLoadMoreOcc.disabled = false;
+      els.btnLoadMoreOcc.textContent = `Load more (+${fmtInt(nextBatch)})`;
+      els.drawerOccFooterMeta.textContent = `${fmtInt(remaining)} more in history`;
+      els.drawerOccFooter.classList.remove("is-hidden");
+    } else {
+      els.drawerOccFooter.classList.add("is-hidden");
+    }
+  }
+
+  async function handleLoadMoreOccurrences() {
+    if (!state.activeProblemId || state.activeOccLoadingMore) return;
+    const problemId = state.activeProblemId;
+    const seq = state.detailReqSeq;
+    const offset = state.activeOccOffset;
+    const includeFilters = state.activeDetailParams === "filtered";
+    state.activeOccLoadingMore = true;
+    els.btnLoadMoreOcc.disabled = true;
+    els.btnLoadMoreOcc.textContent = "Loading…";
+    try {
+      const qs = buildDetailQueryParams(offset, includeFilters);
+      const data = await apiFetchJson(`/api/problems/${encodeURIComponent(problemId)}?${qs}`);
+      if (seq !== state.detailReqSeq || state.activeProblemId !== problemId) return;
+      const nextOccs = Array.isArray(data.recentOccurrences) ? data.recentOccurrences : [];
+      if (typeof data.totalOccurrences === "number") {
+        state.activeTotalOccurrences = data.totalOccurrences;
+      }
+      if (nextOccs.length === 0) {
+        updateOccurrencesFooter(false);
+        return;
+      }
+      const prevLen = state.activeOccurrences.length;
+      state.activeOccurrences.push(...nextOccs);
+      state.activeOccOffset = offset + nextOccs.length;
+      appendOccurrenceCards(nextOccs, prevLen);
+      const explicitHasMore = typeof data.hasMore === "boolean" ? data.hasMore : undefined;
+      updateOccurrencesFooter(explicitHasMore);
+    } catch (err) {
+      toast(`Failed to load more occurrences: ${err.message || err}`, "error");
+      updateOccurrencesFooter(undefined);
+    } finally {
+      state.activeOccLoadingMore = false;
     }
   }
 
@@ -1188,7 +1632,7 @@
       state.statsLoaded = false;
       await loadProblems();
       const newId = created && created.summary && created.summary.id;
-      if (newId) await openProblemDrawer(newId);
+      if (newId) await openProblemDrawer(newId, { ignoreFilters: true });
     } catch (err) {
       els.manualError.textContent = `Failed to create problem: ${err.message || err}`;
       els.manualError.classList.remove("is-hidden");
@@ -1237,6 +1681,134 @@
     });
   }
 
+  function renderHonestDistribution(data, gain) {
+    const hd = data.honestDistribution
+      || data.honest_distribution
+      || (gain && (gain.honestDistribution || gain.honest_distribution))
+      || null;
+
+    els.statsHonestCard.classList.remove("is-danger", "is-warn", "is-healthy");
+    els.statsHonestVerdict.className = "honest-badge is-hidden";
+    els.statsHonestCallout.className = "honest-callout is-hidden";
+    els.statsHonestCallout.textContent = "";
+    els.statsHonestBarWrap.classList.add("is-hidden");
+    clear(els.statsHonestBody);
+
+    if (!hd || typeof hd !== "object") {
+      els.statsHonestMeta.textContent = "Rule 12 anti-illusion distribution";
+      els.statsHonestBody.appendChild(
+        el("div", "muted-text", "Honest per-call distribution metrics unavailable for this snapshot.")
+      );
+      return;
+    }
+
+    const p50 = asNumber(hd.medianDeltaCl100k ?? hd.median_delta_cl100k, NaN);
+    const p75 = asNumber(hd.p75DeltaCl100k ?? hd.p75_delta_cl100k, NaN);
+    const losingCount = asNumber(hd.losingCallsCount ?? hd.losing_calls_count, 0);
+    const losingPct = asNumber(hd.losingCallsPct ?? hd.losing_calls_pct, NaN);
+    const slicedCalls = asNumber(hd.slicedReadCalls ?? hd.sliced_read_calls, 0);
+    const slicedWinPct = asNumber(hd.slicedReadWinPct ?? hd.sliced_read_win_pct, NaN);
+    const writeCalls = asNumber(hd.writeCalls ?? hd.write_calls, 0);
+    const writeWinPct = asNumber(hd.writeWinPct ?? hd.write_win_pct, NaN);
+    const mcpCalls = asNumber(hd.mcpCalls ?? hd.mcp_calls, 0);
+    const cliCalls = asNumber(hd.cliCalls ?? hd.cli_calls, 0);
+    const outlierSharePct = asNumber(hd.top50OutlierSharePct ?? hd.top50_outlier_share_pct, NaN);
+
+    const surfaceTotal = mcpCalls + cliCalls;
+    const mcpPct = surfaceTotal > 0 ? (mcpCalls * 100) / surfaceTotal : 0;
+    const cliPct = surfaceTotal > 0 ? (cliCalls * 100) / surfaceTotal : 0;
+
+    const isDanger = (Number.isFinite(losingPct) && losingPct >= 50) || (Number.isFinite(p50) && p50 < 0);
+    const isWarn = !isDanger && (
+      (Number.isFinite(p50) && p50 <= 0)
+      || (Number.isFinite(losingPct) && losingPct >= 30)
+      || (Number.isFinite(outlierSharePct) && outlierSharePct >= 75)
+    );
+
+    if (isDanger) {
+      els.statsHonestCard.classList.add("is-danger");
+      els.statsHonestVerdict.textContent = Number.isFinite(losingPct) && losingPct >= 50
+        ? "MAJORITY LOSING (≥50%)"
+        : "NEGATIVE MEDIAN (p50 < 0)";
+      els.statsHonestVerdict.className = "honest-badge is-danger";
+      els.statsHonestCallout.textContent = `Median call delta is ${fmtSignedTokens(p50)} tok and ${fmtPct(losingPct)} of calls lost tokens (rs ≤ 0). Do not rely on gross averages alone.`;
+      els.statsHonestCallout.className = "honest-callout is-danger";
+    } else if (isWarn) {
+      els.statsHonestCard.classList.add("is-warn");
+      els.statsHonestVerdict.textContent = Number.isFinite(p50) && p50 <= 0
+        ? "NON-POSITIVE MEDIAN (p50 ≤ 0)"
+        : "OUTLIER-SKEWED";
+      els.statsHonestVerdict.className = "honest-badge is-warn";
+      els.statsHonestCallout.textContent = `Watch distribution skew: median p50 is ${fmtSignedTokens(p50)} tok, ${fmtPct(losingPct)} losing calls, top 50 calls = ${fmtPct(outlierSharePct)} of gross savings.`;
+      els.statsHonestCallout.className = "honest-callout is-warn";
+    } else if (Number.isFinite(p50) || Number.isFinite(losingPct)) {
+      els.statsHonestCard.classList.add("is-healthy");
+      els.statsHonestVerdict.textContent = "DISTRIBUTION HEALTHY";
+      els.statsHonestVerdict.className = "honest-badge is-healthy";
+    }
+
+    if (Number.isFinite(losingPct)) {
+      const winPct = Math.max(0, Math.min(100, 100 - losingPct));
+      els.statsHonestWinLabel.textContent = `Winning calls: ${fmtPct(winPct)}`;
+      els.statsHonestLossLabel.textContent = `Losing calls (rs ≤ 0): ${fmtPct(losingPct)}`;
+      els.statsHonestLossBar.dataset.level = pctLevel(losingPct);
+      els.statsHonestBarWrap.classList.remove("is-hidden");
+    }
+
+    const p50Status = Number.isFinite(p50) ? (p50 < 0 ? "is-danger" : p50 === 0 ? "is-warn" : "is-good") : "";
+    const p75Status = Number.isFinite(p75) ? (p75 < 0 ? "is-danger" : p75 === 0 ? "is-warn" : "is-good") : "";
+    const lossStatus = Number.isFinite(losingPct) ? (losingPct >= 50 ? "is-danger" : losingPct >= 30 ? "is-warn" : "is-good") : "";
+    const slicedStatus = slicedCalls > 0 && Number.isFinite(slicedWinPct)
+      ? (slicedWinPct < 50 ? "is-danger" : slicedWinPct < 70 ? "is-warn" : "is-good")
+      : "";
+    const writeStatus = writeCalls > 0 && Number.isFinite(writeWinPct)
+      ? (writeWinPct < 50 ? "is-danger" : writeWinPct < 70 ? "is-warn" : "is-good")
+      : "";
+    const outlierStatus = Number.isFinite(outlierSharePct)
+      ? (outlierSharePct >= 80 ? "is-danger" : outlierSharePct >= 60 ? "is-warn" : "")
+      : "";
+
+    els.statsHonestBody.appendChild(makeKvItem("Median Delta (p50)", `${fmtSignedTokens(p50)} tok`, false, p50Status));
+    els.statsHonestBody.appendChild(makeKvItem("p75 Delta", `${fmtSignedTokens(p75)} tok`, false, p75Status));
+    els.statsHonestBody.appendChild(
+      makeKvItem("% Calls Losing Tokens (rs ≤ 0)", `${fmtPct(losingPct)} (${fmtInt(losingCount)} calls)`, false, lossStatus)
+    );
+    els.statsHonestBody.appendChild(
+      makeKvItem(
+        "Sliced Read Win%",
+        slicedCalls > 0 ? `${fmtPct(slicedWinPct)} (${fmtInt(slicedCalls)} calls)` : "— (0 calls)",
+        false,
+        slicedStatus
+      )
+    );
+    els.statsHonestBody.appendChild(
+      makeKvItem(
+        "Write Win%",
+        writeCalls > 0 ? `${fmtPct(writeWinPct)} (${fmtInt(writeCalls)} calls)` : "— (0 calls)",
+        false,
+        writeStatus
+      )
+    );
+    els.statsHonestBody.appendChild(
+      makeKvItem(
+        "MCP vs CLI Split",
+        surfaceTotal > 0
+          ? `MCP ${fmtInt(mcpCalls)} (${fmtPct(mcpPct)}) / CLI ${fmtInt(cliCalls)} (${fmtPct(cliPct)})`
+          : "0 MCP / 0 CLI",
+        false,
+        ""
+      )
+    );
+    els.statsHonestBody.appendChild(
+      makeKvItem(
+        "Outlier Concentration",
+        `Top 50 calls = ${fmtPct(outlierSharePct)} of gross savings`,
+        false,
+        outlierStatus
+      )
+    );
+  }
+
   function renderStats(data) {
     const gain = data.globalGain || {};
     const routing = data.routing || {};
@@ -1244,6 +1816,11 @@
     const topCats = Array.isArray(data.topCategories) ? data.topCategories : [];
     const anomalies = Array.isArray(data.anomalies) ? data.anomalies : [];
     const projects = Array.isArray(data.projects) ? data.projects : [];
+
+    renderHistoryCoverage(data.historyCoverage || data.history_coverage, els.statsHistoryBanner);
+    if (data.systemHealth !== undefined || data.system_health !== undefined) {
+      renderSystemHealth(data.systemHealth ?? data.system_health);
+    }
 
     // KPI strip
     clear(els.statsKpiStrip);
@@ -1309,6 +1886,8 @@
       els.statsGainBody.parentElement.appendChild(details);
     }
 
+    renderHonestDistribution(data, gain);
+
     els.statsRoutingMeta.textContent = "";
     renderKvObject(els.statsRoutingBody, routing, "No routing fallback metrics available.");
     if (routing.fallbackReasons && typeof routing.fallbackReasons === "object") {
@@ -1329,7 +1908,8 @@
         const btn = el("button", "bar-item");
         btn.type = "button";
         const top = el("div", "bar-item-top");
-        top.appendChild(el("span", "mono", name));
+        const dMeta = detectorMeta(name);
+        top.appendChild(el("span", "mono", dMeta ? `${dMeta.label} (${name})` : name));
         top.appendChild(el("strong", "", `${fmtInt(count)}×`));
         btn.appendChild(top);
         const track = el("div", "bar-track");
@@ -1514,6 +2094,16 @@
       state.filters.project = els.filterProject.value;
       loadProblems();
     });
+    els.filterCategory.addEventListener("change", () => {
+      state.filters.q = els.filterCategory.value;
+      loadProblems();
+    });
+    els.btnToggleHealthBanner.addEventListener("click", () => {
+      state.healthBannerCollapsed = !state.healthBannerCollapsed;
+      els.systemHealthList.classList.toggle("is-hidden", state.healthBannerCollapsed);
+      els.btnToggleHealthBanner.textContent = state.healthBannerCollapsed ? "Show" : "Hide";
+      els.btnToggleHealthBanner.setAttribute("aria-expanded", String(!state.healthBannerCollapsed));
+    });
     document.querySelectorAll("[data-status]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.filters.status = btn.dataset.status;
@@ -1578,6 +2168,7 @@
       quickToggleStatus(state.activeProblemSummary, solved ? "open" : "solved", els.btnDrawerQuickToggle);
     });
     els.triageForm.addEventListener("submit", handleSaveTriage);
+    els.btnLoadMoreOcc.addEventListener("click", handleLoadMoreOccurrences);
 
     // Keyboard shortcuts
     document.addEventListener("keydown", (ev) => {
