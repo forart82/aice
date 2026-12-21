@@ -677,7 +677,7 @@
         ? dbStatus.trim()
         : String(dbStatus.status || dbStatus.message || "").trim();
       const statusLower = statusStr.toLowerCase();
-      const isOk = !statusStr || statusLower === "ok" || statusLower === "healthy" || statusLower === "loaded" || statusLower === "not_found" || statusLower === "absent";
+      const isOk = !statusStr || statusLower === "ok" || statusLower === "healthy" || statusLower === "loaded" || statusLower === "missing" || statusLower === "not_found" || statusLower === "absent";
       if (!isOk) {
         const sev = statusLower.includes("abort") || statusLower.includes("err") || statusLower.includes("corrupt") || statusLower.includes("fail")
           ? "error"
@@ -1150,6 +1150,7 @@
     if (includeFilters) {
       if (state.filters.project) p.set("project", state.filters.project);
       if (state.filters.window && state.filters.window !== "all") p.set("window", state.filters.window);
+      if (!state.filters.hide_ephemeral) p.set("hide_ephemeral", "0");
     }
     return p.toString();
   }
@@ -1702,17 +1703,24 @@
       return;
     }
 
+    const totalCalls = asNumber(hd.totalCalls ?? hd.total_calls, 0);
     const p50 = asNumber(hd.medianDeltaCl100k ?? hd.median_delta_cl100k, NaN);
     const p75 = asNumber(hd.p75DeltaCl100k ?? hd.p75_delta_cl100k, NaN);
     const losingCount = asNumber(hd.losingCallsCount ?? hd.losing_calls_count, 0);
     const losingPct = asNumber(hd.losingCallsPct ?? hd.losing_calls_pct, NaN);
     const slicedCalls = asNumber(hd.slicedReadCalls ?? hd.sliced_read_calls, 0);
     const slicedWinPct = asNumber(hd.slicedReadWinPct ?? hd.sliced_read_win_pct, NaN);
+    const slicedLosingCalls = asNumber(hd.slicedReadLosingCalls ?? hd.sliced_read_losing_calls, 0);
+    const slicedMedOverhead = asNumber(hd.slicedReadMedianOverheadCl100k ?? hd.sliced_read_median_overhead_cl100k, 0);
     const writeCalls = asNumber(hd.writeCalls ?? hd.write_calls, 0);
     const writeWinPct = asNumber(hd.writeWinPct ?? hd.write_win_pct, NaN);
     const mcpCalls = asNumber(hd.mcpCalls ?? hd.mcp_calls, 0);
     const cliCalls = asNumber(hd.cliCalls ?? hd.cli_calls, 0);
     const outlierSharePct = asNumber(hd.top50OutlierSharePct ?? hd.top50_outlier_share_pct, NaN);
+
+    els.statsHonestMeta.textContent = totalCalls > 0
+      ? `Rule 12 · ${fmtInt(totalCalls)} metered calls`
+      : "Rule 12 anti-illusion distribution";
 
     const surfaceTotal = mcpCalls + cliCalls;
     const mcpPct = surfaceTotal > 0 ? (mcpCalls * 100) / surfaceTotal : 0;
@@ -1773,13 +1781,13 @@
     els.statsHonestBody.appendChild(
       makeKvItem("% Calls Losing Tokens (rs ≤ 0)", `${fmtPct(losingPct)} (${fmtInt(losingCount)} calls)`, false, lossStatus)
     );
+    const slicedDetail = slicedCalls > 0
+      ? (slicedLosingCalls > 0
+        ? `${fmtPct(slicedWinPct)} (${fmtInt(slicedCalls)} calls · ${fmtInt(slicedLosingCalls)} losing, med +${fmtTokens(slicedMedOverhead)}t)`
+        : `${fmtPct(slicedWinPct)} (${fmtInt(slicedCalls)} calls)`)
+      : "— (0 calls)";
     els.statsHonestBody.appendChild(
-      makeKvItem(
-        "Sliced Read Win%",
-        slicedCalls > 0 ? `${fmtPct(slicedWinPct)} (${fmtInt(slicedCalls)} calls)` : "— (0 calls)",
-        false,
-        slicedStatus
-      )
+      makeKvItem("Sliced Read Win%", slicedDetail, false, slicedStatus)
     );
     els.statsHonestBody.appendChild(
       makeKvItem(
@@ -1804,7 +1812,7 @@
         "Outlier Concentration",
         `Top 50 calls = ${fmtPct(outlierSharePct)} of gross savings`,
         false,
-        outlierStatus
+        outlierStatus ? `${outlierStatus} is-span-2` : "is-span-2"
       )
     );
   }

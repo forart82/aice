@@ -34,6 +34,34 @@ COUNT_FIELDS = (
     "occurrences7d",
 )
 
+HONEST_DIST_FIELDS = (
+    "totalCalls",
+    "medianDeltaCl100k",
+    "p75DeltaCl100k",
+    "losingCallsCount",
+    "losingCallsPct",
+    "slicedReadCalls",
+    "slicedReadWinPct",
+    "slicedReadLosingCalls",
+    "slicedReadMedianOverheadCl100k",
+    "writeCalls",
+    "writeWinPct",
+    "mcpCalls",
+    "cliCalls",
+    "top50OutlierSharePct",
+)
+
+HISTORY_COVERAGE_FIELDS = (
+    "firstSeenMs",
+    "lastSeenMs",
+    "totalErrorRows",
+    "totalGainRows",
+    "totalRoutingRows",
+    "realTranscriptsScanned",
+    "ephemeralTranscriptsSkipped",
+    "dbWorkspaceEntriesLoaded",
+)
+
 
 def pick_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -218,6 +246,34 @@ def verify_global_and_project_parity(
 
     assert_equal_counts(f"web /api/problems ({phase})", wp, f"web /api/stats ({phase})", ws)
     assert_equal_counts(f"web /api/problems ({phase})", wp, f"cli gain --json ({phase})", cg)
+
+    # Verify Step 28 honestDistribution 1:1 parity between CLI gain --json and Web /api/stats
+    web_hd = web_stats.get("honestDistribution")
+    cli_hd = cli_gain.get("honestDistribution")
+    if not isinstance(web_hd, dict) or not isinstance(cli_hd, dict):
+        raise AssertionError(f"missing honestDistribution ({phase}): web={type(web_hd)} cli={type(cli_hd)}")
+    hd_diffs = {
+        k: (web_hd.get(k), cli_hd.get(k))
+        for k in HONEST_DIST_FIELDS
+        if web_hd.get(k) != cli_hd.get(k)
+    }
+    if hd_diffs:
+        raise AssertionError(f"honestDistribution parity mismatch ({phase}): {hd_diffs}")
+
+    # Verify Step 28 historyCoverage & systemHealth parity across /api/problems and /api/stats
+    wp_cov = web_problems.get("historyCoverage")
+    ws_cov = web_stats.get("historyCoverage")
+    if not isinstance(wp_cov, dict) or not isinstance(ws_cov, dict):
+        raise AssertionError(f"missing historyCoverage ({phase}): problems={type(wp_cov)} stats={type(ws_cov)}")
+    cov_diffs = {
+        k: (wp_cov.get(k), ws_cov.get(k))
+        for k in HISTORY_COVERAGE_FIELDS
+        if wp_cov.get(k) != ws_cov.get(k)
+    }
+    if cov_diffs:
+        raise AssertionError(f"historyCoverage mismatch ({phase}): {cov_diffs}")
+    if not isinstance(web_problems.get("systemHealth"), dict) or not isinstance(web_stats.get("systemHealth"), dict):
+        raise AssertionError(f"missing systemHealth ({phase})")
 
     wp_proj = extract_project_count(web_problems)
     ws_proj = extract_project_count(web_stats)

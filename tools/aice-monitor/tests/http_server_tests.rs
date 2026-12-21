@@ -584,9 +584,14 @@ fn startup_background_cache_warmup_primes_first_request() {
 #[test]
 fn problem_detail_pagination_and_filter_validation() {
     let mut multi_errors = String::new();
-    for i in 0..5u64 {
+    for i in 0..65u64 {
+        let (root, name) = if i < 60 {
+            ("/repo/alpha", "alpha")
+        } else {
+            ("/repo/beta", "beta")
+        };
         multi_errors.push_str(&format!(
-            "{{\"timestamp\":{},\"projectRoot\":\"/repo/alpha\",\"projectName\":\"alpha\",\"filePath\":\"src/f{i}.rs\",\"operation\":\"splice\",\"surface\":\"cli\",\"agent\":\"cli\",\"errorMessage\":\"Line-range splice (L{i}) rejected (pre-write syntax validation failed) occ-{i}\",\"wastedInputTokens\":100}}\n",
+            "{{\"timestamp\":{},\"projectRoot\":\"{root}\",\"projectName\":\"{name}\",\"filePath\":\"src/f{i}.rs\",\"operation\":\"splice\",\"surface\":\"cli\",\"agent\":\"cli\",\"errorMessage\":\"Line-range splice (L{i}) rejected (pre-write syntax validation failed) occ-{i}\",\"wastedInputTokens\":100}}\n",
             1797600000000u64 + i * 1000
         ));
     }
@@ -594,9 +599,10 @@ fn problem_detail_pagination_and_filter_validation() {
     let (code, _, list_body) = srv.request("GET", "/api/problems", &[], "");
     assert_eq!(code, 200);
     let list_json = parse_json(&list_body).unwrap();
-    let id = list_json
-        .as_object()
-        .unwrap()
+    let list_obj = list_json.as_object().unwrap();
+    assert!(list_obj.get("historyCoverage").is_some(), "/api/problems must include historyCoverage");
+    assert!(list_obj.get("systemHealth").is_some(), "/api/problems must include systemHealth");
+    let id = list_obj
         .get("problems")
         .and_then(JsonValue::as_array)
         .unwrap()[0]
@@ -607,18 +613,26 @@ fn problem_detail_pagination_and_filter_validation() {
         .unwrap()
         .to_string();
 
-    let (c0, _, b0) = srv.request("GET", &format!("/api/problems/{id}?offset=0&limit=2"), &[], "");
+    // Full pagination beyond 50 occurrences via get_problem_detail_paged
+    let (c0, _, b0) = srv.request("GET", &format!("/api/problems/{id}?offset=0&limit=50"), &[], "");
     assert_eq!(c0, 200);
     let j0 = parse_json(&b0).unwrap();
-    let o0 = j0.as_object().unwrap().get("recentOccurrences").and_then(JsonValue::as_array).unwrap();
-    assert_eq!(o0.len(), 2);
-    assert_eq!(j0.as_object().unwrap().get("totalOccurrences").and_then(JsonValue::as_u64), Some(5));
+    let obj0 = j0.as_object().unwrap();
+    let o0 = obj0.get("recentOccurrences").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(o0.len(), 50);
+    assert_eq!(obj0.get("totalOccurrences").and_then(JsonValue::as_u64), Some(65));
+    assert_eq!(obj0.get("offset").and_then(JsonValue::as_u64), Some(0));
+    assert_eq!(obj0.get("limit").and_then(JsonValue::as_u64), Some(50));
+    assert_eq!(obj0.get("hasMore").and_then(JsonValue::as_bool), Some(true));
 
-    let (c1, _, b1) = srv.request("GET", &format!("/api/problems/{id}?offset=2&limit=2"), &[], "");
+    let (c1, _, b1) = srv.request("GET", &format!("/api/problems/{id}?offset=50&limit=50"), &[], "");
     assert_eq!(c1, 200);
     let j1 = parse_json(&b1).unwrap();
-    let o1 = j1.as_object().unwrap().get("recentOccurrences").and_then(JsonValue::as_array).unwrap();
-    assert_eq!(o1.len(), 2);
+    let obj1 = j1.as_object().unwrap();
+    let o1 = obj1.get("recentOccurrences").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(o1.len(), 15, "second page should return remaining 15 occurrences beyond 50");
+    assert_eq!(obj1.get("offset").and_then(JsonValue::as_u64), Some(50));
+    assert_eq!(obj1.get("hasMore").and_then(JsonValue::as_bool), Some(false));
     let ts0 = o0[0].as_object().unwrap().get("timestampMs").and_then(JsonValue::as_u64);
     let ts1 = o1[0].as_object().unwrap().get("timestampMs").and_then(JsonValue::as_u64);
     assert_ne!(ts0, ts1, "page 1 must not duplicate page 0 occurrences");
@@ -626,17 +640,35 @@ fn problem_detail_pagination_and_filter_validation() {
     let (c2, _, b2) = srv.request("GET", &format!("/api/problems/{id}?offset=100&limit=50"), &[], "");
     assert_eq!(c2, 200);
     let j2 = parse_json(&b2).unwrap();
-    let o2 = j2.as_object().unwrap().get("recentOccurrences").and_then(JsonValue::as_array).unwrap();
+    let obj2 = j2.as_object().unwrap();
+    let o2 = obj2.get("recentOccurrences").and_then(JsonValue::as_array).unwrap();
     assert!(o2.is_empty());
+    assert_eq!(obj2.get("hasMore").and_then(JsonValue::as_bool), Some(false));
 
-    // Optional filter passthrough params must be accepted
-    let (cf, _, _) = srv.request(
+    // Filter passthrough scopes occurrences cleanly to /repo/beta (5 occurrences)
+    let (cf, _, bf) = srv.request(
         "GET",
-        &format!("/api/problems/{id}?offset=0&limit=50&project=%2Frepo%2Falpha&window=all&hide_ephemeral=1"),
+        &format!("/api/problems/{id}?offset=0&limit=50&project=%2Frepo%2Fbeta&window=all&hide_ephemeral=1"),
         &[],
         "",
     );
     assert_eq!(cf, 200);
+    let jf = parse_json(&bf).unwrap();
+    let objf = jf.as_object().unwrap();
+    assert_eq!(objf.get("totalOccurrences").and_then(JsonValue::as_u64), Some(5));
+    assert_eq!(objf.get("hasMore").and_then(JsonValue::as_bool), Some(false));
+
+    // Stats endpoint exposes honestDistribution, historyCoverage, and systemHealth
+    let (cs, _, bs) = srv.request("GET", "/api/stats", &[], "");
+    assert_eq!(cs, 200);
+    let js = parse_json(&bs).unwrap();
+    let objs = js.as_object().unwrap();
+    let hd = objs.get("honestDistribution").and_then(JsonValue::as_object).expect("honestDistribution");
+    assert!(hd.get("medianDeltaCl100k").is_some());
+    assert!(hd.get("losingCallsPct").is_some());
+    assert!(hd.get("top50OutlierSharePct").is_some());
+    assert!(objs.get("historyCoverage").is_some());
+    assert!(objs.get("systemHealth").is_some());
 
     // Hostile / invalid pagination & filter params MUST fail with 400
     for bad_qs in ["offset=-1", "offset=abc", "limit=0", "limit=abc", "window=99y"] {
