@@ -1,0 +1,16 @@
+# Step 29_06: Documentation & SSOT Sync and Live Host Rollout (`v0.9.62`)
+- **Type:** Child (Parent: 29)
+- **SSOT Target:** `SPEC.md`, `README.md`, `docs/AICE_SPEC.md`, `docs/RUST_ARCHITECTURE.md`, `steps/29_v0962_audit_fixes_and_dashboard_precision.md`, `steps/29_05_v0962_gates_live_proof_and_audit.md`, `steps/29_06_docs_and_live_rollout_v0962.md`, `benchmarks/results/step29_summary.md` (Part A), plus live host `~/.local/bin/{aice,aice-monitor}`, `~/.gemini/*`, and `systemd --user` `aice-monitor.service` rollout & post-rollout verification (Part B)
+- **TDD (No Mocking Data):**
+  - **Part A (Docs & SSOT Sync — `✅ Verified`):** Tracked `benchmarks/results/step29_summary.md` via `git add -f`; synced `SPEC.md` (`v0.9.62`, Evidence Wall, 12-Rule Compliance Matrix `12/12 PASS`, Verified Steps Step 29 row, full Step 29 section with verbatim `#124` Disproof & Limitations), `README.md`, `docs/AICE_SPEC.md`, `docs/RUST_ARCHITECTURE.md`, `steps/29_v0962_audit_fixes_and_dashboard_precision.md`, and `steps/29_05_v0962_gates_live_proof_and_audit.md` with zero Rust/Cargo/test edits; verified `python3 tools/check_line_limits.py` and `cargo test --workspace --release -p aice-cli --test anti_bypass_audit --test modularity_gate`.
+  - **Part B (Live Host `v0.9.62` Rollout & Fresh Post-Rollout Verification — `Pending`):** Apply `./install.sh --yes --no-update`, enforce `aice agents setup --hook=off`, inspect `aice doctor` (non-mutating on non-AICE user files), clean rebuild & install `aice-monitor` `v0.9.62` systemd user service, and verify live `http://127.0.0.1:3131` metrics, parity, and read-only Playwright Visual Proof.
+- **BDD / HEBAR (No Mocking Data):**
+  - **Part A:** `N/A — documentation & SSOT sync only` (all runtime behaviors verified on `ba84408` + `5787b3c` in `29_05`, `#118`, `#122`, and `#124`).
+  - **Part B:** `Pending` live host deployment & read-only verification against `http://127.0.0.1:3131` and `~/.local/bin/aice` (keeping live `~/.aice/telemetry/problems_state.json` untouched).
+- **Visual Proof (No Mocking Data):**
+  - **Part A:** `N/A — Part A is markdown/SSOT sync only`.
+  - **Part B:** `Pending` read-only `python3 tools/aice-monitor/tests/e2e_playwright.py --url http://127.0.0.1:3131 --screenshots-dir /tmp/aice_monitor_v0962_live_vp` (`NO --test-mutations`).
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Part A performs zero code/test modifications and carries forward `#124`'s verbatim `Disproof & Limitations` (live benchmarks ran on `ba84408` and were not re-run on `5787b3c`; `aice` + `11` sub-crates in `/api/projects`; `500/4,491` transcript cap; `1/962` `75.0%` display rounding; non-Linux/non-Gemini/Wave 2/`HO16–HO26` `NOT RUN`).
+  - Part B live host rollout & post-rollout verification are pending execution immediately following Part A commit (NO `git push`).
+- **Verified Result:** `Part A ✅ Verified` | `Part B Pending`
