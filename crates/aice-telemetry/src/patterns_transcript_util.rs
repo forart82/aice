@@ -4,7 +4,9 @@ use aice_governance::{JsonValue, parse_json};
 
 use crate::analyze_transcript::normalize_path_str;
 use crate::analyze_transcript_formats::{arg_str, unwrap_json_str};
-use crate::analyze_transcript_shell::{classify_bash_commands_detailed, extract_paths_from_shell_cmd};
+use crate::analyze_transcript_shell::{
+    classify_bash_commands_detailed, extract_paths_from_shell_cmd, has_aice_cli_command,
+};
 use crate::patterns::{RawProblemEvent, is_sentinel_path};
 use crate::problems_types::{ProblemKind, ProblemOccurrence, TurnReplayStep};
 
@@ -105,8 +107,7 @@ pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnTool
     let is_test = is_test_command(cmd);
     let raw_cmd: String = cmd.chars().take(300).collect();
     if found.is_empty() {
-        let lower = cmd.to_ascii_lowercase();
-        let is_aice_cli = lower.contains("aice ") && !lower.contains("which aice");
+        let is_aice_cli = has_aice_cli_command(cmd);
         out.push(TurnToolCall {
             tool_name: fallback.to_string(),
             is_aice: is_aice_cli,

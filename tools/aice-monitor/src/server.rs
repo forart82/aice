@@ -80,7 +80,8 @@ pub fn run_server(
     shutdown: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     listener.set_nonblocking(false)?;
-    let warmup_handle = spawn_cache_warmup(Arc::clone(&ctx), Arc::clone(&shutdown));
+    // Detach read-only warmup thread so graceful shutdown / SIGTERM never stalls waiting for warmup.
+    drop(spawn_cache_warmup(Arc::clone(&ctx), Arc::clone(&shutdown)));
 
     let (tx, rx) = mpsc::sync_channel::<TcpStream>(QUEUE_CAPACITY);
     let rx = Arc::new(Mutex::new(rx));
@@ -126,9 +127,6 @@ pub fn run_server(
 
     drop(tx);
     for handle in handles {
-        let _ = handle.join();
-    }
-    if let Some(handle) = warmup_handle {
         let _ = handle.join();
     }
     Ok(())

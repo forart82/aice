@@ -1,5 +1,9 @@
 use crate::hook_rt_cfg::WRAPPER_CMDS;
 
+pub(crate) const SHELL_CONTROL_KWS: &[&str] = &[
+    "do", "then", "else", "elif", "if", "while", "until", "!", "done", "fi",
+];
+
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedSeg {
     pub(crate) env_assigns: Vec<String>,
@@ -171,6 +175,9 @@ pub(crate) fn parse_redirs_and_tokens(seg: &str) -> ParsedSeg {
         i += 1;
     }
     let (mut env_assigns, mut idx) = (Vec::new(), 0usize);
+    while idx < clean.len() && SHELL_CONTROL_KWS.contains(&clean[idx].as_str()) {
+        idx += 1;
+    }
     while idx < clean.len() {
         let tok = &clean[idx];
         if let Some((k, _)) = tok.split_once('=')

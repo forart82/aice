@@ -80,12 +80,21 @@ fn skip_wrappers(toks: &[String]) -> usize {
                 while idx < toks.len() && toks[idx].starts_with('-') {
                     let f = toks[idx].as_str();
                     idx += 1;
+                    if f == "--" { break; }
                     if matches!(f, "-u" | "-C" | "-S") && idx < toks.len() { idx += 1; }
                 }
             }
             "command" => {
-                idx += 1;
-                while idx < toks.len() && matches!(toks[idx].as_str(), "-p" | "-v" | "-V" | "--") { idx += 1; }
+                let mut j = idx + 1;
+                let mut is_query = false;
+                while j < toks.len() && toks[j].starts_with('-') {
+                    let f = toks[j].as_str();
+                    j += 1;
+                    if f == "--" { break; }
+                    if f.contains('v') || f.contains('V') { is_query = true; }
+                }
+                if is_query { break; }
+                idx = j;
             }
             "time" => {
                 idx += 1;
@@ -145,17 +154,10 @@ fn classify_into(cmd: &str, depth: usize, as_cmd: bool, out: &mut Vec<(String, b
                 out.push((format!("aice {canon}"), hook_routed));
             }
         } else if matches!(bin, "sh" | "bash" | "zsh" | "dash") {
-            let mut j = idx + 1;
-            while j < toks.len() {
-                if toks[j] == "-c" || (toks[j].starts_with('-') && toks[j].contains('c') && !toks[j].starts_with("--")) {
-                    if let Some(inner) = toks.get(j + 1) {
-                        let mut found = Vec::new();
-                        classify_into(inner, depth + 1, true, &mut found);
-                        out.extend(found.into_iter().map(|(c, hr)| (c, hr || hook_routed)));
-                    }
-                    break;
-                }
-                j += 1;
+            if let Some(inner) = find_dash_c_arg(&toks[idx + 1..]) {
+                let mut found = Vec::new();
+                classify_into(inner, depth + 1, true, &mut found);
+                out.extend(found.into_iter().map(|(c, hr)| (c, hr || hook_routed)));
             }
         } else if bin == "eval" {
             let inner = toks[idx + 1..].join(" ");
@@ -218,13 +220,65 @@ fn filter_has_file_operand(bin: &str, args: &[String]) -> bool {
     if has_expr { !pos.is_empty() } else { pos.len() > 1 }
 }
 
+fn find_dash_c_arg(args: &[String]) -> Option<&str> {
+    for (j, a) in args.iter().enumerate() {
+        if a == "--" { break; }
+        if a == "-c" || (a.starts_with('-') && a.contains('c') && !a.starts_with("--")) {
+            return args.get(j + 1).map(String::as_str);
+        }
+    }
+    None
+}
+
+fn is_aice_bin_token(tok: &str) -> bool {
+    let base = tok.rsplit(['/', '\\']).next().unwrap_or(tok);
+    base == "aice" || base.eq_ignore_ascii_case("aice.exe")
+}
+
+/// Strict command-position detector for `aice` CLI invocations (never matches paths/args/strings).
+pub(crate) fn has_aice_cli_command(cmd: &str) -> bool {
+    has_aice_cli_in(cmd, 0, true)
+}
+
+fn has_aice_cli_in(cmd: &str, depth: usize, as_cmd: bool) -> bool {
+    if depth > MAX_SUBST_DEPTH { return false; }
+    let stripped = strip_heredoc_bodies(cmd);
+    for seg in split_segments(&stripped) {
+        if seg.subs.iter().any(|(body, is_cmd)| has_aice_cli_in(body, depth + 1, *is_cmd)) {
+            return true;
+        }
+        if !as_cmd { continue; }
+        let clean_seg = seg.text.trim().trim_start_matches(['(', '{']).trim_end_matches([')', '}']).trim();
+        let all_toks = shell_tokens(clean_seg);
+        let kw = all_toks.iter().take_while(|t| {
+            matches!(t.as_str(), "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "done" | "fi")
+        }).count();
+        if matches!(all_toks.get(kw).map(String::as_str), Some("for" | "select")) { continue; }
+        let toks = &all_toks[kw..];
+        let idx = skip_wrappers(toks);
+        let Some(first) = toks.get(idx) else { continue };
+        if is_aice_bin_token(first) { return true; }
+        let bin = first.rsplit('/').next().unwrap_or(first);
+        if matches!(bin, "sh" | "bash" | "zsh" | "dash") {
+            if let Some(inner) = find_dash_c_arg(&toks[idx + 1..]) && has_aice_cli_in(inner, depth + 1, true) {
+                return true;
+            }
+        } else if bin == "eval" {
+            let inner = toks[idx + 1..].join(" ");
+            if !inner.trim().is_empty() && has_aice_cli_in(&inner, depth + 1, true) { return true; }
+        }
+    }
+    false
+}
+
 fn find_aice_subcommand(args: &[String]) -> Option<&str> {
     let mut i = 0usize;
     while i < args.len() {
         let a = args[i].as_str();
+        let fd_rest = a.trim_start_matches(|c: char| c.is_ascii_digit());
         if a == "--" { return args.get(i + 1).map(String::as_str); }
-        if matches!(a, "-C" | "--cwd" | "-p" | "--project") { i += 2; continue; }
-        if a.starts_with('-') { i += 1; continue; }
+        if matches!(a, "-C" | "--cwd" | "-p" | "--project") || matches!(fd_rest, ">" | ">>" | "<" | "<>" | "&>" | "&>>") { i += 2; continue; }
+        if a.starts_with('-') || fd_rest.starts_with(['>', '<']) { i += 1; continue; }
         return Some(a);
     }
     None

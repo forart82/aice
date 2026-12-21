@@ -224,15 +224,31 @@ pub(crate) fn has_unexpanded_cmd_tokens(
         || env_assigns.iter().any(|e| has_shell_var_or_cmd_syntax(e))
 }
 
+pub(crate) fn strip_leading_control_kw(mut s: &str) -> &str {
+    loop {
+        let t = s.trim_start();
+        let end = t.find(char::is_whitespace).unwrap_or(t.len());
+        if crate::hook_rt_tokens::SHELL_CONTROL_KWS.contains(&&t[..end]) {
+            s = &t[end..];
+        } else {
+            return t;
+        }
+    }
+}
+
 pub(crate) fn has_shell_control_loop(chains: &[(String, Vec<(bool, String)>)]) -> bool {
     chains.iter().any(|(_, segs)| {
         segs.iter().any(|(_, raw)| {
-            let first = crate::hook_rt_tokens::parse_redirs_and_tokens(&unwrap_group(raw)).cmd;
+            let unwrapped = unwrap_group(raw);
+            let raw_first = crate::hook_rt_tokens::shlex_split(&unwrapped)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
             matches!(
-                first.as_str(),
+                raw_first.as_str(),
                 "for" | "while" | "until" | "select" | "do" | "done" | "case" | "esac"
-                    | "if" | "then" | "elif" | "else" | "fi" | "xargs"
-            )
+                    | "if" | "then" | "elif" | "else" | "fi" | "!" | "xargs"
+            ) || crate::hook_rt_tokens::parse_redirs_and_tokens(&unwrapped).cmd == "xargs"
         })
     })
 }

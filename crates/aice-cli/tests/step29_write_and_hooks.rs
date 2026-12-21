@@ -661,10 +661,18 @@ fn s29_bug5_hook_never_literalizes_shell_variables_or_loops_while_preserving_gua
         assert_eq!(agy_overwrite(&res), Some(expected), "static read must still rewrite `{cmd}`");
     }
 
-    // 3. Hostile negative controls: governed shell WRITES inside loops MUST STILL BE DENIED!
+    // 3. Hostile negative controls: governed shell WRITES inside loops/conditions MUST STILL BE DENIED!
     for bad_write in [
         "for f in src/a.rs; do\n  sed -i 's/1/2/' \"$f\"\ndone",
+        "for f in src/*.rs; do sed -i \"s/1/2/\" \"$f\"; done",
         "for f in src/a.rs; do echo hacked > src/a.rs; done",
+        "if true; then echo hi > src/a.rs; fi",
+        "if true; then sed -i \"s/1/2/\" src/a.rs; fi",
+        "if false; then echo ok; else sed -i \"s/1/2/\" src/a.rs; fi",
+        "if false; then echo ok; elif sed -i \"s/1/2/\" src/a.rs; then echo ok; fi",
+        "if sed -i \"s/1/2/\" src/a.rs; then echo ok; fi",
+        "for f in src/*.rs; do (sed -i \"s/1/2/\" \"$f\"); done",
+        "! sed -i \"s/1/2/\" src/a.rs",
         "echo hacked > \"${FILE}\"",
     ] {
         let res = ws.run_hook(bad_write);
@@ -672,6 +680,23 @@ fn s29_bug5_hook_never_literalizes_shell_variables_or_loops_while_preserving_gua
             agy_decision(&res),
             Some("deny"),
             "governed shell write MUST STILL BE DENIED for `{bad_write}`: {res:?}"
+        );
+    }
+
+    // 4. Single-line read-only loops/conditions/negations MUST pass through cleanly (NOT rewritten!)
+    for ro_ctrl in [
+        "for f in src/*.rs; do grep \"foo\" \"$f\"; done",
+        "if true; then cat src/a.rs; fi",
+        "if true; then bash -c 'cat src/a.rs'; fi",
+        "! cat src/a.rs",
+    ] {
+        let res = ws.run_hook(ro_ctrl);
+        assert_eq!(agy_decision(&res), Some("allow"), "read-only control flow must allow `{ro_ctrl}`: {res:?}");
+        assert_eq!(
+            agy_overwrite(&res),
+            None,
+            "read-only control flow must NOT rewrite `{ro_ctrl}`, got: {:?}",
+            agy_overwrite(&res)
         );
     }
 }

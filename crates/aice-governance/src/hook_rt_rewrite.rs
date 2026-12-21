@@ -9,7 +9,8 @@ use crate::hook_rt_rewrite_helpers::{
     check_substitutions, format_subshell_rewrite, has_chain_ops, try_fuse_cat_pipe,
 };
 use crate::hook_rt_shell::{
-    extract_subshell_c, has_shell_control_loop, split_shell_chains, strip_heredocs, unwrap_group,
+    extract_subshell_c, has_shell_control_loop, split_shell_chains, strip_heredocs,
+    strip_leading_control_kw, unwrap_group,
 };
 use crate::hook_rt_subagent::is_subagent_no_aice;
 use crate::hook_rt_tokens::parse_redirs_and_tokens;
@@ -84,8 +85,9 @@ pub(crate) fn analyze_shell_text(
         for (idx, (is_piped, raw_seg)) in pipe_segs.iter().enumerate() {
             let downstream: Vec<String> = pipe_segs[idx + 1..].iter().map(|(_, s)| s.clone()).collect();
             let raw_trim = raw_seg.trim();
-            let inner = unwrap_group(raw_seg);
-            if inner != raw_trim && [";", "\n", "&&", "||", "|"].iter().any(|op| inner.contains(op)) {
+            let kw_trimmed = strip_leading_control_kw(raw_trim);
+            let inner = unwrap_group(kw_trimmed);
+            if inner != kw_trimmed && [";", "\n", "&&", "||", "|"].iter().any(|op| inner.contains(op)) {
                 match analyze_shell_text(&inner, &cur_dir, cwd_root, cwd_enabled, payload, is_agy, env) {
                     act @ ShellAction::Deny { .. } | act @ ShellAction::Fallback { reason: "subagent_no_aice", .. } => return act,
                     ShellAction::Fallback { root, target, reason } => {
@@ -95,7 +97,7 @@ pub(crate) fn analyze_shell_text(
                         pipe_out.push(raw_trim.to_string());
                     }
                     ShellAction::Rewrite { root, target, rewritten, .. } => {
-                        if has_safe_downstream(&downstream) {
+                        if !in_control_loop && has_safe_downstream(&downstream) {
                             let wrapped = if rewritten.contains("cd ") || n_chains > 1 { format!("({rewritten})") } else { rewritten };
                             pipe_out.push(wrapped);
                             any_rewritten = true;
@@ -130,7 +132,7 @@ pub(crate) fn analyze_shell_text(
                         pipe_out.push(raw_trim.to_string());
                     }
                     ShellAction::Rewrite { root, target, rewritten, .. } => {
-                        if !has_stdout_write_redir(&p.write_pairs) && has_safe_downstream(&downstream) {
+                        if !in_control_loop && !has_stdout_write_redir(&p.write_pairs) && has_safe_downstream(&downstream) {
                             pipe_out.push(format_subshell_rewrite(rewritten, &p.env_assigns, &p.write_pairs));
                             any_rewritten = true;
                             gov_hits.push(GovHit { root, mode: AiceSurfaceMode::Cli, target, cmd: p.cmd, kind: "rewrite" });

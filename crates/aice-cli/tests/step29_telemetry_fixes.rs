@@ -81,6 +81,72 @@ fn step29_03_zero_aice_session_gate_eliminates_all_generic_false_positives() {
 }
 
 #[test]
+fn step29_03_zero_aice_cmd_position_gate_rejects_substrings_and_accepts_real_bins() {
+    let run_single = |tag: &str, cmd_json_escaped: &str| {
+        let dir = fresh_dir(tag);
+        let tr = dir.join("tr");
+        fs::create_dir_all(&tr).unwrap();
+        fs::write(dir.join("gains.jsonl"), "").unwrap();
+        fs::write(dir.join("errors.jsonl"), "").unwrap();
+        fs::write(dir.join("routing.jsonl"), "").unwrap();
+        let sess = format!(
+            concat!(
+                "{{\"type\":\"USER_INPUT\",\"content\":\"Active Workspaces:\\n- /home/u/third_party\"}}\n",
+                "{{\"type\":\"PLANNER_RESPONSE\",\"step_index\":1,\"created_at\":\"2026-12-21T14:00:00Z\",\"input_tokens\":1000,\"cache_read_tokens\":1000,\"tool_calls\":[{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"\\\"{cmd}\\\"\"}}}}]}}\n",
+                "{{\"type\":\"GENERIC\",\"step_index\":2,\"status\":\"DONE\",\"exit_code\":0,\"created_at\":\"2026-12-21T14:00:01Z\",\"content\":\"ok\"}}\n",
+                "{{\"type\":\"PLANNER_RESPONSE\",\"step_index\":3,\"created_at\":\"2026-12-21T14:00:02Z\",\"input_tokens\":12000,\"cache_read_tokens\":1000,\"output_tokens\":200,\"tool_calls\":[{{\"name\":\"read_file\",\"args\":{{\"Path\":\"/home/u/third_party/main.py\"}}}}]}}\n",
+                "{{\"type\":\"PLANNER_RESPONSE\",\"step_index\":4,\"created_at\":\"2026-12-21T14:00:03Z\",\"input_tokens\":500,\"cache_read_tokens\":5000,\"tool_calls\":[{{\"name\":\"read_file\",\"args\":{{\"Path\":\"/home/u/third_party/main.py\"}}}}]}}\n",
+                "{{\"type\":\"PLANNER_RESPONSE\",\"step_index\":5,\"created_at\":\"2026-12-21T14:00:04Z\",\"input_tokens\":500,\"cache_read_tokens\":5000,\"tool_calls\":[{{\"name\":\"read_file\",\"args\":{{\"Path\":\"/home/u/third_party/other.py\"}}}}]}}\n",
+            ),
+            cmd = cmd_json_escaped
+        );
+        fs::write(tr.join("sess.jsonl"), sess).unwrap();
+        let mut cache = CentralTelemetryCache::default();
+        let snap = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
+        let list = query_problems(&snap, &ProblemFilter { hide_ephemeral: false, ..Default::default() });
+        let prob_cats: Vec<String> = list.problems.iter().map(|p| p.category.clone()).collect();
+        let anomaly_count = snap.anomalies.len();
+        let _ = fs::remove_dir_all(&dir);
+        (prob_cats, anomaly_count)
+    };
+
+    // Hostile non-AICE commands that merely mention "aice " in paths, quotes, or probes MUST stay 0-AICE!
+    let non_aice_cmds = [
+        ("git_path", r#"git -C /home/forart/dev/aice log --oneline -n 5"#),
+        ("py_print", r#"python3 -c 'print(\"aice read\")'"#),
+        ("echo_splice", r#"echo \"aice splice\""#),
+        ("cd_aice_dir", r#"cd /home/forart/dev/aice && git status"#),
+        ("which_aice", r#"which aice"#),
+        ("cmd_v_aice", r#"command -v aice"#),
+        ("env_val_only", r#"AICE_BIN=/home/forart/.local/bin/aice echo hi"#),
+    ];
+    for (tag, cmd) in non_aice_cmds {
+        let (probs, anom) = run_single(&format!("neg_{tag}"), cmd);
+        assert!(
+            probs.is_empty() && anom == 0,
+            "non-AICE cmd `{cmd}` must have session_has_aice_activity==false, got probs={probs:?}, anomalies={anom}"
+        );
+    }
+
+    // Genuine command-position AICE CLI invocations MUST flip session_has_aice_activity == true!
+    let real_aice_cmds = [
+        ("bare_read", r#"aice read src/a.rs"#),
+        ("abs_splice", r#"/home/forart/.local/bin/aice splice"#),
+        ("env_search", r#"AICE_BIN=x aice search foo"#),
+        ("wrap_ver", r#"env FOO=1 timeout 10 /home/forart/.local/bin/aice --version"#),
+        ("chain_help", r#"cd /tmp && aice --help"#),
+    ];
+    for (tag, cmd) in real_aice_cmds {
+        let (probs, anom) = run_single(&format!("pos_{tag}"), cmd);
+        assert!(
+            probs.iter().any(|c| c == "uncached_input_spike")
+                && probs.iter().any(|c| c == "consecutive_read_streak"),
+            "real AICE cmd `{cmd}` must have session_has_aice_activity==true, got probs={probs:?}, anomalies={anom}"
+        );
+    }
+}
+
+#[test]
 fn step29_03_detector_false_positive_precision_guards() {
     let dir = fresh_dir("fp_guards");
     let tr = dir.join("tr");
@@ -675,7 +741,7 @@ fn step29_03_live_copied_telemetry_perf_and_sanity_smoke() {
         );
     }
 
-    // get_project_detail must complete in < 25ms (vs old 485-784ms!)
+    // get_project_detail must complete in < 25ms release / < 150ms debug (vs old 485-784ms!)
     if let Some(first_proj) = list.projects.first() {
         let t0 = Instant::now();
         let det = get_project_detail(&snap, &first_proj.project_root).expect("project detail");
@@ -688,9 +754,13 @@ fn step29_03_live_copied_telemetry_perf_and_sanity_smoke() {
             snap.history_coverage.total_routing_rows,
         );
         assert!(!det.overview.project_root.is_empty());
+        #[cfg(not(debug_assertions))]
+        let max_ms: u64 = 25;
+        #[cfg(debug_assertions)]
+        let max_ms: u64 = 150;
         assert!(
-            elapsed < Duration::from_millis(25),
-            "live copied get_project_detail must be < 25ms, took {elapsed:?}"
+            elapsed < Duration::from_millis(max_ms),
+            "live copied get_project_detail must be < {max_ms}ms, took {elapsed:?}"
         );
     }
 
