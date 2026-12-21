@@ -8,6 +8,7 @@ use crate::economics_reconcile::{
 pub(crate) use crate::economics_reconcile::{
     RepeatReadTracker, calc_pct, compute_rule_break_even_metrics,
 };
+pub use crate::economics_dist::{HonestDistributionStats, compute_honest_distribution};
 pub use crate::economics_reconcile::CommandHonestBucket;
 use crate::economics_turns::compute_turn_economics;
 use crate::error_log::TelemetryErrorEvent;
@@ -51,6 +52,7 @@ pub struct ProjectSystemicEconomics {
     pub estimated_turns_saved: isize,
     pub single_call_token_overhead_cl100k: usize,
     pub turn_efficiency_verdict: &'static str,
+    pub honest_distribution: HonestDistributionStats,
 }
 
 pub fn compute_project_systemic_economics(
@@ -290,5 +292,6 @@ pub fn compute_project_systemic_economics(
         estimated_turns_saved: turn_econ.estimated_turns_saved,
         single_call_token_overhead_cl100k: turn_econ.single_call_token_overhead_cl100k,
         turn_efficiency_verdict: turn_econ.turn_efficiency_verdict,
+        honest_distribution: compute_honest_distribution(events),
     }
 }

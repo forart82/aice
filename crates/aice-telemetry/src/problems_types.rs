@@ -1,5 +1,9 @@
 use std::str::FromStr;
 
+pub use crate::system_health::{
+    ConversationDbStatus, HistoryCoverage, SystemHealthWarningItem, SystemHealthWarnings,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ProblemStatus {
     Open,
@@ -190,6 +194,9 @@ pub struct ProblemDetail {
     pub summary: ProblemSummary,
     pub recent_occurrences: Vec<ProblemOccurrence>,
     pub total_occurrences: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub has_more: bool,
     pub affected_files: Vec<AffectedFileCount>,
 }
 
@@ -232,6 +239,8 @@ pub struct ProblemsListResponse {
     pub projects: Vec<ProjectOverview>,
     pub facets: ProblemsFacets,
     pub problems: Vec<ProblemSummary>,
+    pub history_coverage: HistoryCoverage,
+    pub system_health: SystemHealthWarnings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

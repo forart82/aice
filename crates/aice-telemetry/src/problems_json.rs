@@ -30,32 +30,20 @@ fn push_str_array(items: &[String], out: &mut String) {
 }
 
 fn push_opt_str(val: Option<&str>, out: &mut String) {
-    match val {
-        Some(s) => escape_json_str(s, out),
-        None => out.push_str("null"),
-    }
+    match val { Some(s) => escape_json_str(s, out), None => out.push_str("null") }
 }
 
 fn push_opt_u64(val: Option<u64>, out: &mut String) {
-    match val {
-        Some(v) => { let _ = write!(out, "{v}"); }
-        None => out.push_str("null"),
-    }
+    match val { Some(v) => { let _ = write!(out, "{v}"); } None => out.push_str("null") }
 }
 
 pub(crate) fn write_problem_summary(s: &ProblemSummary, out: &mut String) {
-    out.push_str("{\"id\":");
-    escape_json_str(&s.id, out);
-    out.push_str(",\"fingerprint\":");
-    escape_json_str(&s.fingerprint, out);
-    out.push_str(",\"title\":");
-    escape_json_str(&s.title, out);
-    out.push_str(",\"category\":");
-    escape_json_str(&s.category, out);
-    out.push_str(",\"kind\":");
-    escape_json_str(s.kind.as_str(), out);
-    out.push_str(",\"status\":");
-    escape_json_str(s.status.as_str(), out);
+    out.push_str("{\"id\":"); escape_json_str(&s.id, out);
+    out.push_str(",\"fingerprint\":"); escape_json_str(&s.fingerprint, out);
+    out.push_str(",\"title\":"); escape_json_str(&s.title, out);
+    out.push_str(",\"category\":"); escape_json_str(&s.category, out);
+    out.push_str(",\"kind\":"); escape_json_str(s.kind.as_str(), out);
+    out.push_str(",\"status\":"); escape_json_str(s.status.as_str(), out);
     let _ = write!(
         out,
         ",\"regressed\":{},\"regressionCount\":{},\"occurrences\":{},\"extraTurnsEst\":{},\"wastedTokens\":{},\"firstSeenMs\":{},\"lastSeenMs\":{},\"projects\":",
@@ -131,7 +119,11 @@ pub fn problems_list_to_json(r: &ProblemsListResponse) -> String {
         if i > 0 { out.push(','); }
         write_problem_summary(p, &mut out);
     }
-    out.push_str("]}");
+    out.push_str("],\"historyCoverage\":");
+    crate::system_health::write_history_coverage_json(&r.history_coverage, &mut out);
+    out.push_str(",\"systemHealth\":");
+    crate::system_health::write_system_health_json(&r.system_health, &mut out);
+    out.push('}');
     out
 }
 
@@ -182,7 +174,11 @@ pub fn problem_detail_to_json(d: &ProblemDetail) -> String {
         if i > 0 { out.push(','); }
         write_occurrence(o, &mut out);
     }
-    let _ = write!(out, "],\"totalOccurrences\":{},\"affectedFiles\":[", d.total_occurrences);
+    let _ = write!(
+        out,
+        "],\"totalOccurrences\":{},\"offset\":{},\"limit\":{},\"hasMore\":{},\"affectedFiles\":[",
+        d.total_occurrences, d.offset, d.limit, d.has_more
+    );
     for (i, f) in d.affected_files.iter().enumerate() {
         if i > 0 { out.push(','); }
         out.push_str("{\"file\":");
@@ -262,6 +258,12 @@ pub fn build_central_stats_json(snapshot: &CentralTelemetrySnapshot, hide_epheme
     let active_gain = if hide_ephemeral { &snapshot.gain_report_clean } else { &snapshot.gain_report };
     let mut out = String::from("{\"globalGain\":");
     out.push_str(gain_report_to_json(active_gain).trim());
+    out.push_str(",\"honestDistribution\":");
+    crate::economics_dist::write_honest_distribution(&active_gain.economics.honest_distribution, "", &mut out);
+    out.push_str(",\"historyCoverage\":");
+    crate::system_health::write_history_coverage_json(&snapshot.history_coverage, &mut out);
+    out.push_str(",\"systemHealth\":");
+    crate::system_health::write_system_health_json(&snapshot.system_health, &mut out);
     out.push_str(",\"routing\":");
     write_routing_stats(&active_gain.routing_stats, "", &mut out);
     out.push_str(",\"problemCounts\":");

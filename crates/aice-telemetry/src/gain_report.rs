@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -5,9 +6,12 @@ use crate::economics::{
     RepeatReadTracker, calc_pct, compute_project_systemic_economics, compute_rule_break_even_metrics,
 };
 use crate::env::{
-    is_explicit_project_path_query, resolve_gains_path_with, resolve_project_filter_target, std_env,
+    is_ephemeral_path, is_explicit_project_path_query, resolve_gains_path_with,
+    resolve_project_filter_target, std_env,
 };
-use crate::error_log::load_non_benign_errors_by_project;
+use crate::error_log::{
+    TelemetryErrorEvent, is_benign_non_error_message, load_non_benign_errors_by_project,
+};
 use crate::gain_buckets::{
     accumulate_lang, accumulate_op, build_project_detail, finalize_lang, finalize_op,
     get_errors_for_project, get_routing_for_project, summarize_project,
@@ -48,8 +52,9 @@ pub fn matches_project_filter(ev: &TelemetryEvent, filter: &str, cwd: &Path) -> 
 
 pub fn build_gain_report(query: &GainQuery) -> FullGainReport {
     let mut report = build_gain_report_core(query);
-    let include_default_tr = !crate::env::has_telemetry_override_with(query.telemetry_path.as_deref(), &std_env)
-        || std_env("AICE_TRANSCRIPTS_DIR").is_some();
+    let include_default_tr =
+        !crate::env::has_telemetry_override_with(query.telemetry_path.as_deref(), &std_env)
+            || std_env("AICE_TRANSCRIPTS_DIR").is_some();
     let (counts, top) = crate::problems::summarize_problems_for_cli(
         query.telemetry_path.as_deref(),
         None,
@@ -68,59 +73,85 @@ pub fn build_gain_report(query: &GainQuery) -> FullGainReport {
 
 pub(crate) fn build_gain_report_core(query: &GainQuery) -> FullGainReport {
     let ledger_path = resolve_gains_path_with(query.telemetry_path.as_deref(), &std_env);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let project_filter = query
-        .project
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let effective_drop_ephemeral = query.drop_ephemeral && project_filter.is_none();
+    let project_filter = query.project.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let drop_eph = query.drop_ephemeral && project_filter.is_none();
+    let events = load_telemetry_events(&ledger_path, drop_eph);
+    let errors: Vec<TelemetryErrorEvent> = load_non_benign_errors_by_project(&ledger_path, drop_eph)
+        .into_values()
+        .flatten()
+        .collect();
+    let routing = load_routing_events_for_ledger(&ledger_path, drop_eph);
+    build_gain_report_from_slices(ledger_path, query, &events, &errors, &routing)
+}
 
-    let mut events = load_telemetry_events(&ledger_path, effective_drop_ephemeral);
-    if query.unique {
-        let mut seen = BTreeSet::new();
-        events.retain(|ev| ev.content_hash.is_empty() || seen.insert(ev.content_hash.clone()));
+pub fn build_gain_report_from_slices(
+    ledger_path: PathBuf,
+    query: &GainQuery,
+    events_in: &[TelemetryEvent],
+    errors_in: &[TelemetryErrorEvent],
+    routing_in: &[RoutingEvent],
+) -> FullGainReport {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let project_filter = query.project.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let drop_eph = query.drop_ephemeral && project_filter.is_none();
+
+    let mut errors_by_root: BTreeMap<String, Vec<TelemetryErrorEvent>> = BTreeMap::new();
+    for e in errors_in {
+        if is_benign_non_error_message(&e.error_message) {
+            continue;
+        }
+        if drop_eph && !e.project_root.is_empty() && is_ephemeral_path(Path::new(&e.project_root)) {
+            continue;
+        }
+        let key = if e.project_root.is_empty() { "<unknown>".into() } else { e.project_root.clone() };
+        errors_by_root.entry(key).or_default().push(e.clone());
     }
-    let errors_by_root = load_non_benign_errors_by_project(&ledger_path, effective_drop_ephemeral);
-    let mut routing_events = load_routing_events_for_ledger(&ledger_path, effective_drop_ephemeral);
+
+    let mut filtered_cow: Cow<'_, [TelemetryEvent]> =
+        if !drop_eph && !query.unique && project_filter.is_none() {
+            Cow::Borrowed(events_in)
+        } else {
+            let mut seen_hashes = BTreeSet::new();
+            let mut vec = Vec::with_capacity(events_in.len());
+            for ev in events_in {
+                if drop_eph && !ev.project_root.is_empty() && is_ephemeral_path(Path::new(&ev.project_root)) {
+                    continue;
+                }
+                if query.unique && !ev.content_hash.is_empty() && !seen_hashes.insert(ev.content_hash.clone()) {
+                    continue;
+                }
+                vec.push(ev.clone());
+            }
+            Cow::Owned(vec)
+        };
+    let mut routing_cow: Cow<'_, [RoutingEvent]> = if !drop_eph && project_filter.is_none() {
+        Cow::Borrowed(routing_in)
+    } else {
+        Cow::Owned(
+            routing_in
+                .iter()
+                .filter(|r| !(drop_eph && !r.project_root.is_empty() && is_ephemeral_path(Path::new(&r.project_root))))
+                .cloned()
+                .collect(),
+        )
+    };
 
     let disambig = project_filter.and_then(|filter| {
-        let ev_iter = events
-            .iter()
-            .map(|e| (e.project_root.as_str(), e.project_name.as_str(), e.timestamp_ms));
-        let err_iter = errors_by_root.iter().flat_map(|(r, list)| {
-            list.iter()
-                .map(move |e| (r.as_str(), e.project_name.as_str(), e.timestamp_ms))
-        });
-        let r_iter = routing_events
-            .iter()
-            .map(|r| (r.project_root.as_str(), r.project_name.as_str(), r.timestamp_ms));
+        let ev_iter = filtered_cow.iter().map(|e| (e.project_root.as_str(), e.project_name.as_str(), e.timestamp_ms));
+        let err_iter = errors_by_root.iter().flat_map(|(r, list)| list.iter().map(move |e| (r.as_str(), e.project_name.as_str(), e.timestamp_ms)));
+        let r_iter = routing_cow.iter().map(|r| (r.project_root.as_str(), r.project_name.as_str(), r.timestamp_ms));
         disambiguate_bare_project_filter(filter, &cwd, ev_iter.chain(err_iter).chain(r_iter))
     });
 
     if let Some(filter) = project_filter {
-        events.retain(|ev| {
-            matches_project_with_disambiguated(
-                &ev.project_root,
-                &ev.project_name,
-                filter,
-                &cwd,
-                disambig.as_deref(),
-            )
-        });
-        routing_events.retain(|rev| {
-            matches_project_with_disambiguated(
-                &rev.project_root,
-                &rev.project_name,
-                filter,
-                &cwd,
-                disambig.as_deref(),
-            )
-        });
+        filtered_cow.to_mut().retain(|ev| matches_project_with_disambiguated(&ev.project_root, &ev.project_name, filter, &cwd, disambig.as_deref()));
+        routing_cow.to_mut().retain(|rev| matches_project_with_disambiguated(&rev.project_root, &rev.project_name, filter, &cwd, disambig.as_deref()));
     }
+    let filtered_events: &[TelemetryEvent] = filtered_cow.as_ref();
+    let routing_events: &[RoutingEvent] = routing_cow.as_ref();
 
     let mut proj_events: BTreeMap<String, Vec<TelemetryEvent>> = BTreeMap::new();
-    for ev in &events {
+    for ev in filtered_events {
         let key = if ev.project_root.is_empty() { "<unknown>".into() } else { normalize_root(&ev.project_root) };
         let target_key = find_covered_root_key(&proj_events, &key, &ev.project_name, |e| &e.project_name)
             .map(str::to_string)
@@ -139,7 +170,7 @@ pub(crate) fn build_gain_report_core(query: &GainQuery) -> FullGainReport {
         }
     }
     let mut routing_by_root: BTreeMap<String, Vec<RoutingEvent>> = BTreeMap::new();
-    for rev in &routing_events {
+    for rev in routing_events {
         let raw_key = if rev.project_root.is_empty() { "<unknown>".into() } else { normalize_root(&rev.project_root) };
         if find_covered_root_key(&proj_events, &raw_key, &rev.project_name, |e| &e.project_name).is_none() {
             proj_events.entry(raw_key.clone()).or_default();
@@ -148,23 +179,13 @@ pub(crate) fn build_gain_report_core(query: &GainQuery) -> FullGainReport {
     }
 
     let mut all_errors = Vec::new();
-    let mut projects = Vec::new();
+    let mut projects = Vec::with_capacity(proj_events.len());
     for (root, pevs) in &proj_events {
         let pname = pevs
             .first()
             .map(|e| e.project_name.as_str())
-            .or_else(|| {
-                errors_by_root
-                    .get(root)
-                    .and_then(|es| es.first())
-                    .map(|e| e.project_name.as_str())
-            })
-            .or_else(|| {
-                routing_by_root
-                    .get(root)
-                    .and_then(|rs| rs.first())
-                    .map(|r| r.project_name.as_str())
-            })
+            .or_else(|| errors_by_root.get(root).and_then(|es| es.first()).map(|e| e.project_name.as_str()))
+            .or_else(|| routing_by_root.get(root).and_then(|rs| rs.first()).map(|r| r.project_name.as_str()))
             .or_else(|| Path::new(root).file_name().and_then(|s| s.to_str()))
             .filter(|s| !s.is_empty())
             .unwrap_or("root");
@@ -173,11 +194,7 @@ pub(crate) fn build_gain_report_core(query: &GainQuery) -> FullGainReport {
         all_errors.extend(perrs.iter().cloned());
         projects.push(summarize_project(root, pname, pevs, &perrs, &prouting));
     }
-    projects.sort_by(|a, b| {
-        b.economics
-            .realistic_saved_cl100k
-            .cmp(&a.economics.realistic_saved_cl100k)
-    });
+    projects.sort_by_key(|b| std::cmp::Reverse(b.economics.realistic_saved_cl100k));
 
     let (mut read_ops, mut write_ops, mut overhead_ops, mut repeat_reads) = (0, 0, 0, 0);
     let (mut nat_c, mut aice_c, mut sav_c) = (0usize, 0usize, 0isize);
@@ -188,47 +205,25 @@ pub(crate) fn build_gain_report_core(query: &GainQuery) -> FullGainReport {
     let mut lang_map: BTreeMap<String, LanguageBucket> = BTreeMap::new();
     let mut tracker = RepeatReadTracker::default();
 
-    for ev in &events {
-        if tracker.check_and_advance(ev) {
-            repeat_reads += 1;
-        }
-        if ev.is_write {
-            write_ops += 1;
-        } else {
-            read_ops += 1;
-        }
-        if ev.realistic_saved() <= 0 {
-            overhead_ops += 1;
-        }
-        nat_c += ev.native_chars;
-        aice_c += ev.aice_chars;
-        sav_c += ev.saved_chars;
-        nat_1 += ev.native_cl100k;
-        aice_1 += ev.aice_cl100k;
-        sav_1 += ev.saved_cl100k;
-        nat_2 += ev.native_o200k;
-        aice_2 += ev.aice_o200k;
-        sav_2 += ev.saved_o200k;
+    for ev in filtered_events {
+        if tracker.check_and_advance(ev) { repeat_reads += 1; }
+        if ev.is_write { write_ops += 1; } else { read_ops += 1; }
+        if ev.realistic_saved() <= 0 { overhead_ops += 1; }
+        nat_c += ev.native_chars; aice_c += ev.aice_chars; sav_c += ev.saved_chars;
+        nat_1 += ev.native_cl100k; aice_1 += ev.aice_cl100k; sav_1 += ev.saved_cl100k;
+        nat_2 += ev.native_o200k; aice_2 += ev.aice_o200k; sav_2 += ev.saved_o200k;
         trivia_sum += ev.preserved_trivia_tokens;
         accumulate_op(&mut op_map, ev);
         accumulate_lang(&mut lang_map, ev);
     }
 
-    let economics = compute_project_systemic_economics(&events, &all_errors);
-    let routing_stats = compute_routing_stats(&events, &routing_events);
+    let economics = compute_project_systemic_economics(filtered_events, &all_errors);
+    let routing_stats = compute_routing_stats(filtered_events, routing_events);
     let rbe = compute_rule_break_even_metrics(economics.realistic_saved_cl100k);
     let mut by_operation: Vec<OperationBucket> = op_map.into_values().map(finalize_op).collect();
-    by_operation.sort_by(|a, b| {
-        b.realistic_saved_cl100k
-            .cmp(&a.realistic_saved_cl100k)
-            .then(b.calls.cmp(&a.calls))
-    });
+    by_operation.sort_by(|a, b| b.realistic_saved_cl100k.cmp(&a.realistic_saved_cl100k).then(b.calls.cmp(&a.calls)));
     let mut by_language: Vec<LanguageBucket> = lang_map.into_values().map(finalize_lang).collect();
-    by_language.sort_by(|a, b| {
-        b.realistic_saved_cl100k
-            .cmp(&a.realistic_saved_cl100k)
-            .then(b.calls.cmp(&a.calls))
-    });
+    by_language.sort_by(|a, b| b.realistic_saved_cl100k.cmp(&a.realistic_saved_cl100k).then(b.calls.cmp(&a.calls)));
 
     let project_detail = project_filter.and_then(|raw_filter| {
         if let Some(first) = projects.first() {
@@ -239,11 +234,7 @@ pub(crate) fn build_gain_report_core(query: &GainQuery) -> FullGainReport {
         } else if is_explicit_project_path_query(raw_filter) || cwd.join(raw_filter).is_dir() {
             let resolved_root = resolve_project_filter_target(Some(raw_filter), &cwd);
             let root_str = resolved_root.display().to_string();
-            let pname = resolved_root
-                .file_name()
-                .and_then(|s| s.to_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("root");
+            let pname = resolved_root.file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("root");
             let perrs = get_errors_for_project(&errors_by_root, &root_str, pname);
             let prouting = get_routing_for_project(&routing_by_root, &root_str);
             Some(build_project_detail(&root_str, &[], &perrs, &prouting))
@@ -253,43 +244,18 @@ pub(crate) fn build_gain_report_core(query: &GainQuery) -> FullGainReport {
     });
 
     FullGainReport {
-        telemetry_path: ledger_path,
-        unique: query.unique,
-        total_operations: events.len(),
-        read_operations: read_ops,
-        write_operations: write_ops,
-        overhead_operations: overhead_ops,
-        repeat_read_calls: repeat_reads,
-        native_chars: nat_c,
-        aice_chars: aice_c,
-        saved_chars: sav_c,
-        char_savings_pct: calc_pct(sav_c, nat_c),
-        native_cl100k: nat_1,
-        aice_cl100k: aice_1,
-        saved_cl100k: sav_1,
-        cl100k_savings_pct: calc_pct(sav_1, nat_1),
-        native_o200k: nat_2,
-        aice_o200k: aice_2,
-        saved_o200k: sav_2,
-        o200k_savings_pct: calc_pct(sav_2, nat_2),
-        rule_budget_cl100k: rbe.rule_budget_cl100k,
-        net_after_rule_budget_cl100k: rbe.net_after_rule_budget_cl100k,
-        rule_break_even_multiple: rbe.rule_break_even_multiple,
-        rule_break_even_reached: rbe.rule_break_even_reached,
+        telemetry_path: ledger_path, unique: query.unique,
+        total_operations: filtered_events.len(), read_operations: read_ops, write_operations: write_ops,
+        overhead_operations: overhead_ops, repeat_read_calls: repeat_reads,
+        native_chars: nat_c, aice_chars: aice_c, saved_chars: sav_c, char_savings_pct: calc_pct(sav_c, nat_c),
+        native_cl100k: nat_1, aice_cl100k: aice_1, saved_cl100k: sav_1, cl100k_savings_pct: calc_pct(sav_1, nat_1),
+        native_o200k: nat_2, aice_o200k: aice_2, saved_o200k: sav_2, o200k_savings_pct: calc_pct(sav_2, nat_2),
+        rule_budget_cl100k: rbe.rule_budget_cl100k, net_after_rule_budget_cl100k: rbe.net_after_rule_budget_cl100k,
+        rule_break_even_multiple: rbe.rule_break_even_multiple, rule_break_even_reached: rbe.rule_break_even_reached,
         total_realistic_native_cl100k: economics.realistic_native_cl100k,
         total_realistic_saved_cl100k: economics.realistic_saved_cl100k,
-        realistic_saved_cl100k_pct: calc_pct(
-            economics.realistic_saved_cl100k,
-            economics.realistic_native_cl100k,
-        ),
-        total_preserved_trivia_tokens: trivia_sum,
-        economics,
-        routing_stats,
-        by_operation,
-        by_language,
-        projects,
-        project_detail,
-        problem_counts: Default::default(),
-        top_problems: Vec::new(),
+        realistic_saved_cl100k_pct: calc_pct(economics.realistic_saved_cl100k, economics.realistic_native_cl100k),
+        total_preserved_trivia_tokens: trivia_sum, economics, routing_stats, by_operation, by_language,
+        projects, project_detail, problem_counts: Default::default(), top_problems: Vec::new(),
     }
 }

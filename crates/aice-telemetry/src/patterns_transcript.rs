@@ -22,6 +22,7 @@ const CACHE_HIT_DROP_PCT: f64 = 75.0;
 pub(crate) struct CachedTranscriptPatterns {
     pub mtime_ns: u128,
     pub byte_len: u64,
+    pub project_root: String,
     pub events: Vec<RawProblemEvent>,
     pub anomaly_candidate: Option<(SessionAnomaly, u64)>,
 }
@@ -63,16 +64,45 @@ pub(crate) fn parse_transcript_patterns(
     if project_root.is_empty() { project_root = infer_project_root(&records); }
     let project_name = Path::new(&project_root).file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("root").to_string();
     let (events, anomaly_candidate) = analyze_records(&records, &session_id, &project_root, &project_name, (mtime_ns / 1_000_000) as u64);
-    Some(CachedTranscriptPatterns { mtime_ns, byte_len, events, anomaly_candidate })
+    Some(CachedTranscriptPatterns { mtime_ns, byte_len, project_root, events, anomaly_candidate })
 }
 
 fn infer_project_root(records: &[TranscriptRecordLite]) -> String {
     for r in records {
         for cand in &r.workspace_candidates {
-            if cand.starts_with('/') && !is_intentional_outside_read(cand) {
-                let mut parts: Vec<&str> = cand.split('/').collect();
-                if parts.len() >= 4 { parts.truncate(4); return parts.join("/"); }
+            if !cand.starts_with('/') || is_intentional_outside_read(cand) {
+                continue;
             }
+            let norm = normalize_path_str(cand);
+            let parts: Vec<&str> = norm.split('/').collect();
+            if parts.len() < 4 {
+                continue;
+            }
+            let top = parts[1];
+            if matches!(top, "api" | "v1" | "v2" | "v3" | "http" | "https" | "ws" | "wss" | "assets" | "static")
+                && !Path::new(&format!("/{top}")).exists()
+            {
+                continue;
+            }
+            if Path::new(&norm).exists() {
+                let pr = aice_governance::find_project_root(Path::new(&norm));
+                let prs = normalize_path_str(&pr.display().to_string());
+                let p_parts: Vec<&str> = prs.split('/').collect();
+                if p_parts.len() >= 4
+                    && !(p_parts.len() == 4 && matches!(p_parts[1], "home" | "Users") && matches!(p_parts[3], "dev" | "projects" | "repos" | "src" | "work" | "workspace" | "code" | "git"))
+                {
+                    return prs;
+                }
+            }
+            let take_n = if parts.len() >= 5
+                && matches!(parts[1], "home" | "Users")
+                && matches!(parts[3], "dev" | "projects" | "repos" | "src" | "work" | "workspace" | "code" | "git")
+            {
+                5
+            } else {
+                4
+            };
+            return parts[..take_n].join("/");
         }
     }
     String::new()
@@ -213,6 +243,9 @@ fn analyze_records(
         }
     }
     let eff_ts = if last_ts > 0 { last_ts } else { fallback_ts_ms };
+    crate::patterns_transcript_v2::analyze_v2_transcript_patterns(
+        records, session_id, project_root, project_name, eff_ts, &mut events,
+    );
     if max_streak >= 3 || extra_read_turns >= 2 {
         events.push(raw_pat_ev("pat:consecutive_read_streak", "Excessive consecutive read streak", "consecutive_read_streak", eff_ts, project_root, project_name, session_id, "read", "transcript", agent, extra_read_turns * 200, extra_read_turns, format!("Session {session_id} hit max_consecutive_read_streak={max_streak}, extra_read_turns={extra_read_turns}"), Vec::new()));
     }
