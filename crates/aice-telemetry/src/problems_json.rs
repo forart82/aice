@@ -1,15 +1,14 @@
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use aice_governance::escape_json_str;
 
-use crate::env::is_ephemeral_path;
-use crate::gain_json::{gain_report_to_json, write_routing_stats};
-use crate::problems::{CentralTelemetrySnapshot, list_projects, query_problems};
+use crate::gain_json::write_routing_stats;
+pub use crate::problems_stats_json::{
+    build_central_stats_json, build_central_stats_json_filtered, build_gain_report_filtered,
+};
 use crate::problems_types::{
-    CategoryCount, ProblemCounts, ProblemDetail, ProblemFilter, ProblemKind, ProblemOccurrence,
-    ProblemSummary, ProblemsListResponse, ProjectDetailReport, ProjectOverview, SessionAnomaly,
-    TurnReplayStep,
+    CategoryCount, ProblemCounts, ProblemDetail, ProblemOccurrence, ProblemSummary,
+    ProblemsListResponse, ProjectDetailReport, ProjectOverview, SessionAnomaly, TurnReplayStep,
 };
 
 pub(crate) fn write_problem_counts(c: &ProblemCounts, out: &mut String) {
@@ -20,7 +19,7 @@ pub(crate) fn write_problem_counts(c: &ProblemCounts, out: &mut String) {
     );
 }
 
-fn push_str_array(items: &[String], out: &mut String) {
+pub(crate) fn push_str_array(items: &[String], out: &mut String) {
     out.push('[');
     for (i, s) in items.iter().enumerate() {
         if i > 0 { out.push(','); }
@@ -78,7 +77,7 @@ pub fn problem_summary_to_json(s: &ProblemSummary) -> String {
     out
 }
 
-fn write_project_overview(p: &ProjectOverview, out: &mut String) {
+pub(crate) fn write_project_overview(p: &ProjectOverview, out: &mut String) {
     out.push_str("{\"projectRoot\":");
     escape_json_str(&p.project_root, out);
     out.push_str(",\"projectName\":");
@@ -114,7 +113,11 @@ pub fn problems_list_to_json(r: &ProblemsListResponse) -> String {
     push_str_array(&r.facets.operations, &mut out);
     out.push_str(",\"agents\":");
     push_str_array(&r.facets.agents, &mut out);
-    out.push_str("},\"problems\":[");
+    out.push_str(",\"versions\":");
+    push_str_array(&r.facets.versions, &mut out);
+    out.push_str("},\"availableVersions\":");
+    push_str_array(&r.facets.versions, &mut out);
+    out.push_str(",\"problems\":[");
     for (i, p) in r.problems.iter().enumerate() {
         if i > 0 { out.push(','); }
         write_problem_summary(p, &mut out);
@@ -189,7 +192,7 @@ pub fn problem_detail_to_json(d: &ProblemDetail) -> String {
     out
 }
 
-fn write_category(c: &CategoryCount, out: &mut String) {
+pub(crate) fn write_category(c: &CategoryCount, out: &mut String) {
     out.push_str("{\"category\":");
     escape_json_str(&c.category, out);
     out.push_str(",\"kind\":");
@@ -197,7 +200,7 @@ fn write_category(c: &CategoryCount, out: &mut String) {
     let _ = write!(out, ",\"problems\":{},\"occurrences\":{},\"wastedTokens\":{}}}", c.problems, c.occurrences, c.wasted_tokens);
 }
 
-fn write_anomaly(a: &SessionAnomaly, out: &mut String) {
+pub(crate) fn write_anomaly(a: &SessionAnomaly, out: &mut String) {
     out.push_str("{\"sessionId\":");
     escape_json_str(&a.session_id, out);
     out.push_str(",\"projectRoot\":");
@@ -241,54 +244,4 @@ pub fn central_project_detail_to_json(d: &ProjectDetailReport) -> String {
 
 pub fn project_detail_to_json(d: &ProjectDetailReport) -> String {
     central_project_detail_to_json(d)
-}
-
-pub fn build_central_stats_json(snapshot: &CentralTelemetrySnapshot, hide_ephemeral: bool) -> String {
-    let list = query_problems(snapshot, &ProblemFilter { hide_ephemeral, ..ProblemFilter::default() });
-    let projects = list_projects(snapshot, hide_ephemeral);
-    let mut cat_map: BTreeMap<(String, ProblemKind), CategoryCount> = BTreeMap::new();
-    for p in &list.problems {
-        let e = cat_map.entry((p.category.clone(), p.kind)).or_insert(CategoryCount { category: p.category.clone(), kind: p.kind, problems: 0, occurrences: 0, wasted_tokens: 0 });
-        e.problems += 1;
-        e.occurrences += p.occurrences;
-        e.wasted_tokens += p.wasted_tokens;
-    }
-    let mut top_cats: Vec<CategoryCount> = cat_map.into_values().collect();
-    top_cats.sort_by(|a, b| b.occurrences.cmp(&a.occurrences).then_with(|| b.wasted_tokens.cmp(&a.wasted_tokens)));
-    let active_gain = if hide_ephemeral { &snapshot.gain_report_clean } else { &snapshot.gain_report };
-    let mut out = String::from("{\"globalGain\":");
-    out.push_str(gain_report_to_json(active_gain).trim());
-    out.push_str(",\"honestDistribution\":");
-    crate::economics_dist::write_honest_distribution(&active_gain.economics.honest_distribution, "", &mut out);
-    out.push_str(",\"historyCoverage\":");
-    crate::system_health::write_history_coverage_json(&snapshot.history_coverage, &mut out);
-    out.push_str(",\"systemHealth\":");
-    crate::system_health::write_system_health_json(&snapshot.system_health, &mut out);
-    out.push_str(",\"routing\":");
-    write_routing_stats(&active_gain.routing_stats, "", &mut out);
-    out.push_str(",\"problemCounts\":");
-    write_problem_counts(&list.counts, &mut out);
-    out.push_str(",\"topCategories\":[");
-    for (i, c) in top_cats.iter().take(12).enumerate() {
-        if i > 0 { out.push(','); }
-        write_category(c, &mut out);
-    }
-    out.push_str("],\"anomalies\":[");
-    for (i, a) in snapshot
-        .anomalies
-        .iter()
-        .filter(|a| !hide_ephemeral || a.project_root.is_empty() || !is_ephemeral_path(std::path::Path::new(&a.project_root)))
-        .take(20)
-        .enumerate()
-    {
-        if i > 0 { out.push(','); }
-        write_anomaly(a, &mut out);
-    }
-    out.push_str("],\"projects\":[");
-    for (i, p) in projects.iter().enumerate() {
-        if i > 0 { out.push(','); }
-        write_project_overview(p, &mut out);
-    }
-    out.push_str("]}");
-    out
 }

@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+pub use crate::problems_filter_ext::{BulkSolveResult, ProblemQueryExtra, StatsFilter};
 pub use crate::system_health::{
     ConversationDbStatus, HistoryCoverage, SystemHealthWarningItem, SystemHealthWarnings,
 };
@@ -217,6 +218,7 @@ pub struct ProblemsFacets {
     pub surfaces: Vec<String>,
     pub operations: Vec<String>,
     pub agents: Vec<String>,
+    pub versions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

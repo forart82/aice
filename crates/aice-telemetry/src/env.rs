@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 
 use aice_governance::{find_project_root, resolve_aice_home};
 
+pub use crate::worktree_resolve::{resolve_effective_project_root, resolve_worktree_parent_repo};
+use crate::worktree_resolve::{is_hard_ephemeral_path, is_worktree_or_swarm_marker};
+
 pub fn std_env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
@@ -71,61 +74,11 @@ pub fn has_telemetry_override_with(
 }
 
 pub fn is_ephemeral_path(path: &Path) -> bool {
-    let norm = path.to_string_lossy().replace('\\', "/");
-    let trim = norm.trim_end_matches('/');
-    let sys_tmp = std::env::temp_dir().to_string_lossy().replace('\\', "/");
-    let sys_tmp_trim = sys_tmp.trim_end_matches('/');
-    if trim == "/tmp"
-        || trim.starts_with("/tmp/")
-        || trim == "/private/tmp"
-        || trim.starts_with("/private/tmp/")
-        || trim == "/var/tmp"
-        || trim.starts_with("/var/tmp/")
-        || trim == "/private/var/tmp"
-        || trim.starts_with("/private/var/tmp/")
-        || (!sys_tmp_trim.is_empty()
-            && (trim == sys_tmp_trim || trim.starts_with(&format!("{sys_tmp_trim}/"))))
-    {
+    if is_hard_ephemeral_path(path) {
         return true;
     }
-    if trim.contains("/.worktrees/")
-        || trim.ends_with("/.worktrees")
-        || trim.contains("/.claude/worktrees/")
-        || trim.ends_with("/.claude/worktrees")
-        || trim.contains("/worktrees/")
-        || trim.ends_with("/worktrees")
-        || trim.contains("/scratch/teamwork")
-    {
-        return true;
-    }
-    let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    let lower = trim.to_ascii_lowercase();
-    base.starts_with("swarm-")
-        || trim.contains("/swarm-")
-        || base.starts_with("aice_bench_")
-        || trim.contains("/aice_bench_")
-        || base.starts_with("aice_golden_")
-        || trim.contains("/aice_golden_")
-        || lower.contains("stress-arena")
-        || lower.contains("stress_arena")
-        || has_holdout_bench_token(&lower)
-}
-
-fn has_holdout_bench_token(lower: &str) -> bool {
-    let bytes = lower.as_bytes();
-    for i in 0..bytes.len().saturating_sub(3) {
-        if bytes[i] == b'h'
-            && bytes[i + 1] == b'o'
-            && bytes[i + 2].is_ascii_digit()
-            && bytes[i + 3].is_ascii_digit()
-        {
-            let prev_sep = i == 0 || matches!(bytes[i - 1], b'/' | b'_' | b'-');
-            let next_sep = i + 4 == bytes.len() || matches!(bytes[i + 4], b'/' | b'_' | b'-');
-            let num = (bytes[i + 2] - b'0') * 10 + (bytes[i + 3] - b'0');
-            if prev_sep && next_sep && (1..=34).contains(&num) {
-                return true;
-            }
-        }
+    if is_worktree_or_swarm_marker(path) {
+        return resolve_worktree_parent_repo(path).is_none();
     }
     false
 }

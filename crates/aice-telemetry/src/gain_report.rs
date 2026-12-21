@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::economics::{
@@ -22,8 +22,8 @@ pub use crate::gain_types::{
 };
 use crate::ledger::{load_routing_events_for_ledger, load_telemetry_events};
 use crate::project_filter::{
-    disambiguate_bare_project_filter, find_covered_root_key, matches_project_with_disambiguated,
-    normalize_root,
+    canonical_root_cached_owned, disambiguate_bare_project_filter,
+    matches_project_with_disambiguated, normalize_root,
 };
 use crate::record::TelemetryEvent;
 use crate::routing::{RoutingEvent, compute_routing_stats};
@@ -150,12 +150,40 @@ pub fn build_gain_report_from_slices(
     let filtered_events: &[TelemetryEvent] = filtered_cow.as_ref();
     let routing_events: &[RoutingEvent] = routing_cow.as_ref();
 
+    // O(1) memoized root resolution eliminates O(N*P) canonicalize() syscalls across hundreds of roots.
     let mut proj_events: BTreeMap<String, Vec<TelemetryEvent>> = BTreeMap::new();
+    let mut canon_memo: HashMap<String, String> = HashMap::new();
+    let mut canon_to_key: HashMap<String, String> = HashMap::new();
+    let mut name_to_key: HashMap<String, String> = HashMap::new();
+    let resolve_or_insert = |raw_key: &str,
+                             pname: &str,
+                             canon_memo: &mut HashMap<String, String>,
+                             canon_to_key: &mut HashMap<String, String>,
+                             name_to_key: &mut HashMap<String, String>|
+     -> (String, bool) {
+        let norm = normalize_root(raw_key);
+        let is_bare = !norm.contains('/') && !norm.contains('\\') && norm != "<unknown>";
+        if is_bare
+            && let Some(k) = name_to_key
+                .get(&norm.to_ascii_lowercase())
+                .or_else(|| name_to_key.get(&pname.to_ascii_lowercase()))
+        {
+            return (k.clone(), true);
+        }
+        let canon = canonical_root_cached_owned(&norm, canon_memo);
+        if let Some(k) = canon_to_key.get(&canon) {
+            return (k.clone(), true);
+        }
+        canon_to_key.insert(canon, norm.clone());
+        if !pname.is_empty() {
+            name_to_key.entry(pname.to_ascii_lowercase()).or_insert_with(|| norm.clone());
+        }
+        (norm, false)
+    };
+
     for ev in filtered_events {
         let key = if ev.project_root.is_empty() { "<unknown>".into() } else { normalize_root(&ev.project_root) };
-        let target_key = find_covered_root_key(&proj_events, &key, &ev.project_name, |e| &e.project_name)
-            .map(str::to_string)
-            .unwrap_or(key);
+        let (target_key, _) = resolve_or_insert(&key, &ev.project_name, &mut canon_memo, &mut canon_to_key, &mut name_to_key);
         proj_events.entry(target_key).or_default().push(ev.clone());
     }
     for (err_root, err_list) in &errors_by_root {
@@ -165,15 +193,17 @@ pub fn build_gain_report_from_slices(
         {
             continue;
         }
-        if find_covered_root_key(&proj_events, err_root, err_pname, |e| &e.project_name).is_none() {
-            proj_events.entry(normalize_root(err_root)).or_default();
+        let (target_key, existed) = resolve_or_insert(err_root, err_pname, &mut canon_memo, &mut canon_to_key, &mut name_to_key);
+        if !existed {
+            proj_events.entry(target_key).or_default();
         }
     }
     let mut routing_by_root: BTreeMap<String, Vec<RoutingEvent>> = BTreeMap::new();
     for rev in routing_events {
         let raw_key = if rev.project_root.is_empty() { "<unknown>".into() } else { normalize_root(&rev.project_root) };
-        if find_covered_root_key(&proj_events, &raw_key, &rev.project_name, |e| &e.project_name).is_none() {
-            proj_events.entry(raw_key.clone()).or_default();
+        let (target_key, existed) = resolve_or_insert(&raw_key, &rev.project_name, &mut canon_memo, &mut canon_to_key, &mut name_to_key);
+        if !existed {
+            proj_events.entry(target_key).or_default();
         }
         routing_by_root.entry(raw_key).or_default().push(rev.clone());
     }

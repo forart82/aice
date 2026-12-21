@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::analyze_transcript_db::extract_agy_uuid_from_path;
 use crate::analyze_transcript_scan::{
@@ -9,17 +9,20 @@ use crate::analyze_transcript_scan::{
 use crate::env::{is_ephemeral_path, std_env};
 use crate::patterns::RawProblemEvent;
 use crate::patterns_transcript::{CachedTranscriptPatterns, parse_transcript_patterns};
+use crate::problems_dedup::dedup_forked_transcript_events;
 use crate::problems_query::compute_session_anomalies;
 use crate::problems_types::{ProblemKind, ProblemOccurrence, SessionAnomaly};
+use crate::worktree_resolve::resolve_swarm_worktree_from_db;
 
 pub(crate) const MAX_DEFAULT_LIVE_TRANSCRIPTS: usize = 500;
+const RECENT_RESERVE_WINDOW: Duration = Duration::from_secs(30 * 86_400);
 
-fn source_quota(src: TranscriptSource, cap: usize) -> usize {
+fn recent_secondary_reserve(src: TranscriptSource, cap: usize) -> usize {
     match src {
-        TranscriptSource::AntigravityCli => (cap * 44) / 100, // 220 of 500
-        TranscriptSource::ClaudeCode => (cap * 32) / 100,     // 160 of 500
-        TranscriptSource::Codex => (cap * 14) / 100,          // 70 of 500
-        TranscriptSource::AntigravityIde => (cap * 10) / 100, // 50 of 500
+        TranscriptSource::AntigravityCli => 0, // Primary source wins naturally via global recency
+        TranscriptSource::ClaudeCode | TranscriptSource::Codex | TranscriptSource::AntigravityIde => {
+            ((cap * 5) / 100).max(1)
+        }
         TranscriptSource::Explicit => cap,
     }
 }
@@ -54,7 +57,10 @@ fn is_pre_filtered_ephemeral(
         && let Some(uuid) = extract_agy_uuid_from_path(path)
         && let Some(uris) = db_workspaces.get(&uuid)
         && !uris.is_empty()
-        && uris.iter().all(|u| is_ephemeral_path(Path::new(u)))
+        && uris.iter().all(|u| {
+            resolve_swarm_worktree_from_db(u, db_workspaces).is_none()
+                && is_ephemeral_path(Path::new(u))
+        })
     {
         return true;
     }
@@ -69,9 +75,20 @@ pub fn select_live_transcripts_from_sources(
     db_workspaces: &BTreeMap<String, Vec<String>>,
     cap: usize,
 ) -> (Vec<PathBuf>, usize) {
+    let (selected, ephemeral_skipped, _total_real) =
+        select_live_transcripts_with_total(sources, db_workspaces, cap);
+    (selected, ephemeral_skipped)
+}
+
+pub(crate) fn select_live_transcripts_with_total(
+    sources: &[(TranscriptSource, PathBuf)],
+    db_workspaces: &BTreeMap<String, Vec<String>>,
+    cap: usize,
+) -> (Vec<PathBuf>, usize, usize) {
     let mut by_source: BTreeMap<TranscriptSource, Vec<(Option<SystemTime>, PathBuf)>> = BTreeMap::new();
     let mut ephemeral_skipped = 0usize;
     let mut seen_all = BTreeSet::new();
+    let mut newest_mtime: Option<SystemTime> = None;
 
     for (src, dir) in sources {
         if !dir.is_dir() {
@@ -88,37 +105,54 @@ pub fn select_live_transcripts_from_sources(
                 ephemeral_skipped += 1;
                 continue;
             }
+            if let Some(mt) = mtime && newest_mtime.is_none_or(|cur| mt > cur) {
+                newest_mtime = Some(mt);
+            }
             entry.push((mtime, p));
         }
     }
+
+    let total_real_found: usize = by_source.values().map(Vec::len).sum();
+    let cutoff = newest_mtime.and_then(|mt| mt.checked_sub(RECENT_RESERVE_WINDOW));
 
     for list in by_source.values_mut() {
         list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     }
 
-    // Pass 1: Fair per-source guaranteed quota (newest real sessions per source)
+    // Pass 1: Small bounded reserve ONLY for recently active secondary sources (<= 30 days old).
+    // Stale 3-5 month old zero-AICE Claude/Codex transcripts get 0 reserved slots and compete purely by recency.
     let mut selected: Vec<(Option<SystemTime>, PathBuf)> = Vec::with_capacity(cap);
-    let mut overflow: Vec<(Option<SystemTime>, PathBuf)> = Vec::new();
+    let mut pool: Vec<(Option<SystemTime>, PathBuf)> = Vec::new();
     for (src, list) in by_source {
-        let q = source_quota(src, cap).max(1);
-        for (idx, item) in list.into_iter().enumerate() {
-            if idx < q {
+        let reserve = recent_secondary_reserve(src, cap);
+        let mut reserved_used = 0usize;
+        for item in list {
+            let is_recent = match (item.0, cutoff) {
+                (Some(mt), Some(cut)) => mt >= cut,
+                _ => false,
+            };
+            if reserve > 0 && is_recent && reserved_used < reserve && selected.len() < cap {
                 selected.push(item);
+                reserved_used += 1;
             } else {
-                overflow.push(item);
+                pool.push(item);
             }
         }
     }
 
-    // Pass 2: Unused quota rollover newest-first across all remaining real sessions
+    // Pass 2: Fill all remaining slots strictly newest-first across all sources.
     if selected.len() < cap {
-        overflow.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        pool.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let remain = cap - selected.len();
-        selected.extend(overflow.into_iter().take(remain));
+        selected.extend(pool.into_iter().take(remain));
     }
     selected.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     selected.truncate(cap);
-    (selected.into_iter().map(|(_, p)| p).collect(), ephemeral_skipped)
+    (
+        selected.into_iter().map(|(_, p)| p).collect(),
+        ephemeral_skipped,
+        total_real_found,
+    )
 }
 
 pub(crate) struct TranscriptLoadResult {
@@ -126,6 +160,7 @@ pub(crate) struct TranscriptLoadResult {
     pub anomalies: Vec<SessionAnomaly>,
     pub observed_roots: Vec<String>,
     pub real_scanned: usize,
+    pub total_real_found: usize,
     pub ephemeral_skipped: usize,
 }
 
@@ -136,10 +171,12 @@ pub(crate) fn load_and_parse_transcripts(
     stamp_fn: impl Fn(&Path) -> Option<(u128, u64)>,
 ) -> TranscriptLoadResult {
     let explicit_mode = transcripts_dir.is_some() || std_env("AICE_TRANSCRIPTS_DIR").is_some();
-    let (files, mut ephemeral_skipped) = if explicit_mode {
-        (discover_transcript_files(transcripts_dir), 0usize)
+    let (files, mut ephemeral_skipped, mut total_real_found) = if explicit_mode {
+        let f = discover_transcript_files(transcripts_dir);
+        let n = f.len();
+        (f, 0usize, n)
     } else {
-        select_live_transcripts_from_sources(
+        select_live_transcripts_with_total(
             &default_transcript_sources(),
             db_workspaces,
             MAX_DEFAULT_LIVE_TRANSCRIPTS,
@@ -166,6 +203,7 @@ pub(crate) fn load_and_parse_transcripts(
             && is_ephemeral_path(Path::new(&parsed.project_root));
         if is_post_ephem {
             ephemeral_skipped += 1;
+            total_real_found = total_real_found.saturating_sub(1);
             keep.insert(path, parsed);
             continue;
         }
@@ -180,6 +218,8 @@ pub(crate) fn load_and_parse_transcripts(
         keep.insert(path, parsed);
     }
     *cache_map = keep;
+
+    raw_events = dedup_forked_transcript_events(raw_events);
 
     let flagged = compute_session_anomalies(candidates);
     let mut anomalies = Vec::with_capacity(flagged.len());
@@ -221,6 +261,7 @@ pub(crate) fn load_and_parse_transcripts(
         anomalies,
         observed_roots: observed_roots_set.into_iter().collect(),
         real_scanned,
+        total_real_found: total_real_found.max(real_scanned),
         ephemeral_skipped,
     }
 }

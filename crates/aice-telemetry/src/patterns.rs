@@ -7,6 +7,7 @@ use crate::record::TelemetryEvent;
 use crate::routing::RoutingEvent;
 
 pub(crate) const MCP_SPILL_BYTE_LIMIT: usize = 8_800;
+pub(crate) const CLI_SPILL_BYTE_LIMIT: usize = 9_600;
 const CHUNK_SPLIT_WINDOW_MS: u64 = 12_000;
 const POST_SPLICE_WINDOW_MS: u64 = 60_000;
 const MIN_BLOAT_TOKENS: usize = 50;
@@ -89,8 +90,8 @@ pub(crate) fn detect_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawProblemE
         if ev.is_cli_error() {
             continue;
         }
-        // 1. MCP output spill (> 8,800 chars on MCP surface)
-        if ev.surface == "mcp" && ev.aice_chars > MCP_SPILL_BYTE_LIMIT {
+        // 1. MCP output spill (> 8,800 chars on MCP read surface; never flag writes!)
+        if !ev.is_write && ev.surface == "mcp" && ev.aice_chars > MCP_SPILL_BYTE_LIMIT {
             let op = ev.operation.as_str();
             let wasted = ev.aice_cl100k.saturating_sub(2_200).max(1);
             out.push(RawProblemEvent {
@@ -229,17 +230,23 @@ pub(crate) fn detect_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawProblemE
     out
 }
 
-pub(crate) fn detect_routing_fallback_spikes(routing: &[RoutingEvent]) -> Vec<RawProblemEvent> {
-    let mut grouped: BTreeMap<(String, String), Vec<&RoutingEvent>> = BTreeMap::new();
-    for rev in routing {
+type VersionedRoutingRef<'a> = (&'a RoutingEvent, Option<&'a str>);
+
+pub(crate) fn detect_routing_fallback_spikes(
+    routing: &[RoutingEvent],
+    versions: &[Option<String>],
+) -> Vec<RawProblemEvent> {
+    let mut grouped: BTreeMap<(String, String), Vec<VersionedRoutingRef<'_>>> = BTreeMap::new();
+    for (idx, rev) in routing.iter().enumerate() {
         if rev.routing != "fallback" || is_intentional_fallback_reason(&rev.reason) {
             continue;
         }
         let reason = rev.reason.trim().to_ascii_lowercase();
+        let ver = versions.get(idx).and_then(|v| v.as_deref());
         grouped
             .entry((rev.project_root.clone(), reason))
             .or_default()
-            .push(rev);
+            .push((rev, ver));
     }
     let mut out = Vec::new();
     for ((_proj, reason), events) in grouped {
@@ -248,7 +255,7 @@ pub(crate) fn detect_routing_fallback_spikes(routing: &[RoutingEvent]) -> Vec<Ra
         }
         let slug = category_slug(&reason);
         let fp = format!("pat:hook_fallback_spike:{slug}");
-        for rev in events {
+        for (rev, ver) in events {
             out.push(RawProblemEvent {
                 fingerprint: fp.clone(),
                 title: format!("Hook fallback spike: {reason}"),
@@ -262,7 +269,7 @@ pub(crate) fn detect_routing_fallback_spikes(routing: &[RoutingEvent]) -> Vec<Ra
                     operation: if rev.tool.is_empty() { "hook".to_string() } else { rev.tool.clone() },
                     surface: rev.surface.clone(),
                     agent: rev.agent.clone(),
-                    aice_version: None,
+                    aice_version: ver.map(str::to_string),
                     wasted_tokens: 0,
                     extra_turns: 1,
                     message: format!("Hook fallback reason='{reason}' tool='{}' target='{}'", rev.tool, rev.target),
@@ -271,7 +278,7 @@ pub(crate) fn detect_routing_fallback_spikes(routing: &[RoutingEvent]) -> Vec<Ra
             });
         }
     }
-    out.extend(crate::patterns_extra::detect_routing_denial_storms(routing));
+    out.extend(crate::patterns_extra::detect_routing_denial_storms(routing, versions));
     out
 }
 

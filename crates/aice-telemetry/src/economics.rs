@@ -247,6 +247,8 @@ pub fn compute_project_systemic_economics(
         "NEUTRAL"
     } else if net_e2e > 0 && cw_net > 0 && healthy_splice {
         "TOKEN-REDUCING"
+    } else if net_e2e > 0 && cw_net > 0 {
+        "NET-POSITIVE (HIGH SPLICE ERR)"
     } else if net_e2e == 0 && cw_net == 0 && failed_turns == 0 {
         "NEUTRAL"
     } else {

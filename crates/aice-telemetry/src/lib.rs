@@ -28,14 +28,19 @@ mod patterns;
 mod patterns_extra;
 mod patterns_transcript;
 mod patterns_transcript_extract;
+mod patterns_transcript_rules;
 mod patterns_transcript_util;
 mod patterns_transcript_v2;
 pub mod problem_brief;
 pub mod problems;
 mod problems_cache;
+mod problems_dedup;
+mod problems_filter_ext;
 pub mod problems_json;
 mod problems_projects;
 mod problems_query;
+mod problems_shared;
+mod problems_stats_json;
 mod problems_transcripts;
 pub mod problems_types;
 mod project_filter;
@@ -48,6 +53,7 @@ mod system_health;
 pub mod time_hash;
 mod triage_codec;
 mod triage_store;
+mod worktree_resolve;
 
 pub use analyze::{AnalyzeOptions, ProjectAnalyzeReport, analyze_project, analyze_report_to_json};
 pub use analyze_format::format_analyze_report;
@@ -58,6 +64,7 @@ pub use economics::{HonestDistributionStats, compute_honest_distribution};
 pub use economics_reconcile::{
     QUOTA_W_CACHE_READ, QUOTA_W_OUTPUT, QUOTA_W_UNCACHED_IN, compute_billable_quota,
 };
+pub use env::{resolve_effective_project_root, resolve_worktree_parent_repo};
 pub use error_log::{
     RecordTelemetryErrorInput, TelemetryErrorEvent, classify_friction_cause,
     is_benign_non_error_message, load_telemetry_errors, record_error_event,
@@ -79,6 +86,7 @@ pub use ledger::{
     compact_telemetry_ledger, load_routing_events, load_telemetry_events,
     record_hook_routing_event, reset_telemetry_history, with_suppressed_telemetry,
 };
+pub use ledger_read::load_routing_events_with_versions;
 pub use meter::{
     TelemetryMeterInput, TelemetryOpKind, TelemetryRichInput, TelemetryRichSummary,
     TelemetrySummary, meter_payload, meter_rich_payload, meter_rich_payload_with_write_wire,
@@ -86,21 +94,27 @@ pub use meter::{
 };
 pub use problem_brief::render_problem_brief_md;
 pub use problems::{
-    CentralTelemetryCache, CentralTelemetrySnapshot, create_manual_problem, get_problem_detail,
-    get_problem_detail_paged, get_project_detail, list_projects, load_central_problems_snapshot,
-    patch_problem_state, query_problems,
+    CentralTelemetryCache, CentralTelemetrySnapshot, SharedTelemetryCache, available_versions,
+    bulk_solve_problems_before_version, create_manual_problem, get_problem_detail,
+    get_problem_detail_filtered, get_problem_detail_paged, get_project_detail, list_projects,
+    load_central_problems_snapshot, patch_problem_state, query_problems, query_problems_filtered,
 };
 pub use problems_json::{
-    build_central_stats_json, central_project_detail_to_json, problem_detail_to_json,
-    problem_summary_to_json, problems_list_to_json, projects_list_to_json,
+    build_central_stats_json, build_central_stats_json_filtered, build_gain_report_filtered,
+    central_project_detail_to_json, problem_detail_to_json, problem_summary_to_json,
+    problems_list_to_json, projects_list_to_json,
 };
 pub use problems_transcripts::select_live_transcripts_from_sources;
 pub use problems_types::{
-    AffectedFileCount, CategoryCount, ConversationDbStatus, HistoryCoverage, ManualProblemInput,
-    ProblemCounts, ProblemDetail, ProblemFilter, ProblemKind, ProblemOccurrence, ProblemSort,
-    ProblemStatePatch, ProblemStatus, ProblemSummary, ProblemsFacets, ProblemsListResponse, ProjectDetailReport,
-    ProjectOverview, SessionAnomaly, SystemHealthWarningItem, SystemHealthWarnings, TurnReplayStep,
+    AffectedFileCount, BulkSolveResult, CategoryCount, ConversationDbStatus, HistoryCoverage,
+    ManualProblemInput, ProblemCounts, ProblemDetail, ProblemFilter, ProblemKind,
+    ProblemOccurrence, ProblemQueryExtra, ProblemSort, ProblemStatePatch, ProblemStatus,
+    ProblemSummary, ProblemsFacets, ProblemsListResponse, ProjectDetailReport, ProjectOverview,
+    SessionAnomaly, StatsFilter, SystemHealthWarningItem, SystemHealthWarnings, TurnReplayStep,
 };
 pub use record::{CanonicalTelemetryCommand, TelemetryEvent, detect_language_name};
-pub use routing::{RoutingEvent, RoutingHealthSummary, RoutingStats, compute_routing_stats};
+pub use routing::{
+    RoutingEvent, RoutingHealthSummary, RoutingStats, compute_routing_stats,
+    parse_routing_line_with_version,
+};
 pub use system_health::evaluate_system_health;

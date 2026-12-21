@@ -1,0 +1,158 @@
+use std::path::Path;
+use std::sync::{Mutex, RwLock, TryLockError};
+use std::time::Instant;
+
+use crate::problems::{
+    CentralTelemetryCache, CentralTelemetrySnapshot, bulk_solve_problems_before_version,
+    compute_snapshot_key, create_manual_problem, load_central_problems_snapshot,
+    patch_problem_state,
+};
+use crate::problems_cache::{DEFAULT_TRANSCRIPT_RESCAN_TTL, SnapshotKey};
+use crate::problems_filter_ext::BulkSolveResult;
+use crate::problems_types::{ManualProblemInput, ProblemStatePatch, ProblemSummary};
+
+/// Low-contention shared cache for HTTP/concurrent callers (e.g. `aice-monitor`).
+/// Fast reads validate `SnapshotKey` + TTL under a shared `RwLock::read` without
+/// blocking on the rebuild `Mutex`; stale-while-revalidate avoids stalling readers
+/// during incremental refreshes.
+#[derive(Debug, Default)]
+pub struct SharedTelemetryCache {
+    latest: RwLock<Option<(SnapshotKey, Instant, CentralTelemetrySnapshot)>>,
+    builder: Mutex<CentralTelemetryCache>,
+}
+
+impl SharedTelemetryCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn snapshot(
+        &self,
+        telemetry_path_or_dir: Option<&Path>,
+        transcripts_dir: Option<&Path>,
+    ) -> Result<CentralTelemetrySnapshot, String> {
+        let (key, explicit_tr) = compute_snapshot_key(telemetry_path_or_dir, transcripts_dir, true);
+        if let Ok(guard) = self.latest.read()
+            && let Some((ref old_key, at, ref snap)) = *guard
+            && *old_key == key
+            && (explicit_tr || at.elapsed() < DEFAULT_TRANSCRIPT_RESCAN_TTL)
+        {
+            return Ok(snap.clone());
+        }
+        let mut cache = self
+            .builder
+            .lock()
+            .map_err(|_| "telemetry cache lock poisoned".to_string())?;
+        let snap = load_central_problems_snapshot(&mut cache, telemetry_path_or_dir, transcripts_dir);
+        if let Ok(mut w) = self.latest.write() {
+            *w = Some((key, Instant::now(), snap.clone()));
+        }
+        Ok(snap)
+    }
+
+    /// Returns a fresh cached snapshot under `RwLock::read`, or if a rebuild is already
+    /// running on another thread, serves the latest cached snapshot immediately instead of
+    /// stalling concurrent readers on the global mutex.
+    pub fn snapshot_prefer_cached(
+        &self,
+        telemetry_path_or_dir: Option<&Path>,
+        transcripts_dir: Option<&Path>,
+    ) -> Result<CentralTelemetrySnapshot, String> {
+        let (key, explicit_tr) = compute_snapshot_key(telemetry_path_or_dir, transcripts_dir, true);
+        let fallback = {
+            let guard = self
+                .latest
+                .read()
+                .map_err(|_| "telemetry snapshot read lock poisoned".to_string())?;
+            if let Some((ref old_key, at, ref snap)) = *guard {
+                if *old_key == key && (explicit_tr || at.elapsed() < DEFAULT_TRANSCRIPT_RESCAN_TTL) {
+                    return Ok(snap.clone());
+                }
+                Some(snap.clone())
+            } else {
+                None
+            }
+        };
+        let mut cache = match self.builder.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::WouldBlock) => {
+                if let Some(stale) = fallback {
+                    return Ok(stale);
+                }
+                self.builder
+                    .lock()
+                    .map_err(|_| "telemetry cache lock poisoned".to_string())?
+            }
+            Err(TryLockError::Poisoned(_)) => return Err("telemetry cache lock poisoned".to_string()),
+        };
+        let snap = load_central_problems_snapshot(&mut cache, telemetry_path_or_dir, transcripts_dir);
+        if let Ok(mut w) = self.latest.write() {
+            *w = Some((key, Instant::now(), snap.clone()));
+        }
+        Ok(snap)
+    }
+
+    fn invalidate_latest(&self) {
+        if let Ok(mut w) = self.latest.write() {
+            *w = None;
+        }
+    }
+
+    pub fn patch_problem_state(
+        &self,
+        telemetry_path_or_dir: Option<&Path>,
+        transcripts_dir: Option<&Path>,
+        id_or_fp: &str,
+        patch: &ProblemStatePatch,
+    ) -> Result<ProblemSummary, String> {
+        let mut cache = self
+            .builder
+            .lock()
+            .map_err(|_| "telemetry cache lock poisoned".to_string())?;
+        let res = patch_problem_state(&mut cache, telemetry_path_or_dir, transcripts_dir, id_or_fp, patch);
+        self.invalidate_latest();
+        res
+    }
+
+    pub fn create_manual_problem(
+        &self,
+        telemetry_path_or_dir: Option<&Path>,
+        transcripts_dir: Option<&Path>,
+        input: &ManualProblemInput,
+    ) -> Result<ProblemSummary, String> {
+        let mut cache = self
+            .builder
+            .lock()
+            .map_err(|_| "telemetry cache lock poisoned".to_string())?;
+        let res = create_manual_problem(&mut cache, telemetry_path_or_dir, transcripts_dir, input);
+        self.invalidate_latest();
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn bulk_solve_problems_before_version(
+        &self,
+        telemetry_path_or_dir: Option<&Path>,
+        transcripts_dir: Option<&Path>,
+        target_version: &str,
+        hide_ephemeral: bool,
+        before_ts_ms: Option<u64>,
+        resolution_note: Option<&str>,
+    ) -> Result<BulkSolveResult, String> {
+        let mut cache = self
+            .builder
+            .lock()
+            .map_err(|_| "telemetry cache lock poisoned".to_string())?;
+        let res = bulk_solve_problems_before_version(
+            &mut cache,
+            telemetry_path_or_dir,
+            transcripts_dir,
+            target_version,
+            hide_ephemeral,
+            before_ts_ms,
+            resolution_note,
+        );
+        self.invalidate_latest();
+        res
+    }
+}

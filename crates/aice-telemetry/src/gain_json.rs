@@ -7,9 +7,18 @@ use crate::gain_report::{
     FullGainReport, LanguageBucket, OperationBucket, ProjectDetailReport, ProjectGainSummary,
 };
 use crate::ledger::{CompactionResult, ResetResult};
+use crate::problems_types::{ProblemCounts, ProblemSummary};
 use crate::routing::RoutingStats;
 
 pub fn gain_report_to_json(report: &FullGainReport) -> String {
+    gain_report_to_json_with_problems(report, &report.problem_counts, &report.top_problems)
+}
+
+pub(crate) fn gain_report_to_json_with_problems(
+    report: &FullGainReport,
+    problem_counts: &ProblemCounts,
+    top_problems: &[ProblemSummary],
+) -> String {
     let mut out = String::from("{\n  \"telemetryPath\": ");
     escape_json_str(&report.telemetry_path.display().to_string(), &mut out);
     let _ = writeln!(out, ",\n  \"unique\": {},", report.unique);
@@ -53,9 +62,9 @@ pub fn gain_report_to_json(report: &FullGainReport) -> String {
     out.push_str(",\n  \"projects\": ");
     write_projects(&report.projects, "  ", &mut out);
     out.push_str(",\n  \"problemCounts\": ");
-    crate::problems_json::write_problem_counts(&report.problem_counts, &mut out);
+    crate::problems_json::write_problem_counts(problem_counts, &mut out);
     out.push_str(",\n  \"topProblems\": [");
-    for (i, p) in report.top_problems.iter().enumerate() {
+    for (i, p) in top_problems.iter().enumerate() {
         if i > 0 { out.push(','); }
         crate::problems_json::write_problem_summary(p, &mut out);
     }

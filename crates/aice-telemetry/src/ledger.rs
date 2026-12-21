@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use crate::env::resolve_gains_path_with;
 use crate::env::{
-    is_ephemeral_path, resolve_errors_path_with, resolve_routing_path_with, std_env,
+    is_ephemeral_path, resolve_effective_project_root, resolve_errors_path_with,
+    resolve_routing_path_with, std_env,
 };
 pub(crate) use crate::ledger_read::{
     empty_compaction, is_telemetry_suppressed, load_routing_events_for_ledger,
@@ -97,6 +98,18 @@ pub fn record_hook_routing_event(event: &RoutingEvent) -> std::io::Result<()> {
         return Ok(());
     }
     let path = resolve_routing_path_with(None, &std_env);
+    if !event.project_root.is_empty() {
+        let raw_p = Path::new(&event.project_root);
+        let eff = resolve_effective_project_root(raw_p);
+        if eff != raw_p {
+            let mut normalized = event.clone();
+            normalized.project_root = eff.display().to_string();
+            if let Some(name) = eff.file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty()) {
+                normalized.project_name = name.to_string();
+            }
+            return append_routing_event(&path, &normalized);
+        }
+    }
     append_routing_event(&path, event)
 }
 
