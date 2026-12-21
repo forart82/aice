@@ -18,7 +18,7 @@ pub const MANDATORY_AGENT_RULES_CLI_MARKDOWN: &str = concat!(
     "- ONLY aice (read/search/find/splice/verify); no native/cat/sed/grep/find/python3. Binary (.png/.pdf) or outside (../): use native read_file.\n",
     "- Turn-First: read all targets in parallel upfront (no re-reads); plan all edits upfront.\n",
     "- Read: 2-4 targets (`<8KB`)/call (aice read a.rs b.rs, a.rs:sym, a.rs:L1-L80, a.rs:outline, aice search <pat>, aice find); 5+: parallel `aice read` (no output.txt).\n",
-    "- Splice native code: 1 `aice splice << 'EOF'` for 2-4 files (=== a.rs === + <<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:overwrite/:delete, NEVER wrap full replacements in `<<< >>>`); 5+ files: parallel batched calls; then `aice verify \"<test_cmd>\"`.\n",
+    "- Splice native code: 1 `aice splice << 'EOF'` for 2-4 files (=== a.rs === + <<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:overwrite/:sym:delete, NEVER wrap full replacements in `<<< >>>`); 5+ files: parallel batched calls; then `aice verify \"<test_cmd>\"`.\n",
     "<!-- AICE:END -->"
 );
 
@@ -29,9 +29,9 @@ pub const MANDATORY_AGENT_RULES_MCP_MARKDOWN: &str = concat!(
     "## AICE\n",
     "- Gate: aice.config.json (do NOT read it first); enabled:false; aice agents hook.\n",
     "- ONLY MCP aice_read/aice_splice; no native/cat/sed/grep/find/python3. Binary (.png/.pdf) or outside (../): use native read_file.\n",
-    "- Turn-First: read all targets in parallel upfront (no re-reads); plan all edits upfront.\n",
-    "- Read: :outline/search/symbol first (no chunked reads); 2-4 targets (`<8KB`) aice_read({paths:[\"a.rs\"]}),{path:\"dir/\"},{glob:\"*.rs\"},{search:\"pat\"},lines:\"1-80\",a.rs:outline; 5+: parallel (no output.txt).\n",
-    "- Splice native code: 1 `aice_splice` call for 2-4 files ({code:\"=== a.rs ===\\n<<<\\nold\\n===\\nnew\\n>>>\\n=== b.rs ===\"},{filePath,code},:sym/:eof/:delete,=== a.rs:overwrite ===,NEVER wrap full replacements in `<<< >>>`); 5+ files: parallel aice_splice calls, verify.\n",
+    "- Turn-First: read targets in parallel upfront (no re-reads); plan all edits upfront.\n",
+    "- Read: :outline/search/symbol first (no chunked reads); 2-4 targets (`<8KB`) {paths:[\"a.rs\"]},{path:\"dir/\"},{glob:\"*.rs\"},{search:\"pat\"},lines:\"1-80\",a.rs:outline; 5+: parallel (no output.txt).\n",
+    "- Splice native code: 1 `aice_splice` call for 2-4 files ({code:\"=== a.rs ===\\n<<<\\nold\\n===\\nnew\\n>>>\\n=== b.rs ===\"},{filePath,code},:sym/:eof/:sym:delete,=== a.rs:overwrite ===,NEVER wrap full replacements in `<<< >>>`); 5+ files: parallel aice_splice calls, verify.\n",
     "<!-- AICE:END -->"
 );
 
@@ -44,7 +44,7 @@ pub const GLOBAL_GEMINI_RULES_MARKDOWN: &str = concat!(
     "- ONLY MCP aice_read/aice_splice; no native/cat/sed/grep/find/python3. Binary/outside (../): native read_file. Abs project paths.\n",
     "- Turn-First: read targets in parallel upfront (no re-reads); plan edits upfront.\n",
     "- Read: :outline/search/symbol first (no chunked full-file reads); 2-4 targets (<8KB) (paths, path:\"dir/\", glob, search, symbol, lines:\"1-80\"); 5+: parallel.\n",
-    "- Splice: 1 aice_splice 2-4 files (=== f ===\\n<<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:delete, === f:overwrite ===, NEVER wrap full replacements in <<< >>>); 5+: parallel, verify.\n",
+    "- Splice: 1 aice_splice 2-4 files (=== f ===\\n<<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:sym:delete, === f:overwrite ===, NEVER wrap full replacements in <<< >>>); 5+: parallel, verify.\n",
     "- No MCP? aice read f:outline|f:L1-L80, aice search pat, aice splice << 'EOF'.\n",
     "<!-- AICE:END -->"
 );

@@ -66,10 +66,17 @@ pub struct ParsedHunkPayload {
     pub trailing_append: Option<String>,
 }
 
+fn is_prose_ext(path: Option<&Path>) -> bool {
+    path.and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "txt" | "rst"))
+}
+
 pub fn extract_hunk_blocks_with_append_for_file(
     payload: &str,
-    _display_path: Option<&Path>,
+    display_path: Option<&Path>,
 ) -> Result<ParsedHunkPayload, String> {
+    let prose = is_prose_ext(display_path);
     let norm = payload.replace("\r\n", "\n");
     let lines: Vec<&str> = norm.split('\n').collect();
     let mut blocks = Vec::new();
@@ -95,6 +102,15 @@ pub fn extract_hunk_blocks_with_append_for_file(
             let mut three_fence_done = false;
             while i < lines.len() {
                 let t = lines[i].trim();
+                if !prose && is_marker(t, b'<') {
+                    return Err(format_malformed_hunk(
+                        &lines,
+                        i + 1,
+                        "Malformed hunk: unexpected nested '<<<' before '===' separator",
+                        MISSING_EQ_HINT,
+                        false,
+                    ));
+                }
                 if is_marker(t, b'=') {
                     found_sep = true;
                     i += 1;
@@ -155,10 +171,19 @@ pub fn extract_hunk_blocks_with_append_for_file(
                         let next_sig = lines[i + 1..]
                             .iter()
                             .find(|l| !is_ignorable_outside_line(l.trim()));
-                        if next_sig.is_none_or(|l| is_marker(l.trim(), b'<')) {
+                        if !prose && next_sig.is_none_or(|l| is_marker(l.trim(), b'<')) {
                             found_end = true;
                             i += 1;
                             break;
+                        }
+                        if !prose {
+                            return Err(format_malformed_hunk(
+                                &lines,
+                                i + 1,
+                                "Malformed hunk: unexpected '===' separator inside unclosed replacement block",
+                                MISSING_END_HINT,
+                                false,
+                            ));
                         }
                     }
                     if is_marker(t, b'<') {

@@ -185,3 +185,54 @@ pub(crate) fn extract_subshell_c(cmd: &str, args: &[String]) -> Option<String> {
     }
     None
 }
+
+pub(crate) fn has_shell_var_or_cmd_syntax(s: &str) -> bool {
+    let b = s.as_bytes();
+    for (i, &c) in b.iter().enumerate() {
+        if c == b'`' {
+            return true;
+        }
+        if c == b'$'
+            && let Some(&next) = b.get(i + 1)
+            && (next.is_ascii_alphanumeric()
+                || matches!(
+                    next,
+                    b'_' | b'{' | b'(' | b'*' | b'@' | b'#' | b'?' | b'!' | b'$' | b'-'
+                ))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn has_unexpanded_target_syntax(s: &str) -> bool {
+    s.contains('$') || s.contains('`')
+}
+
+pub(crate) fn has_unexpanded_cmd_tokens(
+    ops: &[String],
+    read_redirs: &[String],
+    ext_w_pairs: &[(String, String)],
+    args: &[String],
+    env_assigns: &[String],
+) -> bool {
+    ops.iter().any(|o| has_unexpanded_target_syntax(o))
+        || read_redirs.iter().any(|r| has_unexpanded_target_syntax(r))
+        || ext_w_pairs.iter().any(|(_, t)| has_unexpanded_target_syntax(t))
+        || args.iter().any(|a| has_shell_var_or_cmd_syntax(a))
+        || env_assigns.iter().any(|e| has_shell_var_or_cmd_syntax(e))
+}
+
+pub(crate) fn has_shell_control_loop(chains: &[(String, Vec<(bool, String)>)]) -> bool {
+    chains.iter().any(|(_, segs)| {
+        segs.iter().any(|(_, raw)| {
+            let first = crate::hook_rt_tokens::parse_redirs_and_tokens(&unwrap_group(raw)).cmd;
+            matches!(
+                first.as_str(),
+                "for" | "while" | "until" | "select" | "do" | "done" | "case" | "esac"
+                    | "if" | "then" | "elif" | "else" | "fi" | "xargs"
+            )
+        })
+    })
+}

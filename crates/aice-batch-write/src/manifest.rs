@@ -4,8 +4,8 @@ use aice_governance::heredoc_targets::starts_with_heredoc_header_for;
 use aice_governance::{WriteOp, has_regex_selector_part, is_valid_selector_tail};
 
 use crate::json_manifest::{parse_batch_json_in_dir, parse_edits_json_in_dir};
-use crate::stream_parse::parse_heredoc_stream_in_dir;
-pub(crate) use crate::types::BatchSpliceItem;
+use crate::stream_parse::parse_heredoc_stream_partial_in_dir;
+pub(crate) use crate::types::{BatchSpliceItem, ParsedManifest};
 
 pub(crate) fn validate_selector(sel: &str) -> Result<(), String> {
     if sel.is_empty()
@@ -18,25 +18,29 @@ pub(crate) fn validate_selector(sel: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn parse_manifest_in_dir(op: &WriteOp, cwd: &Path) -> Result<Vec<BatchSpliceItem>, String> {
+fn ok_items(items: Vec<BatchSpliceItem>) -> Result<ParsedManifest, String> {
+    Ok(ParsedManifest { items, parse_failures: Vec::new() })
+}
+
+pub(crate) fn parse_manifest_partial_in_dir(op: &WriteOp, cwd: &Path) -> Result<ParsedManifest, String> {
     if let Some(raw) = &op.batch {
         let trimmed = raw.trim_start_matches('\u{FEFF}').trim();
         if trimmed.is_empty() {
             return Err("Empty --batch payload".into());
         }
         if trimmed.starts_with('[') || trimmed.starts_with('{') {
-            return parse_batch_json_in_dir(trimmed, op, cwd);
+            return parse_batch_json_in_dir(trimmed, op, cwd).and_then(ok_items);
         }
-        return parse_heredoc_stream_in_dir(raw, op, cwd);
+        return parse_heredoc_stream_partial_in_dir(raw, op, cwd);
     }
     if let Some(raw) = &op.edits {
-        return parse_edits_json_in_dir(raw, op, cwd);
+        return parse_edits_json_in_dir(raw, op, cwd).and_then(ok_items);
     }
     if let Some(raw) = &op.code
         && op.symbol.is_none()
         && (op.path.is_none() || starts_with_heredoc_header_for(raw, op.path.as_deref()))
     {
-        return parse_heredoc_stream_in_dir(raw, op, cwd);
+        return parse_heredoc_stream_partial_in_dir(raw, op, cwd);
     }
 
     let path = op
@@ -49,13 +53,13 @@ pub(crate) fn parse_manifest_in_dir(op: &WriteOp, cwd: &Path) -> Result<Vec<Batc
         && !del.is_empty()
         && sym != del
     {
-        return Ok(vec![
+        return ok_items(vec![
             make_single_item(path, Some(sym.clone()), payload, false, op),
             make_single_item(path, Some(del.clone()), String::new(), true, op),
         ]);
     }
 
-    Ok(vec![make_single_item(
+    ok_items(vec![make_single_item(
         path,
         op.symbol.clone(),
         payload,

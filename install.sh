@@ -735,6 +735,6 @@ fi
 
 log_info "Next steps:"
 log_info "  1. Global MCP is active by default; opt out in a repo with: aice disable"
-log_info "  2. Enable opt-in PreToolUse active hook:  aice agents setup --hook=active"
+log_info "  2. PreToolUse hooks default to off (Rule 10 --hook=off; opt-in only: aice agents setup --hook=active)"
 log_info "  3. Run pre-flight health diagnostics:     aice doctor"
 log_ok "AICE installation complete! (v${LOCAL_VER}) Created by @forart82 (https://github.com/forart82/aice)"

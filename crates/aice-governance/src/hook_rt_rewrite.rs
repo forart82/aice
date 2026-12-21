@@ -8,7 +8,9 @@ use crate::hook_rt_paths::{EnvFn, norm_join};
 use crate::hook_rt_rewrite_helpers::{
     check_substitutions, format_subshell_rewrite, has_chain_ops, try_fuse_cat_pipe,
 };
-use crate::hook_rt_shell::{extract_subshell_c, split_shell_chains, strip_heredocs, unwrap_group};
+use crate::hook_rt_shell::{
+    extract_subshell_c, has_shell_control_loop, split_shell_chains, strip_heredocs, unwrap_group,
+};
 use crate::hook_rt_subagent::is_subagent_no_aice;
 use crate::hook_rt_tokens::parse_redirs_and_tokens;
 use crate::hook_rt_translate::{has_safe_downstream, has_stdout_write_redir, translate_single_cmd};
@@ -65,9 +67,11 @@ pub(crate) fn analyze_shell_text(
     let (mut rebuilt_parts, mut any_rewritten) = (Vec::<(String, String)>::new(), false);
     let (mut fb_info, mut gov_hits) = (None::<(PathBuf, PathBuf, &'static str)>, Vec::<GovHit>::new());
     let chains = split_shell_chains(&unwrapped);
+    let in_control_loop = has_shell_control_loop(&chains);
     let n_chains = chains.len();
     for (sep, pipe_segs) in chains {
-        if pipe_segs.len() == 2
+        if !in_control_loop
+            && pipe_segs.len() == 2
             && let Some((tr0, tm0, ap0, rew)) =
                 try_fuse_cat_pipe(&pipe_segs[0].1, &pipe_segs[1].1, &cur_dir, cwd_root, cwd_enabled, env)
         {
@@ -204,7 +208,7 @@ pub(crate) fn analyze_shell_text(
             if is_subagent_no_aice(payload, tm, is_agy, env) {
                 return ShellAction::Fallback { root: tr, target: ap, reason: "subagent_no_aice" };
             }
-            let cand = if seg_non_gov {
+            let cand = if seg_non_gov || in_control_loop {
                 None
             } else {
                 translate_single_cmd(&p.cmd, &p.args, &p.read_redirs, &p.env_assigns, &p.write_pairs, &downstream)

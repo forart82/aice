@@ -125,13 +125,30 @@ struct GroupedVfs {
     initial_failures: Vec<FileSpliceFailure>,
 }
 
-fn load_and_group_vfs(governed: &Governed, items: &[BatchSpliceItem]) -> GroupedVfs {
+fn load_and_group_vfs(
+    governed: &Governed,
+    items: &[BatchSpliceItem],
+    parse_failures: Vec<FileSpliceFailure>,
+) -> GroupedVfs {
     let mut vfs: BTreeMap<PathBuf, VirtualFile> = BTreeMap::new();
     let mut aliases: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let mut file_order: Vec<PathBuf> = Vec::new();
     let mut file_items: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
     let mut failed_keys: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut initial_failures: Vec<FileSpliceFailure> = Vec::new();
+    for pf in &parse_failures {
+        if !pf.path.starts_with('<') {
+            let p = Path::new(&pf.path);
+            let abs = if p.is_absolute() { p.to_path_buf() } else { governed.cwd().join(p) };
+            let canon = fs::canonicalize(&abs).unwrap_or_else(|_| {
+                abs.parent()
+                    .and_then(|par| fs::canonicalize(par).ok())
+                    .and_then(|cpar| abs.file_name().map(|n| cpar.join(n)))
+                    .unwrap_or(abs)
+            });
+            failed_keys.insert(canon);
+        }
+    }
+    let mut initial_failures: Vec<FileSpliceFailure> = parse_failures;
 
     for (idx, item) in items.iter().enumerate() {
         let ap = match resolve_authorized(governed, &item.file_path) {
@@ -203,15 +220,16 @@ pub(crate) fn run_transaction(
     governed: &Governed,
     op: &WriteOp,
     items: &[BatchSpliceItem],
+    parse_failures: Vec<FileSpliceFailure>,
     label: String,
 ) -> BatchWriteReport {
-    let pre_batch = items.len() > 1 || op.batch.is_some() || op.edits.is_some();
+    let pre_batch = items.len() + parse_failures.len() > 1 || op.batch.is_some() || op.edits.is_some();
     let _lock_guard = match acquire_tx_locks(governed, items) {
         Ok(g) => g,
         Err(e) => return preflight_err_report(e, label, pre_batch),
     };
     let idioms = load_active_project_idioms(governed);
-    let grouped = load_and_group_vfs(governed, items);
+    let grouped = load_and_group_vfs(governed, items, parse_failures);
     let is_batch = grouped.file_order.len() + grouped.initial_failures.len() > 1 || pre_batch;
 
     let mut plan = evaluate_files(

@@ -95,7 +95,7 @@ fn parse_write_op(
         return Err((-32602, msg));
     }
     if delete.is_some() && path.is_none() {
-        return Err((-32602, "aice_splice with 'delete' requires 'filePath' (or use 'code' with '=== file:delete ===')".into()));
+        return Err((-32602, "aice_splice with 'delete' requires 'filePath' (or use 'code' with '=== file:sym:delete ===' or '=== file:delete --force ===')".into()));
     }
     if delete.as_deref() == Some("") {
         let t = path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "<file>".into());

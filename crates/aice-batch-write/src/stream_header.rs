@@ -178,6 +178,17 @@ fn looks_like_file_candidate(s: &str) -> bool {
         && (s.contains('/') || s.contains('\\') || Path::new(s).extension().is_some())
 }
 
+pub(crate) fn malformed_header_label(trimmed: &str, cwd: &Path) -> String {
+    let rest = trimmed.trim_start_matches('=').trim();
+    let tok = rest.split_whitespace().next().unwrap_or("").trim_end_matches('=');
+    let fp = split_target_selector_in_dir(tok, cwd).0.trim_end_matches([':', '#']);
+    if fp.is_empty() || fp.bytes().all(|b| b == b'=') {
+        "<heredoc-header>".into()
+    } else {
+        fp.to_string()
+    }
+}
+
 pub(crate) fn parse_header_with_ctx(
     trimmed: &str,
     default_preserve_docs: bool,

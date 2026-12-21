@@ -33,6 +33,12 @@ pub struct FileSpliceFailure {
     pub context: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ParsedManifest {
+    pub items: Vec<BatchSpliceItem>,
+    pub parse_failures: Vec<FileSpliceFailure>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonBatchEdit {
     pub file_path: String,

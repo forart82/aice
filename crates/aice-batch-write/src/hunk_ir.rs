@@ -126,22 +126,15 @@ fn align(ir_toks: &[Vec<u32>], nat_toks: &[Vec<u32>]) -> Option<Vec<Option<usize
     let ni: Vec<usize> = (0..ir_toks.len()).filter(|&i| !ir_toks[i].is_empty()).collect();
     let nj: Vec<usize> = (0..nat_toks.len()).filter(|&j| !nat_toks[j].is_empty()).collect();
     let (n, m) = (ni.len(), nj.len());
-    if n == 0 || m == 0 || n.saturating_mul(m) > MAX_DP_CELLS {
-        return None;
-    }
+    if n == 0 || m == 0 || n.saturating_mul(m) > MAX_DP_CELLS { return None; }
     let mut bt = vec![0u8; n * m];
     let (mut prev, mut cur) = (vec![0u32; m + 1], vec![0u32; m + 1]);
     for (a, &i) in ni.iter().enumerate() {
         for (b, &j) in nj.iter().enumerate() {
             let w = weight(&ir_toks[i], &nat_toks[j]);
             let (up, left, diag) = (prev[b + 1], cur[b], prev[b] + w);
-            let (v, d) = if w > 0 && diag >= up && diag >= left {
-                (diag, 2)
-            } else if up >= left {
-                (up, 0)
-            } else {
-                (left, 1)
-            };
+            let (v, d) = if w > 0 && diag >= up && diag >= left { (diag, 2) }
+                else if up >= left { (up, 0) } else { (left, 1) };
             cur[b + 1] = v;
             bt[a * m + b] = d;
         }
@@ -151,11 +144,7 @@ fn align(ir_toks: &[Vec<u32>], nat_toks: &[Vec<u32>]) -> Option<Vec<Option<usize
     let (mut a, mut b) = (n, m);
     while a > 0 && b > 0 {
         match bt[(a - 1) * m + b - 1] {
-            2 => {
-                map[ni[a - 1]] = Some(nj[b - 1]);
-                a -= 1;
-                b -= 1;
-            }
+            2 => { map[ni[a - 1]] = Some(nj[b - 1]); a -= 1; b -= 1; }
             0 => a -= 1,
             _ => b -= 1,
         }
@@ -163,12 +152,7 @@ fn align(ir_toks: &[Vec<u32>], nat_toks: &[Vec<u32>]) -> Option<Vec<Option<usize
     Some(map)
 }
 
-struct Projection<'a> {
-    nat: Vec<&'a str>,
-    map: Vec<Option<usize>>,
-    ir_toks: Vec<Vec<u32>>,
-    lang: LanguageId,
-}
+struct Projection<'a> { nat: Vec<&'a str>, map: Vec<Option<usize>>, ir_toks: Vec<Vec<u32>>, lang: LanguageId }
 
 impl Projection<'_> {
     /// Native half-open span for IR lines `first..=last`, with its brace depth equal to `want`.
@@ -199,6 +183,20 @@ impl Projection<'_> {
             (paren, brace) = (paren + p, brace + b);
         }
         (paren == 0 && brace == want).then_some((s, x + 1))
+    }
+
+    /// True iff IR candidate `first..=last` falls within the scoped native window `scope_start..scope_end`.
+    fn in_scope(&self, first: usize, last: usize, scope_start: usize, scope_end: usize) -> bool {
+        let mut bounds: Option<(usize, usize)> = None;
+        for j in self.map[first..=last].iter().flatten().copied() {
+            bounds = Some(bounds.map_or((j, j), |(lo, hi)| (lo.min(j), hi.max(j))));
+        }
+        if let Some((lo, hi)) = bounds {
+            return lo >= scope_start && hi < scope_end;
+        }
+        let prev = self.map[..first].iter().rev().flatten().next().copied();
+        let next = self.map[last + 1..].iter().flatten().next().copied();
+        !prev.is_some_and(|p| p >= scope_end) && !next.is_some_and(|n| n <= scope_start)
     }
 }
 
@@ -247,6 +245,7 @@ pub(crate) fn find_ir_match(
     let Some(map) = align(&ir_toks, &nat_toks) else { return Ok(None) };
     let proj = Projection { nat, map, ir_toks, lang };
 
+    let scope_end = scope_start + scope_lines.len();
     let ir_norm: Vec<String> = ir.iter().map(|l| norm(l)).collect();
     let nat_norm = |i: usize| proj.map[i].map(|j| norm(proj.nat[j]));
     let ir_nb: Vec<usize> = (0..ir.len()).filter(|&i| !ir[i].trim().is_empty()).collect();
@@ -259,15 +258,13 @@ pub(crate) fn find_ir_match(
             via_ir |= ir_eq && !nat_eq;
             ir_eq || nat_eq
         });
-        if all && via_ir {
-            ir_hits.push((ir_nb[p], ir_nb[p + wanted.len() - 1]));
+        let (first, last) = (ir_nb[p], ir_nb[p + wanted.len() - 1]);
+        if all && via_ir && proj.in_scope(first, last, scope_start, scope_end) {
+            ir_hits.push((first, last));
         }
     }
-    if ir_hits.is_empty() {
-        return Ok(None);
-    }
+    if ir_hits.is_empty() { return Ok(None); }
     let want_depth = repl.iter().map(|l| depth(l, lang).1).sum::<i64>();
-    let scope_end = scope_start + scope_lines.len();
     let (mut spans, mut unmapped) = (Vec::new(), 0usize);
     for &(first, last) in &ir_hits {
         match proj.native_span(first, last, want_depth) {
