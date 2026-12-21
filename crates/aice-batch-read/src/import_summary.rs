@@ -1,8 +1,43 @@
-use aice_lang_registry::LanguageId;
+use aice_governance::ReadOp;
+use aice_lang_registry::{AstSlice, LanguageId};
+
+use crate::budget::count_cl100k_exact;
+use crate::read_enrich::TIGHT_BUDGET_MIN_HEADER_TOKENS;
 
 const MAX_IMPORT_SUMMARY_BYTES: usize = 160;
 const MAX_SLICE_IMPORT_SUMMARY_BYTES: usize = 120;
 const MAX_SCAN_LINES: usize = 120;
+
+/// Framing prefix for explicit `:Lstart-Lend` slices: omits redundant `// slice: L...` when
+/// `// file: <rel> [Ls-Le] (<lang>)` already carries the range, and gates `// imports (...)` so
+/// it is never emitted when it would push emitted tokens above the raw native slice (`a1 > rn`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn format_line_range_prefix(
+    rel_path: &str, src: &str, lang: LanguageId, slice: &AstSlice,
+    emitted_body: &str, used_ir: bool, single_sel: bool, op: &ReadOp,
+) -> String {
+    let mut prefix = String::new();
+    let hdr_has_range = single_sel
+        && lang != LanguageId::PlainText
+        && !op.raw
+        && !op.max_tokens.is_some_and(|mt| mt <= TIGHT_BUDGET_MIN_HEADER_TOKENS);
+    if !hdr_has_range {
+        prefix.push_str(&format!("// slice: L{}-L{}\n", slice.start_line, slice.end_line));
+    }
+    if let Some(imp) = format_slice_import_summary(src, lang, slice.start_line) {
+        let (rn, body_tok, imp_tok) = (count_cl100k_exact(&slice.content), count_cl100k_exact(emitted_body), count_cl100k_exact(&imp));
+        let ir_tag = if used_ir { " [ir:read-only]" } else { "" };
+        let hdr_tok = if hdr_has_range {
+            count_cl100k_exact(&format!("// file: {rel_path} [L{}-L{}] ({}){ir_tag}\n", slice.start_line, slice.end_line, lang.canonical_name()))
+        } else {
+            count_cl100k_exact(&format!("// file: {rel_path}\n{prefix}"))
+        };
+        if (used_ir || body_tok < rn) && body_tok + imp_tok + hdr_tok <= rn {
+            prefix.push_str(&imp);
+        }
+    }
+    prefix
+}
 
 /// Compact import summary for explicit non-`L1` line-range slices (`<= 120 B`, `0 B` on `L1`).
 pub(crate) fn format_slice_import_summary(src: &str, lang: LanguageId, start_line: usize) -> Option<String> {

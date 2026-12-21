@@ -333,9 +333,12 @@ fn step07_greedy_byte_budget_keeps_smaller_file_full_and_caps_single_mcp_full_wi
     assert!(single_slice.emitted_output.contains("pub fn route_handler_0("));
     assert!(!single_slice.emitted_output.contains("// [compacted to :outline"));
     assert!(single_slice.emitted_output.contains("next: src/big.rs:L"), "must include continuation cursor:\n{}", single_slice.emitted_output);
-    let cli_slice = ws.run_read(vec!["src/big.rs:L1-L220"], OutputSurface::Cli, false);
-    assert_eq!(cli_slice.exit_code, 0);
-    assert!(!cli_slice.emitted_output.contains("capped at inline limit"), "CLI single-file explicit slice must stay exempt:\n{}", cli_slice.emitted_output);
+    let cli_slice_cap = ws.run_read(vec!["src/big.rs:L1-L220"], OutputSurface::Cli, false);
+    assert_eq!(cli_slice_cap.exit_code, 0);
+    assert!(cli_slice_cap.emitted_output.len() <= aice_batch_read::budget::DEFAULT_CLI_AGENT_BYTE_BUDGET);
+    let cli_slice_full = ws.run_read(vec!["src/big.rs:L1-L220"], OutputSurface::Cli, true);
+    assert_eq!(cli_slice_full.exit_code, 0);
+    assert!(!cli_slice_full.emitted_output.contains("capped at inline limit"), "CLI --full explicit slice must stay exempt:\n{}", cli_slice_full.emitted_output);
     let multi_slice = ws.run_read(vec!["src/big.rs:L1-L220", "src/small.rs:L1-L40"], OutputSurface::Mcp, false);
     assert_eq!(multi_slice.exit_code, 0);
     assert!(

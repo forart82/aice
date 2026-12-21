@@ -190,23 +190,13 @@ fn s28_01_explicit_line_range_omits_4q_headers_and_caps_non_l1_imports_at_120b()
         "expected compact 1-line anchor on explicit LineRange, got: {first_line:?}\nfull:\n{}",
         slice.emitted_output
     );
-    for forbidden in ["// git", "// uses:", "// used-by:", "// also-in"] {
+    for forbidden in ["// git", "// uses:", "// used-by:", "// also-in", "// slice: L", "// imports ("] {
         assert!(
             !slice.emitted_output.contains(forbidden),
-            "explicit LineRange leaked `{forbidden}`:\n{}",
+            "explicit verbatim LineRange leaked `{forbidden}`:\n{}",
             slice.emitted_output
         );
     }
-    let imp_line = slice
-        .emitted_output
-        .lines()
-        .find(|l| l.starts_with("// imports ("))
-        .unwrap_or_else(|| panic!("expected compact // imports on non-L1 slice:\n{}", slice.emitted_output));
-    assert!(
-        imp_line.len() < 120,
-        "non-L1 LineRange import summary exceeded 120 B: {}B ({imp_line})",
-        imp_line.len() + 1
-    );
 
     // 2. Explicit L1 slice MUST omit 4Q headers AND emit ZERO // imports summary
     let l1 = ws.read(read_op(&["src/service.rs:L1-L20"]), OutputSurface::Cli);
@@ -230,6 +220,7 @@ fn s28_01_explicit_line_range_omits_4q_headers_and_caps_non_l1_imports_at_120b()
 
     let sym = ws.read(read_op(&["src/service.rs:compute_invoice"]), OutputSurface::Cli);
     assert!(sym.emitted_output.contains("// git"), ":Symbol lost // git:\n{}", sym.emitted_output);
+    assert!(sym.emitted_output.contains("// imports ("), ":Symbol lost // imports:\n{}", sym.emitted_output);
     assert!(
         sym.emitted_output.contains("// uses:") || sym.emitted_output.contains("// used-by:"),
         ":Symbol lost relations:\n{}",
@@ -247,7 +238,7 @@ fn s28_01_explicit_line_range_omits_4q_headers_and_caps_non_l1_imports_at_120b()
 
 #[test]
 fn s28_02_cli_agent_9600b_cap_enforced_across_reads_slices_and_discovery_while_full_raw_stay_uncapped() {
-    assert_eq!(DEFAULT_CLI_AGENT_BYTE_BUDGET, 9_600);
+    assert_eq!(DEFAULT_CLI_AGENT_BYTE_BUDGET, 8_800);
     // Unit matrix for agent/non-TTY detection predicate
     assert_eq!(
         resolve_cli_agent_cap_for_test(OutputSurface::Cli, false, false, false, false, 1, false, true, false),

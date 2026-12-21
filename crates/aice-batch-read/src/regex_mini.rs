@@ -152,6 +152,9 @@ fn collect_matches(
         } => {
             collect_repeat(inner, *min, *max, *greedy, 0, chars, pos, ci, steps, out);
         }
+        RegexNode::ScopedCi { ci: scoped_ci, node: inner } => {
+            collect_matches(inner, chars, pos, *scoped_ci, steps, out);
+        }
     }
 }
 
@@ -242,7 +245,7 @@ fn is_word(ch: char) -> bool {
 }
 
 fn char_eq(a: char, b: char, ci: bool) -> bool {
-    a == b || (ci && a.eq_ignore_ascii_case(&b))
+    a == b || (ci && (a.eq_ignore_ascii_case(&b) || a.to_lowercase().eq(b.to_lowercase())))
 }
 
 fn range_match(ch: char, lo: char, hi: char, ci: bool) -> bool {

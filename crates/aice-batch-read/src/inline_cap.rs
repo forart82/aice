@@ -59,6 +59,14 @@ fn usable_outline_body(cand: &BudgetCandidate) -> Option<String> {
     (cand.header.len() + body.len() < cand.emitted.len()).then_some(body)
 }
 
+const SHORT_FILE_MAX_LINES: usize = 45;
+const SHORT_FILE_MAX_BYTES: usize = 1_800;
+
+fn is_short_slot(slot: &ByteSlot) -> bool {
+    let body = slot.current.strip_prefix(&slot.header).unwrap_or(&slot.current);
+    body.lines().count() <= SHORT_FILE_MAX_LINES || slot.current.len() <= SHORT_FILE_MAX_BYTES
+}
+
 fn joined_len(slots: &[ByteSlot]) -> usize {
     let sum: usize = slots.iter().map(|s| s.current.len()).sum();
     sum.saturating_add(slots.len().saturating_sub(1))
@@ -67,14 +75,15 @@ fn joined_len(slots: &[ByteSlot]) -> usize {
 struct LineStates { states: Vec<(usize, Option<usize>)>, file_end: Option<usize>, min_keep: usize }
 
 fn build_line_states(header: &str, lines: &[&str]) -> LineStates {
-    let file_end = parse_range_tag(header, " [L").or_else(|| parse_range_tag(header, "[L")).map(|(_, e)| e);
+    let header_range = parse_range_tag(header, " [L").or_else(|| parse_range_tag(header, "[L"));
+    let (file_start, file_end) = (header_range.map_or(1, |(s, _)| s), header_range.map(|(_, e)| e));
     let hdr_count = header.lines().count().min(lines.len());
     // IR / idiom-folded bodies do not map 1:1 to disk lines: never advance the cursor on them
     // (callers swap in the native body first; this is the conservative no-lost-lines fallback).
     let ir_body = header.contains(IR_READ_ONLY_TAG) || lines.iter().take(hdr_count).any(|l| l.starts_with("// idioms:"));
     let is_outline = lines.iter().skip(hdr_count).take(2)
         .any(|l| l.starts_with("// [compacted to :outline") || l.starts_with("// Auto-outlined "));
-    let (mut min_keep, mut init_start, mut init_end) = (hdr_count, 1usize, file_end);
+    let (mut min_keep, mut init_start, mut init_end) = (hdr_count, file_start, file_end);
     while min_keep < lines.len() {
         let ln = lines[min_keep];
         if let Some((s, e)) = parse_slice_header(ln) {
@@ -207,7 +216,7 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
         let demands: Vec<usize> = slots.iter().map(|s| s.current.len()).collect();
         let quotas = water_fill_quotas(&demands, avail);
         let pick = (0..slots.len())
-            .filter(|&i| !slots[i].compacted && slots[i].outline.is_some() && slots[i].current.len() > quotas[i])
+            .filter(|&i| !slots[i].compacted && !is_short_slot(&slots[i]) && slots[i].outline.is_some() && slots[i].current.len() > quotas[i])
             .max_by_key(|&i| {
                 let out_len = slots[i].outline.as_ref().map_or(slots[i].current.len(), String::len);
                 let savings = slots[i].current.len().saturating_sub(out_len);

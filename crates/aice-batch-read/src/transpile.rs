@@ -72,7 +72,7 @@ pub(crate) fn transpile_full_aice_detailed(
             TranspileOutcome::UnsupportedPassthrough { raw_text, .. } => return (raw_text, false),
         }
     }
-    if tree.is_some_and(tree_has_parse_error) {
+    if tree.is_some_and(tree_has_parse_error) || lang == LanguageId::Markdown {
         return (src.to_string(), false);
     }
     (normalize_fragment_comments(src), false)
@@ -105,7 +105,7 @@ pub(crate) fn transpile_slice_aice_detailed(req: &SliceTranspileReq<'_>) -> (Str
                 return (res.text, true);
             }
         }
-        return (format!("// aice L{}-L{}\n{}", req.slice.start_line, req.slice.end_line, normalize_fragment_comments(&req.slice.content)), false);
+        return (req.slice.content.clone(), false);
     }
     if let Some(t) = req.tree
         && let Ok(TranspileOutcome::Transpiled(module)) = req.transpiler.to_aice(t, req.full_src, req.opts)
@@ -139,7 +139,7 @@ pub(crate) fn transpile_slice_aice_detailed(req: &SliceTranspileReq<'_>) -> (Str
             }
         }
     }
-    (format!("// aice L{}-L{}\n{}", req.slice.start_line, req.slice.end_line, normalize_fragment_comments(&req.slice.content)), false)
+    (req.slice.content.clone(), false)
 }
 
 pub(crate) fn render_outline_aice_with_src(

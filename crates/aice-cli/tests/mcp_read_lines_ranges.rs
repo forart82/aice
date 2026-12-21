@@ -121,16 +121,16 @@ fn mcp_read_supports_lines_string_array_start_end_and_ranges_objects() {
     assert!(has_rpc_error(&msgs[5]), "pruned 'startLine'/'endLine' keys must fail -32602");
 
     let t1 = resp_text(&msgs[0]);
-    assert!(t1.contains("// slice: L10-L14") && t1.contains("fn_10") && !t1.contains("Auto-outlined"), "t1={t1}");
+    assert!(t1.contains("[L10-L14]") && t1.contains("fn_10") && !t1.contains("Auto-outlined"), "t1={t1}");
 
     let t2 = resp_text(&msgs[1]);
-    assert!(t2.contains("// slice: L108-L112") && t2.contains("fn_108") && !t2.contains("Auto-outlined"), "t2={t2}");
+    assert!(t2.contains("[L108-L112]") && t2.contains("fn_108") && !t2.contains("Auto-outlined"), "t2={t2}");
 
     let t3 = resp_text(&msgs[2]);
     assert!(t3.contains("// slice: L1-L3") && t3.contains("fn_1") && t3.contains("// slice: L148-L150") && t3.contains("fn_150"), "t3={t3}");
 
     let t4 = resp_text(&msgs[3]);
-    assert!(t4.contains("// slice: L20-L22") && t4.contains("fn_20") && !t4.contains("Auto-outlined"), "t4={t4}");
+    assert!(t4.contains("[L20-L22]") && t4.contains("fn_20") && !t4.contains("Auto-outlined"), "t4={t4}");
 }
 
 #[test]
@@ -156,9 +156,9 @@ fn mcp_read_supports_array_and_string_range_and_rejects_malformed_range() {
     for (idx, msg) in msgs.iter().enumerate().take(3) {
         assert!(!has_rpc_error(msg), "msg[{idx}] errored: {}", msg.to_compact_string());
     }
-    assert!(resp_text(&msgs[0]).contains("// slice: L10-L14") && resp_text(&msgs[0]).contains("item_10"));
-    assert!(resp_text(&msgs[1]).contains("// slice: L20-L22") && resp_text(&msgs[1]).contains("item_20"));
-    assert!(resp_text(&msgs[2]).contains("// slice: L30-L32") && resp_text(&msgs[2]).contains("item_30"));
+    assert!(resp_text(&msgs[0]).contains("[L10-L14]") && resp_text(&msgs[0]).contains("item_10"));
+    assert!(resp_text(&msgs[1]).contains("[L20-L22]") && resp_text(&msgs[1]).contains("item_20"));
+    assert!(resp_text(&msgs[2]).contains("[L30-L32]") && resp_text(&msgs[2]).contains("item_30"));
     assert!(has_rpc_error(&msgs[3]), "3-element lines array must fail");
     assert!(has_rpc_error(&msgs[4]), "boolean lines must fail");
     assert!(has_rpc_error(&msgs[5]), "pruned 'range' key must fail -32602");

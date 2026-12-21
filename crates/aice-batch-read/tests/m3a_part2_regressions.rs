@@ -183,14 +183,14 @@ fn d2_selectors_outline_numeric_dots_and_colon_hash_filenames() {
 
     let bare_line = ws.read(base_read(vec!["src/app.rs:10"]), OutputSurface::Cli);
     assert_eq!(bare_line.exit_code, 0, "{}", bare_line.stderr_output);
-    assert!(bare_line.emitted_output.contains("// slice: L10-L10"), "{}", bare_line.emitted_output);
+    assert!(bare_line.emitted_output.contains("[L10-L10]"), "{}", bare_line.emitted_output);
     assert!(bare_line.emitted_output.contains("f_10"), "{}", bare_line.emitted_output);
     assert!(!bare_line.emitted_output.contains("f_11"), "{}", bare_line.emitted_output);
 
     for rng in ["src/app.rs:10..12", "src/app.rs:L10..L12", "src/app.rs:L10..12", "src/app.rs:10..L12"] {
         let p = ws.read(base_read(vec![rng]), OutputSurface::Cli);
         assert_eq!(p.exit_code, 0, "{rng}: {}", p.stderr_output);
-        assert!(p.emitted_output.contains("// slice: L10-L12"), "{rng}:\n{}", p.emitted_output);
+        assert!(p.emitted_output.contains("[L10-L12]"), "{rng}:\n{}", p.emitted_output);
         assert!(p.emitted_output.contains("f_10") && p.emitted_output.contains("f_12"), "{rng}:\n{}", p.emitted_output);
     }
 
@@ -522,8 +522,10 @@ fn d2_over_2mib_lf_line_stripping_preserves_dollar_anchor_exact_line_numbers_and
         rx.emitted_output
     );
 
-    // 2. :outline on 2..8 MiB LF code file preserves exact line numbers (never doubled)
-    let out = ws.read(base_read(vec!["src/big_code.rs:--outline"]), OutputSurface::Cli);
+    // 2. :outline --full on 2..8 MiB LF code file preserves exact line numbers (never doubled)
+    let mut out_op = base_read(vec!["src/big_code.rs:--outline"]);
+    out_op.full = true;
+    let out = ws.read(out_op, OutputSurface::Cli);
     assert_eq!(out.exit_code, 0, "{}", out.stderr_output);
     assert!(
         out.emitted_output.contains(&format!("// file: src/big_code.rs [L1-L{total_expected_lines}]")),

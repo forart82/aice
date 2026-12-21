@@ -42,6 +42,7 @@ pub enum RegexNode {
     },
     Seq(Vec<RegexNode>),
     Alt(Vec<RegexNode>),
+    ScopedCi { ci: bool, node: Box<RegexNode> },
 }
 
 #[derive(Debug, Clone)]
@@ -158,7 +159,7 @@ fn has_anchor_node(node: &RegexNode) -> bool {
         | RegexNode::NonWordBoundary => true,
         RegexNode::Seq(items) => items.iter().any(has_anchor_node),
         RegexNode::Alt(branches) => branches.iter().any(has_anchor_node),
-        RegexNode::Repeat { node, .. } => has_anchor_node(node),
+        RegexNode::Repeat { node, .. } | RegexNode::ScopedCi { node, .. } => has_anchor_node(node),
         RegexNode::Atom(_) => false,
     }
 }
@@ -181,12 +182,12 @@ pub fn compile_search_pattern_with_warning(
         );
     }
     match parse_regex_detailed(&normalized) {
-        Ok(ast) => {
+        Ok((ast, saw_ml)) => {
             let anchored = has_anchor_node(&ast);
             let compiled = CompiledPattern {
                 raw: raw.to_string(),
                 case_insensitive,
-                multiline: false,
+                multiline: saw_ml,
                 is_literal: false,
                 ast: Some(ast),
             };
@@ -219,10 +220,10 @@ pub fn compile_slash_regex(raw: &str) -> Result<CompiledPattern, String> {
         return Err(format!("Unsupported regex '/{body}/': nested quantifiers / ReDoS risk"));
     }
     match parse_regex_detailed(&body) {
-        Ok(ast) => Ok(CompiledPattern {
+        Ok((ast, saw_ml)) => Ok(CompiledPattern {
             raw: body,
             case_insensitive: ci,
-            multiline: ml,
+            multiline: ml || saw_ml,
             is_literal: false,
             ast: Some(ast),
         }),

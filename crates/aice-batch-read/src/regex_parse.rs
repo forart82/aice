@@ -1,20 +1,46 @@
 use crate::regex_compile::{CharClassItem, RegexAtom, RegexNode};
 
-pub(crate) fn parse_regex_detailed(pat: &str) -> Result<RegexNode, &'static str> {
+pub(crate) fn parse_regex_detailed(pat: &str) -> Result<(RegexNode, bool), &'static str> {
     let chars: Vec<char> = pat.chars().collect();
-    let mut pos = 0usize;
-    let node = parse_alt(&chars, &mut pos)?;
+    let (mut pos, mut saw_ml) = (0usize, false);
+    let node = parse_alt(&chars, &mut pos, None, &mut saw_ml)?;
     if pos != chars.len() {
         return Err("unmatched ')' or trailing syntax");
     }
-    Ok(node)
+    Ok((node, saw_ml))
 }
 
-fn parse_alt(c: &[char], pos: &mut usize) -> Result<RegexNode, &'static str> {
-    let mut branches = vec![parse_seq(c, pos)?];
+fn wrap_ci(node: RegexNode, ci: Option<bool>) -> RegexNode {
+    match ci {
+        Some(flag) => RegexNode::ScopedCi { ci: flag, node: Box::new(node) },
+        None => node,
+    }
+}
+
+/// Parses inline flag syntax after `(?`: returns `(ci, ml, next_pos, is_scoped_group)`.
+fn parse_inline_flags(c: &[char], start: usize) -> Option<(Option<bool>, Option<bool>, usize, bool)> {
+    let (mut i, mut neg, mut neg_pending, mut saw_flag) = (start, false, false, false);
+    let (mut ci, mut ml) = (None, None);
+    while i < c.len() {
+        match c[i] {
+            'i' => { ci = Some(!neg); saw_flag = true; neg_pending = false; }
+            'm' => { ml = Some(!neg); saw_flag = true; neg_pending = false; }
+            '-' if !neg => { neg = true; neg_pending = true; }
+            ')' if saw_flag && !neg_pending => return Some((ci, ml, i + 1, false)),
+            ':' if saw_flag && !neg_pending => return Some((ci, ml, i + 1, true)),
+            _ => return None,
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_alt(c: &[char], pos: &mut usize, parent_ci: Option<bool>, saw_ml: &mut bool) -> Result<RegexNode, &'static str> {
+    let mut cur_ci = parent_ci;
+    let mut branches = vec![parse_seq(c, pos, &mut cur_ci, saw_ml)?];
     while *pos < c.len() && c[*pos] == '|' {
         *pos += 1;
-        branches.push(parse_seq(c, pos)?);
+        branches.push(parse_seq(c, pos, &mut cur_ci, saw_ml)?);
     }
     Ok(if branches.len() == 1 {
         branches.pop().ok_or("empty alternation")?
@@ -23,12 +49,19 @@ fn parse_alt(c: &[char], pos: &mut usize) -> Result<RegexNode, &'static str> {
     })
 }
 
-fn parse_seq(c: &[char], pos: &mut usize) -> Result<RegexNode, &'static str> {
+fn parse_seq(c: &[char], pos: &mut usize, cur_ci: &mut Option<bool>, saw_ml: &mut bool) -> Result<RegexNode, &'static str> {
     let mut items = Vec::new();
     while *pos < c.len() && !matches!(c[*pos], '|' | ')') {
-        let atom = parse_atom(c, pos)?;
-        let node = parse_quantifier(c, pos, atom)?;
-        items.push(node);
+        if c[*pos] == '(' && c.get(*pos + 1) == Some(&'?')
+            && let Some((ci, ml, end, false)) = parse_inline_flags(c, *pos + 2)
+        {
+            *pos = end;
+            if let Some(f) = ci { *cur_ci = Some(f); }
+            if ml == Some(true) { *saw_ml = true; }
+            continue;
+        }
+        let atom = parse_atom(c, pos, *cur_ci, saw_ml)?;
+        items.push(parse_quantifier(c, pos, atom)?);
     }
     Ok(if items.len() == 1 {
         items.pop().ok_or("empty sequence")?
@@ -37,7 +70,7 @@ fn parse_seq(c: &[char], pos: &mut usize) -> Result<RegexNode, &'static str> {
     })
 }
 
-fn parse_atom(c: &[char], pos: &mut usize) -> Result<RegexNode, &'static str> {
+fn parse_atom(c: &[char], pos: &mut usize, cur_ci: Option<bool>, saw_ml: &mut bool) -> Result<RegexNode, &'static str> {
     let ch = c[*pos];
     *pos += 1;
     match ch {
@@ -46,23 +79,28 @@ fn parse_atom(c: &[char], pos: &mut usize) -> Result<RegexNode, &'static str> {
         '.' => Ok(RegexNode::Atom(RegexAtom::Any)),
         '*' | '+' | '?' | '{' => Err("dangling quantifier or unescaped metacharacter"),
         '(' => {
+            let mut inner_ci = cur_ci;
             if *pos < c.len() && c[*pos] == '?' {
                 if *pos + 1 < c.len() && c[*pos + 1] == ':' {
                     *pos += 2;
+                } else if let Some((ci, ml, end, true)) = parse_inline_flags(c, *pos + 1) {
+                    *pos = end;
+                    if let Some(f) = ci { inner_ci = Some(f); }
+                    if ml == Some(true) { *saw_ml = true; }
                 } else {
-                    return Err("unsupported group construct '(?...)' (lookaround, named group, or inline flags)");
+                    return Err("unsupported group construct '(?...)' (lookaround or named group)");
                 }
             }
-            let inner = parse_alt(c, pos)?;
+            let inner = parse_alt(c, pos, inner_ci, saw_ml)?;
             if *pos >= c.len() || c[*pos] != ')' {
                 return Err("unclosed '('");
             }
             *pos += 1;
             Ok(inner)
         }
-        '[' => parse_char_class(c, pos),
-        '\\' => parse_escape(c, pos),
-        other => Ok(RegexNode::Atom(RegexAtom::Lit(other))),
+        '[' => parse_char_class(c, pos).map(|n| wrap_ci(n, cur_ci)),
+        '\\' => parse_escape(c, pos).map(|n| wrap_ci(n, cur_ci)),
+        other => Ok(wrap_ci(RegexNode::Atom(RegexAtom::Lit(other)), cur_ci)),
     }
 }
 
@@ -156,18 +194,9 @@ fn parse_quantifier(c: &[char], pos: &mut usize, node: RegexNode) -> Result<Rege
         return Ok(node);
     }
     let (min, max) = match c[*pos] {
-        '*' => {
-            *pos += 1;
-            (0, None)
-        }
-        '+' => {
-            *pos += 1;
-            (1, None)
-        }
-        '?' => {
-            *pos += 1;
-            (0, Some(1))
-        }
+        '*' => { *pos += 1; (0, None) }
+        '+' => { *pos += 1; (1, None) }
+        '?' => { *pos += 1; (0, Some(1)) }
         '{' => {
             let save = *pos;
             if let Some(bounds) = parse_brace_bounds(c, pos) {
@@ -181,28 +210,15 @@ fn parse_quantifier(c: &[char], pos: &mut usize, node: RegexNode) -> Result<Rege
     };
     if matches!(
         node,
-        RegexNode::AnchorStart
-            | RegexNode::AnchorEnd
-            | RegexNode::WordBoundary
-            | RegexNode::NonWordBoundary
+        RegexNode::AnchorStart | RegexNode::AnchorEnd | RegexNode::WordBoundary | RegexNode::NonWordBoundary
     ) {
         return Err("quantifier applied to zero-width anchor");
     }
-    let greedy = if *pos < c.len() && c[*pos] == '?' {
-        *pos += 1;
-        false
-    } else {
-        true
-    };
+    let greedy = if *pos < c.len() && c[*pos] == '?' { *pos += 1; false } else { true };
     if *pos < c.len() && c[*pos] == '+' {
         return Err("possessive quantifiers are not supported");
     }
-    Ok(RegexNode::Repeat {
-        node: Box::new(node),
-        min,
-        max,
-        greedy,
-    })
+    Ok(RegexNode::Repeat { node: Box::new(node), min, max, greedy })
 }
 
 fn parse_brace_bounds(c: &[char], pos: &mut usize) -> Option<(usize, Option<usize>)> {

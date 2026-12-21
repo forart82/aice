@@ -24,7 +24,7 @@ from harness.assertions import assert_exit_code
 from harness.reporting import e2e_case
 from harness.sandbox import Sandbox
 
-CLI_AGENT_CAP = 9_600
+CLI_AGENT_CAP = 8_800
 
 
 def _git(ws: Path, *args: str) -> None:
@@ -159,15 +159,8 @@ class TestTier4Step28(unittest.TestCase):
                     ),
                     f"{label} unexpected first line: {first!r}\n{txt}",
                 )
-                for bad in ("// git", "// uses:", "// used-by:", "// also-in"):
-                    self.assertNotIn(bad, txt, f"{label} slice leaked {bad}:\n{txt}")
-                imp_lines = [ln for ln in txt.splitlines() if ln.startswith("// imports (")]
-                self.assertEqual(len(imp_lines), 1, f"{label} missing compact import summary:\n{txt}")
-                self.assertLessEqual(
-                    len((imp_lines[0] + "\n").encode("utf-8")),
-                    120,
-                    f"{label} import summary > 120B: {imp_lines[0]!r}",
-                )
+                for bad in ("// git", "// uses:", "// used-by:", "// also-in", "// slice: L", "// imports ("):
+                    self.assertNotIn(bad, txt, f"{label} verbatim slice leaked {bad}:\n{txt}")
 
             # 2. L1 explicit slice: 0 4Q lines AND 0 import summary
             l1 = self.adapter.read_file(sb, "src/service.rs:L1-L20")
@@ -184,6 +177,7 @@ class TestTier4Step28(unittest.TestCase):
             sym = self.adapter.read_file(sb, "src/service.rs:compute_invoice")
             assert_exit_code(sym, 0, "symbol read")
             self.assertIn("// git", sym.stdout)
+            self.assertIn("// imports (", sym.stdout)
             self.assertIn("// also-in", sym.stdout)
 
             srch = self.adapter.search(sb, "compute_invoice", ["src/service.rs"])

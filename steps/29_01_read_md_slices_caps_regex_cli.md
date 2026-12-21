@@ -1,0 +1,29 @@
+# Step 29_01: Read Core Fixes — Markdown Verbatim, Slice Anti-Bloat, CLI Dir Discovery, Regex `(?i)`/`(?m)`, `8,800 B` Cap & Short-File Protection, and CLI/MCP Parity
+- **Type:** Child (Parent: 29)
+- **SSOT Target:** `SPEC.md` §§1, 2 (Rules 04, 06, 10, 11: lossless Markdown slice fallback, zero redundant framing on verbatim `:Lstart-Lend` slices, MCP-parity bare-directory discovery on CLI `aice read <dir>/`, pure-Rust inline regex flags `(?i)`/`(?m)`, `8,800 B` CLI agent inline cap with PTY headroom + short-file `:outline` protection, and CLI `--glob`/`--path`/selector parity)
+- **TDD (No Mocking Data):**
+  - `crates/aice-cli/tests/step29_read_fixes.rs` (observed **0/6 RED** before edits, including `85,602 ms` CLI dir hang; **6/6 GREEN** in `0.35s` after edits):
+    1. **Markdown Slice Verbatim Preservation:** Real Markdown slices with `---` frontmatter/rules, `## Heading`, and `* item` survive 100% verbatim on CLI & MCP (never `# -`, `# #`, `# `, never `// aice L...`).
+    2. **Sliced-Read Anti-Bloat Gate:** Real Kotlin (`@Composable`), Rust, TS, and Markdown single `LineRange` slices omit redundant `// aice L...`, redundant `// slice: L...` (when `[Ls-Le]` is already in `// file:`), and bloating `// imports (` when `!used_ir` / `a1 > rn`, achieving byte-identical verbatim body (`+0` body overhead beyond the 1-line `// file:` anchor) and `a1 <= rn` when IR wins; preserves `// slice: L...` on multi-slice/PlainText reads, `// imports (` on `:outline`/`:Symbol`, and exact `next:` cursors on capped non-`L1` slices.
+    3. **CLI Bare-Directory Discovery:** `aice read <dir>/` on a 300-file tree switches to `files_only = true` discovery mode (`< 500ms`, `<= 8,800 B`), while `--full` and file targets preserve normal file reads. Live repo check: `aice read crates/` completed in **`29.3 ms`** and **`8,783 B`** (`rc=0`).
+    4. **Pure-Rust Inline Regex Flags `(?i)` / `(?m)`:** Prefix `(?i)(universe|death)`, mixed-case `(?i)(Universe|Death)`, scoped `(?i:foo)Bar`, negated `(?-i)Death`, multiline `(?m)`/`(?im)`, and slash `/(?i).../` match without fallback warnings; lookarounds, named groups, and ReDoS still reject/warn cleanly.
+    5. **CLI `8,800 B` Cap Headroom + Short-File `:outline` Protection:** `DEFAULT_CLI_AGENT_BYTE_BUDGET = 8_800` keeps wrapped PTY CLI stdout (`\r\n` + 46 B header) strictly `<= 9,600 B`; Phase-1 compaction in `inline_cap.rs` never collapses short files (`<= 45L` or `<= 1,800 B`) to 1-line `:outline` before compacting larger files.
+    6. **CLI/MCP Parity:** `aice read --glob <pat>` (with/without dir target), `aice search` stripping `:outline`/`:imports`/`:<symbol>` on existing files (preserving error on missing files and literal-colon filenames), and `aice search --path <p>`.
+- **BDD / HEBAR (No Mocking Data):**
+  - `python3 tests/e2e/run_e2e.py --tier all --bin <release>`: **`262/262` PASS** (`0` failed, `0` errors, `0` skipped, `48.98s`).
+  - `aice benchmark --markdown`: **`12/12`**, **`0/12 > 1.10x`** (`507 -> 507`, `+0.0%` cl100k, `62.35ms`).
+  - `cargo clippy --workspace --all-targets -- -D warnings -W dead_code -W unused_imports -W unreachable_pub`: **`0` warnings**.
+  - `python3 tools/check_line_limits.py`: **PASS** (`654` files checked, max `300` lines).
+- **Visual Proof (No Mocking Data):** `N/A — non-visual / CLI / headless`
+- **Adversarial Honesty / Disproof & Limitations:**
+  - **Pre-existing / untouched-crate test caveats observed on base `fc9ae73`:**
+    1. `aice-governance::step22_gov_rules::rule_cards_stay_within_token_and_byte_budgets` failed with `mcp est tokens 301 > 300` (`aice-governance` was NOT modified in this branch; owned/aligned by Child `29_02`).
+    2. `aice-find-engine::walker_perf::parallel_walk_performance_under_target` measured `6.05–6.25ms` vs strict `6.00ms` ceiling under concurrent 3-worker swarm CPU load (`aice-find-engine` was NOT modified).
+  - **Legacy test assertions updated (explicitly locking the removed redundant framing / `9,600 B` constant):**
+    - `crates/aice-batch-read/tests/m3a_part2_regressions.rs` (single Rust `:L` assertions updated from `// slice: L` to `[L...]`; `big_code.rs:--outline` ~9.05 KB test passes `full = true` under the tighter `8,800 B` cap).
+    - `crates/aice-batch-read/tests/import_summary_tests.rs` & `tests/e2e/suites/tier4_step24.py` (verify `// imports (` stays on `:outline` & `:Symbol` while verbatim `LineRange` omits bloating `// imports (`).
+    - `crates/aice-batch-read/tests/step28_slice_cli_cap_and_budget.rs` & `tests/e2e/suites/tier4_step28.py` (tighten `CLI_AGENT_CAP` to `8_800`; verify verbatim `LineRange` omits `// slice: L` & `// imports (` while `:Symbol` retains `// imports (`).
+    - `crates/aice-batch-read/tests/cycle2_read_regressions.rs` (9.3 KB CLI `L1-L220` slice now tests `<= 8,800 B` on default agent CLI and uncapped on `--full`).
+    - `crates/aice-cli/tests/mcp_read_lines_ranges.rs` (coordinator-approved #101: 6 single-slice JS assertions check `[Ls-Le]` in `// file:`; multi-slice `t3` retains `// slice:`).
+  - **Remaining boundaries:** Inline regex flags support `i` and `m` (plus `-i`/`-m` and scoped `(?i:...)`); dotall `(?s)`, free-spacing `(?x)`, lookarounds, and named capture groups remain unsupported and fail/warn cleanly. Verbatim single-slice reads still incur the irreducible 1-line `// file: <rel> [Ls-Le] (<lang>)` anchor (~12–19 cl100k tokens depending on path length).
+- **Verified Result:** `✅ Verified` — All 6 Audit #92/#93 Read Core bugs resolved with `0` regressions across `aice-batch-read` (all suites green), `aice-cli` (all suites green incl. `step29_read_fixes` `6/6`, `anti_bypass_audit` `8/8`, `modularity_gate` `2/2`, `golden_parity` `81/81`), `clippy` `0` warnings, `check_line_limits` `654` files `<= 300L`, `benchmark` `12/12` (`0/12 > 1.10x`), and E2E `262/262` PASS.

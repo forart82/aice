@@ -109,9 +109,13 @@ class TestTier4Step24(unittest.TestCase):
             self.assertIn("errors", imp_lines[0])
             self.assertLess(len(imp_lines[0].encode("utf-8")), 160)
 
+            sym_read = self.adapter.run_raw(sb, ["read", "engine.go:Run"])
+            assert_exit_code(sym_read, 0, "Go non-L1 symbol")
+            self.assertIn("// imports (L3-L7):", sym_read.stdout)
+
             far_slice = self.adapter.run_raw(sb, ["read", "engine.go:L320-L334"])
-            assert_exit_code(far_slice, 0, "Go non-L1 slice")
-            self.assertIn("// imports (L3-L7):", far_slice.stdout)
+            assert_exit_code(far_slice, 0, "Go non-L1 verbatim slice")
+            self.assertNotIn("// imports (", far_slice.stdout)
 
             l1_slice = self.adapter.run_raw(sb, ["read", "engine.go:L1-L20"])
             assert_exit_code(l1_slice, 0, "Go L1 slice")

@@ -27,6 +27,7 @@ pub(crate) fn is_aice_metadata_line(line: &str) -> bool {
         || line.starts_with("// git") || line.starts_with("//   ")
         || line.starts_with("// uses:") || line.starts_with("// used-by:")
         || line.starts_with("// also-in") || line.starts_with("// idioms:")
+        || line.starts_with("// imports (")
 }
 
 pub(crate) fn parse_single_line_tag(line: &str) -> Option<usize> {

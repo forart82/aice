@@ -53,7 +53,7 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
                 "-e" | "--regexp" | "-p" | "--pattern" | "--search" => {
                     search_pat = Some(take_opt_val(args, &mut i, arg)?);
                 }
-                "-f" | "--file" => explicit_targets.push(take_opt_val(args, &mut i, arg)?),
+                "-f" | "--file" | "--path" => explicit_targets.push(take_opt_val(args, &mut i, arg)?),
                 _ if arg.starts_with("--context=") || arg.starts_with("--after-context=") || arg.starts_with("--before-context=") => {
                     let n = parse_usize_opt(args, &mut i, "--context")?;
                     context_lines = Some(context_lines.unwrap_or(0).max(n));
@@ -63,7 +63,7 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
                 _ if arg.starts_with("--search=") || arg.starts_with("--regexp=") || arg.starts_with("--pattern=") => {
                     search_pat = Some(take_opt_val(args, &mut i, "--search")?);
                 }
-                _ if arg.starts_with("--file=") || arg.starts_with("--files=") => explicit_targets.push(take_opt_val(args, &mut i, "--file")?),
+                _ if arg.starts_with("--file=") || arg.starts_with("--files=") || arg.starts_with("--path=") => explicit_targets.push(take_opt_val(args, &mut i, "--file")?),
                 _ => return Err(CliParseError::Message(format!("unknown option '{arg}' for 'search'"))),
             }
         } else {

@@ -4,7 +4,7 @@ use aice_governance::OutputSurface;
 use aice_telemetry::{count_cl100k, count_lines};
 
 pub const DEFAULT_MCP_MULTI_BYTE_BUDGET: usize = 8_800;
-pub const DEFAULT_CLI_AGENT_BYTE_BUDGET: usize = 9_600;
+pub const DEFAULT_CLI_AGENT_BYTE_BUDGET: usize = 8_800;
 pub(crate) const DEFAULT_CLI_MULTI_BYTE_BUDGET: usize = 8_800;
 pub(crate) const DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET: usize = 9_600;
 pub(crate) const DEFAULT_CLI_TOKEN_BUDGET: usize = 5_000;
@@ -51,14 +51,14 @@ pub fn resolve_cli_agent_cap_for_test(
     if surface == OutputSurface::Mcp {
         return Some(DEFAULT_MCP_MULTI_BYTE_BUDGET);
     }
+    if !full && (agent_env || !stdout_is_tty) {
+        return Some(DEFAULT_CLI_AGENT_BYTE_BUDGET);
+    }
     if !has_explicit_selectors && cand_count > 3 {
         return Some(DEFAULT_CLI_MULTI_BYTE_BUDGET);
     }
     if !has_explicit_selectors && (2..=3).contains(&cand_count) {
         return Some(DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET);
-    }
-    if !full && (agent_env || !stdout_is_tty) {
-        return Some(DEFAULT_CLI_AGENT_BYTE_BUDGET);
     }
     None
 }

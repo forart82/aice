@@ -127,7 +127,7 @@ pub(crate) fn partition_explicit_targets(
                 continue;
             }
         }
-        if let Some(base) = strip_existing_line_range_target(raw, governed.cwd()) {
+        if let Some(base) = strip_existing_selector_target(raw, governed.cwd()) {
             if !existing.iter().any(|e| e == &base) {
                 existing.push(base);
             }
@@ -173,7 +173,7 @@ pub(crate) fn cap_surface_search_output(
     } else if !full && !raw && is_cli_agent_or_non_tty() {
         (
             DEFAULT_CLI_AGENT_BYTE_BUDGET.saturating_sub(err_res),
-            "\n// ... [search capped at 9.6KB for CLI inline safety; narrow pattern or pass --full]\n",
+            "\n// ... [search capped at 8.8KB for CLI inline safety; narrow pattern or pass --full]\n",
         )
     } else {
         return false;
@@ -200,19 +200,24 @@ fn cap_search_with_footer(text: &str, max_bytes: usize, footer: &str) -> String 
     format!("{}{footer}", &text[..end])
 }
 
-fn strip_existing_line_range_target(raw: &str, cwd: &Path) -> Option<String> {
+fn strip_existing_selector_target(raw: &str, cwd: &Path) -> Option<String> {
     let (base, sel) = split_target_selector_in_dir(raw, cwd);
     let _sel = sel?;
     if base.is_empty() || base == raw {
         return None;
     }
     let spec = parse_target_spec_in_dir(raw, cwd);
-    let all_ranges = !spec.selectors.is_empty()
-        && spec
-            .selectors
-            .iter()
-            .all(|s| matches!(s, TargetSelector::LineRange { .. }));
-    if !all_ranges {
+    let all_strippable = !spec.selectors.is_empty()
+        && spec.selectors.iter().all(|s| {
+            matches!(
+                s,
+                TargetSelector::LineRange { .. }
+                    | TargetSelector::Outline
+                    | TargetSelector::Imports
+                    | TargetSelector::Symbol(_)
+            )
+        });
+    if !all_strippable {
         return None;
     }
     let resolved = resolve_target_path(cwd, &spec.file_path);

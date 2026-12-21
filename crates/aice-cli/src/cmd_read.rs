@@ -11,6 +11,7 @@ use aice_telemetry::TelemetryOpKind;
 use crate::cli::CliParseError;
 use crate::cli_flags::{parse_usize_opt, take_opt_val};
 use crate::cmd_write_quotes::unquote_target_spec;
+use crate::mcp_read_targets::{all_targets_are_bare_dirs, extract_glob_dir_prefix};
 
 fn parse_symbol_opt(args: &[String], i: &mut usize, flag: &str) -> Result<String, CliParseError> {
     let v = take_opt_val(args, i, flag)?;
@@ -92,6 +93,7 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
     let mut explicit_deps: Option<bool> = None;
     let mut explicit_callers: Option<bool> = None;
     let mut pending_range: Option<String> = None;
+    let mut glob_pat: Option<String> = None;
     let (mut i, mut past_dd) = (0, false);
     while i < args.len() {
         let arg = args[i].as_str();
@@ -129,10 +131,12 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                     let v = take_opt_val(args, &mut i, arg)?;
                     apply_range_or_target_arg(v, arg, &mut pending_range, &mut op.targets)?;
                 }
+                "--glob" => glob_pat = Some(take_opt_val(args, &mut i, "--glob")?),
                 _ if arg.starts_with("--depth=") => op.depth = Some(parse_usize_opt(args, &mut i, "--depth")?),
                 _ if arg.starts_with("--context=") => op.context_lines = Some(parse_usize_opt(args, &mut i, "--context")?),
                 _ if arg.starts_with("--max-tokens=") => op.max_tokens = Some(parse_usize_opt(args, &mut i, "--max-tokens")?),
                 _ if arg.starts_with("--symbol=") => op.symbol = Some(parse_symbol_opt(args, &mut i, "--symbol")?),
+                _ if arg.starts_with("--glob=") => glob_pat = Some(take_opt_val(args, &mut i, "--glob")?),
                 _ if arg.starts_with("--search=") => {
                     return Err(CliParseError::Message(
                         "unknown option '--search' for 'read' (use 'aice search <pattern> [targets]' instead)".to_string(),
@@ -157,7 +161,15 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
             if split_target_selector(t).1.is_none() { *t = format!("{t}:{rng}"); }
         }
     }
-    if op.targets.is_empty() {
+    if let Some(g) = glob_pat {
+        let trimmed = g.trim();
+        if trimmed.is_empty() {
+            return Err(CliParseError::Message("empty pattern for --glob".to_string()));
+        }
+        op.files_only = true;
+        op.search = Some(trimmed.to_string());
+    }
+    if op.targets.is_empty() && !op.files_only {
         return Err(CliParseError::Message("read requires at least one <target>".to_string()));
     }
     op.include_deps = explicit_deps
@@ -173,14 +185,31 @@ pub(crate) fn run_read(mut op: ReadOp, cwd: &Path) -> i32 {
             if unq != *t { *t = unq; }
         }
     }
+    if op.files_only && op.targets.is_empty()
+        && let Some(ref g) = op.search
+        && let Some(prefix) = extract_glob_dir_prefix(g, cwd)
+    {
+        op.targets.push(prefix);
+    }
+    if !op.files_only && !op.full && !op.raw && !op.outline && !op.outline_target
+        && op.symbol.is_none() && op.search.is_none()
+        && all_targets_are_bare_dirs(&op.targets, cwd)
+    {
+        op.files_only = true;
+    }
     let op_kind = if op.outline || (op.outline_target && !op.include_deps && !op.include_callers && op.targets.len() <= 1) {
         TelemetryOpKind::Outline
-    } else if op.targets.len() > 1 || op.include_deps || op.include_callers {
+    } else if op.files_only || op.targets.len() > 1 || op.include_deps || op.include_callers {
         TelemetryOpKind::Context
     } else {
         TelemetryOpKind::Read
     };
-    let label = op.targets.first().cloned().unwrap_or_else(|| "<read>".to_string());
+    let label = op
+        .targets
+        .first()
+        .or(op.search.as_ref())
+        .cloned()
+        .unwrap_or_else(|| "<read>".to_string());
     let req = PipelineRequest::new(op, cwd.to_path_buf(), OutputSurface::Cli);
     match authorize(req) {
         Ok(gov) => match DefaultPipelineExecutor.execute_read(gov) {

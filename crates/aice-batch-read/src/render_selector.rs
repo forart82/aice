@@ -11,7 +11,7 @@ use aice_lang_registry::{
 use crate::SeenIdiomsMap;
 use crate::enrich_ctx::find_enclosing_symbol;
 use crate::idiom_fold::fold_code_with_idioms;
-use crate::import_summary::{format_import_summary_if_hidden, format_slice_import_summary};
+use crate::import_summary::{format_import_summary_if_hidden, format_line_range_prefix};
 use crate::matcher::{ResolvedTarget, resolve_symbol_fuzzy};
 use crate::read_enrich::ReadTargetMeta;
 use crate::regex_compile::compile_slash_regex;
@@ -52,7 +52,7 @@ fn emit_slice(
     protected_lines: &[(usize, usize)],
     use_ir: bool,
     out: &mut SelectorOut<'_>,
-) {
+) -> bool {
     if !ctx.op.raw && let Some(idioms) = out.idioms && idioms.enabled && !idioms.idioms.is_empty() {
         let mut used_ir = false;
         let folded = fold_code_with_idioms(
@@ -78,7 +78,7 @@ fn emit_slice(
         out.meta.emitted_ir |= used_ir;
         out.meta.record_fold(folded.legend_line, folded.folded_idioms);
         out.emitted.push_str(&folded.text);
-        return;
+        return used_ir;
     }
     if use_ir {
         let (txt, used_ir) = transpile_slice_aice_detailed(&SliceTranspileReq {
@@ -87,8 +87,10 @@ fn emit_slice(
         });
         out.meta.emitted_ir |= used_ir;
         out.emitted.push_str(&txt);
+        used_ir
     } else {
         out.emitted.push_str(&slice.content);
+        false
     }
 }
 
@@ -157,9 +159,10 @@ pub(crate) fn render_selector_part_enriched(
             let slice = slice_lines(ctx.src, *start, *end);
             out.meta.line_range = Some((slice.start_line, slice.end_line));
             out.realistic_parts.push(slice.content.clone());
-            out.emitted.push_str(&format!("// slice: L{}-L{}\n", slice.start_line, slice.end_line));
-            if let Some(imp) = format_slice_import_summary(ctx.src, ctx.lang, slice.start_line) { out.emitted.push_str(&imp); }
-            emit_slice(ctx, &slice, ctx.tree, None, &[(slice.start_line, slice.end_line)], use_ir, out);
+            let start_off = out.emitted.len();
+            let used_ir = emit_slice(ctx, &slice, ctx.tree, None, &[(slice.start_line, slice.end_line)], use_ir, out);
+            let pfx = format_line_range_prefix(&ctx.target.rel_path, ctx.src, ctx.lang, &slice, &out.emitted[start_off..], used_ir, ctx.target.spec.selectors.len() == 1, ctx.op);
+            if !pfx.is_empty() { out.emitted.insert_str(start_off, &pfx); }
             if !out.emitted.ends_with('\n') { out.emitted.push('\n'); }
         }
         TargetSelector::Regex(raw_rx) => {
@@ -271,22 +274,16 @@ fn emit_symbol_slice(
 
 fn format_symbol_not_found(name: &str, rel_path: &str) -> String {
     match name {
-        "raw" | "--raw" => format!(
-            "Symbol '{name}' not found in {rel_path} (hint: ':raw' is not a selector — use CLI '--raw' or explicit 'file:L1-LN' / 'file:Symbol')"
-        ),
-        "full" | "--full" => format!(
-            "Symbol '{name}' not found in {rel_path} (hint: ':full' is not a selector — use CLI '--full' or explicit 'file:L1-LN')"
-        ),
+        "raw" | "--raw" => format!("Symbol '{name}' not found in {rel_path} (hint: ':raw' is not a selector — use CLI '--raw' or explicit 'file:L1-LN' / 'file:Symbol')"),
+        "full" | "--full" => format!("Symbol '{name}' not found in {rel_path} (hint: ':full' is not a selector — use CLI '--full' or explicit 'file:L1-LN')"),
         _ => format!("Symbol '{name}' not found in {rel_path}"),
     }
 }
 
 fn find_symbol_for_slice(syms: &[SymbolNode], name: &str, start_line: usize) -> Option<SymbolNode> {
-    syms.iter()
-        .find(|s| (s.qualified_name == name || s.name == name) && s.start_line == start_line)
+    syms.iter().find(|s| (s.qualified_name == name || s.name == name) && s.start_line == start_line)
         .or_else(|| syms.iter().find(|s| s.qualified_name == name || s.name == name))
-        .or_else(|| find_enclosing_symbol(syms, start_line))
-        .cloned()
+        .or_else(|| find_enclosing_symbol(syms, start_line)).cloned()
 }
 
 fn slice_lines(src: &str, start: usize, end: usize) -> AstSlice {
