@@ -79,6 +79,18 @@ pub fn format_relation_item(item: &RelationItem) -> String {
     }
 }
 
+pub fn render_minimal_slice_header(data: &ContextFrameData) -> String {
+    let minimal = ContextFrameData {
+        path: data.path.clone(),
+        line_range: data.line_range,
+        lang: data.lang.clone(),
+        idioms_legend: data.idioms_legend.clone(),
+        ir_shorthand: data.ir_shorthand,
+        ..ContextFrameData::default()
+    };
+    render_context_frame_header(&minimal, FrameHeaderKind::ReadTarget)
+}
+
 pub fn render_context_frame_header(data: &ContextFrameData, kind: FrameHeaderKind) -> String {
     let mut out = match kind {
         FrameHeaderKind::SearchHit { rank, score } => format!("// #{rank} [score={score}] {}", data.path),

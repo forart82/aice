@@ -1,61 +1,44 @@
 use aice_lang_registry::LanguageId;
 
 const MAX_IMPORT_SUMMARY_BYTES: usize = 160;
+const MAX_SLICE_IMPORT_SUMMARY_BYTES: usize = 120;
 const MAX_SCAN_LINES: usize = 120;
 
-/// Returns a single-line compact import summary (`// imports (L<start>-L<end>): ...`)
-/// capped at `<= 160` bytes when the file's top-of-file import block is NOT visible
-/// in the returned snippet.
-///
-/// - `shown_start_line == None`: outline view (imports omitted) -> emit if imports exist.
-/// - `shown_start_line == Some(s)`: slice starting at 1-indexed line `s` -> emit ONLY
-///   when `s > import_end_line` (returns `None` = 0 extra bytes when `L1` or any part
-///   of the import block is already shown).
-pub(crate) fn format_import_summary_if_hidden(
-    src: &str,
-    lang: LanguageId,
-    shown_start_line: Option<usize>,
-) -> Option<String> {
+/// Compact import summary for explicit non-`L1` line-range slices (`<= 120 B`, `0 B` on `L1`).
+pub(crate) fn format_slice_import_summary(src: &str, lang: LanguageId, start_line: usize) -> Option<String> {
+    (start_line > 1).then(|| format_import_summary_capped(src, lang, Some(start_line), MAX_SLICE_IMPORT_SUMMARY_BYTES)).flatten()
+}
+
+/// Compact import summary (`<= 160 B`) when top-of-file imports are hidden from outline/slice.
+pub(crate) fn format_import_summary_if_hidden(src: &str, lang: LanguageId, shown_start_line: Option<usize>) -> Option<String> {
+    format_import_summary_capped(src, lang, shown_start_line, MAX_IMPORT_SUMMARY_BYTES)
+}
+
+fn format_import_summary_capped(src: &str, lang: LanguageId, shown_start_line: Option<usize>, max_bytes: usize) -> Option<String> {
     if !matches!(
         lang,
-        LanguageId::Go
-            | LanguageId::Rust
-            | LanguageId::Python
-            | LanguageId::JavaScript
-            | LanguageId::TypeScript
-            | LanguageId::Tsx
-            | LanguageId::Php
-            | LanguageId::C
-            | LanguageId::Cpp
-    ) {
+        LanguageId::Go | LanguageId::Rust | LanguageId::Python | LanguageId::JavaScript
+            | LanguageId::TypeScript | LanguageId::Tsx | LanguageId::Php | LanguageId::C | LanguageId::Cpp
+    ) || shown_start_line == Some(1) {
         return None;
     }
-
     let (start_ln, end_ln, items) = extract_top_imports(src, lang)?;
-    if let Some(s) = shown_start_line
-        && s <= end_ln
-    {
-        return None;
-    }
-    if items.is_empty() {
+    if shown_start_line.is_some_and(|s| s <= end_ln) || items.is_empty() {
         return None;
     }
 
     let prefix = format!("// imports (L{start_ln}-L{end_ln}): ");
-    let mut out = String::with_capacity(MAX_IMPORT_SUMMARY_BYTES.min(prefix.len() + 128));
+    let max_body = max_bytes.saturating_sub(1);
+    if prefix.len() >= max_body { return None; }
+    let mut out = String::with_capacity(max_bytes.min(prefix.len() + 128));
     out.push_str(&prefix);
-    let max_body = MAX_IMPORT_SUMMARY_BYTES.saturating_sub(1); // reserve trailing '\n'
     for (idx, item) in items.iter().enumerate() {
         let sep = if idx == 0 { "" } else { ", " };
-        let needed = sep.len() + item.len();
-        if out.len() + needed > max_body {
-            let rem = items.len().saturating_sub(idx);
-            let tail = format!(", +{rem}");
-            if out.len() + tail.len() <= max_body {
-                out.push_str(&tail);
-            } else if out.len() + 3 <= max_body && idx > 0 {
-                out.push_str("...");
-            }
+        if out.len() + sep.len() + item.len() > max_body {
+            if idx == 0 { return None; }
+            let tail = format!(", +{}", items.len().saturating_sub(idx));
+            if out.len() + tail.len() <= max_body { out.push_str(&tail); }
+            else if out.len() + 3 <= max_body { out.push_str("..."); }
             break;
         }
         out.push_str(sep);

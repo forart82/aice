@@ -167,11 +167,11 @@ fn pure_rust_hook_zero_python_latency_routing_and_closed_write_guards() {
     let mal_cl = hook_json_no_python(&["agents", "hook", "--hook=active", "--agent=claude"], &repo, &envs, "{bad json");
     assert!(mal_cl.as_object().unwrap().is_empty());
 
-    // 3. CLI mode: simple reads silently rewrite; tricky reads pass through cleanly
+    // 3. CLI mode: simple reads (>80L slices & whole files) silently rewrite; tricky/small reads pass through cleanly
     for (cmd_in, expect_rew) in [
         ("cat src/lib.rs", "AICE_HOOK_ROUTED=1 aice read --full src/lib.rs"),
         ("grep -rn answer src/", "AICE_HOOK_ROUTED=1 aice search -n answer src/"),
-        ("head -n 5 src/lib.rs", "AICE_HOOK_ROUTED=1 aice read src/lib.rs:L1-L5"),
+        ("head -n 100 src/lib.rs", "AICE_HOOK_ROUTED=1 aice read src/lib.rs:L1-L100"),
     ] {
         let a_res = hook_json_no_python(&hook_args, &repo, &envs, &agy_shell(cmd_in));
         assert_eq!(agy_decision(&a_res), Some("allow"), "agy {cmd_in}");

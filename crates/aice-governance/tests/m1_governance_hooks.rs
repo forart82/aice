@@ -530,7 +530,7 @@ fn pre_tool_use_py_fallbacks_rewrites_shell_and_routing_telemetry() {
     // 5. Zero-turn shell rewrites (agy overwrite & Claude updatedInput) with AICE_HOOK_ROUTED=1
     for (cmd_in, expect_sub) in [
         ("cat src/app.ts", "AICE_HOOK_ROUTED=1 aice read --full src/app.ts"),
-        ("cat src/app.ts | head -n 5", "AICE_HOOK_ROUTED=1 aice read src/app.ts:L1-L5"),
+        ("cat src/app.ts | head -n 100", "AICE_HOOK_ROUTED=1 aice read src/app.ts:L1-L100"),
         ("(cat src/app.ts)", "AICE_HOOK_ROUTED=1 aice read --full src/app.ts"),
         ("sh -c \"cat src/app.ts\"", "AICE_HOOK_ROUTED=1 aice read --full src/app.ts"),
         ("cd src && sh -c \"cat app.ts\"", "cd src && AICE_HOOK_ROUTED=1 aice read --full app.ts"),

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use aice_batch_read::budget::DEFAULT_MCP_MULTI_BYTE_BUDGET;
+use aice_batch_read::budget::{DEFAULT_CLI_AGENT_BYTE_BUDGET, DEFAULT_MCP_MULTI_BYTE_BUDGET};
 use aice_batch_read::discovery::format_find_pack;
 use aice_batch_read::search::execute_search_with_session;
 use aice_batch_read::{BatchReadPack, execute_batch_read_with_session};
@@ -210,11 +210,20 @@ fn s26_mcp_explicit_md_range_caps_at_8800_with_authentic_cursor_and_no_tip() {
     assert!(cont.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET);
     assert!(cont.emitted_output.contains(disk[next_start - 1]));
 
-    // CLI explicit slice exemption MUST remain intact.
-    let cli = ws.read(read_op(&["docs/rfc.md:L1-L45"]), OutputSurface::Cli);
+    // Step 28_01: default agent/non-TTY CLI caps at <= 9,600 B with next: cursor; --full stays uncapped.
+    let cli_capped = ws.read(read_op(&["docs/rfc.md:L1-L45"]), OutputSurface::Cli);
+    assert!(
+        cli_capped.emitted_output.len() <= DEFAULT_CLI_AGENT_BYTE_BUDGET,
+        "agent CLI explicit slice spilled: {}B",
+        cli_capped.emitted_output.len()
+    );
+    assert!(cli_capped.emitted_output.contains("next: docs/rfc.md:L"));
+    let mut cli_full_op = read_op(&["docs/rfc.md:L1-L45"]);
+    cli_full_op.full = true;
+    let cli = ws.read(cli_full_op, OutputSurface::Cli);
     assert!(
         cli.emitted_output.len() > DEFAULT_MCP_MULTI_BYTE_BUDGET,
-        "CLI explicit slice exemption broken: {}B",
+        "CLI --full explicit slice exemption broken: {}B",
         cli.emitted_output.len()
     );
     assert!(!cli.emitted_output.contains("capped at inline limit"));
@@ -270,11 +279,17 @@ fn s26_mcp_explicit_rust_range_and_symbol_cap_at_8800_and_cli_stays_exempt() {
     assert_eq!(cont.exit_code, 0);
     assert!(cont.emitted_output.len() <= DEFAULT_MCP_MULTI_BYTE_BUDGET);
 
-    // CLI explicit range and :Symbol remain exempt.
-    let cli_range = ws.read(read_op(&[&range_spec]), OutputSurface::Cli);
-    assert!(cli_range.emitted_output.len() > DEFAULT_MCP_MULTI_BYTE_BUDGET);
-    let cli_sym = ws.read(read_op(&["src/ledger.rs:giant_reconcile"]), OutputSurface::Cli);
-    assert!(cli_sym.emitted_output.len() > DEFAULT_MCP_MULTI_BYTE_BUDGET);
+    // Step 28_01: agent/non-TTY CLI caps at <= 9,600 B while explicit --full stays uncapped.
+    let cli_range_cap = ws.read(read_op(&[&range_spec]), OutputSurface::Cli);
+    assert!(cli_range_cap.emitted_output.len() <= DEFAULT_CLI_AGENT_BYTE_BUDGET);
+    let mut cli_range_full = read_op(&[&range_spec]);
+    cli_range_full.full = true;
+    assert!(ws.read(cli_range_full, OutputSurface::Cli).emitted_output.len() > DEFAULT_MCP_MULTI_BYTE_BUDGET);
+    let cli_sym_cap = ws.read(read_op(&["src/ledger.rs:giant_reconcile"]), OutputSurface::Cli);
+    assert!(cli_sym_cap.emitted_output.len() <= DEFAULT_CLI_AGENT_BYTE_BUDGET);
+    let mut cli_sym_full = read_op(&["src/ledger.rs:giant_reconcile"]);
+    cli_sym_full.full = true;
+    assert!(ws.read(cli_sym_full, OutputSurface::Cli).emitted_output.len() > DEFAULT_MCP_MULTI_BYTE_BUDGET);
 }
 
 #[test]

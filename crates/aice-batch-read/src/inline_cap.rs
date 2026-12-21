@@ -1,10 +1,7 @@
 use aice_aice_ir::IR_READ_ONLY_TAG;
 use aice_governance::{OutputSurface, ReadOp};
 
-use crate::budget::{
-    DEFAULT_CLI_MULTI_BYTE_BUDGET, DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET,
-    DEFAULT_MCP_MULTI_BYTE_BUDGET,
-};
+use crate::budget::{is_coding_agent_env, is_interactive_tty, resolve_cli_agent_cap_for_test};
 use crate::budget_fill::{BudgetCandidate, BudgetFillOutcome, water_fill_quotas};
 use crate::inline_cap_meta::{
     SHED_STAGES, is_aice_metadata_line, parse_range_tag, parse_single_line_tag, parse_slice_header, shed_header_lines,
@@ -16,21 +13,19 @@ pub(crate) fn resolve_inline_cap(
     cand_count: usize,
     has_explicit_selectors: bool,
 ) -> Option<usize> {
-    if op.raw || op.json || op.max_tokens.is_some() {
-        return None;
-    }
-    // Enforce the hard 8,800 B zero-spill cap unconditionally on all non-JSON MCP reads
-    // (including single explicit `:Lstart-Lend` and `:Symbol` slices). CLI keeps its
-    // explicit-selector exemption so users can intentionally print full slices locally.
-    if surface == OutputSurface::Mcp {
-        Some(DEFAULT_MCP_MULTI_BYTE_BUDGET)
-    } else if (2..=3).contains(&cand_count) && !has_explicit_selectors {
-        Some(DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET)
-    } else if cand_count > 3 && !has_explicit_selectors {
-        Some(DEFAULT_CLI_MULTI_BYTE_BUDGET)
-    } else {
-        None
-    }
+    let agent_env = surface == OutputSurface::Cli && is_coding_agent_env();
+    let tty = surface != OutputSurface::Cli || is_interactive_tty();
+    resolve_cli_agent_cap_for_test(
+        surface,
+        op.full,
+        op.raw,
+        op.json,
+        op.max_tokens.is_some(),
+        cand_count,
+        has_explicit_selectors,
+        agent_env,
+        tty,
+    )
 }
 
 struct ByteSlot {

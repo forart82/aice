@@ -3,6 +3,7 @@ use std::path::Path;
 
 use aice_governance::{
     GovernanceError, JsonValue, OutputSurface, PipelineRequest, ReadOp, authorize,
+    split_target_selector_in_dir,
 };
 use aice_pipeline::{
     DefaultPipelineExecutor, PipelineExecutor, SeenIdiomsMap, StdoutWriter, meter_and_seal,
@@ -70,6 +71,8 @@ fn parse_read_op(args: &BTreeMap<String, JsonValue>, cwd: &Path) -> Result<ReadO
     let mut symbol = opt_str(args, &["symbol"])?.filter(|s| !s.trim().is_empty());
     let has_lines = args.get("lines").is_some_and(|v| !matches!(v, JsonValue::Null));
     let sels = opt_line_range_selectors(args)?;
+    let mut search = opt_str(args, &["search"])?.filter(|s| !s.is_empty());
+    let glob = opt_str(args, &["glob"])?.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
     if symbol.is_some() && !sels.is_empty() {
         return Err((
             -32602,
@@ -77,7 +80,9 @@ fn parse_read_op(args: &BTreeMap<String, JsonValue>, cwd: &Path) -> Result<ReadO
                 .to_string(),
         ));
     }
-    if symbol.is_none() {
+    if search.is_some() {
+        strip_line_ranges_for_search(&mut targets, cwd);
+    } else if symbol.is_none() {
         if sels.len() == 1 {
             symbol = sels.into_iter().next();
         } else if sels.len() > 1 && !targets.is_empty() {
@@ -89,8 +94,6 @@ fn parse_read_op(args: &BTreeMap<String, JsonValue>, cwd: &Path) -> Result<ReadO
             }
         }
     }
-    let mut search = opt_str(args, &["search"])?.filter(|s| !s.is_empty());
-    let glob = opt_str(args, &["glob"])?.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
 
     if targets.is_empty() && search.is_none() && glob.is_none() {
         if has_lines {
@@ -144,6 +147,42 @@ fn parse_read_op(args: &BTreeMap<String, JsonValue>, cwd: &Path) -> Result<ReadO
         json: false,
         stats: false,
     })
+}
+
+fn is_line_range_part(part: &str) -> bool {
+    let s = part.trim();
+    if s.is_empty() {
+        return false;
+    }
+    let parse_num = |tok: &str| -> Option<usize> {
+        let d = tok.trim().trim_start_matches(['L', 'l']);
+        (!d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).then(|| d.parse::<usize>().ok()).flatten()
+    };
+    if let Some((a, b)) = s.split_once("..").or_else(|| s.split_once('-')) {
+        return parse_num(a).zip(parse_num(b)).is_some_and(|(sa, sb)| sa >= 1 && sb >= sa);
+    }
+    parse_num(s).is_some_and(|n| n >= 1)
+}
+
+fn strip_line_ranges_for_search(targets: &mut Vec<String>, cwd: &Path) {
+    let mut cleaned = Vec::with_capacity(targets.len());
+    for raw in targets.drain(..) {
+        let (base, sel_opt) = split_target_selector_in_dir(&raw, cwd);
+        let stripped = sel_opt.and_then(|sel| {
+            let parts_ok = !sel.trim().is_empty() && sel.split(',').all(is_line_range_part);
+            let p = Path::new(base);
+            let abs = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+            (parts_ok
+                && !base.is_empty()
+                && (std::fs::metadata(&abs).is_ok() || std::fs::read_link(&abs).is_ok()))
+                .then(|| base.to_string())
+        });
+        let entry = stripped.unwrap_or(raw);
+        if !cleaned.contains(&entry) {
+            cleaned.push(entry);
+        }
+    }
+    *targets = cleaned;
 }
 
 pub(crate) fn handle_read_with_session(
