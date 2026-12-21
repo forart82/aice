@@ -1,25 +1,29 @@
 use std::str::FromStr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aice_governance::{JsonValue, escape_json_str, parse_json};
 use aice_telemetry::{
-    CentralTelemetryCache, ManualProblemInput, ProblemStatePatch, ProblemStatus,
-    build_central_stats_json, central_project_detail_to_json, create_manual_problem,
-    get_problem_detail, get_problem_detail_paged, get_project_detail, list_projects,
-    load_central_problems_snapshot, patch_problem_state, problem_detail_to_json,
-    problem_summary_to_json, problems_list_to_json, projects_list_to_json, query_problems,
-    render_problem_brief_md,
+    ManualProblemInput, ProblemStatePatch, ProblemStatus, SharedTelemetryCache,
+    build_central_stats_json_filtered, central_project_detail_to_json, get_problem_detail_filtered,
+    get_project_detail, list_projects, problem_detail_to_json, problem_summary_to_json,
+    problems_list_to_json, projects_list_to_json, query_problems_filtered, render_problem_brief_md,
 };
 
-use crate::api_format::{parse_detail_query, parse_filter, parse_flag};
+use crate::api_bulk::{
+    format_bulk_solve_json, parse_bulk_solve_body, slim_global_gain_projects_json,
+    validate_same_origin,
+};
+use crate::api_format::{
+    DEFAULT_DETAIL_LIMIT, parse_detail_query, parse_filter, parse_flag, parse_query_extra,
+    parse_stats_filter,
+};
 use crate::config::MonitorConfig;
 use crate::http::{HttpRequest, HttpResponse};
 
 pub struct MonitorContext {
     pub config: MonitorConfig,
     pub bind_display: String,
-    pub cache: Mutex<CentralTelemetryCache>,
+    pub cache: SharedTelemetryCache,
     cache_warmed: AtomicBool,
 }
 
@@ -28,13 +32,22 @@ impl MonitorContext {
         Self {
             config,
             bind_display,
-            cache: Mutex::new(CentralTelemetryCache::default()),
+            cache: SharedTelemetryCache::new(),
             cache_warmed: AtomicBool::new(false),
         }
     }
 
     pub fn warm_cache(&self) {
-        let _ = self.snapshot();
+        if self
+            .cache
+            .snapshot(
+                Some(&self.config.telemetry_dir),
+                self.config.transcripts_dir.as_deref(),
+            )
+            .is_ok()
+        {
+            self.cache_warmed.store(true, Ordering::Release);
+        }
     }
 
     pub fn is_cache_warmed(&self) -> bool {
@@ -42,15 +55,13 @@ impl MonitorContext {
     }
 
     fn snapshot(&self) -> Result<aice_telemetry::CentralTelemetrySnapshot, HttpResponse> {
-        let mut cache = self
+        let snap = self
             .cache
-            .lock()
-            .map_err(|_| HttpResponse::error_json(500, "cache lock poisoned"))?;
-        let snap = load_central_problems_snapshot(
-            &mut cache,
-            Some(&self.config.telemetry_dir),
-            self.config.transcripts_dir.as_deref(),
-        );
+            .snapshot_prefer_cached(
+                Some(&self.config.telemetry_dir),
+                self.config.transcripts_dir.as_deref(),
+            )
+            .map_err(|err| HttpResponse::error_json(500, &err))?;
         self.cache_warmed.store(true, Ordering::Release);
         Ok(snap)
     }
@@ -74,11 +85,15 @@ pub fn handle_list_problems(req: &HttpRequest, ctx: &MonitorContext) -> HttpResp
         Ok(f) => f,
         Err(msg) => return HttpResponse::error_json(400, &msg),
     };
+    let extra = match parse_query_extra(req) {
+        Ok(e) => e,
+        Err(msg) => return HttpResponse::error_json(400, &msg),
+    };
     let snap = match ctx.snapshot() {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    let resp = query_problems(&snap, &filter);
+    let resp = query_problems_filtered(&snap, &filter, &extra);
     HttpResponse::json(200, problems_list_to_json(&resp))
 }
 
@@ -91,18 +106,33 @@ pub fn handle_get_problem(id: &str, req: &HttpRequest, ctx: &MonitorContext) -> 
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    match get_problem_detail_paged(&snap, id, dq.filter.as_ref(), dq.offset, dq.limit) {
+    match get_problem_detail_filtered(
+        &snap,
+        id,
+        Some(&dq.filter),
+        Some(&dq.extra),
+        dq.offset,
+        dq.limit,
+    ) {
         Some(detail) => HttpResponse::json(200, problem_detail_to_json(&detail)),
         None => HttpResponse::error_json(404, "problem not found"),
     }
 }
 
-pub fn handle_get_problem_brief(id: &str, ctx: &MonitorContext) -> HttpResponse {
+pub fn handle_get_problem_brief(id: &str, req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
+    let filter = match parse_filter(req) {
+        Ok(f) => f,
+        Err(msg) => return HttpResponse::error_json(400, &msg),
+    };
+    let extra = match parse_query_extra(req) {
+        Ok(e) => e,
+        Err(msg) => return HttpResponse::error_json(400, &msg),
+    };
     let snap = match ctx.snapshot() {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    match get_problem_detail(&snap, id) {
+    match get_problem_detail_filtered(&snap, id, Some(&filter), Some(&extra), 0, DEFAULT_DETAIL_LIMIT) {
         Some(detail) => HttpResponse::markdown(render_problem_brief_md(&detail)),
         None => HttpResponse::error_json(404, "problem not found"),
     }
@@ -126,12 +156,7 @@ pub fn handle_patch_problem(id: &str, req: &HttpRequest, ctx: &MonitorContext) -
         fixed_in_version: opt_str(&map, "fixedInVersion"),
         fixed_commit: opt_str(&map, "fixedCommit"),
     };
-    let mut cache = match ctx.cache.lock() {
-        Ok(g) => g,
-        Err(_) => return HttpResponse::error_json(500, "cache lock poisoned"),
-    };
-    match patch_problem_state(
-        &mut cache,
+    match ctx.cache.patch_problem_state(
         Some(&ctx.config.telemetry_dir),
         ctx.config.transcripts_dir.as_deref(),
         id,
@@ -166,12 +191,7 @@ pub fn handle_create_problem(req: &HttpRequest, ctx: &MonitorContext) -> HttpRes
         operation: opt_str(&map, "operation"),
         surface: opt_str(&map, "surface"),
     };
-    let mut cache = match ctx.cache.lock() {
-        Ok(g) => g,
-        Err(_) => return HttpResponse::error_json(500, "cache lock poisoned"),
-    };
-    match create_manual_problem(
-        &mut cache,
+    match ctx.cache.create_manual_problem(
         Some(&ctx.config.telemetry_dir),
         ctx.config.transcripts_dir.as_deref(),
         &input,
@@ -180,6 +200,31 @@ pub fn handle_create_problem(req: &HttpRequest, ctx: &MonitorContext) -> HttpRes
             let body = format!("{{\"ok\":true,\"summary\":{}}}", problem_summary_to_json(&summary));
             HttpResponse::json(201, body)
         }
+        Err(err) => HttpResponse::error_json(500, &err),
+    }
+}
+
+pub fn handle_bulk_solve(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
+    if let Err(msg) = validate_same_origin(req, &ctx.bind_display) {
+        return HttpResponse::error_json(403, msg);
+    }
+    let map = match parse_json_object(&req.body) {
+        Ok(m) => m,
+        Err(resp) => return resp,
+    };
+    let body = match parse_bulk_solve_body(&map) {
+        Ok(b) => b,
+        Err(msg) => return HttpResponse::error_json(400, &msg),
+    };
+    match ctx.cache.bulk_solve_problems_before_version(
+        Some(&ctx.config.telemetry_dir),
+        ctx.config.transcripts_dir.as_deref(),
+        &body.before_version,
+        body.hide_ephemeral,
+        body.before_ts_ms,
+        body.note.as_deref(),
+    ) {
+        Ok(res) => HttpResponse::json(200, format_bulk_solve_json(&body.before_version, &res)),
         Err(err) => HttpResponse::error_json(500, &err),
     }
 }
@@ -215,15 +260,16 @@ pub fn handle_project_detail(req: &HttpRequest, ctx: &MonitorContext) -> HttpRes
 }
 
 pub fn handle_stats(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
-    let hide_ephemeral = req
-        .query_param("hide_ephemeral")
-        .and_then(parse_flag)
-        .unwrap_or(true);
+    let filter = match parse_stats_filter(req) {
+        Ok(f) => f,
+        Err(msg) => return HttpResponse::error_json(400, &msg),
+    };
     let snap = match ctx.snapshot() {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    HttpResponse::json(200, build_central_stats_json(&snap, hide_ephemeral))
+    let raw = build_central_stats_json_filtered(&snap, &filter);
+    HttpResponse::json(200, slim_global_gain_projects_json(&raw))
 }
 
 fn parse_json_object(

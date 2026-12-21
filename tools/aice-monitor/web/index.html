@@ -155,6 +155,7 @@
               <select id="filter-category" class="select-input">
                 <option value="">All detectors</option>
                 <option value="cli_output_spill">CLI Output Spill</option>
+                <option value="client_mcp_error">Client MCP Error</option>
                 <option value="hook_denial_storm">Hook Denial Storm</option>
                 <option value="hook_forced_help_turn">Hook-Forced Help Turn</option>
                 <option value="swarm_no_mcp_cli_fallback">Swarm No-MCP CLI Fallback</option>
@@ -179,6 +180,11 @@
               <label class="sr-only" for="filter-agent">Agent</label>
               <select id="filter-agent" class="select-input">
                 <option value="">All agents</option>
+              </select>
+
+              <label class="sr-only" for="filter-version">AICE version</label>
+              <select id="filter-version" class="select-input">
+                <option value="">All versions</option>
               </select>
 
               <label class="sr-only" for="filter-window">Time range</label>
@@ -214,6 +220,9 @@
             </label>
 
             <span class="filter-meta" id="results-summary">Loading problems…</span>
+            <button type="button" class="btn btn-secondary btn-sm is-hidden" id="btn-bulk-solve" title="Archive open historical problems older than the current AICE version">
+              Archive Pre-Version History
+            </button>
             <button type="button" class="btn btn-link btn-sm is-hidden" id="btn-reset-filters">
               Reset filters
             </button>
@@ -270,6 +279,19 @@
       <section id="panel-stats" class="tab-panel is-hidden" role="tabpanel" aria-labelledby="tab-stats">
         <div class="history-banner is-hidden" id="stats-history-banner" role="status" aria-live="polite"></div>
         <div class="stats-toolbar">
+          <div class="select-group">
+            <label class="sr-only" for="stats-filter-version">Stats AICE version</label>
+            <select id="stats-filter-version" class="select-input">
+              <option value="">All versions</option>
+            </select>
+            <label class="sr-only" for="stats-filter-window">Stats time range</label>
+            <select id="stats-filter-window" class="select-input">
+              <option value="all">All time</option>
+              <option value="24h">Last 24h</option>
+              <option value="7d">Last 7d</option>
+              <option value="30d">Last 30d</option>
+            </select>
+          </div>
           <label class="toggle-chip">
             <input type="checkbox" id="toggle-stats-include-ephemeral">
             <span>Include temp/worktree</span>
@@ -283,7 +305,10 @@
           <div class="stats-grid">
             <div class="card">
               <div class="card-head">
-                <h2>Token Savings &amp; Operations</h2>
+                <div class="card-head-title-row">
+                  <h2>Token Savings &amp; Operations</h2>
+                  <span class="honest-badge is-hidden" id="stats-gain-verdict"></span>
+                </div>
                 <span class="card-meta" id="stats-gain-meta"></span>
               </div>
               <div id="stats-gain-body" class="kv-grid"></div>
@@ -534,6 +559,7 @@
             <datalist id="known-categories-list">
               <option value="manual"></option>
               <option value="cli_output_spill"></option>
+              <option value="client_mcp_error"></option>
               <option value="hook_denial_storm"></option>
               <option value="hook_forced_help_turn"></option>
               <option value="swarm_no_mcp_cli_fallback"></option>
@@ -586,6 +612,43 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" id="manual-cancel">Cancel</button>
           <button type="submit" class="btn btn-primary" id="manual-submit">Create Problem</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Bulk-Solve Historical Problems Confirmation Modal -->
+  <div class="modal-overlay is-hidden" id="bulk-solve-modal" role="dialog" aria-modal="true" aria-labelledby="bulk-solve-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="bulk-solve-modal-title">Archive Pre-Version History</h2>
+          <div class="muted-text" id="bulk-solve-subtitle">Mark historical problems solved; any recurrence auto-reopens as REGRESSED.</div>
+        </div>
+        <button type="button" class="btn btn-icon" id="bulk-solve-close" aria-label="Close archive dialog">✕</button>
+      </div>
+      <form id="bulk-solve-form" class="modal-body">
+        <div class="banner banner-error is-hidden" id="bulk-solve-error" role="alert"></div>
+        <div class="bulk-solve-summary" id="bulk-solve-summary"></div>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="bulk-solve-version">Keep Active Version &amp; Newer <span class="req">*</span></label>
+            <input type="text" id="bulk-solve-version" class="text-input mono" required placeholder="e.g. 0.9.62">
+          </div>
+          <div class="form-field bulk-solve-toggle-wrap">
+            <label class="toggle-chip">
+              <input type="checkbox" id="bulk-solve-hide-ephemeral" checked>
+              <span>Exclude temp/ephemeral</span>
+            </label>
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="bulk-solve-note">Resolution Note</label>
+          <input type="text" id="bulk-solve-note" class="text-input" placeholder="Archived pre-release historical issues">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="bulk-solve-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="bulk-solve-confirm">Archive Pre-Version History</button>
         </div>
       </form>
     </div>

@@ -1,7 +1,7 @@
 use crate::api::{
-    MonitorContext, handle_create_problem, handle_get_problem, handle_get_problem_brief,
-    handle_health, handle_list_problems, handle_patch_problem, handle_project_detail,
-    handle_projects, handle_stats,
+    MonitorContext, handle_bulk_solve, handle_create_problem, handle_get_problem,
+    handle_get_problem_brief, handle_health, handle_list_problems, handle_patch_problem,
+    handle_project_detail, handle_projects, handle_stats,
 };
 use crate::http::{HttpRequest, HttpResponse};
 use crate::static_assets::serve_static;
@@ -36,6 +36,13 @@ pub fn route_request(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
             "POST" => handle_create_problem(req, ctx),
             _ => HttpResponse::method_not_allowed("GET, HEAD, POST"),
         },
+        "/api/problems/bulk-solve" => {
+            if method == "POST" {
+                handle_bulk_solve(req, ctx)
+            } else {
+                HttpResponse::method_not_allowed("POST")
+            }
+        }
         "/api/projects" => {
             if is_get_or_head {
                 handle_projects(req, ctx)
@@ -71,7 +78,7 @@ fn route_problem_item(req: &HttpRequest, ctx: &MonitorContext, tail: &str) -> Ht
             Err(e) => return HttpResponse::error_json(400, &e),
         };
         if is_get_or_head {
-            return handle_get_problem_brief(&id, ctx);
+            return handle_get_problem_brief(&id, req, ctx);
         }
         return HttpResponse::method_not_allowed("GET, HEAD");
     }
