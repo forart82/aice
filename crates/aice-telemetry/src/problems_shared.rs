@@ -4,11 +4,12 @@ use std::time::Instant;
 
 use crate::problems::{
     CentralTelemetryCache, CentralTelemetrySnapshot, bulk_solve_problems_before_version,
-    compute_snapshot_key, create_manual_problem, load_central_problems_snapshot,
-    patch_problem_state,
+    bulk_solve_problems_before_version_scoped, compute_snapshot_key, create_manual_problem,
+    load_central_problems_snapshot, patch_problem_state,
 };
 use crate::problems_cache::{DEFAULT_TRANSCRIPT_RESCAN_TTL, SnapshotKey};
 use crate::problems_filter_ext::BulkSolveResult;
+use crate::problems_scope::BulkSolveScope;
 use crate::problems_types::{ManualProblemInput, ProblemStatePatch, ProblemSummary};
 
 /// Low-contention shared cache for HTTP/concurrent callers (e.g. `aice-monitor`).
@@ -149,6 +150,33 @@ impl SharedTelemetryCache {
             transcripts_dir,
             target_version,
             hide_ephemeral,
+            before_ts_ms,
+            resolution_note,
+        );
+        self.invalidate_latest();
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn bulk_solve_problems_before_version_scoped(
+        &self,
+        telemetry_path_or_dir: Option<&Path>,
+        transcripts_dir: Option<&Path>,
+        target_version: &str,
+        scope: &BulkSolveScope,
+        before_ts_ms: Option<u64>,
+        resolution_note: Option<&str>,
+    ) -> Result<BulkSolveResult, String> {
+        let mut cache = self
+            .builder
+            .lock()
+            .map_err(|_| "telemetry cache lock poisoned".to_string())?;
+        let res = bulk_solve_problems_before_version_scoped(
+            &mut cache,
+            telemetry_path_or_dir,
+            transcripts_dir,
+            target_version,
+            scope,
             before_ts_ms,
             resolution_note,
         );

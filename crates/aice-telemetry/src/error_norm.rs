@@ -92,6 +92,15 @@ pub fn normalize_error_text(raw: &str) -> String {
         core = text.lines().next().unwrap_or(text).trim().to_string();
     }
 
+    if let Some(rest) = core.strip_prefix("ERR ")
+        && let Some((loc, msg)) = rest.split_once(" - ")
+    {
+        let loc_trim = loc.trim();
+        if loc_trim.contains(':') || looks_like_path(loc_trim) {
+            core = format!("ERR <path>:<loc> - {}", msg.trim());
+        }
+    }
+
     let stripped_quotes = replace_quoted_tokens(&core);
     let stripped_paths = replace_paths_and_locs(&stripped_quotes);
     let collapsed = collapse_ws_and_nums(&stripped_paths);
@@ -166,26 +175,19 @@ fn looks_like_line_range(tok: &str) -> bool {
 }
 
 fn looks_like_path(tok: &str) -> bool {
-    if tok.starts_with('<') && tok.ends_with('>') {
-        return false;
-    }
-    if tok.starts_with("http://") || tok.starts_with("https://") {
-        return false;
-    }
-    if tok == "<<<" || tok == ">>>" || tok == "===" {
+    if (tok.starts_with('<') && tok.ends_with('>'))
+        || tok.starts_with("http://") || tok.starts_with("https://")
+        || matches!(tok, "<<<" | ">>>" | "===")
+    {
         return false;
     }
     let has_sep = tok.contains('/') || tok.contains('\\');
     let has_drive = tok.len() >= 3 && tok.as_bytes()[0].is_ascii_alphabetic() && tok.as_bytes()[1] == b':';
-    if (has_sep && !matches!(tok, "l/r" | "read/write" | "yes/no" | "cli/mcp" | "json/yaml" | "a/b"))
-        || has_drive
-    {
+    if (has_sep && !matches!(tok, "l/r" | "read/write" | "yes/no" | "cli/mcp" | "json/yaml" | "a/b")) || has_drive {
         return !tok.starts_with("--") && !tok.ends_with("...");
     }
     if let Some((base, ext)) = tok.split(':').next().unwrap_or(tok).rsplit_once('.')
-        && !base.is_empty()
-        && !ext.is_empty()
-        && ext.len() <= 6
+        && !base.is_empty() && !ext.is_empty() && ext.len() <= 6
         && ext.bytes().all(|b| b.is_ascii_alphanumeric())
         && base.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         && !base.bytes().all(|b| b.is_ascii_digit())
@@ -200,20 +202,13 @@ fn collapse_ws_and_nums(input: &str) -> String {
     let mut in_num = false;
     for ch in input.chars() {
         if ch.is_ascii_digit() {
-            if !in_num {
-                out.push_str("<n>");
-                in_num = true;
-            }
+            if !in_num { out.push_str("<n>"); in_num = true; }
             continue;
         }
         in_num = false;
         if ch.is_whitespace() {
-            if !out.ends_with(' ') {
-                out.push(' ');
-            }
-        } else {
-            out.push(ch);
-        }
+            if !out.ends_with(' ') { out.push(' '); }
+        } else { out.push(ch); }
     }
     out.trim().to_string()
 }
@@ -259,7 +254,15 @@ fn format_clean_error_title(category: &str, op: &str, raw: &str) -> String {
             .or_else(|| lines.iter().copied().find(|l| !l.starts_with("Context around") && !l.starts_with("❌ Error splicing ") && !l.starts_with("Error splicing ") && !l.starts_with("PARTIAL ")))
             .or_else(|| lines.first().copied())
             .unwrap_or("Tool error");
-        let clipped: String = best.chars().take(72).collect();
+        let cleaned = if let Some(rest) = best.strip_prefix("ERR ")
+            && let Some((loc, msg)) = rest.split_once(" - ")
+            && (loc.contains(':') || looks_like_path(loc.trim()))
+        {
+            format!("ERR {}", msg.trim())
+        } else {
+            best.to_string()
+        };
+        let clipped: String = cleaned.chars().take(72).collect();
         return format!("{op}: {clipped}");
     }
     format!("{category} ({op})")

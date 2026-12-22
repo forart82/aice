@@ -3,41 +3,53 @@ use std::path::Path;
 
 use crate::env::is_ephemeral_path;
 use crate::problems::{CentralTelemetrySnapshot, GroupedProblem};
-use crate::problems_filter_ext::{ProblemQueryExtra, disambiguate_project_overviews};
+use crate::problems_filter_ext::{disambiguate_project_overviews, version_matches};
 use crate::problems_query::{query_problems_without_projects, summarize_group};
+use crate::problems_scope::{ProblemQueryOptions, StatsFilterExt};
+use crate::problems_stats_json::{build_gain_report_filtered_ext, passes_time_filter};
 use crate::problems_types::{
     CategoryCount, ProblemFilter, ProblemKind, ProblemOccurrence, ProblemStatus,
     ProjectDetailReport, ProjectOverview,
 };
-use crate::project_filter::{canonical_root_matches, canonical_root_str, normalize_root};
+use crate::project_filter::{canonical_root_str, normalize_root};
+use crate::project_rollup::canonical_repo_root;
 use crate::routing::compute_routing_stats_refs;
 
 pub fn list_projects(snapshot: &CentralTelemetrySnapshot, hide_ephemeral: bool) -> Vec<ProjectOverview> {
-    let mut map: BTreeMap<String, ProjectOverview> = BTreeMap::new();
-    let gain_src = if hide_ephemeral {
+    list_projects_filtered(snapshot, hide_ephemeral, None, None, None)
+}
+
+pub fn list_projects_filtered(
+    snapshot: &CentralTelemetrySnapshot,
+    hide_ephemeral: bool,
+    version: Option<&str>,
+    window_ms: Option<u64>,
+    since_ms: Option<u64>,
+) -> Vec<ProjectOverview> {
+    let ver_opt = version.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+    let has_scope = ver_opt.is_some() || window_ms.is_some() || since_ms.is_some();
+    let owned_gain;
+    let gain_all_holder;
+    let gain_src = if has_scope {
+        owned_gain = build_gain_report_filtered_ext(
+            snapshot,
+            &StatsFilterExt {
+                hide_ephemeral,
+                project: None,
+                version: ver_opt.map(str::to_string),
+                window_ms,
+                since_ms,
+            },
+        );
+        &owned_gain
+    } else if hide_ephemeral {
         snapshot.gain_report_clean.as_ref()
     } else {
-        // Use gain_report_all only when hide_ephemeral == false
-        return list_projects_with_gain(snapshot, snapshot.gain_report_all().as_ref(), hide_ephemeral);
+        gain_all_holder = snapshot.gain_report_all();
+        gain_all_holder.as_ref()
     };
-    list_projects_inner(snapshot, gain_src, hide_ephemeral, &mut map)
-}
 
-fn list_projects_with_gain(
-    snapshot: &CentralTelemetrySnapshot,
-    gain_src: &crate::gain_report::FullGainReport,
-    hide_ephemeral: bool,
-) -> Vec<ProjectOverview> {
     let mut map: BTreeMap<String, ProjectOverview> = BTreeMap::new();
-    list_projects_inner(snapshot, gain_src, hide_ephemeral, &mut map)
-}
-
-fn list_projects_inner(
-    snapshot: &CentralTelemetrySnapshot,
-    gain_src: &crate::gain_report::FullGainReport,
-    hide_ephemeral: bool,
-    map: &mut BTreeMap<String, ProjectOverview>,
-) -> Vec<ProjectOverview> {
     for p in &gain_src.projects {
         if hide_ephemeral && is_ephemeral_path(Path::new(&p.project_root)) { continue; }
         let key = normalize_root(&p.project_root);
@@ -54,13 +66,16 @@ fn list_projects_inner(
             fallback_ops: p.routing_stats.fallback_ops,
         });
     }
+
     let mut ephem_memo: HashMap<&str, bool> = HashMap::new();
-    let mut norm_memo: HashMap<&str, String> = HashMap::new();
+    let mut repo_memo: HashMap<String, String> = HashMap::new();
     let mut by_proj: BTreeMap<String, Vec<(&GroupedProblem, Vec<&ProblemOccurrence>)>> = BTreeMap::new();
     for g in snapshot.grouped.iter() {
         let mut grouped_occ: HashMap<&str, Vec<&ProblemOccurrence>> = HashMap::new();
         for o in &g.occurrences {
             if o.project_root.is_empty() { continue; }
+            if !passes_time_filter(o.timestamp_ms, snapshot.now_ms, window_ms, since_ms) { continue; }
+            if let Some(vf) = ver_opt && !version_matches(o.aice_version.as_deref(), vf) { continue; }
             if hide_ephemeral {
                 let is_eph = *ephem_memo
                     .entry(o.project_root.as_str())
@@ -71,21 +86,22 @@ fn list_projects_inner(
         }
         let mut merged_norm: BTreeMap<String, Vec<&ProblemOccurrence>> = BTreeMap::new();
         for (raw_r, list) in grouped_occ {
-            let nr = norm_memo
-                .entry(raw_r)
-                .or_insert_with(|| normalize_root(raw_r))
-                .clone();
+            let nr = canonical_repo_root(raw_r, None, &mut repo_memo);
+            if hide_ephemeral && is_ephemeral_path(Path::new(&nr)) { continue; }
             merged_norm.entry(nr).or_default().extend(list);
         }
         for (root, list) in merged_norm {
             by_proj.entry(root).or_default().push((g, list));
         }
     }
+
     for (root, entries) in by_proj {
-        let pname = entries
-            .first()
-            .and_then(|(_, l)| l.first())
-            .map(|o| o.project_name.clone())
+        let pname = Path::new(&root)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| entries.first().and_then(|(_, l)| l.first()).map(|o| o.project_name.clone()))
             .unwrap_or_else(|| "root".to_string());
         let ov = map.entry(root.clone()).or_insert(ProjectOverview {
             project_root: root,
@@ -107,6 +123,7 @@ fn list_projects_inner(
             ov.total_occurrences += sum.occurrences;
         }
     }
+
     let mut out: Vec<ProjectOverview> = map.values().cloned().collect();
     disambiguate_project_overviews(&mut out);
     out.sort_by(|a, b| {
@@ -114,46 +131,67 @@ fn list_projects_inner(
             .cmp(&a.regressed_problems)
             .then_with(|| b.open_problems.cmp(&a.open_problems))
             .then_with(|| b.total_occurrences.cmp(&a.total_occurrences))
+            .then_with(|| b.total_calls.cmp(&a.total_calls))
     });
     out
 }
 
 pub fn get_project_detail(snapshot: &CentralTelemetrySnapshot, root: &str) -> Option<ProjectDetailReport> {
-    let target_canon = canonical_root_str(root);
     let target_is_ephem = !root.is_empty() && is_ephemeral_path(Path::new(root));
-    let mut projects = list_projects(snapshot, !target_is_ephem);
-    let find_ov = |list: &mut Vec<ProjectOverview>| -> Option<ProjectOverview> {
-        let mut memo: HashMap<String, String> = HashMap::new();
+    get_project_detail_filtered(snapshot, root, !target_is_ephem, None, None, None)
+}
+
+pub fn get_project_detail_filtered(
+    snapshot: &CentralTelemetrySnapshot,
+    root: &str,
+    hide_ephemeral: bool,
+    version: Option<&str>,
+    window_ms: Option<u64>,
+    since_ms: Option<u64>,
+) -> Option<ProjectDetailReport> {
+    let ver_opt = version.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+    let mut repo_memo: HashMap<String, String> = HashMap::new();
+    let target_canon = canonical_repo_root(root, None, &mut repo_memo);
+    let target_is_ephem = !root.is_empty() && is_ephemeral_path(Path::new(&target_canon));
+    let eff_hide = hide_ephemeral && !target_is_ephem;
+
+    let mut projects = list_projects_filtered(snapshot, eff_hide, ver_opt, window_ms, since_ms);
+    let find_ov = |list: &mut Vec<ProjectOverview>, memo: &mut HashMap<String, String>| -> Option<ProjectOverview> {
         let pos = list.iter().position(|p| {
-            let c = memo
-                .entry(p.project_root.clone())
-                .or_insert_with(|| canonical_root_str(&p.project_root));
-            *c == target_canon || p.project_name.eq_ignore_ascii_case(root)
+            let c = canonical_repo_root(&p.project_root, None, memo);
+            c == target_canon
+                || canonical_root_str(&p.project_root) == canonical_root_str(root)
+                || p.project_name.eq_ignore_ascii_case(root)
         })?;
         Some(list.swap_remove(pos))
     };
-    let overview = match find_ov(&mut projects) {
+    let overview = match find_ov(&mut projects, &mut repo_memo) {
         Some(ov) => ov,
-        None if !target_is_ephem => {
-            let mut all_p = list_projects(snapshot, false);
-            find_ov(&mut all_p)?
+        None if eff_hide => {
+            let mut all_p = list_projects_filtered(snapshot, false, ver_opt, window_ms, since_ms);
+            find_ov(&mut all_p, &mut repo_memo)?
         }
         None => return None,
     };
 
     let resp = query_problems_without_projects(
         snapshot,
-        &ProblemFilter { project: Some(overview.project_root.clone()), hide_ephemeral: false, ..ProblemFilter::default() },
-        &ProblemQueryExtra::default(),
+        &ProblemFilter {
+            project: Some(overview.project_root.clone()),
+            hide_ephemeral: eff_hide,
+            window_ms,
+            ..ProblemFilter::default()
+        },
+        &ProblemQueryOptions {
+            version: ver_opt.map(str::to_string),
+            since_ms,
+            category: None,
+        },
     );
     let mut causes: BTreeMap<(String, ProblemKind), CategoryCount> = BTreeMap::new();
     for p in &resp.problems {
         let e = causes.entry((p.category.clone(), p.kind)).or_insert(CategoryCount {
-            category: p.category.clone(),
-            kind: p.kind,
-            problems: 0,
-            occurrences: 0,
-            wasted_tokens: 0,
+            category: p.category.clone(), kind: p.kind, problems: 0, occurrences: 0, wasted_tokens: 0,
         });
         e.problems += 1;
         e.occurrences += p.occurrences;
@@ -162,32 +200,49 @@ pub fn get_project_detail(snapshot: &CentralTelemetrySnapshot, root: &str) -> Op
     let mut top_causes: Vec<CategoryCount> = causes.into_values().collect();
     top_causes.sort_by(|a, b| b.occurrences.cmp(&a.occurrences).then_with(|| b.wasted_tokens.cmp(&a.wasted_tokens)));
 
-    let ov_canon = canonical_root_str(&overview.project_root);
-    let mut canon_memo: HashMap<&str, String> = HashMap::new();
+    let ov_canon = canonical_repo_root(&overview.project_root, None, &mut repo_memo);
     let mut matching_gains = Vec::new();
     for e in snapshot.gains_events.iter() {
-        if canonical_root_matches(&e.project_root, &ov_canon, &mut canon_memo) {
+        if !passes_time_filter(e.timestamp_ms, snapshot.now_ms, window_ms, since_ms) { continue; }
+        if let Some(vf) = ver_opt && !version_matches(e.aice_version.as_deref(), vf) { continue; }
+        if canonical_repo_root(&e.project_root, None, &mut repo_memo) == ov_canon {
             matching_gains.push(e);
         }
     }
     let mut matching_routing = Vec::new();
-    for e in snapshot.routing_events.iter() {
-        if canonical_root_matches(&e.project_root, &ov_canon, &mut canon_memo) {
+    for (idx, e) in snapshot.routing_events.iter().enumerate() {
+        if !passes_time_filter(e.timestamp_ms, snapshot.now_ms, window_ms, since_ms) { continue; }
+        let rv = snapshot.routing_versions.get(idx).and_then(|v| v.as_deref());
+        if let Some(vf) = ver_opt && !version_matches(rv, vf) { continue; }
+        if canonical_repo_root(&e.project_root, None, &mut repo_memo) == ov_canon {
             matching_routing.push(e);
         }
     }
     let routing = compute_routing_stats_refs(matching_gains.into_iter(), matching_routing.into_iter());
+    let gain_filtered;
     let gain_all_holder;
-    let gain_src = if !target_is_ephem && !is_ephemeral_path(Path::new(&overview.project_root)) {
-        snapshot.gain_report_clean.as_ref()
-    } else {
+    let gain_src = if ver_opt.is_some() || window_ms.is_some() || since_ms.is_some() {
+        gain_filtered = build_gain_report_filtered_ext(
+            snapshot,
+            &StatsFilterExt {
+                hide_ephemeral: eff_hide,
+                project: Some(overview.project_root.clone()),
+                version: ver_opt.map(str::to_string),
+                window_ms,
+                since_ms,
+            },
+        );
+        &gain_filtered
+    } else if !eff_hide {
         gain_all_holder = snapshot.gain_report_all();
         gain_all_holder.as_ref()
+    } else {
+        snapshot.gain_report_clean.as_ref()
     };
     let gain = gain_src
         .projects
         .iter()
-        .find(|p| canonical_root_matches(&p.project_root, &ov_canon, &mut canon_memo))
+        .find(|p| canonical_repo_root(&p.project_root, None, &mut repo_memo) == ov_canon)
         .cloned();
     Some(ProjectDetailReport { overview, problems: resp.problems, top_causes, routing, gain })
 }

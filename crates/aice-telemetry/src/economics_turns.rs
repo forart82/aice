@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use crate::economics_reconcile::{PARALLEL_SLICE_GAP_MS, ReconciledFailure};
 use crate::record::{CanonicalTelemetryCommand, TelemetryEvent};
 
-const LARGE_OUTLINE_MIN_TOKENS: usize = 1_500;
+const LARGE_OUTLINE_MIN_TOKENS: usize = 12_000;
 const PARTIAL_BATCH_WINDOW_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,20 +111,15 @@ pub(crate) fn compute_turn_economics(
                     large_outline_files.insert(f);
                 }
             }
-        } else {
-            if ev.file_path == "<multi-context>" && concrete.len() >= 2 {
-                eliminated_followup_read_turns += 1;
+        } else if is_targeted_slice && ev.native_cl100k >= LARGE_OUTLINE_MIN_TOKENS {
+            let mut credited_outline_slice = false;
+            for f in &concrete {
+                if large_outline_files.remove(f) {
+                    credited_outline_slice = true;
+                }
             }
-            if is_targeted_slice && ev.native_cl100k >= LARGE_OUTLINE_MIN_TOKENS {
-                let mut credited_outline_slice = false;
-                for f in &concrete {
-                    if large_outline_files.remove(f) {
-                        credited_outline_slice = true;
-                    }
-                }
-                if credited_outline_slice {
-                    eliminated_followup_read_turns += 1;
-                }
+            if credited_outline_slice {
+                eliminated_followup_read_turns += 1;
             }
         }
     }

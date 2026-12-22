@@ -38,30 +38,6 @@ pub(crate) fn canonical_root_matches<'a>(raw: &'a str, target: &str, memo: &mut 
     eq
 }
 
-pub(crate) fn canonical_root_cached_owned(raw: &str, memo: &mut HashMap<String, String>) -> String {
-    if let Some(hit) = memo.get(raw) {
-        return hit.clone();
-    }
-    let canon = canonical_root_str(raw);
-    memo.insert(raw.to_string(), canon.clone());
-    canon
-}
-
-pub(crate) fn roots_refer_to_same_project(a: &str, b: &str) -> bool {
-    let na = normalize_root(a);
-    let nb = normalize_root(b);
-    if na.is_empty() || nb.is_empty() {
-        return false;
-    }
-    if na == nb {
-        return true;
-    }
-    if (na.contains('/') || na.contains('\\')) && (nb.contains('/') || nb.contains('\\')) {
-        return canonical_root_str(&na) == canonical_root_str(&nb);
-    }
-    false
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct ExplicitPathMatcher {
     is_dot: bool,

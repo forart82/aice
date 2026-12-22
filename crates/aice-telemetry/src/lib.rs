@@ -12,6 +12,7 @@ mod bpe;
 pub mod economics;
 mod economics_dist;
 pub mod economics_reconcile;
+mod economics_rollup;
 mod economics_turns;
 pub mod env;
 pub mod error_log;
@@ -27,6 +28,7 @@ pub mod meter;
 mod patterns;
 mod patterns_extra;
 mod patterns_transcript;
+mod patterns_transcript_args;
 mod patterns_transcript_extract;
 mod patterns_transcript_rules;
 mod patterns_transcript_util;
@@ -39,11 +41,13 @@ mod problems_filter_ext;
 pub mod problems_json;
 mod problems_projects;
 mod problems_query;
+mod problems_scope;
 mod problems_shared;
 mod problems_stats_json;
 mod problems_transcripts;
 pub mod problems_types;
 mod project_filter;
+mod project_rollup;
 pub mod record;
 mod record_codec;
 pub mod routing;
@@ -53,6 +57,7 @@ mod system_health;
 pub mod time_hash;
 mod triage_codec;
 mod triage_store;
+mod version_timeline;
 mod worktree_resolve;
 
 pub use analyze::{AnalyzeOptions, ProjectAnalyzeReport, analyze_project, analyze_report_to_json};
@@ -95,26 +100,31 @@ pub use meter::{
 pub use problem_brief::render_problem_brief_md;
 pub use problems::{
     CentralTelemetryCache, CentralTelemetrySnapshot, SharedTelemetryCache, available_versions,
-    bulk_solve_problems_before_version, create_manual_problem, get_problem_detail,
-    get_problem_detail_filtered, get_problem_detail_paged, get_project_detail, list_projects,
+    bulk_solve_problems_before_version, bulk_solve_problems_before_version_scoped,
+    create_manual_problem, get_problem_detail, get_problem_detail_filtered,
+    get_problem_detail_paged, get_problem_detail_with_options, get_project_detail,
+    get_project_detail_filtered, list_projects, list_projects_filtered,
     load_central_problems_snapshot, patch_problem_state, query_problems, query_problems_filtered,
+    query_problems_with_options,
 };
 pub use problems_json::{
-    build_central_stats_json, build_central_stats_json_filtered, build_gain_report_filtered,
-    central_project_detail_to_json, problem_detail_to_json, problem_summary_to_json,
-    problems_list_to_json, projects_list_to_json,
+    build_central_stats_json, build_central_stats_json_filtered,
+    build_central_stats_json_filtered_ext, build_gain_report_filtered,
+    build_gain_report_filtered_ext, central_project_detail_to_json, problem_detail_to_json,
+    problem_summary_to_json, problems_list_to_json, projects_list_to_json,
 };
 pub use problems_transcripts::select_live_transcripts_from_sources;
 pub use problems_types::{
-    AffectedFileCount, BulkSolveResult, CategoryCount, ConversationDbStatus, HistoryCoverage,
-    ManualProblemInput, ProblemCounts, ProblemDetail, ProblemFilter, ProblemKind,
-    ProblemOccurrence, ProblemQueryExtra, ProblemSort, ProblemStatePatch, ProblemStatus,
-    ProblemSummary, ProblemsFacets, ProblemsListResponse, ProjectDetailReport, ProjectOverview,
-    SessionAnomaly, StatsFilter, SystemHealthWarningItem, SystemHealthWarnings, TurnReplayStep,
+    AffectedFileCount, BulkSolveResult, BulkSolveScope, CategoryCount, ConversationDbStatus,
+    HistoryCoverage, ManualProblemInput, ProblemCounts, ProblemDetail, ProblemFilter, ProblemKind,
+    ProblemOccurrence, ProblemQueryExtra, ProblemQueryOptions, ProblemSort, ProblemStatePatch,
+    ProblemStatus, ProblemSummary, ProblemsFacets, ProblemsListResponse, ProjectDetailReport,
+    ProjectOverview, SessionAnomaly, StatsFilter, StatsFilterExt, SystemHealthWarningItem,
+    SystemHealthWarnings, TurnReplayStep,
 };
 pub use record::{CanonicalTelemetryCommand, TelemetryEvent, detect_language_name};
 pub use routing::{
     RoutingEvent, RoutingHealthSummary, RoutingStats, compute_routing_stats,
-    parse_routing_line_with_version,
+    is_expected_bypass_reason, parse_routing_line_with_version,
 };
 pub use system_health::evaluate_system_health;

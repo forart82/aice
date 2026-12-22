@@ -128,10 +128,13 @@ fn m2_routing_jsonl_anti_double_counting_reset_and_doctor_health() {
     assert_eq!(rep.routing_stats.direct_ops, 1, "must NOT double-count hook_routed as direct");
     assert_eq!(rep.routing_stats.hook_routed_ops, 1, "must NOT double-count gains hr:1 + routing.jsonl");
     assert_eq!(rep.routing_stats.hook_blocked_ops, 1);
-    assert_eq!(rep.routing_stats.fallback_ops, 2);
-    assert!((rep.routing_stats.direct_pct - 20.0).abs() < 0.1);
-    assert!((rep.routing_stats.non_voluntary_pct - 40.0).abs() < 0.1);
-    assert!((rep.routing_stats.fallback_pct - 40.0).abs() < 0.1);
+    // Step 30: multimodal_or_binary is an expected bypass; cross_repo_read is the 1 actionable fallback.
+    assert_eq!(rep.routing_stats.fallback_ops, 1);
+    assert_eq!(rep.routing_stats.expected_bypass_ops, 1);
+    assert_eq!(rep.routing_stats.total_fallback_ops, 2);
+    assert!((rep.routing_stats.direct_pct - 25.0).abs() < 0.1);
+    assert!((rep.routing_stats.non_voluntary_pct - 50.0).abs() < 0.1);
+    assert!((rep.routing_stats.fallback_pct - 25.0).abs() < 0.1);
     assert_eq!(rep.routing_stats.fallback_reasons.get("multimodal_or_binary"), Some(&1));
     assert_eq!(rep.routing_stats.fallback_reasons.get("cross_repo_read"), Some(&1));
 
@@ -141,7 +144,9 @@ fn m2_routing_jsonl_anti_double_counting_reset_and_doctor_health() {
     assert_eq!(rs.get("directOps").and_then(JsonValue::as_u64), Some(1));
     assert_eq!(rs.get("hookRoutedOps").and_then(JsonValue::as_u64), Some(1));
     assert_eq!(rs.get("hookBlockedOps").and_then(JsonValue::as_u64), Some(1));
-    assert_eq!(rs.get("fallbackOps").and_then(JsonValue::as_u64), Some(2));
+    assert_eq!(rs.get("fallbackOps").and_then(JsonValue::as_u64), Some(1));
+    assert_eq!(rs.get("expectedBypassOps").and_then(JsonValue::as_u64), Some(1));
+    assert_eq!(rs.get("totalFallbackOps").and_then(JsonValue::as_u64), Some(2));
 
     let d_json = project_detail_to_json(&gains, false, rep.project_detail.as_ref().unwrap());
     let d_val = parse_json(&d_json).expect("valid detail json");

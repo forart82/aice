@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use crate::error_norm::problem_id_from_fingerprint;
+use crate::env::is_explicit_project_path_query;
+use crate::error_norm::{category_slug, problem_id_from_fingerprint};
 use crate::patterns::RawProblemEvent;
 use crate::problems::{CentralTelemetrySnapshot, GroupedProblem};
 pub(crate) use crate::problems_filter_ext::compute_session_anomalies;
@@ -9,12 +10,12 @@ use crate::problems_filter_ext::{
     ProblemQueryExtra, disambiguate_project_labels, matches_occ_filter, sort_problem_summaries,
     sort_versions_desc,
 };
-use crate::problems_projects::list_projects;
+use crate::problems_projects::list_projects_filtered;
+use crate::problems_scope::ProblemQueryOptions;
 use crate::problems_types::{
     AffectedFileCount, ProblemCounts, ProblemDetail, ProblemFilter, ProblemKind,
     ProblemOccurrence, ProblemStatus, ProblemSummary, ProblemsFacets, ProblemsListResponse,
 };
-use crate::env::is_explicit_project_path_query;
 use crate::project_filter::{ExplicitPathMatcher, disambiguate_bare_project_filter, normalize_root};
 use crate::triage_store::{ProblemsStateFile, StoredProblemState, count_regression_events};
 
@@ -85,12 +86,7 @@ pub(crate) fn summarize_group(
                 if !o.project_name.is_empty() {
                     o.project_name.clone()
                 } else {
-                    Path::new(&root_key)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("root")
-                        .to_string()
+                    Path::new(&root_key).file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("root").to_string()
                 }
             });
         }
@@ -116,57 +112,41 @@ pub(crate) fn summarize_group(
             None => (ProblemStatus::Open, false, 0, None, None, None, None),
         };
     ProblemSummary {
-        id: g.id.clone(),
-        fingerprint: g.fingerprint.clone(),
-        title: g.title.clone(),
-        category: g.category.clone(),
-        kind: g.kind,
-        status,
-        regressed,
-        regression_count,
-        occurrences: occs.len(),
-        extra_turns_est: extra_turns,
-        wasted_tokens: wasted,
-        first_seen_ms: first_seen,
-        last_seen_ms: last_seen,
-        projects,
-        project_names,
-        surfaces: surfaces.into_iter().collect(),
-        operations: ops.into_iter().collect(),
-        agents: agents.into_iter().collect(),
-        versions_seen: sort_versions_desc(versions),
-        solved_at_ms,
-        fixed_in_version,
-        fixed_commit,
-        resolution_note,
-        trend_7d,
+        id: g.id.clone(), fingerprint: g.fingerprint.clone(), title: g.title.clone(),
+        category: g.category.clone(), kind: g.kind, status, regressed, regression_count,
+        occurrences: occs.len(), extra_turns_est: extra_turns, wasted_tokens: wasted,
+        first_seen_ms: first_seen, last_seen_ms: last_seen, projects, project_names,
+        surfaces: surfaces.into_iter().collect(), operations: ops.into_iter().collect(),
+        agents: agents.into_iter().collect(), versions_seen: sort_versions_desc(versions),
+        solved_at_ms, fixed_in_version, fixed_commit, resolution_note, trend_7d,
     }
 }
 
 pub fn query_problems(snapshot: &CentralTelemetrySnapshot, filter: &ProblemFilter) -> ProblemsListResponse {
-    query_problems_filtered(snapshot, filter, &ProblemQueryExtra::default())
+    query_problems_with_options(snapshot, filter, &ProblemQueryOptions::default())
 }
 
-pub fn query_problems_filtered(
-    snapshot: &CentralTelemetrySnapshot,
-    filter: &ProblemFilter,
-    extra: &ProblemQueryExtra,
-) -> ProblemsListResponse {
-    query_problems_inner(snapshot, filter, extra, true)
+pub fn query_problems_filtered(snapshot: &CentralTelemetrySnapshot, filter: &ProblemFilter, extra: &ProblemQueryExtra) -> ProblemsListResponse {
+    query_problems_with_options(snapshot, filter, &ProblemQueryOptions::from(extra))
 }
 
-pub(crate) fn query_problems_without_projects(
-    snapshot: &CentralTelemetrySnapshot,
-    filter: &ProblemFilter,
-    extra: &ProblemQueryExtra,
-) -> ProblemsListResponse {
-    query_problems_inner(snapshot, filter, extra, false)
+pub fn query_problems_with_options(snapshot: &CentralTelemetrySnapshot, filter: &ProblemFilter, opts: &ProblemQueryOptions) -> ProblemsListResponse {
+    query_problems_inner(snapshot, filter, opts, true)
+}
+
+pub(crate) fn query_problems_without_projects(snapshot: &CentralTelemetrySnapshot, filter: &ProblemFilter, opts: &ProblemQueryOptions) -> ProblemsListResponse {
+    query_problems_inner(snapshot, filter, opts, false)
+}
+
+fn category_matches(cat: &str, filter_cat: &str) -> bool {
+    let fc = filter_cat.trim();
+    fc.is_empty() || fc.eq_ignore_ascii_case("all") || cat.eq_ignore_ascii_case(fc) || category_slug(cat) == category_slug(fc)
 }
 
 fn query_problems_inner(
     snapshot: &CentralTelemetrySnapshot,
     filter: &ProblemFilter,
-    extra: &ProblemQueryExtra,
+    opts: &ProblemQueryOptions,
     include_projects: bool,
 ) -> ProblemsListResponse {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -182,6 +162,7 @@ fn query_problems_inner(
         disambiguate_bare_project_filter(pf, &cwd, iter)
     });
     let q_lower = filter.query.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let cat_filter = opts.category.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
     let (mut sf, mut opf, mut agf) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut counts = ProblemCounts::default();
     let mut matched = Vec::new();
@@ -191,7 +172,7 @@ fn query_problems_inner(
         let occs: Vec<&ProblemOccurrence> = g
             .occurrences
             .iter()
-            .filter(|o| matches_occ_filter(o, filter, Some(extra), proj_filter, explicit_matcher.as_ref(), disambig.as_deref(), snapshot.now_ms, &mut canon_memo))
+            .filter(|o| matches_occ_filter(o, filter, Some(opts), proj_filter, explicit_matcher.as_ref(), disambig.as_deref(), snapshot.now_ms, &mut canon_memo))
             .collect();
         if occs.is_empty() { continue; }
         let sum = summarize_group(g, &occs, snapshot.state.states.get(&g.fingerprint), snapshot.now_ms);
@@ -211,6 +192,7 @@ fn query_problems_inner(
         if filter.kind.is_some_and(|k| sum.kind != k) { continue; }
         if filter.regressed.is_some_and(|r| sum.regressed != r) { continue; }
         if filter.repeating.is_some_and(|rep| (sum.occurrences >= 2) != rep) { continue; }
+        if let Some(cf) = cat_filter && !category_matches(&sum.category, cf) { continue; }
         if let Some(ref q) = q_lower {
             let hit = sum.title.to_ascii_lowercase().contains(q)
                 || sum.category.to_ascii_lowercase().contains(q)
@@ -227,9 +209,14 @@ fn query_problems_inner(
         agents: agf.into_iter().collect(),
         versions: crate::problems::available_versions(snapshot),
     };
+    let projects = if include_projects {
+        list_projects_filtered(snapshot, filter.hide_ephemeral, opts.version.as_deref(), filter.window_ms, opts.since_ms)
+    } else {
+        Vec::new()
+    };
     ProblemsListResponse {
         counts,
-        projects: if include_projects { list_projects(snapshot, filter.hide_ephemeral) } else { Vec::new() },
+        projects,
         facets: all_facets,
         problems: matched,
         history_coverage: snapshot.history_coverage.clone(),
@@ -238,20 +225,23 @@ fn query_problems_inner(
 }
 
 pub fn get_problem_detail(snapshot: &CentralTelemetrySnapshot, id: &str) -> Option<ProblemDetail> {
-    get_problem_detail_filtered(snapshot, id, None, None, 0, MAX_DETAIL_OCCURRENCES)
+    get_problem_detail_with_options(snapshot, id, None, None, 0, MAX_DETAIL_OCCURRENCES)
 }
 
-pub fn get_problem_detail_paged(
-    snapshot: &CentralTelemetrySnapshot, id: &str, filter: Option<&ProblemFilter>, offset: usize, limit: usize,
-) -> Option<ProblemDetail> {
-    get_problem_detail_filtered(snapshot, id, filter, None, offset, limit)
+pub fn get_problem_detail_paged(snapshot: &CentralTelemetrySnapshot, id: &str, filter: Option<&ProblemFilter>, offset: usize, limit: usize) -> Option<ProblemDetail> {
+    get_problem_detail_with_options(snapshot, id, filter, None, offset, limit)
 }
 
-pub fn get_problem_detail_filtered(
+pub fn get_problem_detail_filtered(snapshot: &CentralTelemetrySnapshot, id: &str, filter: Option<&ProblemFilter>, extra: Option<&ProblemQueryExtra>, offset: usize, limit: usize) -> Option<ProblemDetail> {
+    let opts = extra.map(ProblemQueryOptions::from);
+    get_problem_detail_with_options(snapshot, id, filter, opts.as_ref(), offset, limit)
+}
+
+pub fn get_problem_detail_with_options(
     snapshot: &CentralTelemetrySnapshot,
     id: &str,
     filter: Option<&ProblemFilter>,
-    extra: Option<&ProblemQueryExtra>,
+    opts: Option<&ProblemQueryOptions>,
     offset: usize,
     limit: usize,
 ) -> Option<ProblemDetail> {
@@ -274,7 +264,7 @@ pub fn get_problem_detail_filtered(
     let mut occs: Vec<&ProblemOccurrence> = g
         .occurrences
         .iter()
-        .filter(|o| match (filter, extra) {
+        .filter(|o| match (filter, opts) {
             (Some(f), ex) => matches_occ_filter(o, f, ex, proj_filter, explicit_matcher.as_ref(), disambig.as_deref(), snapshot.now_ms, &mut canon_memo),
             (None, Some(ex)) => matches_occ_filter(o, &default_f, Some(ex), None, None, None, snapshot.now_ms, &mut canon_memo),
             (None, None) => true,

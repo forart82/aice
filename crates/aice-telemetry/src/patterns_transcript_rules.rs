@@ -1,15 +1,7 @@
+use std::collections::BTreeSet;
+
 use crate::analyze_transcript_shell::strip_heredoc_bodies;
 use crate::patterns_transcript_extract::TranscriptRecordLite;
-
-pub(crate) const CLI_TIMEOUT_SECS: u64 = 5;
-
-const SLOW_EXTERNAL_CMDS: &[&str] = &[
-    "gradlew", "gradle", "cargo", "pytest", "npm", "npx", "yarn", "pnpm", "bun",
-    "python", "python3", "node", "playwright", "vitest", "jest", "tsc", "eslint",
-    "webpack", "vite", "next", "docker", "podman", "mvn", "make", "cmake", "go",
-    "rustc", "gcc", "g++", "clang", "sleep", "flutter", "adb", "xcodebuild",
-    "dotnet", "phpunit", "bundle", "rspec",
-];
 
 pub(crate) fn is_error_record(rec: &TranscriptRecordLite) -> bool {
     !rec.error_text.is_empty() || rec.status.eq_ignore_ascii_case("ERROR")
@@ -17,6 +9,16 @@ pub(crate) fn is_error_record(rec: &TranscriptRecordLite) -> bool {
 
 pub(crate) fn is_cmd_failure_record(rec: &TranscriptRecordLite) -> bool {
     is_error_record(rec) || rec.exit_code.is_some_and(|c| c != 0)
+}
+
+pub(crate) fn is_timeout_error_text(lower_out: &str, lower_err: &str) -> bool {
+    let check = |s: &str| {
+        s.contains("timed out")
+            || s.contains("timeout")
+            || s.contains("deadline exceeded")
+            || s.contains("killed after")
+    };
+    check(lower_out) || check(lower_err)
 }
 
 pub(crate) fn is_hook_denial_text(lower: &str) -> bool {
@@ -129,7 +131,6 @@ pub(crate) fn is_help_or_probe_cmd(cmd: &str) -> bool {
                 sub.as_deref(),
                 Some("read" | "splice" | "search" | "find" | "outline" | "context" | "verify")
             ) {
-                // Productive compound command like `which aice && aice read ...` is NOT a wasted help turn.
                 return false;
             }
         } else if ((base == "which" || base == "type") && rest.iter().any(|t| t == "aice"))
@@ -173,23 +174,28 @@ pub(crate) fn has_aice_raw_flag(cmd: &str) -> bool {
     false
 }
 
+/// Strict standalone `aice` CLI check for timeout/bg detection:
+/// - Excludes `aice gain` / `aice analyze` (legitimately scan full ledgers).
+/// - Excludes compound commands containing any non-setup external command (`ls`, `curl`, `cargo`, etc.).
 pub(crate) fn is_standalone_aice_cli_cmd(cmd: &str) -> bool {
     let segs = split_cmd_segments(cmd);
-    let mut has_aice = false;
+    let mut aice_count = 0usize;
     for seg in &segs {
         let Some((base, sub, _)) = seg_first_cmd_and_sub(seg) else { continue };
         if base == "aice" {
             if matches!(
                 sub.as_deref(),
-                Some("read" | "splice" | "search" | "find" | "outline" | "context" | "gain" | "analyze" | "status" | "doctor")
+                Some("read" | "splice" | "search" | "find" | "outline" | "context" | "status" | "doctor")
             ) {
-                has_aice = true;
+                aice_count += 1;
+            } else {
+                return false;
             }
-        } else if SLOW_EXTERNAL_CMDS.contains(&base.as_str()) {
+        } else if !matches!(base.as_str(), "cd" | "export" | "true") {
             return false;
         }
     }
-    has_aice
+    aice_count == 1
 }
 
 pub(crate) fn extract_task_desc(content: &str) -> Option<&str> {
@@ -198,55 +204,24 @@ pub(crate) fn extract_task_desc(content: &str) -> Option<&str> {
         .find_map(|l| l.trim().strip_prefix("Task Description:").map(str::trim))
 }
 
-/// Computes true execution duration for a GENERIC step by subtracting parallel LLM streaming
-/// wait time (the latest `Created At` among sibling steps in the same turn that started at or
-/// before this step's `Completed At`).
-pub(crate) fn effective_batch_duration_secs(
-    created_ms: Option<u64>,
-    completed_ms: Option<u64>,
-    sibling_created_ms: &[u64],
-) -> Option<u64> {
-    let (cr, comp) = (created_ms?, completed_ms?);
-    if comp < cr {
-        return None;
-    }
-    let eff_start = sibling_created_ms.iter().copied().filter(|&s| s <= comp).max().unwrap_or(cr).max(cr);
-    Some((comp.saturating_sub(eff_start)) / 1000)
-}
-
-pub(crate) fn collect_turn_sibling_created_ms(records: &[TranscriptRecordLite]) -> Vec<Vec<u64>> {
-    let mut out = vec![Vec::new(); records.len()];
-    let mut i = 0usize;
-    while i < records.len() {
-        if records[i].is_tool_result {
-            let start = i;
-            let mut batch = Vec::new();
-            while i < records.len() && records[i].is_tool_result {
-                if let Some(cr) = records[i].created_ms { batch.push(cr); }
-                i += 1;
-            }
-            for slot in &mut out[start..i] { *slot = batch.clone(); }
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_v2_session_summaries(
     session_id: &str, project_root: &str, project_name: &str, agent: &str, final_ts: u64,
-    is_swarm: bool, aice_mcp_calls: usize, aice_cli_calls: usize,
+    is_swarm: bool, aice_mcp_calls: usize, aice_cli_calls: usize, max_turn: usize,
     denials: &[(usize, u64, String)], first_cli_step: Option<crate::problems_types::TurnReplayStep>,
     disabled_traps: &[(usize, u64, String, Option<crate::problems_types::TurnReplayStep>, usize)],
+    claimed_turns: &mut BTreeSet<usize>,
     out: &mut Vec<crate::patterns::RawProblemEvent>,
 ) {
-    use std::collections::BTreeSet;
     use crate::patterns_transcript_util::raw_pat_ev;
     use crate::problems_types::TurnReplayStep;
 
     if denials.len() >= 2 {
         let unique_turns: BTreeSet<usize> = denials.iter().map(|(t, _, _)| *t).collect();
+        let observed_extra = unique_turns
+            .iter()
+            .filter(|&&t| t > 0 && t < max_turn && claimed_turns.insert(t))
+            .count();
         let replay: Vec<TurnReplayStep> = denials.iter().take(6).map(|(t, _, s)| TurnReplayStep {
             turn: *t, role: "tool".into(), tool: "hook_denied".into(), summary: s.clone(),
             bytes: 0, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
@@ -255,7 +230,7 @@ pub(crate) fn emit_v2_session_summaries(
         out.push(raw_pat_ev(
             "pat:hook_denial_storm", "Pre-tool hook denial storm in session", "hook_denial_storm",
             last_d_ts, project_root, project_name, session_id, "hook_blocked", "transcript", agent,
-            denials.len() * 150, unique_turns.len().max(1),
+            0, observed_extra,
             format!("Session {session_id} hit {} pre-tool hook denials across {} turn(s)", denials.len(), unique_turns.len().max(1)),
             replay,
         ));
@@ -269,7 +244,7 @@ pub(crate) fn emit_v2_session_summaries(
         out.push(raw_pat_ev(
             "pat:swarm_no_mcp_cli_fallback", "Swarm/subagent forced from missing MCP onto aice CLI", "swarm_no_mcp_cli_fallback",
             final_ts, project_root, project_name, session_id, "cli_fallback", "transcript", agent,
-            aice_cli_calls * 70 + denials.len() * 150, 1,
+            0, 0,
             format!("Swarm session {session_id} had 0 AICE MCP calls, {} hook denial(s), and {} forced aice CLI fallback call(s)", denials.len(), aice_cli_calls),
             replay,
         ));
@@ -281,11 +256,12 @@ pub(crate) fn emit_v2_session_summaries(
             turn: disabled_traps[0].0, role: "tool".into(), tool: "aice_disabled".into(),
             summary: disabled_traps[0].2.clone(), bytes: 0, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
         });
-        let wasted = disabled_traps[0].4.max(disabled_traps.len() * 150);
+        let trap_turn = disabled_traps[0].0;
+        let extra = usize::from(trap_turn > 0 && trap_turn < max_turn && claimed_turns.insert(trap_turn));
         out.push(raw_pat_ev(
             "pat:disabled_project_turn1_trap", "Turn-1 aice_read/aice_splice rejected on disabled project", "disabled_project_turn1_trap",
             disabled_traps[0].1, project_root, project_name, session_id, "aice_read", "transcript", agent,
-            wasted, 1, format!("Turn-1 trap in {session_id}: {} AICE tool call(s) rejected because project has aice.config.json enabled=false", disabled_traps.len()),
+            0, extra, format!("Turn-1 trap in {session_id}: {} AICE tool call(s) rejected because project has aice.config.json enabled=false", disabled_traps.len()),
             replay,
         ));
     }

@@ -46,6 +46,7 @@ pub struct HistoryCoverage {
     pub total_real_transcripts_found: usize,
     pub ephemeral_transcripts_skipped: usize,
     pub db_workspace_entries_loaded: usize,
+    pub oldest_scanned_transcript_ms: u64,
 }
 
 fn file_mtime_ms(path: &Path) -> u64 {
@@ -227,10 +228,10 @@ fn health_problem_event(
 pub(crate) fn write_history_coverage_json(c: &HistoryCoverage, out: &mut String) {
     let _ = write!(
         out,
-        "{{\"firstSeenMs\":{},\"lastSeenMs\":{},\"totalErrorRows\":{},\"totalGainRows\":{},\"totalRoutingRows\":{},\"realTranscriptsScanned\":{},\"totalRealTranscriptsFound\":{},\"ephemeralTranscriptsSkipped\":{},\"dbWorkspaceEntriesLoaded\":{}}}",
+        "{{\"firstSeenMs\":{},\"lastSeenMs\":{},\"totalErrorRows\":{},\"totalGainRows\":{},\"totalRoutingRows\":{},\"realTranscriptsScanned\":{},\"totalRealTranscriptsFound\":{},\"ephemeralTranscriptsSkipped\":{},\"dbWorkspaceEntriesLoaded\":{},\"oldestScannedTranscriptMs\":{}}}",
         c.first_seen_ms, c.last_seen_ms, c.total_error_rows, c.total_gain_rows,
         c.total_routing_rows, c.real_transcripts_scanned, c.total_real_transcripts_found,
-        c.ephemeral_transcripts_skipped, c.db_workspace_entries_loaded
+        c.ephemeral_transcripts_skipped, c.db_workspace_entries_loaded, c.oldest_scanned_transcript_ms
     );
 }
 

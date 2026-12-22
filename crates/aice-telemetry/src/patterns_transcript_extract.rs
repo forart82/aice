@@ -15,6 +15,7 @@ use crate::time_hash::parse_iso_to_epoch_ms;
 pub(crate) struct TranscriptRecordLite {
     pub timestamp_ms: u64,
     pub is_assistant_turn: bool,
+    pub is_user_or_system_reset: bool,
     pub message_id: Option<String>,
     pub input_tokens: usize,
     pub cache_read_tokens: usize,
@@ -75,11 +76,7 @@ fn extract_ts_ms(obj: &BTreeMap<String, JsonValue>) -> u64 {
                 let v = *n as u64;
                 return if v > 0 && v < 10_000_000_000 { v * 1000 } else { v };
             }
-            Some(JsonValue::String(s)) => {
-                if let Some(ms) = parse_iso_to_epoch_ms(s) {
-                    return ms;
-                }
-            }
+            Some(JsonValue::String(s)) => if let Some(ms) = parse_iso_to_epoch_ms(s) { return ms; },
             _ => {}
         }
     }
@@ -89,11 +86,7 @@ fn extract_ts_ms(obj: &BTreeMap<String, JsonValue>) -> u64 {
 fn read_usage(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRecordLite) {
     let u = obj.get("usage").and_then(JsonValue::as_object).unwrap_or(obj);
     let in_t = u.get("input_tokens").and_then(JsonValue::as_u64).unwrap_or(0) as usize;
-    let cache_t = u
-        .get("cache_read_tokens")
-        .or_else(|| u.get("cache_read_input_tokens"))
-        .and_then(JsonValue::as_u64)
-        .unwrap_or(0) as usize;
+    let cache_t = u.get("cache_read_tokens").or_else(|| u.get("cache_read_input_tokens")).and_then(JsonValue::as_u64).unwrap_or(0) as usize;
     let out_t = u.get("output_tokens").and_then(JsonValue::as_u64).unwrap_or(0) as usize;
     if in_t > 0 || cache_t > 0 || out_t > 0 {
         rec.input_tokens = in_t;
@@ -105,11 +98,7 @@ fn read_usage(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRecordLite)
 fn extract_error_field(val: Option<&JsonValue>) -> String {
     match val {
         Some(JsonValue::String(s)) => s.chars().take(600).collect(),
-        Some(JsonValue::Object(m)) => m
-            .get("message")
-            .and_then(JsonValue::as_str)
-            .map(|s| s.chars().take(600).collect())
-            .unwrap_or_default(),
+        Some(JsonValue::Object(m)) => m.get("message").and_then(JsonValue::as_str).map(|s| s.chars().take(600).collect()).unwrap_or_default(),
         _ => String::new(),
     }
 }
@@ -160,11 +149,14 @@ fn extract_agy_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut Tr
             rec.completed_ms = comp;
             rec.duration_secs = dur;
         } else if matches!(rtype, "USER_INPUT" | "SYSTEM_MESSAGE") {
+            rec.is_user_or_system_reset = true;
             extract_active_ws_into(content, &mut rec.explicit_workspaces);
             if has_swarm_text_marker(content) {
                 rec.is_swarm_marker = true;
             }
         }
+    } else if matches!(rtype, "USER_INPUT" | "SYSTEM_MESSAGE") {
+        rec.is_user_or_system_reset = true;
     }
     read_usage(obj, rec);
     if rtype != "PLANNER_RESPONSE" { return; }
@@ -216,6 +208,7 @@ fn extract_claude_lite(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRe
     }
     let role = obj.get("role").or_else(|| msg.and_then(|m| m.get("role"))).and_then(JsonValue::as_str);
     rec.is_assistant_turn = role == Some("assistant") || obj.get("type").and_then(JsonValue::as_str) == Some("assistant");
+    let mut has_tool_result = false;
     if let Some(items) = msg.and_then(|m| m.get("content")).and_then(JsonValue::as_array) {
         for item in items {
             let Some(b) = item.as_object() else { continue };
@@ -236,6 +229,7 @@ fn extract_claude_lite(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRe
                     }
                 }
                 Some("tool_result") => {
+                    has_tool_result = true;
                     rec.is_tool_result = true;
                     let txt = extract_content_str(b.get("content"));
                     if b.get("is_error").and_then(JsonValue::as_bool) == Some(true) && rec.error_text.is_empty() {
@@ -250,6 +244,9 @@ fn extract_claude_lite(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRe
                 _ => {}
             }
         }
+    }
+    if role == Some("user") && !has_tool_result {
+        rec.is_user_or_system_reset = true;
     }
 }
 

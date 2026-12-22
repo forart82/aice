@@ -115,6 +115,10 @@ impl TelemetryEvent {
         self.file_path == "<cli-error>"
     }
 
+    pub fn is_truncated(&self) -> bool {
+        !self.is_cli_error() && !self.is_write && self.read_flags.iter().any(|f| f == "truncated")
+    }
+
     pub fn realistic_native(&self) -> usize {
         if self.is_cli_error() {
             0
@@ -123,9 +127,16 @@ impl TelemetryEvent {
         {
             nw
         } else {
-            self.realistic_native_cl100k
+            let base = self
+                .realistic_native_cl100k
                 .map(|rn| rn.min(self.native_cl100k))
-                .unwrap_or(self.native_cl100k)
+                .unwrap_or(self.native_cl100k);
+            // Never book undelivered truncated bytes as saved tokens on historical truncated rows.
+            if self.is_truncated() {
+                base.min(self.aice_cl100k)
+            } else {
+                base
+            }
         }
     }
 
@@ -142,18 +153,8 @@ impl TelemetryEvent {
     }
 
     pub fn realistic_saved(&self) -> isize {
-        if self.is_cli_error() {
-            -(self.aice_cl100k.min(isize::MAX as usize) as isize)
-        } else if self.is_write
-            && let (Some(nw), Some(aw)) = (self.native_write_out_cl100k, self.aice_write_out_cl100k)
-        {
-            let aice_total = aw.saturating_add(self.aice_cl100k);
-            nw.min(isize::MAX as usize) as isize - aice_total.min(isize::MAX as usize) as isize
-        } else {
-            let cap = self.realistic_native().min(isize::MAX as usize) as isize
-                - self.aice_cl100k.min(isize::MAX as usize) as isize;
-            self.realistic_saved_cl100k.map(|rs| rs.min(cap)).unwrap_or(cap)
-        }
+        self.realistic_native().min(isize::MAX as usize) as isize
+            - self.realistic_aice().min(isize::MAX as usize) as isize
     }
 
     pub fn wire_write_delta(&self) -> isize {

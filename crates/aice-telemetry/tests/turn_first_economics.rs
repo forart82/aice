@@ -205,7 +205,7 @@ fn rich_cross_language_search_to_direct_splice_saves_turns_and_discloses_overhea
 
 #[test]
 fn batched_reads_large_outline_slices_and_pagination_penalties_are_conservative() {
-    // 1. Batched multi-file read (16 files) credits conservatively (1 saved turn, not 15).
+    // 1. Batched multi-file read credits 0 turns (Step 30: modern agents invoke parallel native reads in 1 turn).
     let many_files: Vec<String> = (0..16).map(|i| format!("src/f{i}.php")).collect();
     let many_refs: Vec<&str> = many_files.iter().map(String::as_str).collect();
     let batch_ev = vec![make_event(EventSpec {
@@ -220,11 +220,11 @@ fn batched_reads_large_outline_slices_and_pagination_penalties_are_conservative(
         realistic_native: Some(1_200),
     })];
     let batch_econ = compute_project_systemic_economics(&batch_ev, &[]);
-    assert_eq!(batch_econ.eliminated_followup_read_turns, 1);
-    assert_eq!(batch_econ.estimated_turns_saved, 1);
-    assert_eq!(batch_econ.turn_efficiency_verdict, "TURN-REDUCING");
+    assert_eq!(batch_econ.eliminated_followup_read_turns, 0);
+    assert_eq!(batch_econ.estimated_turns_saved, 0);
+    assert_eq!(batch_econ.turn_efficiency_verdict, "NEUTRAL");
 
-    // 2. Large-file outline -> targeted slice saves 1 pagination turn; tiny file does not.
+    // 2. Truly large-file (>= 12,000 tok) outline -> targeted slice saves 1 pagination turn; smaller files do not.
     let large_outline_slice = vec![
         make_event(EventSpec {
             ts_ms: 10_000,
@@ -233,11 +233,11 @@ fn batched_reads_large_outline_slices_and_pagination_penalties_are_conservative(
             op: "outline",
             is_write: false,
             is_search: false,
-            native_cl100k: 2_400,
-            aice_cl100k: 180,
-            realistic_native: Some(2_400),
+            native_cl100k: 14_000,
+            aice_cl100k: 450,
+            realistic_native: Some(14_000),
         }),
-        read_ev(25_000, "src/HugeService.php", 2_400, 220, Some(300)),
+        read_ev(25_000, "src/HugeService.php", 14_000, 220, Some(300)),
     ];
     let lg_econ = compute_project_systemic_economics(&large_outline_slice, &[]);
     assert_eq!(lg_econ.eliminated_followup_read_turns, 1);

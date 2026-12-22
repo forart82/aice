@@ -1,9 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use aice_governance::MANDATORY_AGENT_RULES_MARKDOWN;
 
 use crate::bpe::count_cl100k;
+use crate::economics_rollup::sanitize_error_wasted_tokens;
 use crate::error_log::TelemetryErrorEvent;
 use crate::record::{CanonicalTelemetryCommand, TelemetryEvent};
 
@@ -68,53 +69,77 @@ pub(crate) struct RuleBreakEvenMetrics {
     pub(crate) rule_break_even_reached: bool,
 }
 
-pub(crate) fn compute_rule_break_even_metrics(saved_tokens_cl100k: isize) -> RuleBreakEvenMetrics {
-    let budget = rule_overhead_budget_cl100k();
-    let mult = if budget > 0 {
-        ((saved_tokens_cl100k as f64 / budget as f64) * 100.0).round() / 100.0
+/// Computes honest rule break-even against the actual session-gap `rule_replay_tax_cl100k`
+/// rather than a one-time single-card constant.
+pub(crate) fn compute_rule_break_even_metrics(
+    saved_tokens_cl100k: isize,
+    rule_replay_tax_cl100k: usize,
+) -> RuleBreakEvenMetrics {
+    let card_budget = rule_overhead_budget_cl100k();
+    let denom = if rule_replay_tax_cl100k > 0 {
+        rule_replay_tax_cl100k
+    } else {
+        card_budget
+    };
+    let mult = if denom > 0 {
+        ((saved_tokens_cl100k as f64 / denom as f64) * 100.0).round() / 100.0
     } else {
         0.0
     };
     RuleBreakEvenMetrics {
-        rule_budget_cl100k: budget,
-        net_after_rule_budget_cl100k: saved_tokens_cl100k - budget as isize,
+        rule_budget_cl100k: card_budget,
+        net_after_rule_budget_cl100k: saved_tokens_cl100k - rule_replay_tax_cl100k as isize,
         rule_break_even_multiple: mult,
-        rule_break_even_reached: saved_tokens_cl100k >= budget as isize,
+        rule_break_even_reached: rule_replay_tax_cl100k > 0
+            && saved_tokens_cl100k >= rule_replay_tax_cl100k as isize,
     }
 }
 
+/// Tracks genuine repeat reads: ONLY flags when the same `(project, file_path)` is re-read
+/// with identical `(operation, realistic_native, aice_cl100k)` within 90s and no intervening write.
 #[derive(Default)]
 pub(crate) struct RepeatReadTracker {
-    last_by_project: BTreeMap<String, (bool, BTreeSet<String>, u64)>,
+    last_by_proj_file: BTreeMap<(String, String), (u64, String, usize, usize)>,
 }
 
 impl RepeatReadTracker {
     pub(crate) fn check_and_advance(&mut self, ev: &TelemetryEvent) -> bool {
-        let files: BTreeSet<String> = if !ev.file_path.starts_with('<') {
-            std::iter::once(ev.file_path.clone()).collect()
-        } else if ev.file_path == "<multi-context>" {
-            ev.multi_files
-                .iter()
-                .filter(|f| !f.starts_with('<'))
-                .cloned()
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
-        let is_read = !ev.is_write;
-        let mut repeat = false;
-        if is_read
-            && !files.is_empty()
-            && let Some((prev_read, prev_files, prev_ts)) = self.last_by_project.get(&ev.project_root)
-            && *prev_read
-            && ev.timestamp_ms >= *prev_ts
-            && ev.timestamp_ms - *prev_ts < REPEAT_READ_WINDOW_MS
-            && files.iter().any(|f| prev_files.contains(f))
-        {
-            repeat = true;
+        if ev.is_cli_error() {
+            return false;
         }
-        self.last_by_project
-            .insert(ev.project_root.clone(), (is_read, files, ev.timestamp_ms));
+        let files: Vec<String> = if !ev.file_path.starts_with('<') {
+            vec![ev.file_path.clone()]
+        } else if ev.file_path == "<multi-context>" {
+            ev.multi_files.iter().filter(|f| !f.starts_with('<')).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        if files.is_empty() {
+            return false;
+        }
+        if ev.is_write {
+            for f in files {
+                self.last_by_proj_file.remove(&(ev.project_root.clone(), f));
+            }
+            return false;
+        }
+        let rn = ev.realistic_native();
+        let a1 = ev.aice_cl100k;
+        let mut repeat = false;
+        for f in files {
+            let key = (ev.project_root.clone(), f);
+            if let Some((prev_ts, prev_op, prev_rn, prev_a1)) = self.last_by_proj_file.get(&key)
+                && ev.timestamp_ms >= *prev_ts
+                && ev.timestamp_ms - *prev_ts < REPEAT_READ_WINDOW_MS
+                && *prev_op == ev.operation
+                && *prev_rn == rn
+                && *prev_a1 == a1
+            {
+                repeat = true;
+            }
+            self.last_by_proj_file
+                .insert(key, (ev.timestamp_ms, ev.operation.clone(), rn, a1));
+        }
         repeat
     }
 }
@@ -167,9 +192,7 @@ pub(crate) fn reconcile_failures<'a>(
         let mut matched = None;
         for (i, err) in errs.iter().enumerate() {
             if !used[i]
-                && (ev.surface.is_empty()
-                    || err.surface.is_empty()
-                    || err.surface == ev.surface)
+                && (ev.surface.is_empty() || err.surface.is_empty() || err.surface == ev.surface)
                 && err.operation == ev.operation
                 && (ev.timestamp_ms == 0
                     || err.timestamp_ms == 0
@@ -179,15 +202,17 @@ pub(crate) fn reconcile_failures<'a>(
                 break;
             }
         }
-        let mut wasted = ev.wasted_input_tokens;
+        let mut wasted = match sanitize_error_wasted_tokens(&ev.operation, ev.wasted_input_tokens) {
+            0 => None,
+            w => Some(w),
+        };
         let mut cmd = ev.classify_command();
         let mut is_partial_hint = false;
         if let Some(idx) = matched {
             used[idx] = true;
             is_partial_hint = errs[idx].error_message.contains("PARTIAL");
-            if let Some(ew) = errs[idx].wasted_input_tokens
-                && wasted.is_none_or(|w| ew > w)
-            {
+            let ew = sanitize_error_wasted_tokens(&errs[idx].operation, errs[idx].wasted_input_tokens);
+            if ew > 0 && wasted.is_none_or(|w| ew > w) {
                 wasted = Some(ew);
             }
             if cmd == CanonicalTelemetryCommand::Read {
@@ -210,10 +235,11 @@ pub(crate) fn reconcile_failures<'a>(
     for (i, err) in errs.iter().enumerate() {
         if !used[i] && !is_non_telemetry_command_error(err) {
             unmatched.push(*err);
+            let sw = sanitize_error_wasted_tokens(&err.operation, err.wasted_input_tokens);
             failures.push(ReconciledFailure {
                 command: classify_error_command(err),
                 aice_tokens: 0,
-                wasted_input: err.wasted_input_tokens,
+                wasted_input: (sw > 0).then_some(sw),
                 timestamp_ms: err.timestamp_ms,
                 surface: err.surface.clone(),
                 is_partial_hint: err.error_message.contains("PARTIAL"),
@@ -246,18 +272,4 @@ pub(crate) fn finalize_cmd_bucket(mut b: CommandHonestBucket) -> CommandHonestBu
     b.win_pct = calc_pct(b.win_calls as isize, b.calls);
     b.err_pct = calc_pct(b.error_calls as isize, b.calls);
     b
-}
-
-pub(crate) fn count_turns(ts: &mut [u64]) -> usize {
-    if ts.is_empty() {
-        return 0;
-    }
-    ts.sort_unstable();
-    let mut turns = 1;
-    for w in ts.windows(2) {
-        if w[1] - w[0] >= PARALLEL_SLICE_GAP_MS {
-            turns += 1;
-        }
-    }
-    turns
 }

@@ -860,7 +860,8 @@ fn wave2_f27_parallel_slices_and_auto_outline_followups_not_penalized_as_paginat
     let econ_pag = compute_project_systemic_economics(&seq_paging, &[]);
     assert_eq!(econ_pag.parallel_slice_calls, 0);
     assert_eq!(econ_pag.sequential_pagination_turns, 2);
-    assert_eq!(econ_pag.pagination_replay_tax_cl100k, 17_000);
+    // Step 30: conservative 0.1x cached replay rate (2 * 850 = 1,700; not opaque 2 * 8,500 = 17,000).
+    assert_eq!(econ_pag.pagination_replay_tax_cl100k, 1_700);
 
     // 4. Explicit outline -> next-turn targeted slice is NOT penalized, whereas repeat full re-read IS
     let explicit_ol_and_reread = vec![

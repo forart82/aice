@@ -3,12 +3,11 @@ use std::path::Path;
 
 use aice_governance::load_config;
 
-use crate::economics::{RepeatReadTracker, calc_pct, compute_project_systemic_economics};
+use crate::economics::{RepeatReadTracker, calc_pct, compute_single_project_economics};
 use crate::error_log::TelemetryErrorEvent;
 use crate::gain_types::{
     FileGainBucket, LanguageBucket, OperationBucket, ProjectDetailReport, ProjectGainSummary,
 };
-use crate::project_filter::{normalize_root, roots_refer_to_same_project};
 use crate::record::TelemetryEvent;
 use crate::routing::{RoutingEvent, compute_routing_stats};
 
@@ -32,19 +31,20 @@ pub(crate) fn summarize_project(
         } else {
             rc += 1;
         }
-        if ev.realistic_saved() <= 0 {
+        if ev.realistic_saved() < 0 {
             oc += 1;
         }
         nc += ev.native_chars;
         ac += ev.aice_chars;
         sc += ev.saved_chars;
         n1 += ev.native_cl100k;
-        a1 += ev.aice_cl100k;
+        a1 += ev.realistic_aice();
         s1 += ev.saved_cl100k;
         n2 += ev.native_o200k;
         a2 += ev.aice_o200k;
         s2 += ev.saved_o200k;
     }
+    let economics = compute_single_project_economics(events, errors);
     ProjectGainSummary {
         project_root: root.to_string(),
         project_name: name.to_string(),
@@ -57,14 +57,14 @@ pub(crate) fn summarize_project(
         aice_chars: ac,
         saved_chars: sc,
         native_cl100k: n1,
-        aice_cl100k: a1,
+        aice_cl100k: economics.realistic_aice_cl100k.max(a1),
         saved_cl100k: s1,
         savings_pct: calc_pct(s1, n1),
         native_o200k: n2,
         aice_o200k: a2,
         saved_o200k: s2,
         o200k_savings_pct: calc_pct(s2, n2),
-        economics: compute_project_systemic_economics(events, errors),
+        economics,
         routing_stats: compute_routing_stats(events, routing_events),
     }
 }
@@ -140,58 +140,6 @@ pub(crate) fn build_project_detail(
         problem_counts: Default::default(),
         top_problems: Vec::new(),
     }
-}
-
-pub(crate) fn get_errors_for_project(
-    map: &BTreeMap<String, Vec<TelemetryErrorEvent>>,
-    root: &str,
-    name: &str,
-) -> Vec<TelemetryErrorEvent> {
-    let norm_root = normalize_root(root);
-    let mut matched = Vec::new();
-    for (k, list) in map {
-        if k == root
-            || (!norm_root.is_empty() && normalize_root(k) == norm_root)
-            || roots_refer_to_same_project(k, root)
-        {
-            matched.extend(list.iter().cloned());
-        }
-    }
-    if !matched.is_empty() {
-        return matched;
-    }
-    let bare_root = !root.contains('/') && !root.contains('\\');
-    for (k, list) in map {
-        if bare_root
-            && !k.contains('/')
-            && !k.contains('\\')
-            && k != "<unknown>"
-            && Path::new(k)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|b| b.eq_ignore_ascii_case(name))
-        {
-            matched.extend(list.iter().cloned());
-        }
-    }
-    matched
-}
-
-pub(crate) fn get_routing_for_project(
-    map: &BTreeMap<String, Vec<RoutingEvent>>,
-    root: &str,
-) -> Vec<RoutingEvent> {
-    let norm_root = normalize_root(root);
-    let mut matched = Vec::new();
-    for (k, list) in map {
-        if k == root
-            || (!norm_root.is_empty() && normalize_root(k) == norm_root)
-            || roots_refer_to_same_project(k, root)
-        {
-            matched.extend(list.iter().cloned());
-        }
-    }
-    matched
 }
 
 pub(crate) fn accumulate_op(

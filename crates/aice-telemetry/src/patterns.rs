@@ -1,15 +1,19 @@
 use std::collections::BTreeMap;
 
+use crate::economics_rollup::sanitize_error_wasted_tokens;
 use crate::error_log::{TelemetryErrorEvent, is_benign_non_error_message};
 use crate::error_norm::{category_slug, fingerprint_error};
 use crate::problems_types::{ProblemKind, ProblemOccurrence};
+use crate::project_rollup::is_non_code_or_binary_path;
 use crate::record::TelemetryEvent;
 use crate::routing::RoutingEvent;
 
 pub(crate) const MCP_SPILL_BYTE_LIMIT: usize = 8_800;
 pub(crate) const CLI_SPILL_BYTE_LIMIT: usize = 9_600;
 const CHUNK_SPLIT_WINDOW_MS: u64 = 12_000;
-const POST_SPLICE_WINDOW_MS: u64 = 60_000;
+const CHUNK_SPLIT_MIN_GAP_MS: u64 = 1_500;
+const CHUNK_SPLIT_MIN_WASTED: usize = 50;
+const POST_SPLICE_WINDOW_MS: u64 = 15_000;
 const MIN_BLOAT_TOKENS: usize = 50;
 
 #[derive(Debug, Clone)]
@@ -37,11 +41,17 @@ pub(crate) fn is_intentional_fallback_reason(reason: &str) -> bool {
                 | "cross_repo_read"
                 | "subagent_no_aice"
                 | "exempt_aice_file"
+                | "shell_read_passthrough"
                 | "no_target"
                 | "binary_file"
                 | "unsupported_extension"
                 | "non_file_command"
         )
+}
+
+fn is_heredoc_token_target(target: &str) -> bool {
+    let t = target.trim().trim_matches(['\'', '"']);
+    t.starts_with('<') && !t.ends_with('>')
 }
 
 pub(crate) fn detect_error_events(errors: &[TelemetryErrorEvent]) -> Vec<RawProblemEvent> {
@@ -51,11 +61,8 @@ pub(crate) fn detect_error_events(errors: &[TelemetryErrorEvent]) -> Vec<RawProb
             continue;
         }
         let (fp, category, title) = fingerprint_error(&err.operation, &err.error_message);
-        let project_name = if err.project_name.is_empty() {
-            "root".to_string()
-        } else {
-            err.project_name.clone()
-        };
+        let project_name = if err.project_name.is_empty() { "root".to_string() } else { err.project_name.clone() };
+        let wasted = sanitize_error_wasted_tokens(&err.operation, err.wasted_input_tokens);
         out.push(RawProblemEvent {
             fingerprint: fp,
             title,
@@ -70,8 +77,8 @@ pub(crate) fn detect_error_events(errors: &[TelemetryErrorEvent]) -> Vec<RawProb
                 surface: err.surface.clone(),
                 agent: err.agent.clone(),
                 aice_version: err.aice_version.clone(),
-                wasted_tokens: err.wasted_input_tokens.unwrap_or(0),
-                extra_turns: 1,
+                wasted_tokens: wasted,
+                extra_turns: 0,
                 message: err.error_message.clone(),
                 turn_replay: Vec::new(),
             },
@@ -90,10 +97,9 @@ pub(crate) fn detect_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawProblemE
         if ev.is_cli_error() {
             continue;
         }
-        // 1. MCP output spill (> 8,800 chars on MCP read surface; never flag writes!)
+        // 1. MCP output spill (> 8,800 chars on MCP read surface; never flag writes; 0 fabricated waste/turns)
         if !ev.is_write && ev.surface == "mcp" && ev.aice_chars > MCP_SPILL_BYTE_LIMIT {
             let op = ev.operation.as_str();
-            let wasted = ev.aice_cl100k.saturating_sub(2_200).max(1);
             out.push(RawProblemEvent {
                 fingerprint: format!("pat:mcp_output_spill:{op}"),
                 title: format!("MCP output spill > 8.8KB ({op})"),
@@ -101,15 +107,17 @@ pub(crate) fn detect_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawProblemE
                 kind: ProblemKind::SilentPattern,
                 occurrence: gain_occ(
                     ev,
-                    wasted,
-                    1,
+                    0,
+                    0,
                     format!("MCP {op} emitted {} chars ({} tok) exceeding 8,800 B cap on {}", ev.aice_chars, ev.aice_cl100k, ev.file_path),
                 ),
             });
         }
 
-        // 2. Silent token bloat (false-positive guarded per Phase 1 audit #8)
+        // 2. Silent token bloat (exclude search mode & sentinel paths)
         if !ev.is_write
+            && !ev.is_search_mode
+            && !is_sentinel_path(&ev.file_path)
             && matches!(ev.operation.as_str(), "read" | "context" | "outline")
             && ev.language != "Verify"
             && ev.native_cl100k > 0
@@ -140,42 +148,38 @@ pub(crate) fn detect_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawProblemE
 
         if !is_sentinel_path(&ev.file_path) {
             if !ev.is_write && !ev.content_hash.is_empty() && ev.native_chars > 0 {
-                by_file_hash
-                    .entry((&ev.project_root, &ev.file_path, &ev.content_hash))
-                    .or_default()
-                    .push(ev);
+                by_file_hash.entry((&ev.project_root, &ev.file_path, &ev.content_hash)).or_default().push(ev);
             }
-            if ev.language != "Verify" {
-                by_proj_file
-                    .entry((&ev.project_root, &ev.file_path))
-                    .or_default()
-                    .push(ev);
+            if ev.language != "Verify" && !is_non_code_or_binary_path(&ev.file_path) {
+                by_proj_file.entry((&ev.project_root, &ev.file_path)).or_default().push(ev);
             }
         }
     }
 
-    // 3. Chunked full-file split (< 12s, sum(ac) >= nc on same file + content_hash)
+    // 3. Chunked full-file split (sequential inter-read gap >= 1.5s, < 12s, sum(ac) >= nc, wasted >= 50, extra_turns = 0)
     for mut group in by_file_hash.into_values() {
-        if group.len() < 2 {
-            continue;
-        }
+        if group.len() < 2 { continue; }
         group.sort_by_key(|e| e.timestamp_ms);
         let mut i = 0;
         while i < group.len() {
             let start = group[i];
-            let mut sum_ac = start.aice_chars;
-            let mut sum_a1 = start.aice_cl100k;
-            let mut j = i + 1;
-            while j < group.len()
-                && group[j].timestamp_ms.saturating_sub(start.timestamp_ms) < CHUNK_SPLIT_WINDOW_MS
-            {
+            let (mut sum_ac, mut sum_a1, mut j) = (start.aice_chars, start.aice_cl100k, i + 1);
+            let mut max_step_gap = 0u64;
+            while j < group.len() && group[j].timestamp_ms.saturating_sub(start.timestamp_ms) < CHUNK_SPLIT_WINDOW_MS {
+                let step_gap = group[j].timestamp_ms.saturating_sub(group[j - 1].timestamp_ms);
+                max_step_gap = max_step_gap.max(step_gap);
                 sum_ac = sum_ac.saturating_add(group[j].aice_chars);
                 sum_a1 = sum_a1.saturating_add(group[j].aice_cl100k);
                 j += 1;
             }
             let burst_len = j - i;
-            if burst_len >= 2 && sum_ac >= start.native_chars {
-                let wasted = sum_a1.saturating_sub(start.native_cl100k);
+            let span_ms = group[j - 1].timestamp_ms.saturating_sub(start.timestamp_ms);
+            let wasted = sum_a1.saturating_sub(start.native_cl100k);
+            if burst_len >= 2
+                && (max_step_gap >= CHUNK_SPLIT_MIN_GAP_MS || span_ms >= CHUNK_SPLIT_MIN_GAP_MS)
+                && sum_ac >= start.native_chars
+                && wasted >= CHUNK_SPLIT_MIN_WASTED
+            {
                 out.push(RawProblemEvent {
                     fingerprint: "pat:chunked_full_file_split".to_string(),
                     title: "Chunked full-file split read (<12s)".to_string(),
@@ -184,8 +188,8 @@ pub(crate) fn detect_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawProblemE
                     occurrence: gain_occ(
                         group[j - 1],
                         wasted,
-                        burst_len - 1,
-                        format!("{burst_len} reads of {} within 12s totaling {sum_ac} chars (>= native {} chars)", start.file_path, start.native_chars),
+                        0,
+                        format!("{burst_len} reads of {} within {}ms totaling {sum_ac} chars (>= native {} chars, +{wasted}t excess)", start.file_path, span_ms, start.native_chars),
                     ),
                 });
                 i = j;
@@ -195,11 +199,9 @@ pub(crate) fn detect_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawProblemE
         }
     }
 
-    // 4. Post-splice immediate re-read or re-splice without verify (from gains.jsonl)
+    // 4. Post-splice immediate re-read/re-splice (code files only, <= 15s, extra_turns = 0, wasted_tokens = 0)
     for mut seq in by_proj_file.into_values() {
-        if seq.len() < 2 {
-            continue;
-        }
+        if seq.len() < 2 { continue; }
         seq.sort_by_key(|e| e.timestamp_ms);
         for w in seq.windows(2) {
             let (prev, next) = (w[0], w[1]);
@@ -217,8 +219,8 @@ pub(crate) fn detect_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawProblemE
                     kind: ProblemKind::SilentPattern,
                     occurrence: gain_occ(
                         next,
-                        next.aice_cl100k,
-                        1,
+                        0,
+                        0,
                         format!("{} on {} {}s after successful {}", action, next.file_path, next.timestamp_ms.saturating_sub(prev.timestamp_ms) / 1000, prev.operation),
                     ),
                 });
@@ -238,21 +240,19 @@ pub(crate) fn detect_routing_fallback_spikes(
 ) -> Vec<RawProblemEvent> {
     let mut grouped: BTreeMap<(String, String), Vec<VersionedRoutingRef<'_>>> = BTreeMap::new();
     for (idx, rev) in routing.iter().enumerate() {
-        if rev.routing != "fallback" || is_intentional_fallback_reason(&rev.reason) {
+        if rev.routing != "fallback"
+            || is_intentional_fallback_reason(&rev.reason)
+            || is_heredoc_token_target(&rev.target)
+        {
             continue;
         }
         let reason = rev.reason.trim().to_ascii_lowercase();
         let ver = versions.get(idx).and_then(|v| v.as_deref());
-        grouped
-            .entry((rev.project_root.clone(), reason))
-            .or_default()
-            .push((rev, ver));
+        grouped.entry((rev.project_root.clone(), reason)).or_default().push((rev, ver));
     }
     let mut out = Vec::new();
     for ((_proj, reason), events) in grouped {
-        if events.len() < 2 {
-            continue;
-        }
+        if events.len() < 2 { continue; }
         let slug = category_slug(&reason);
         let fp = format!("pat:hook_fallback_spike:{slug}");
         for (rev, ver) in events {
@@ -271,7 +271,7 @@ pub(crate) fn detect_routing_fallback_spikes(
                     agent: rev.agent.clone(),
                     aice_version: ver.map(str::to_string),
                     wasted_tokens: 0,
-                    extra_turns: 1,
+                    extra_turns: 0,
                     message: format!("Hook fallback reason='{reason}' tool='{}' target='{}'", rev.tool, rev.target),
                     turn_replay: Vec::new(),
                 },

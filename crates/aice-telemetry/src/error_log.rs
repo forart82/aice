@@ -170,6 +170,7 @@ pub fn is_benign_non_error_message(error_text: &str) -> bool {
         || lower.starts_with("benign:")
         || lower.starts_with("benign ")
         || lower.starts_with("[benign]")
+        || (lower.contains("method not found") && lower.contains("server/discover"))
 }
 
 pub fn load_telemetry_errors(

@@ -185,7 +185,13 @@ pub(crate) fn compute_session_anomalies(
     cands
         .into_iter()
         .enumerate()
-        .filter(|(i, (s, _))| (eligible_top && *i < top_n.max(1)) || s.turns_per_file > 8.0 || s.reads_per_file > 10.0)
+        .filter(|(i, (s, _))| {
+            s.turns_per_file > 8.0
+                || s.reads_per_file > 10.0
+                || (eligible_top
+                    && *i < top_n.max(1)
+                    && (s.turns_per_file > 4.0 || s.reads_per_file > 6.0))
+        })
         .map(|(_, item)| item)
         .collect()
 }
@@ -211,7 +217,7 @@ pub(crate) fn sort_problem_summaries(
 pub(crate) fn matches_occ_filter<'a>(
     o: &'a crate::problems_types::ProblemOccurrence,
     f: &crate::problems_types::ProblemFilter,
-    extra: Option<&ProblemQueryExtra>,
+    extra: Option<&crate::problems_scope::ProblemQueryOptions>,
     proj_filter: Option<&str>,
     explicit_matcher: Option<&crate::project_filter::ExplicitPathMatcher>,
     disambig: Option<&str>,

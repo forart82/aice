@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use aice_governance::{find_project_root, resolve_aice_home};
 
 pub use crate::worktree_resolve::{resolve_effective_project_root, resolve_worktree_parent_repo};
+use crate::project_rollup::is_non_project_junk_path;
 use crate::worktree_resolve::{is_hard_ephemeral_path, is_worktree_or_swarm_marker};
 
 pub fn std_env(key: &str) -> Option<String> {
@@ -74,7 +75,7 @@ pub fn has_telemetry_override_with(
 }
 
 pub fn is_ephemeral_path(path: &Path) -> bool {
-    if is_hard_ephemeral_path(path) {
+    if is_hard_ephemeral_path(path) || is_non_project_junk_path(path) {
         return true;
     }
     if is_worktree_or_swarm_marker(path) {

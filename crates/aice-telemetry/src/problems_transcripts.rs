@@ -11,7 +11,7 @@ use crate::patterns::RawProblemEvent;
 use crate::patterns_transcript::{CachedTranscriptPatterns, parse_transcript_patterns};
 use crate::problems_dedup::dedup_forked_transcript_events;
 use crate::problems_query::compute_session_anomalies;
-use crate::problems_types::{ProblemKind, ProblemOccurrence, SessionAnomaly};
+use crate::problems_types::SessionAnomaly;
 use crate::worktree_resolve::resolve_swarm_worktree_from_db;
 
 pub(crate) const MAX_DEFAULT_LIVE_TRANSCRIPTS: usize = 500;
@@ -162,6 +162,7 @@ pub(crate) struct TranscriptLoadResult {
     pub real_scanned: usize,
     pub total_real_found: usize,
     pub ephemeral_skipped: usize,
+    pub oldest_scanned_transcript_ms: u64,
 }
 
 pub(crate) fn load_and_parse_transcripts(
@@ -188,6 +189,7 @@ pub(crate) fn load_and_parse_transcripts(
     let mut candidates = Vec::new();
     let mut observed_roots_set = BTreeSet::new();
     let mut real_scanned = 0usize;
+    let mut oldest_tr_ms = u64::MAX;
 
     for path in files {
         let Some((mtime_ns, byte_len)) = stamp_fn(&path) else { continue };
@@ -208,6 +210,9 @@ pub(crate) fn load_and_parse_transcripts(
             continue;
         }
         real_scanned += 1;
+        if parsed.min_ts_ms > 0 {
+            oldest_tr_ms = oldest_tr_ms.min(parsed.min_ts_ms);
+        }
         if !parsed.project_root.is_empty() {
             observed_roots_set.insert(parsed.project_root.clone());
         }
@@ -221,40 +226,11 @@ pub(crate) fn load_and_parse_transcripts(
 
     raw_events = dedup_forked_transcript_events(raw_events);
 
-    let flagged = compute_session_anomalies(candidates);
-    let mut anomalies = Vec::with_capacity(flagged.len());
-    for (a, last_ts_ms) in flagged {
-        let name = Path::new(&a.project_root)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("root")
-            .to_string();
-        raw_events.push(RawProblemEvent {
-            fingerprint: "pat:session_anomaly".to_string(),
-            title: "Outlier session anomaly (top 5% turns/reads per file)".to_string(),
-            category: "session_anomaly".to_string(),
-            kind: ProblemKind::SilentPattern,
-            occurrence: ProblemOccurrence {
-                timestamp_ms: last_ts_ms,
-                project_root: a.project_root.clone(),
-                project_name: name,
-                file_path: a.session_id.clone(),
-                operation: "session".to_string(),
-                surface: "transcript".to_string(),
-                agent: "transcript".to_string(),
-                aice_version: None,
-                wasted_tokens: a.extra_read_turns * 200,
-                extra_turns: a.extra_read_turns,
-                message: format!(
-                    "Session {} used {:.1} turns/file ({} turns, {} files, {:.1} reads/file)",
-                    a.session_id, a.turns_per_file, a.turns, a.files_touched, a.reads_per_file
-                ),
-                turn_replay: Vec::new(),
-            },
-        });
-        anomalies.push(a);
-    }
+    // Keep session anomalies strictly as informational diagnostics on Stats tab (NEVER Open Problems!).
+    let anomalies: Vec<SessionAnomaly> = compute_session_anomalies(candidates)
+        .into_iter()
+        .map(|(a, _)| a)
+        .collect();
 
     TranscriptLoadResult {
         raw_events,
@@ -263,5 +239,6 @@ pub(crate) fn load_and_parse_transcripts(
         real_scanned,
         total_real_found: total_real_found.max(real_scanned),
         ephemeral_skipped,
+        oldest_scanned_transcript_ms: if oldest_tr_ms == u64::MAX { 0 } else { oldest_tr_ms },
     }
 }

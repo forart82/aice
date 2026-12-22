@@ -138,9 +138,9 @@ fn step29_03_zero_aice_cmd_position_gate_rejects_substrings_and_accepts_real_bin
     ];
     for (tag, cmd) in real_aice_cmds {
         let (probs, anom) = run_single(&format!("pos_{tag}"), cmd);
+        // Step 30: consecutive_read_streak requires >=5 consecutive AICE-only read turns; uncached_input_spike proves session_has_aice_activity==true.
         assert!(
-            probs.iter().any(|c| c == "uncached_input_spike")
-                && probs.iter().any(|c| c == "consecutive_read_streak"),
+            probs.iter().any(|c| c == "uncached_input_spike"),
             "real AICE cmd `{cmd}` must have session_has_aice_activity==true, got probs={probs:?}, anomalies={anom}"
         );
     }
@@ -240,12 +240,12 @@ fn step29_03_fork_dedup_new_detectors_error_clustering_and_project_alignment() {
         "title must extract ERR line instead of batch header, got: {batch_title}"
     );
 
-    // Forked transcript dedup (3 forked workers sharing identical timestamped slow aice CLI) +
+    // Forked transcript dedup (3 forked workers sharing identical timestamped backgrounded standalone aice CLI) +
     // client_mcp_error + [compacted to :outline pagination chain + misaligned duplicate basename projects!
     let forked_event = concat!(
         r#"{"step_index":0,"type":"SYSTEM_MESSAGE","created_at":"2026-12-21T14:55:00Z","content":"Active Workspaces:\n- /home/u/dev/hollow-meridian"}"#, "\n",
         r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-21T14:55:01Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"aice read /home/u/dev/hollow-meridian/src/lib.rs\""}}]}"#, "\n",
-        r#"{"step_index":2,"type":"GENERIC","status":"DONE","exit_code":0,"created_at":"2026-12-21T14:55:08Z","content":"Created At: 2026-12-21T14:55:01Z\nCompleted At: 2026-12-21T14:55:08Z\n// [compacted to :outline]"}"#, "\n",
+        r#"{"step_index":2,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-21T14:55:08Z","content":"Created At: 2026-12-21T14:55:01Z\nTool is running as a background task\nTask Description: aice read /home/u/dev/hollow-meridian/src/lib.rs\n// [compacted to :outline]"}"#, "\n",
         r#"{"step_index":3,"type":"PLANNER_RESPONSE","created_at":"2026-12-21T14:55:09Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"aice read /home/u/dev/hollow-meridian/src/lib.rs:L1-L40\""}}]}"#, "\n"
     );
     for i in 0..3 {
@@ -538,7 +538,8 @@ fn step29_03_cross_source_dedup_hallucinated_flags_and_worktree_rollup() {
     let ps = list.problems.iter().find(|p| p.fingerprint == "pat:post_splice_re-read").expect("post_splice_re-read");
     assert_eq!(ps.occurrences, 1, "ledger + transcript post_splice_re-read on same file within 120s must dedup to 1");
 
-    let help = list.problems.iter().find(|p| p.category == "hook_forced_help_turn").expect("hallucinated flags");
+    // Step 30: hallucinated CLI flags stay strictly in hallucinated_cli_flag (not mislabeled as hook_forced_help_turn).
+    let help = list.problems.iter().find(|p| p.category == "hallucinated_cli_flag").expect("hallucinated flags");
     assert_eq!(
         help.occurrences, 2,
         "only failed --glob and failed --raw should fire (NOT productive `which aice && aice read` or valid `--raw`)"
@@ -592,11 +593,11 @@ fn step29_03_version_filtering_bulk_solve_incremental_cache_and_shared_cache() {
     let ts_old = 1_797_800_000_000u64;
     let ts_new = 1_797_950_000_000u64;
 
-    // v0.9.60: losing sliced reads + splice error + fallback routing
+    // v0.9.60: genuinely bloated sliced read (ov=80 > 50 and > 10% of rn=100) + splice error + fallback routing
     // v0.9.61: winning sliced reads + 0 splice errors + direct routing
     let gains = format!(
         concat!(
-            "{{\"t\":{t0},\"r\":\"/home/u/app\",\"p\":\"app\",\"f\":\"src/a.rs\",\"o\":\"read\",\"s\":\"cli\",\"a\":\"antigravity\",\"nc\":4000,\"ac\":480,\"n1\":1000,\"a1\":120,\"n2\":1000,\"a2\":120,\"rn\":100,\"rs\":-20,\"v\":\"0.9.60\"}}\n",
+            "{{\"t\":{t0},\"r\":\"/home/u/app\",\"p\":\"app\",\"f\":\"src/a.rs\",\"o\":\"read\",\"s\":\"cli\",\"a\":\"antigravity\",\"nc\":4000,\"ac\":720,\"n1\":1000,\"a1\":180,\"n2\":1000,\"a2\":180,\"rn\":100,\"rs\":-80,\"v\":\"0.9.60\"}}\n",
             "{{\"t\":{t1},\"r\":\"/home/u/app\",\"p\":\"app\",\"f\":\"src/b.rs\",\"o\":\"read\",\"s\":\"mcp\",\"a\":\"antigravity\",\"nc\":100000,\"ac\":6000,\"n1\":25000,\"a1\":1500,\"n2\":25000,\"a2\":1500,\"rn\":25000,\"rs\":23500,\"v\":\"0.9.61\"}}\n"
         ),
         t0 = ts_old,

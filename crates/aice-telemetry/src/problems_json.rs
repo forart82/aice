@@ -4,7 +4,9 @@ use aice_governance::escape_json_str;
 
 use crate::gain_json::write_routing_stats;
 pub use crate::problems_stats_json::{
-    build_central_stats_json, build_central_stats_json_filtered, build_gain_report_filtered,
+    build_central_stats_json, build_central_stats_json_filtered,
+    build_central_stats_json_filtered_ext, build_gain_report_filtered,
+    build_gain_report_filtered_ext,
 };
 use crate::problems_types::{
     CategoryCount, ProblemCounts, ProblemDetail, ProblemOccurrence, ProblemSummary,
@@ -207,9 +209,11 @@ pub(crate) fn write_anomaly(a: &SessionAnomaly, out: &mut String) {
     escape_json_str(&a.project_root, out);
     let _ = write!(
         out,
-        ",\"turns\":{},\"filesTouched\":{},\"readCalls\":{},\"turnsPerFile\":{:.2},\"readsPerFile\":{:.2},\"maxConsecutiveReadStreak\":{},\"extraReadTurns\":{}}}",
-        a.turns, a.files_touched, a.read_calls, a.turns_per_file, a.reads_per_file, a.max_consecutive_read_streak, a.extra_read_turns
+        ",\"turns\":{},\"filesTouched\":{},\"readCalls\":{},\"turnsPerFile\":{:.2},\"readsPerFile\":{:.2},\"maxConsecutiveReadStreak\":{},\"extraReadTurns\":{},\"timestampMs\":{},\"aiceVersion\":",
+        a.turns, a.files_touched, a.read_calls, a.turns_per_file, a.reads_per_file, a.max_consecutive_read_streak, a.extra_read_turns, a.timestamp_ms
     );
+    push_opt_str(a.aice_version.as_deref(), out);
+    out.push('}');
 }
 
 pub fn central_project_detail_to_json(d: &ProjectDetailReport) -> String {
@@ -232,9 +236,13 @@ pub fn central_project_detail_to_json(d: &ProjectDetailReport) -> String {
         Some(g) => {
             let _ = write!(
                 out,
-                "{{\"calls\":{},\"readCalls\":{},\"writeCalls\":{},\"nativeCl100k\":{},\"aiceCl100k\":{},\"savedCl100k\":{},\"netEndToEndTokens\":{}}}",
-                g.calls, g.read_calls, g.write_calls, g.native_cl100k, g.aice_cl100k, g.saved_cl100k, g.economics.net_end_to_end_saved_cl100k
+                "{{\"calls\":{},\"readCalls\":{},\"writeCalls\":{},\"nativeCl100k\":{},\"aiceCl100k\":{},\"savedCl100k\":{},\"realisticNativeCl100k\":{},\"realisticAiceCl100k\":{},\"realisticSavedCl100k\":{},\"totalSystemicTaxCl100k\":{},\"netEndToEndTokens\":{},\"endToEndVerdict\":",
+                g.calls, g.read_calls, g.write_calls, g.native_cl100k, g.aice_cl100k, g.saved_cl100k,
+                g.economics.realistic_native_cl100k, g.economics.realistic_aice_cl100k, g.economics.realistic_saved_cl100k,
+                g.economics.total_systemic_tax_cl100k, g.economics.net_end_to_end_saved_cl100k
             );
+            escape_json_str(g.economics.end_to_end_verdict, &mut out);
+            out.push('}');
         }
         None => out.push_str("null"),
     }

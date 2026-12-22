@@ -1,6 +1,7 @@
 use std::str::FromStr;
 
 pub use crate::problems_filter_ext::{BulkSolveResult, ProblemQueryExtra, StatsFilter};
+pub use crate::problems_scope::{BulkSolveScope, ProblemQueryOptions, StatsFilterExt};
 pub use crate::system_health::{
     ConversationDbStatus, HistoryCoverage, SystemHealthWarningItem, SystemHealthWarnings,
 };
@@ -265,6 +266,8 @@ pub struct SessionAnomaly {
     pub reads_per_file: f64,
     pub max_consecutive_read_streak: usize,
     pub extra_read_turns: usize,
+    pub timestamp_ms: u64,
+    pub aice_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

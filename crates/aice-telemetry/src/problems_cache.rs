@@ -41,6 +41,7 @@ pub(crate) struct TranscriptCacheEntry {
     pub explicit_stamps: Vec<FileStamp>, pub raw_events: Arc<Vec<RawProblemEvent>>,
     pub anomalies: Arc<Vec<SessionAnomaly>>, pub observed_roots: Vec<String>,
     pub real_scanned: usize, pub total_real_found: usize, pub ephemeral_skipped: usize,
+    pub oldest_scanned_transcript_ms: u64,
 }
 
 pub(crate) type ReportsCacheKey = (Option<FileStamp>, Option<FileStamp>, Option<FileStamp>);
@@ -255,6 +256,7 @@ pub(crate) fn load_transcripts_cached(
             checked_at: Instant::now(), explicit_mode: false, dir: None, explicit_stamps: Vec::new(),
             raw_events: Arc::new(Vec::new()), anomalies: Arc::new(Vec::new()), observed_roots: Vec::new(),
             real_scanned: 0, total_real_found: 0, ephemeral_skipped: 0,
+            oldest_scanned_transcript_ms: 0,
         };
     }
     let dir_buf = transcripts_dir.map(Path::to_path_buf);
@@ -281,6 +283,7 @@ pub(crate) fn load_transcripts_cached(
         raw_events: Arc::new(loaded.raw_events), anomalies: Arc::new(loaded.anomalies),
         observed_roots: loaded.observed_roots, real_scanned: loaded.real_scanned,
         total_real_found: loaded.total_real_found, ephemeral_skipped: loaded.ephemeral_skipped,
+        oldest_scanned_transcript_ms: loaded.oldest_scanned_transcript_ms,
     };
     cache.tr_cache = Some(entry.clone());
     entry

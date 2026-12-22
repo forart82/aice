@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -9,7 +9,6 @@ use crate::env::{
     std_env,
 };
 use crate::error_log::TelemetryErrorEvent;
-use crate::error_norm::compare_semver;
 use crate::gain_report::{FullGainReport, GainQuery, build_gain_report_from_slices};
 use crate::ledger_read::resolve_problems_state_path_with;
 pub use crate::problems_cache::CentralTelemetryCache;
@@ -19,26 +18,30 @@ use crate::problems_cache::{
 };
 use crate::problems_dedup::merge_and_dedup_cross_source;
 use crate::problems_filter_ext::{BulkSolveResult, sort_versions_desc};
-pub use crate::problems_projects::{get_project_detail, list_projects};
+pub use crate::problems_projects::{
+    get_project_detail, get_project_detail_filtered, list_projects, list_projects_filtered,
+};
 use crate::problems_query::build_grouped_problems;
 pub use crate::problems_query::{
-    get_problem_detail, get_problem_detail_filtered, get_problem_detail_paged, query_problems,
-    query_problems_filtered,
+    get_problem_detail, get_problem_detail_filtered, get_problem_detail_paged,
+    get_problem_detail_with_options, query_problems, query_problems_filtered,
+    query_problems_with_options,
 };
+use crate::problems_scope::BulkSolveScope;
 pub use crate::problems_shared::SharedTelemetryCache;
 use crate::problems_types::{
     ConversationDbStatus, HistoryCoverage, ManualProblemInput, ProblemCounts, ProblemFilter,
-    ProblemKind, ProblemOccurrence, ProblemStatePatch, ProblemStatus, ProblemSummary,
-    SessionAnomaly, SystemHealthWarnings,
+    ProblemKind, ProblemOccurrence, ProblemStatePatch, ProblemSummary, SessionAnomaly,
+    SystemHealthWarnings,
 };
+use crate::project_filter::normalize_root;
+use crate::project_rollup::canonical_repo_root;
 use crate::record::TelemetryEvent;
 use crate::routing::RoutingEvent;
 use crate::system_health::evaluate_system_health_with_events;
 use crate::time_hash::current_epoch_ms;
-use crate::triage_store::{
-    ProblemsStateFile, apply_bulk_solve_locked, apply_state_patch_locked,
-    insert_manual_problem_locked,
-};
+use crate::triage_store::ProblemsStateFile;
+use crate::version_timeline::VersionTimeline;
 
 #[derive(Debug, Clone)]
 pub(crate) struct GroupedProblem {
@@ -63,6 +66,7 @@ pub struct CentralTelemetrySnapshot {
     pub(crate) routing_versions: Arc<Vec<Option<String>>>,
     pub(crate) gain_report_all_cell: Arc<OnceLock<Arc<FullGainReport>>>,
     pub(crate) gain_report_clean: Arc<FullGainReport>,
+    pub(crate) version_timeline: VersionTimeline,
     pub anomalies: Arc<Vec<SessionAnomaly>>,
 }
 
@@ -76,14 +80,10 @@ impl CentralTelemetrySnapshot {
             Arc::new(build_gain_report_from_slices(
                 self.gains_path.clone(),
                 &GainQuery {
-                    project: None,
-                    unique: false,
-                    telemetry_path: Some(self.gains_path.clone()),
-                    drop_ephemeral: false,
+                    project: None, unique: false,
+                    telemetry_path: Some(self.gains_path.clone()), drop_ephemeral: false,
                 },
-                &self.gains_events,
-                &self.errors_events,
-                &self.routing_events,
+                &self.gains_events, &self.errors_events, &self.routing_events,
             ))
         }))
     }
@@ -91,37 +91,21 @@ impl CentralTelemetrySnapshot {
 
 pub fn available_versions(snapshot: &CentralTelemetrySnapshot) -> Vec<String> {
     let mut set = BTreeSet::new();
-    for ev in snapshot.gains_events.iter() {
-        if let Some(ref v) = ev.aice_version { set.insert(v.clone()); }
-    }
-    for ev in snapshot.errors_events.iter() {
-        if let Some(ref v) = ev.aice_version { set.insert(v.clone()); }
-    }
-    for v in snapshot.routing_versions.iter().flatten() {
-        set.insert(v.clone());
-    }
-    for g in snapshot.grouped.iter() {
-        for o in &g.occurrences {
-            if let Some(ref v) = o.aice_version { set.insert(v.clone()); }
-        }
-    }
+    for ev in snapshot.gains_events.iter() { if let Some(ref v) = ev.aice_version { set.insert(v.clone()); } }
+    for ev in snapshot.errors_events.iter() { if let Some(ref v) = ev.aice_version { set.insert(v.clone()); } }
+    for v in snapshot.routing_versions.iter().flatten() { set.insert(v.clone()); }
+    for g in snapshot.grouped.iter() { for o in &g.occurrences { if let Some(ref v) = o.aice_version { set.insert(v.clone()); } } }
     sort_versions_desc(set)
 }
 
 pub(crate) fn normalize_gains_hint(telemetry_path_or_dir: Option<&Path>) -> Option<PathBuf> {
     telemetry_path_or_dir.map(|p| {
-        if p.is_dir() || (!p.exists() && p.extension().is_none_or(|e| e != "jsonl")) {
-            p.join("gains.jsonl")
-        } else {
-            p.to_path_buf()
-        }
+        if p.is_dir() || (!p.exists() && p.extension().is_none_or(|e| e != "jsonl")) { p.join("gains.jsonl") } else { p.to_path_buf() }
     })
 }
 
 pub(crate) fn compute_snapshot_key(
-    telemetry_path_or_dir: Option<&Path>,
-    transcripts_dir: Option<&Path>,
-    include_default_transcripts: bool,
+    telemetry_path_or_dir: Option<&Path>, transcripts_dir: Option<&Path>, include_default_transcripts: bool,
 ) -> (SnapshotKey, bool) {
     let hint = normalize_gains_hint(telemetry_path_or_dir);
     let gains_path = resolve_gains_path_with(hint.as_deref(), &std_env);
@@ -144,18 +128,14 @@ pub(crate) fn compute_snapshot_key(
 }
 
 pub fn load_central_problems_snapshot(
-    cache: &mut CentralTelemetryCache,
-    telemetry_path_or_dir: Option<&Path>,
-    transcripts_dir: Option<&Path>,
+    cache: &mut CentralTelemetryCache, telemetry_path_or_dir: Option<&Path>, transcripts_dir: Option<&Path>,
 ) -> CentralTelemetrySnapshot {
     load_central_problems_snapshot_with_mode(cache, telemetry_path_or_dir, transcripts_dir, true)
 }
 
 pub(crate) fn load_central_problems_snapshot_with_mode(
-    cache: &mut CentralTelemetryCache,
-    telemetry_path_or_dir: Option<&Path>,
-    transcripts_dir: Option<&Path>,
-    include_default_transcripts: bool,
+    cache: &mut CentralTelemetryCache, telemetry_path_or_dir: Option<&Path>,
+    transcripts_dir: Option<&Path>, include_default_transcripts: bool,
 ) -> CentralTelemetrySnapshot {
     let hint = normalize_gains_hint(telemetry_path_or_dir);
     let gains_path = resolve_gains_path_with(hint.as_deref(), &std_env);
@@ -173,15 +153,23 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
     cache.last_snapshot = None;
     let (gains_events, gains_pats) = load_cached_gains(cache, &gains_path);
     let (errors_events, errors_pats) = load_cached_errors(cache, &errors_path);
-    let (routing_events, routing_versions, routing_pats) = load_cached_routing(cache, &routing_path);
+    let (routing_events, raw_routing_versions, raw_routing_pats) = load_cached_routing(cache, &routing_path);
     let (state, state_corrupt) = load_cached_state(cache, &state_path);
     let tr = load_transcripts_cached(cache, transcripts_dir, include_default_transcripts, &key.explicit_tr);
 
+    // Build sorted (timestamp_ms, version) timeline from gains/errors so transcript & routing events inherit active version!
+    let version_timeline = VersionTimeline::build(&gains_events, &errors_events);
+    let routing_versions = Arc::new(version_timeline.apply_to_routing_versions(&routing_events, &raw_routing_versions));
+    let mut routing_pats = (*raw_routing_pats).clone();
+    version_timeline.apply_to_problem_events(&mut routing_pats);
+    let mut tr_events = (*tr.raw_events).clone();
+    version_timeline.apply_to_problem_events(&mut tr_events);
+    let mut anomalies_vec = (*tr.anomalies).clone();
+    version_timeline.apply_to_anomalies(&mut anomalies_vec);
+
     let rkey = (key.gains.clone(), key.errors.clone(), key.routing.clone());
     let (gain_report_all_cell, gain_report_clean) = match cache.gain_reports {
-        Some((ref old_rk, ref all_cell, ref clean_r)) if *old_rk == rkey => {
-            (Arc::clone(all_cell), Arc::clone(clean_r))
-        }
+        Some((ref old_rk, ref all_cell, ref clean_r)) if *old_rk == rkey => (Arc::clone(all_cell), Arc::clone(clean_r)),
         _ => {
             cache.gain_reports = None;
             let all_cell = Arc::new(OnceLock::new());
@@ -201,11 +189,31 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
     let mut obs_roots = BTreeSet::new();
     for p in &gain_report_clean.projects { obs_roots.insert(p.project_root.clone()); }
     for r in &tr.observed_roots { obs_roots.insert(r.clone()); }
-    let obs_vec: Vec<String> = obs_roots.into_iter().collect();
+    let obs_vec: Vec<String> = obs_roots.iter().cloned().collect();
     let db_stat = if include_host_health { cache.db_status.clone() } else { ConversationDbStatus { status: "ok".into(), ..Default::default() } };
     let (system_health, health_events) = evaluate_system_health_with_events(home_opt.as_deref(), &obs_vec, db_stat);
 
-    let raw_non_manual = merge_and_dedup_cross_source(&errors_pats, &gains_pats, &routing_pats, &tr.raw_events, health_events);
+    let mut raw_non_manual = merge_and_dedup_cross_source(&errors_pats, &gains_pats, &routing_pats, &tr_events, health_events);
+    // Canonicalize project roots on all problem occurrences & anomalies so sub-crates roll up cleanly everywhere!
+    let mut known_roots: BTreeSet<String> = obs_roots;
+    for ev in gains_events.iter() { if !ev.project_root.is_empty() { known_roots.insert(normalize_root(&ev.project_root)); } }
+    let mut repo_memo: HashMap<String, String> = HashMap::new();
+    for ev in &mut raw_non_manual {
+        if !ev.occurrence.project_root.is_empty() && !ev.occurrence.project_root.starts_with('<') {
+            let rolled = canonical_repo_root(&ev.occurrence.project_root, Some(&known_roots), &mut repo_memo);
+            if rolled != normalize_root(&ev.occurrence.project_root)
+                && let Some(bn) = Path::new(&rolled).file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty())
+            {
+                ev.occurrence.project_name = bn.to_string();
+            }
+            ev.occurrence.project_root = rolled;
+        }
+    }
+    for a in &mut anomalies_vec {
+        if !a.project_root.is_empty() {
+            a.project_root = canonical_repo_root(&a.project_root, Some(&known_roots), &mut repo_memo);
+        }
+    }
 
     let (mut first_ms, mut last_ms) = (u64::MAX, 0u64);
     let mut touch = |ts: u64| { if ts > 0 { first_ms = first_ms.min(ts); last_ms = last_ms.max(ts); } };
@@ -220,6 +228,7 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
         real_transcripts_scanned: tr.real_scanned, total_real_transcripts_found: tr.total_real_found,
         ephemeral_transcripts_skipped: tr.ephemeral_skipped,
         db_workspace_entries_loaded: if explicit_tr { 0 } else { cache.db_workspaces.len() },
+        oldest_scanned_transcript_ms: tr.oldest_scanned_transcript_ms,
     };
 
     let grouped = Arc::new(build_grouped_problems(raw_non_manual, &state));
@@ -227,7 +236,8 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
         telemetry_dir, state_path, state_corrupt, now_ms: current_epoch_ms(),
         history_coverage, system_health, grouped, state, gains_path,
         gains_events, errors_events, routing_events, routing_versions,
-        gain_report_all_cell, gain_report_clean, anomalies: tr.anomalies,
+        gain_report_all_cell, gain_report_clean, version_timeline,
+        anomalies: Arc::new(anomalies_vec),
     };
     cache.last_snapshot = Some((key, Instant::now(), snap.clone()));
     snap
@@ -247,25 +257,14 @@ pub fn patch_problem_state(
     cache: &mut CentralTelemetryCache, telemetry_path_or_dir: Option<&Path>,
     transcripts_dir: Option<&Path>, id_or_fp: &str, patch: &ProblemStatePatch,
 ) -> Result<ProblemSummary, String> {
-    let snap = load_central_problems_snapshot(cache, telemetry_path_or_dir, transcripts_dir);
-    let target = snap.grouped.iter().find(|g| g.id == id_or_fp || g.fingerprint == id_or_fp)
-        .ok_or_else(|| format!("problem not found: {id_or_fp}"))?;
-    let max_ts = target.occurrences.iter().map(|o| o.timestamp_ms).max().unwrap_or(0);
-    let (fp, tid) = (target.fingerprint.clone(), target.id.clone());
-    let _ = apply_state_patch_locked(&snap.state_path, &fp, patch, max_ts, current_epoch_ms())?;
-    let refreshed = load_central_problems_snapshot(cache, telemetry_path_or_dir, transcripts_dir);
-    get_problem_detail(&refreshed, &tid).map(|d| d.summary).ok_or_else(|| format!("problem disappeared after update: {tid}"))
+    crate::problems_scope::patch_problem_state_impl(cache, telemetry_path_or_dir, transcripts_dir, id_or_fp, patch)
 }
 
 pub fn create_manual_problem(
     cache: &mut CentralTelemetryCache, telemetry_path_or_dir: Option<&Path>,
     transcripts_dir: Option<&Path>, input: &ManualProblemInput,
 ) -> Result<ProblemSummary, String> {
-    let hint = normalize_gains_hint(telemetry_path_or_dir);
-    let state_path = resolve_problems_state_path_with(hint.as_deref(), &std_env);
-    let rec = insert_manual_problem_locked(&state_path, input)?;
-    let refreshed = load_central_problems_snapshot(cache, telemetry_path_or_dir, transcripts_dir);
-    get_problem_detail(&refreshed, &rec.id).map(|d| d.summary).ok_or_else(|| format!("created manual problem not found: {}", rec.id))
+    crate::problems_scope::create_manual_problem_impl(cache, telemetry_path_or_dir, transcripts_dir, input)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -274,24 +273,15 @@ pub fn bulk_solve_problems_before_version(
     transcripts_dir: Option<&Path>, target_version: &str, hide_ephemeral: bool,
     before_ts_ms: Option<u64>, resolution_note: Option<&str>,
 ) -> Result<BulkSolveResult, String> {
-    let clean_ver = target_version.trim().trim_start_matches(['v', 'V']);
-    if clean_ver.is_empty() { return Err("target_version cannot be empty".to_string()); }
-    let snap = load_central_problems_snapshot(cache, telemetry_path_or_dir, transcripts_dir);
-    let list = query_problems(&snap, &ProblemFilter { hide_ephemeral, status: Some(ProblemStatus::Open), ..ProblemFilter::default() });
-    let (mut to_solve, mut solved_ids, mut skipped_active) = (Vec::new(), Vec::new(), 0usize);
-    for p in list.problems {
-        let has_current_or_newer_ver = p.versions_seen.iter().any(|v| {
-            matches!(compare_semver(v, clean_ver), Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Greater))
-        });
-        let active_after_cutoff = before_ts_ms.is_some_and(|cut| p.last_seen_ms >= cut);
-        if has_current_or_newer_ver || active_after_cutoff {
-            skipped_active += 1;
-        } else {
-            to_solve.push((p.fingerprint, p.last_seen_ms));
-            solved_ids.push(p.id);
-        }
-    }
-    let solved_count = apply_bulk_solve_locked(&snap.state_path, &to_solve, clean_ver, resolution_note, current_epoch_ms())?;
-    let _ = load_central_problems_snapshot(cache, telemetry_path_or_dir, transcripts_dir);
-    Ok(BulkSolveResult { solved_count, skipped_active_count: skipped_active, solved_ids })
+    let scope = BulkSolveScope { hide_ephemeral, ..BulkSolveScope::default() };
+    bulk_solve_problems_before_version_scoped(cache, telemetry_path_or_dir, transcripts_dir, target_version, &scope, before_ts_ms, resolution_note)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn bulk_solve_problems_before_version_scoped(
+    cache: &mut CentralTelemetryCache, telemetry_path_or_dir: Option<&Path>,
+    transcripts_dir: Option<&Path>, target_version: &str, scope: &BulkSolveScope,
+    before_ts_ms: Option<u64>, resolution_note: Option<&str>,
+) -> Result<BulkSolveResult, String> {
+    crate::problems_scope::bulk_solve_scoped_impl(cache, telemetry_path_or_dir, transcripts_dir, target_version, scope, before_ts_ms, resolution_note)
 }

@@ -238,9 +238,9 @@ fn silent_detectors_false_positive_guards_and_transcript_turn_replay() {
         format!(r#"{{"t":{ts},"r":"/home/u/app","p":"app","f":"src/tiny.rs","o":"read","s":"mcp","a":"antigravity","nc":400,"ac":420,"n1":100,"a1":105,"n2":100,"a2":105,"rs":-5,"h":"h3"}}"#),
         // Error row (n1=0) -> MUST NOT detect as silent_token_bloat
         format!(r#"{{"t":{ts},"r":"/home/u/app","p":"app","f":"<cli-error>","o":"read","s":"cli","a":"cli","nc":0,"ac":500,"n1":0,"a1":125,"n2":0,"a2":125,"h":""}}"#),
-        // Chunked split (<12s, sum(ac)>=nc) -> MUST detect
-        format!(r#"{{"t":{ts},"r":"/home/u/app","p":"app","f":"src/split.rs","o":"read","s":"mcp","a":"antigravity","nc":1000,"ac":600,"n1":250,"a1":150,"n2":250,"a2":150,"h":"hsplit"}}"#),
-        format!(r#"{{"t":{},"r":"/home/u/app","p":"app","f":"src/split.rs","o":"read","s":"mcp","a":"antigravity","nc":1000,"ac":550,"n1":250,"a1":140,"n2":250,"a2":140,"h":"hsplit"}}"#, ts + 2_000),
+        // Chunked split (gap >= 1.5s, < 12s, sum(ac)>=nc, wasted >= 50) -> MUST detect
+        format!(r#"{{"t":{ts},"r":"/home/u/app","p":"app","f":"src/split.rs","o":"read","s":"mcp","a":"antigravity","nc":1000,"ac":600,"n1":250,"a1":160,"n2":250,"a2":160,"h":"hsplit"}}"#),
+        format!(r#"{{"t":{},"r":"/home/u/app","p":"app","f":"src/split.rs","o":"read","s":"mcp","a":"antigravity","nc":1000,"ac":550,"n1":250,"a1":150,"n2":250,"a2":150,"h":"hsplit"}}"#, ts + 2_000),
         // Sentinel <multi-context> split -> MUST NOT detect as chunked_full_file_split
         format!(r#"{{"t":{ts},"r":"/home/u/app","p":"app","f":"<multi-context>","o":"context","s":"mcp","a":"antigravity","nc":1000,"ac":600,"n1":250,"a1":150,"n2":250,"a2":150,"h":"hsent"}}"#),
         format!(r#"{{"t":{},"r":"/home/u/app","p":"app","f":"<multi-context>","o":"context","s":"mcp","a":"antigravity","nc":1000,"ac":600,"n1":250,"a1":150,"n2":250,"a2":150,"h":"hsent"}}"#, ts + 1_000),
@@ -267,11 +267,14 @@ fn silent_detectors_false_positive_guards_and_transcript_turn_replay() {
     // and consecutive_read_streak — while skipping intentional /.gemini/SKILL.md reads!
     let tr_lines = [
         r#"{"type":"USER_INPUT","content":"Active Workspaces:\n- /home/u/app"}"#,
-        r#"{"type":"PLANNER_RESPONSE","step_index":1,"input_tokens":1000,"cache_read_tokens":0,"output_tokens":100,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"paths\":[\"src/main.rs\"]}"}}]}"#,
+        r#"{"type":"PLANNER_RESPONSE","step_index":1,"input_tokens":5000,"cache_read_tokens":15000,"output_tokens":100,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"paths\":[\"src/main.rs\"]}"}}]}"#,
         r#"{"type":"GENERIC","content":"output saved to: /home/u/.gemini/antigravity-cli/brain/abc/.system_generated/steps/1/output.txt\n// ... [capped at inline limit; next: src/main.rs:L50-L120]"}"#,
-        r#"{"type":"PLANNER_RESPONSE","step_index":2,"input_tokens":6200,"cache_read_tokens":12000,"output_tokens":120,"tool_calls":[{"name":"read_file","args":{"Path":"/home/u/.gemini/antigravity-cli/brain/abc/.system_generated/steps/1/output.txt"}},{"name":"read_file","args":{"Path":"/home/u/app/src/main.rs"}},{"name":"read_file","args":{"Path":"/home/u/.gemini/config/skills/foo/SKILL.md"}}]}"#,
+        r#"{"type":"PLANNER_RESPONSE","step_index":2,"input_tokens":12000,"cache_read_tokens":8000,"output_tokens":120,"tool_calls":[{"name":"read_file","args":{"Path":"/home/u/.gemini/antigravity-cli/brain/abc/.system_generated/steps/1/output.txt"}},{"name":"read_file","args":{"Path":"/home/u/app/src/main.rs"}},{"name":"read_file","args":{"Path":"/home/u/.gemini/config/skills/foo/SKILL.md"}}]}"#,
         r#"{"type":"PLANNER_RESPONSE","step_index":3,"input_tokens":500,"cache_read_tokens":18000,"output_tokens":80,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"paths\":[\"src/main.rs:L50-L120\"]}"}}]}"#,
         r#"{"type":"PLANNER_RESPONSE","step_index":4,"input_tokens":500,"cache_read_tokens":18000,"output_tokens":80,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"paths\":[\"src/main.rs\"],\"outline\":true}"}}]}"#,
+        r#"{"type":"PLANNER_RESPONSE","step_index":5,"input_tokens":500,"cache_read_tokens":18000,"output_tokens":80,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"paths\":[\"src/s1.rs\"]}"}}]}"#,
+        r#"{"type":"PLANNER_RESPONSE","step_index":6,"input_tokens":500,"cache_read_tokens":18000,"output_tokens":80,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"paths\":[\"src/s2.rs\"]}"}}]}"#,
+        r#"{"type":"PLANNER_RESPONSE","step_index":7,"input_tokens":500,"cache_read_tokens":18000,"output_tokens":80,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"paths\":[\"src/s3.rs\"]}"}}]}"#,
     ];
     fs::write(tr.join("session.jsonl"), format!("{}\n", tr_lines.join("\n"))).unwrap();
 
@@ -355,10 +358,10 @@ fn claude_codex_transcripts_anomalies_and_cache_refresh() {
     fs::create_dir_all(&tr).unwrap();
     fs::write(dir.join("gains.jsonl"), "").unwrap();
 
-    // Claude Code transcript: duplicate_file_read (overlapping) + uncached spike + disjoint ranges NOT duplicate
+    // Claude Code transcript: duplicate_file_read (overlapping) + true cache retention drop + disjoint ranges NOT duplicate
     let claude = [
-        r#"{"workspace":"/home/u/cc","sessionId":"cc-1","message":{"id":"m1","role":"assistant","usage":{"input_tokens":500,"cache_read_input_tokens":0,"output_tokens":50},"content":[{"type":"tool_use","name":"mcp__aice__aice_read","input":{"paths":["src/a.rs:L1-L20"]}}]}}"#,
-        r#"{"workspace":"/home/u/cc","sessionId":"cc-1","message":{"id":"m2","role":"assistant","usage":{"input_tokens":5000,"cache_read_input_tokens":10000,"output_tokens":60},"content":[{"type":"tool_use","name":"mcp__aice__aice_read","input":{"paths":["src/a.rs:L40-L60"]}}]}}"#,
+        r#"{"workspace":"/home/u/cc","sessionId":"cc-1","message":{"id":"m1","role":"assistant","usage":{"input_tokens":5000,"cache_read_input_tokens":15000,"output_tokens":50},"content":[{"type":"tool_use","name":"mcp__aice__aice_read","input":{"paths":["src/a.rs:L1-L20"]}}]}}"#,
+        r#"{"workspace":"/home/u/cc","sessionId":"cc-1","message":{"id":"m2","role":"assistant","usage":{"input_tokens":12000,"cache_read_input_tokens":8000,"output_tokens":60},"content":[{"type":"tool_use","name":"mcp__aice__aice_read","input":{"paths":["src/a.rs:L40-L60"]}}]}}"#,
         r#"{"workspace":"/home/u/cc","sessionId":"cc-1","message":{"id":"m3","role":"assistant","usage":{"input_tokens":400,"cache_read_input_tokens":14000,"output_tokens":40},"content":[{"type":"tool_use","name":"mcp__aice__aice_read","input":{"paths":["src/a.rs:L10-L30"]}}]}}"#,
     ];
     fs::write(tr.join("claude.jsonl"), format!("{}\n", claude.join("\n"))).unwrap();
@@ -401,6 +404,10 @@ fn claude_codex_transcripts_anomalies_and_cache_refresh() {
     let mut cache = CentralTelemetryCache::default();
     let snap1 = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
     assert!(
+        snap1.anomalies.iter().any(|a| a.session_id == "outlier"),
+        "AICE outlier session must still appear in Stats anomalies diagnostic list"
+    );
+    assert!(
         snap1.anomalies.iter().all(|a| a.session_id != "zero_aice_outlier"),
         "0-AICE session must NEVER fire session_anomaly"
     );
@@ -409,11 +416,12 @@ fn claude_codex_transcripts_anomalies_and_cache_refresh() {
     assert!(cats.contains(&"duplicate_file_read"), "got {cats:?}");
     assert!(cats.contains(&"uncached_input_spike"), "got {cats:?}");
     assert!(cats.contains(&"spill_recovery_turn"), "got {cats:?}");
-    assert!(cats.contains(&"session_anomaly"), "got {cats:?}");
+    // Step 30: pat:session_anomaly is kept strictly in Stats anomalies, NOT emitted into Open Problems.
+    assert!(!cats.contains(&"session_anomaly"), "session_anomaly must not pollute Open Problems: {cats:?}");
     assert!(l1.problems.iter().find(|p| p.category == "duplicate_file_read").unwrap().occurrences >= 1);
 
-    // Blocker 2 regression test: pat:session_anomaly must have deterministic timestamp & stay Solved across reloads
-    let an_prob = l1.problems.iter().find(|p| p.category == "session_anomaly").unwrap().clone();
+    // Deterministic timestamp & stays Solved across reloads (verified on consecutive_read_streak from outlier.jsonl)
+    let an_prob = l1.problems.iter().find(|p| p.category == "consecutive_read_streak").unwrap().clone();
     thread::sleep(std::time::Duration::from_millis(15));
     let snap1b = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
     let an_prob_b = get_problem_detail(&snap1b, &an_prob.id).expect("an detail").summary;

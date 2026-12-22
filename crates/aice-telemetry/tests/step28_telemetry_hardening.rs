@@ -360,10 +360,11 @@ fn step28_04_all_8_detectors_real_2026_12_20_data_and_zero_false_positives() {
         r#"{"step_index":131,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-20T18:13:55Z","content":"Created At: 2026-12-20T19:13:55+01:00\nTool is running as a background task with task id: 7122cb3e/task-131\nTask Description: npm run typecheck && npx vitest run"}"#, "\n"
     );
 
-    // 2. Real 2026-12-20 transcript ad425b21: cli_command_timeout_bg (backgrounded aice read) + bogus /api/teams/overview test
+    // 2. Real 2026-12-20 transcript ad425b21: standalone backgrounded aice read + bogus /api/teams/overview test
     let tr_ad42 = concat!(
         r#"{"step_index":0,"type":"PLANNER_RESPONSE","created_at":"2026-12-20T18:24:00Z","tool_calls":[{"name":"read_board","args":{"limit":"20"}}]}"#, "\n",
-        r#"{"step_index":74,"type":"PLANNER_RESPONSE","created_at":"2026-12-20T18:25:05Z","input_tokens":3305,"tool_calls":[{"name":"run_command","args":{"CommandLine":"\"aice read /home/forart/dev/ada/src/app/dashboard/assets/app.js:640-715 && curl -s http://127.0.0.1/api/teams/overview\""}}]}"#, "\n",
+        r#"{"step_index":73,"type":"PLANNER_RESPONSE","created_at":"2026-12-20T18:25:00Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"curl -s http://127.0.0.1/api/teams/overview\""}}]}"#, "\n",
+        r#"{"step_index":74,"type":"PLANNER_RESPONSE","created_at":"2026-12-20T18:25:05Z","input_tokens":3305,"tool_calls":[{"name":"run_command","args":{"CommandLine":"\"aice read /home/forart/dev/ada/src/app/dashboard/assets/app.js:640-715\""}}]}"#, "\n",
         r#"{"step_index":75,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-20T18:25:10Z","content":"Created At: 2026-12-20T19:25:10+01:00\nTool is running as a background task with task id: ad425b21/task-75\nTask Description: aice read src/app/dashboard/assets/app.js:640-715"}"#, "\n"
     );
 

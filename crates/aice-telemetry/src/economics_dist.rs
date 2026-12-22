@@ -10,6 +10,7 @@ pub struct HonestDistributionStats {
     pub p75_delta_cl100k: isize,
     pub losing_calls_count: usize,
     pub losing_calls_pct: f64,
+    pub neutral_calls_count: usize,
     pub sliced_read_calls: usize,
     pub sliced_read_win_pct: f64,
     pub sliced_read_losing_calls: usize,
@@ -42,7 +43,8 @@ pub fn compute_honest_distribution(events: &[TelemetryEvent]) -> HonestDistribut
     }
     let mut deltas: Vec<isize> = Vec::with_capacity(total_calls);
     let mut sliced_overheads: Vec<usize> = Vec::new();
-    let (mut losing_calls_count, mut sliced_read_calls, mut sliced_wins) = (0usize, 0usize, 0usize);
+    let (mut losing_calls_count, mut neutral_calls_count, mut sliced_read_calls, mut sliced_wins) =
+        (0usize, 0usize, 0usize, 0usize);
     let (mut write_calls, mut write_wins, mut mcp_calls, mut cli_calls) = (0usize, 0usize, 0usize, 0usize);
     let mut gross_pos_savings: u128 = 0;
 
@@ -54,22 +56,25 @@ pub fn compute_honest_distribution(events: &[TelemetryEvent]) -> HonestDistribut
         }
         let rs = ev.realistic_saved();
         deltas.push(rs);
-        if rs <= 0 {
+        // Consistent tri-state: rs < 0 losing, rs == 0 neutral/break-even, rs > 0 winning.
+        if rs < 0 {
             losing_calls_count += 1;
+        } else if rs == 0 {
+            neutral_calls_count += 1;
         } else {
             gross_pos_savings = gross_pos_savings.saturating_add(rs as u128);
         }
         if ev.is_write {
             write_calls += 1;
-            if !ev.is_cli_error() && ev.realistic_aice() <= ev.realistic_native() {
+            if !ev.is_cli_error() && rs > 0 {
                 write_wins += 1;
             }
         } else if is_ranged_sliced_read(ev) {
             sliced_read_calls += 1;
             let rn = ev.realistic_native();
-            if ev.aice_cl100k <= rn {
+            if ev.aice_cl100k < rn {
                 sliced_wins += 1;
-            } else {
+            } else if ev.aice_cl100k > rn {
                 sliced_overheads.push(ev.aice_cl100k - rn);
             }
         }
@@ -111,6 +116,7 @@ pub fn compute_honest_distribution(events: &[TelemetryEvent]) -> HonestDistribut
         p75_delta_cl100k,
         losing_calls_count,
         losing_calls_pct: calc_pct(losing_calls_count as isize, total_calls),
+        neutral_calls_count,
         sliced_read_calls,
         sliced_read_win_pct: calc_pct(sliced_wins as isize, sliced_read_calls),
         sliced_read_losing_calls,
@@ -137,12 +143,13 @@ pub(crate) fn write_honest_distribution(d: &HonestDistributionStats, indent: &st
     let sub = format!("{indent}  ");
     let _ = write!(
         out,
-        "{{\n{sub}\"totalCalls\": {},\n{sub}\"medianDeltaCl100k\": {},\n{sub}\"p75DeltaCl100k\": {},\n{sub}\"losingCallsCount\": {},\n{sub}\"losingCallsPct\": {},\n{sub}\"slicedReadCalls\": {},\n{sub}\"slicedReadWinPct\": {},\n{sub}\"slicedReadLosingCalls\": {},\n{sub}\"slicedReadMedianOverheadCl100k\": {},\n{sub}\"writeCalls\": {},\n{sub}\"writeWinPct\": {},\n{sub}\"mcpCalls\": {},\n{sub}\"cliCalls\": {},\n{sub}\"top50OutlierSharePct\": {}\n{indent}}}",
+        "{{\n{sub}\"totalCalls\": {},\n{sub}\"medianDeltaCl100k\": {},\n{sub}\"p75DeltaCl100k\": {},\n{sub}\"losingCallsCount\": {},\n{sub}\"losingCallsPct\": {},\n{sub}\"neutralCallsCount\": {},\n{sub}\"slicedReadCalls\": {},\n{sub}\"slicedReadWinPct\": {},\n{sub}\"slicedReadLosingCalls\": {},\n{sub}\"slicedReadMedianOverheadCl100k\": {},\n{sub}\"writeCalls\": {},\n{sub}\"writeWinPct\": {},\n{sub}\"mcpCalls\": {},\n{sub}\"cliCalls\": {},\n{sub}\"top50OutlierSharePct\": {}\n{indent}}}",
         d.total_calls,
         d.median_delta_cl100k,
         d.p75_delta_cl100k,
         d.losing_calls_count,
         fmt_pct(d.losing_calls_pct),
+        d.neutral_calls_count,
         d.sliced_read_calls,
         fmt_pct(d.sliced_read_win_pct),
         d.sliced_read_losing_calls,

@@ -1,0 +1,17 @@
+# Step 30: v0.9.63 Honest Telemetry, Truthful Monitor Analytics, Filter Parity & Favicon
+- **Type:** Mother
+- **SSOT Target:** `SPEC.md` §§1–4 — Honest Producer Metering & Workspace Root Resolution, Zero-Fabrication Problem Detectors & Additive Token Economics, Full Filter Parity & Honest Monitor UI/Favicon, Deterministic Gates & Live Verification
+- **Children:** `30_01_producer_honest_metering_and_root`, `30_02_honest_detectors_economics_and_rollups`, `30_03_monitor_api_ui_truth_and_favicon`, `30_04_v0963_gates_vp_and_redteam_audit`, `30_05_docs_and_live_rollout_v0963`
+- **TDD (No Mocking Data):**
+  - Child `30_01` (`crates/aice-cli/tests/step30_producer_truth.rs`): Stop billing unsent whole-file `src` on read/selector errors, cap `realistic_native` (`rn`) on truncated read/discovery/search outputs so undelivered bytes never book fake savings, fix `sel:lines` flag on sliced MCP reads, and prefer `.git` / Cargo `[workspace]` root in `find_project_root` while excluding `node_modules/` and bare `$HOME`.
+  - Child `30_02` (`crates/aice-cli/tests/step30_telemetry_truth.rs`): Zero-fabrication `extra_turns` & `wasted_tokens` evidence contract across all ledger and transcript detectors, all 12+ noisy/broken detector precision fixes, exact 1:1 additive token equations (`realisticNative - realisticAice == realisticSaved`, `realisticSaved - systemicTax == netEndToEndSaved`, `SUM(byCommand) == GLOBAL`, `SUM(projects) == GLOBAL`), conservative `estimatedTurnsSaved`, transparent measured-vs-modeled systemic tax, unified non-contradicting `endToEndVerdict`, actionable vs expected-bypass `routingStats` over aligned windows, canonical `.git`/sub-crate project rollup, `gains.jsonl` version-timeline inference for transcripts & routing, scoped `bulk_solve_problems_before_version_scoped`, and full filter propagation (`StatsFilterExt`, `ProblemQueryOptions`, `list_projects_filtered`, `get_project_detail_filtered`, filtered `anomalies`, `oldestScannedTranscriptMs`, `legacyMixWarning`).
+  - Child `30_03` (`tools/aice-monitor/tests/`): HTTP filter propagation (`project`/`version`/`window`/`since_ms`/`category`/`hide_ephemeral`) across `/api/problems`, `/api/stats`, `/api/projects`, `/api/projects/detail`, and `/api/problems/bulk-solve`; honest Stats cards & verdict alignment; CSP-safe `/favicon.svg` + `/favicon.ico`.
+  - Child `30_04`: `v0.9.63` version bump, full deterministic workspace + monitor + E2E gates, Playwright VP, and independent hostile red-team audit.
+  - Child `30_05`: `SPEC.md` & documentation sync + live host rollout verification.
+- **BDD / HEBAR (No Mocking Data):**
+  - Live copied `~/.aice/telemetry` verification proving exact additive reconciliation (`0` token diff across all equations & project rollups), elimination of fabricated `149M` wasted tokens / `+8,423` fake turns, `aice` sub-crate consolidation into 1 canonical project, `0` `pat:*` false positives on `0`-AICE projects, plus Playwright E2E flows across all monitor filters/modals/tabs.
+- **Visual Proof (No Mocking Data):**
+  - `N/A — non-visual / CLI / headless` for core `crates/*`; real Playwright E2E screenshots (`1440x900`, `1280x800`, `1024x768`) with live copied telemetry & favicon checks in Child `30_03`/`30_04`.
+- **Adversarial Honesty / Disproof & Limitations:**
+  - *(Populated upon completion of all Children `30_01`..`30_05` and independent Red-Team audit.)*
+- **Verified Result:** `In Progress` (Child `30_02` implementing centralized telemetry truth overhaul)

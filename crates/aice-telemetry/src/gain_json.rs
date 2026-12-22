@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use aice_governance::escape_json_str;
@@ -22,31 +23,13 @@ pub(crate) fn gain_report_to_json_with_problems(
     let mut out = String::from("{\n  \"telemetryPath\": ");
     escape_json_str(&report.telemetry_path.display().to_string(), &mut out);
     let _ = writeln!(out, ",\n  \"unique\": {},", report.unique);
-    let _ = writeln!(out, "  \"totalOperations\": {},", report.total_operations);
-    let _ = writeln!(out, "  \"readOperations\": {},", report.read_operations);
-    let _ = writeln!(out, "  \"writeOperations\": {},", report.write_operations);
-    let _ = writeln!(out, "  \"overheadOperations\": {},", report.overhead_operations);
-    let _ = writeln!(out, "  \"overheadCalls\": {},", report.overhead_operations);
-    let _ = writeln!(out, "  \"repeatReadCalls\": {},", report.repeat_read_calls);
-    let _ = writeln!(out, "  \"nativeChars\": {},", report.native_chars);
-    let _ = writeln!(out, "  \"aiceChars\": {},", report.aice_chars);
-    let _ = writeln!(out, "  \"savedChars\": {},", report.saved_chars);
-    let _ = writeln!(out, "  \"charSavingsPct\": {},", fmt_num(report.char_savings_pct));
-    let _ = writeln!(out, "  \"nativeCl100k\": {},", report.native_cl100k);
-    let _ = writeln!(out, "  \"aiceCl100k\": {},", report.aice_cl100k);
-    let _ = writeln!(out, "  \"savedCl100k\": {},", report.saved_cl100k);
-    let _ = writeln!(out, "  \"cl100kSavingsPct\": {},", fmt_num(report.cl100k_savings_pct));
-    let _ = writeln!(out, "  \"nativeO200k\": {},", report.native_o200k);
-    let _ = writeln!(out, "  \"aiceO200k\": {},", report.aice_o200k);
-    let _ = writeln!(out, "  \"savedO200k\": {},", report.saved_o200k);
-    let _ = writeln!(out, "  \"o200kSavingsPct\": {},", fmt_num(report.o200k_savings_pct));
-    let _ = writeln!(out, "  \"ruleBudgetCl100k\": {},", report.rule_budget_cl100k);
-    let _ = writeln!(out, "  \"netAfterRuleBudgetCl100k\": {},", report.net_after_rule_budget_cl100k);
-    let _ = writeln!(out, "  \"ruleBreakEvenMultiple\": {},", fmt_num(report.rule_break_even_multiple));
-    let _ = writeln!(out, "  \"ruleBreakEvenReached\": {},", report.rule_break_even_reached);
-    let _ = writeln!(out, "  \"totalRealisticNativeCl100k\": {},", report.total_realistic_native_cl100k);
-    let _ = writeln!(out, "  \"totalRealisticSavedCl100k\": {},", report.total_realistic_saved_cl100k);
-    let _ = writeln!(out, "  \"realisticSavedCl100kPct\": {},", fmt_num(report.realistic_saved_cl100k_pct));
+    let _ = writeln!(out, "  \"totalOperations\": {},\n  \"readOperations\": {},\n  \"writeOperations\": {},", report.total_operations, report.read_operations, report.write_operations);
+    let _ = writeln!(out, "  \"overheadOperations\": {},\n  \"overheadCalls\": {},\n  \"repeatReadCalls\": {},", report.overhead_operations, report.overhead_operations, report.repeat_read_calls);
+    let _ = writeln!(out, "  \"nativeChars\": {},\n  \"aiceChars\": {},\n  \"savedChars\": {},\n  \"charSavingsPct\": {},", report.native_chars, report.aice_chars, report.saved_chars, fmt_num(report.char_savings_pct));
+    let _ = writeln!(out, "  \"nativeCl100k\": {},\n  \"aiceCl100k\": {},\n  \"savedCl100k\": {},\n  \"cl100kSavingsPct\": {},", report.native_cl100k, report.aice_cl100k, report.saved_cl100k, fmt_num(report.cl100k_savings_pct));
+    let _ = writeln!(out, "  \"nativeO200k\": {},\n  \"aiceO200k\": {},\n  \"savedO200k\": {},\n  \"o200kSavingsPct\": {},", report.native_o200k, report.aice_o200k, report.saved_o200k, fmt_num(report.o200k_savings_pct));
+    let _ = writeln!(out, "  \"ruleBudgetCl100k\": {},\n  \"netAfterRuleBudgetCl100k\": {},\n  \"ruleBreakEvenMultiple\": {},\n  \"ruleBreakEvenReached\": {},", report.rule_budget_cl100k, report.net_after_rule_budget_cl100k, fmt_num(report.rule_break_even_multiple), report.rule_break_even_reached);
+    let _ = writeln!(out, "  \"totalRealisticNativeCl100k\": {},\n  \"totalRealisticAiceCl100k\": {},\n  \"totalRealisticSavedCl100k\": {},\n  \"realisticSavedCl100kPct\": {},", report.total_realistic_native_cl100k, report.economics.realistic_aice_cl100k, report.total_realistic_saved_cl100k, fmt_num(report.realistic_saved_cl100k_pct));
     let _ = writeln!(out, "  \"totalPreservedTriviaTokens\": {},", report.total_preserved_trivia_tokens);
     write_econ_fields(&report.economics, "  ", &mut out);
     out.push_str(",\n  \"honestDistribution\": ");
@@ -83,11 +66,7 @@ pub fn project_detail_to_json(telemetry_path: &std::path::Path, unique: bool, de
     escape_json_str(&detail.project_root, &mut out);
     out.push_str(",\n    \"projectName\": ");
     escape_json_str(&detail.project_name, &mut out);
-    let _ = writeln!(
-        out,
-        ",\n    \"configStatus\": {{\n      \"enabled\": {}\n    }},",
-        detail.enabled
-    );
+    let _ = writeln!(out, ",\n    \"configStatus\": {{\n      \"enabled\": {}\n    }},", detail.enabled);
     out.push_str("    \"summary\": ");
     write_project_summary(&detail.summary, "    ", &mut out);
     out.push_str(",\n    \"byCommand\": ");
@@ -132,71 +111,52 @@ pub fn reset_result_to_json(res: &ResetResult) -> String {
 }
 
 fn fmt_num(v: f64) -> String {
-    if !v.is_finite() {
-        "0".to_string()
-    } else if v.fract() == 0.0 && v.abs() <= (i64::MAX as f64) {
-        format!("{}", v as i64)
-    } else {
-        format!("{v}")
+    if !v.is_finite() { "0".to_string() } else if v.fract() == 0.0 && v.abs() <= (i64::MAX as f64) { format!("{}", v as i64) } else { format!("{v}") }
+}
+
+fn write_u_map(map: &BTreeMap<String, usize>, out: &mut String) {
+    out.push('{');
+    for (idx, (k, v)) in map.iter().enumerate() {
+        if idx > 0 { out.push_str(", "); }
+        escape_json_str(k, out);
+        let _ = write!(out, ": {v}");
     }
+    out.push('}');
 }
 
 pub(crate) fn write_routing_stats(r: &RoutingStats, indent: &str, out: &mut String) {
     let sub = format!("{indent}  ");
     out.push_str("{\n");
-    let _ = writeln!(out, "{sub}\"directOps\": {},", r.direct_ops);
-    let _ = writeln!(out, "{sub}\"hookRoutedOps\": {},", r.hook_routed_ops);
-    let _ = writeln!(out, "{sub}\"hookBlockedOps\": {},", r.hook_blocked_ops);
-    let _ = writeln!(out, "{sub}\"fallbackOps\": {},", r.fallback_ops);
-    let _ = writeln!(out, "{sub}\"directPct\": {},", fmt_num(r.direct_pct));
-    let _ = writeln!(out, "{sub}\"nonVoluntaryPct\": {},", fmt_num(r.non_voluntary_pct));
-    let _ = writeln!(out, "{sub}\"fallbackPct\": {},", fmt_num(r.fallback_pct));
-    out.push_str(&format!("{sub}\"fallbackReasons\": {{"));
-    for (idx, (reason, count)) in r.fallback_reasons.iter().enumerate() {
-        if idx > 0 {
-            out.push_str(", ");
-        }
-        escape_json_str(reason, out);
-        let _ = write!(out, ": {count}");
+    let _ = writeln!(out, "{sub}\"directOps\": {},\n{sub}\"hookRoutedOps\": {},\n{sub}\"hookBlockedOps\": {},", r.direct_ops, r.hook_routed_ops, r.hook_blocked_ops);
+    let _ = writeln!(out, "{sub}\"fallbackOps\": {},\n{sub}\"actionableFallbackOps\": {},\n{sub}\"expectedBypassOps\": {},\n{sub}\"totalFallbackOps\": {},", r.fallback_ops, r.fallback_ops, r.expected_bypass_ops, r.total_fallback_ops);
+    let _ = writeln!(out, "{sub}\"directPct\": {},\n{sub}\"nonVoluntaryPct\": {},\n{sub}\"fallbackPct\": {},\n{sub}\"actionableFallbackPct\": {},", fmt_num(r.direct_pct), fmt_num(r.non_voluntary_pct), fmt_num(r.fallback_pct), fmt_num(r.fallback_pct));
+    match r.routing_window_start_ms {
+        Some(ts) => { let _ = writeln!(out, "{sub}\"routingWindowStartMs\": {ts},"); }
+        None => { let _ = writeln!(out, "{sub}\"routingWindowStartMs\": null,"); }
     }
-    out.push_str(&format!("}}\n{indent}}}"));
+    let _ = write!(out, "{sub}\"fallbackReasons\": ");
+    write_u_map(&r.fallback_reasons, out);
+    let _ = write!(out, ",\n{sub}\"actionableFallbackReasons\": ");
+    write_u_map(&r.actionable_fallback_reasons, out);
+    let _ = write!(out, ",\n{sub}\"expectedBypassReasons\": ");
+    write_u_map(&r.expected_bypass_reasons, out);
+    let _ = write!(out, "\n{indent}}}");
 }
 
 fn write_econ_fields(e: &ProjectSystemicEconomics, indent: &str, out: &mut String) {
-    let _ = writeln!(out, "{indent}\"wrapperTaxCl100k\": {},", e.wrapper_tax_cl100k);
-    let _ = writeln!(out, "{indent}\"parallelSliceCalls\": {},", e.parallel_slice_calls);
-    let _ = writeln!(out, "{indent}\"sequentialPaginationTurns\": {},", e.sequential_pagination_turns);
-    let _ = writeln!(out, "{indent}\"failedRetryTurns\": {},", e.failed_retry_turns);
-    let _ = writeln!(out, "{indent}\"estimatedTurns\": {},", e.estimated_turns);
-    let _ = writeln!(out, "{indent}\"mcpEstimatedTurns\": {},", e.mcp_estimated_turns);
-    let _ = writeln!(out, "{indent}\"grossRuleReplayCl100k\": {},", e.gross_rule_replay_cl100k);
-    let _ = writeln!(out, "{indent}\"ruleReplayTaxCl100k\": {},", e.rule_replay_tax_cl100k);
-    let _ = writeln!(out, "{indent}\"mcpSchemaBudgetCl100k\": {},", e.mcp_schema_budget_cl100k);
-    let _ = writeln!(out, "{indent}\"mcpSchemaTaxCl100k\": {},", e.mcp_schema_tax_cl100k);
-    let _ = writeln!(out, "{indent}\"paginationReplayTaxCl100k\": {},", e.pagination_replay_tax_cl100k);
-    let _ = writeln!(out, "{indent}\"paginationCostWeightedTaxCl100k\": {},", e.pagination_cost_weighted_tax_cl100k);
-    let _ = writeln!(out, "{indent}\"wastedRetryOutputTokensCl100k\": {},", e.wasted_retry_output_tokens_cl100k);
-    let _ = writeln!(out, "{indent}\"failedRetryOutputPenalty4xCl100k\": {},", e.failed_retry_output_penalty_4x_cl100k);
-    let _ = writeln!(out, "{indent}\"retryReplayTaxCl100k\": {},", e.retry_replay_tax_cl100k);
-    let _ = writeln!(out, "{indent}\"retryCostWeightedTaxCl100k\": {},", e.retry_cost_weighted_tax_cl100k);
-    let _ = writeln!(out, "{indent}\"totalSystemicTaxCl100k\": {},", e.total_systemic_tax_cl100k);
-    let _ = writeln!(out, "{indent}\"totalCostWeightedTaxCl100k\": {},", e.total_cost_weighted_tax_cl100k);
-    let _ = writeln!(out, "{indent}\"netEndToEndSavedCl100k\": {},", e.net_end_to_end_saved_cl100k);
-    let _ = writeln!(out, "{indent}\"costWeightedNetDeltaCl100k\": {},", e.cost_weighted_net_delta_cl100k);
-    let _ = writeln!(out, "{indent}\"writeWireSavedCl100k\": {},", e.write_wire_saved_cl100k);
-    let _ = writeln!(out, "{indent}\"costWeightedWriteDeltaCl100k\": {},", e.cost_weighted_write_delta_cl100k);
-    let _ = writeln!(out, "{indent}\"spliceErrorRatePct\": {},", fmt_num(e.splice_error_rate_pct));
-    let _ = writeln!(out, "{indent}\"singleFileReadCalls\": {},", e.single_file_read_calls);
-    let _ = writeln!(out, "{indent}\"singleFileReadLossCalls\": {},", e.single_file_read_loss_calls);
-    let _ = writeln!(out, "{indent}\"singleFileReadLossPct\": {},", fmt_num(e.single_file_read_loss_pct));
-    out.push_str(&format!("{indent}\"endToEndVerdict\": "));
+    let _ = writeln!(out, "{indent}\"wrapperTaxCl100k\": {},\n{indent}\"parallelSliceCalls\": {},\n{indent}\"sequentialPaginationTurns\": {},\n{indent}\"failedRetryTurns\": {},", e.wrapper_tax_cl100k, e.parallel_slice_calls, e.sequential_pagination_turns, e.failed_retry_turns);
+    let _ = writeln!(out, "{indent}\"estimatedTurns\": {},\n{indent}\"mcpEstimatedTurns\": {},\n{indent}\"estimatedSessions\": {},\n{indent}\"mcpEstimatedSessions\": {},", e.estimated_turns, e.mcp_estimated_turns, e.estimated_sessions, e.mcp_estimated_sessions);
+    let _ = writeln!(out, "{indent}\"grossRuleReplayCl100k\": {},\n{indent}\"ruleReplayTaxCl100k\": {},\n{indent}\"mcpSchemaBudgetCl100k\": {},\n{indent}\"mcpSchemaTaxCl100k\": {},", e.gross_rule_replay_cl100k, e.rule_replay_tax_cl100k, e.mcp_schema_budget_cl100k, e.mcp_schema_tax_cl100k);
+    let _ = writeln!(out, "{indent}\"paginationReplayTaxCl100k\": {},\n{indent}\"paginationCostWeightedTaxCl100k\": {},\n{indent}\"wastedRetryOutputTokensCl100k\": {},\n{indent}\"failedRetryOutputPenalty4xCl100k\": {},", e.pagination_replay_tax_cl100k, e.pagination_cost_weighted_tax_cl100k, e.wasted_retry_output_tokens_cl100k, e.failed_retry_output_penalty_4x_cl100k);
+    let _ = writeln!(out, "{indent}\"retryReplayTaxCl100k\": {},\n{indent}\"retryCostWeightedTaxCl100k\": {},\n{indent}\"measuredSystemicTaxCl100k\": {},\n{indent}\"modeledReplayTaxCl100k\": {},", e.retry_replay_tax_cl100k, e.retry_cost_weighted_tax_cl100k, e.measured_systemic_tax_cl100k, e.modeled_replay_tax_cl100k);
+    let _ = writeln!(out, "{indent}\"totalSystemicTaxCl100k\": {},\n{indent}\"totalCostWeightedTaxCl100k\": {},\n{indent}\"netEndToEndSavedCl100k\": {},\n{indent}\"costWeightedNetDeltaCl100k\": {},", e.total_systemic_tax_cl100k, e.total_cost_weighted_tax_cl100k, e.net_end_to_end_saved_cl100k, e.cost_weighted_net_delta_cl100k);
+    let _ = writeln!(out, "{indent}\"writeWireSavedCl100k\": {},\n{indent}\"costWeightedWriteDeltaCl100k\": {},\n{indent}\"spliceErrorRatePct\": {},", e.write_wire_saved_cl100k, e.cost_weighted_write_delta_cl100k, fmt_num(e.splice_error_rate_pct));
+    let _ = writeln!(out, "{indent}\"singleFileReadCalls\": {},\n{indent}\"singleFileReadLossCalls\": {},\n{indent}\"singleFileReadLossPct\": {},\n{indent}\"truncatedCalls\": {},", e.single_file_read_calls, e.single_file_read_loss_calls, fmt_num(e.single_file_read_loss_pct), e.truncated_calls);
+    let _ = write!(out, "{indent}\"endToEndVerdict\": ");
     escape_json_str(e.end_to_end_verdict, out);
-    let _ = writeln!(out, ",\n{indent}\"eliminatedFollowupReadTurns\": {},", e.eliminated_followup_read_turns);
-    let _ = writeln!(out, "{indent}\"partialCommitTurnsSaved\": {},", e.partial_commit_turns_saved);
-    let _ = writeln!(out, "{indent}\"inlineContextTurnsSaved\": {},", e.inline_context_turns_saved);
-    let _ = writeln!(out, "{indent}\"estimatedTurnsSaved\": {},", e.estimated_turns_saved);
-    let _ = writeln!(out, "{indent}\"singleCallTokenOverheadCl100k\": {},", e.single_call_token_overhead_cl100k);
-    out.push_str(&format!("{indent}\"turnEfficiencyVerdict\": "));
+    let _ = writeln!(out, ",\n{indent}\"eliminatedFollowupReadTurns\": {},\n{indent}\"partialCommitTurnsSaved\": {},\n{indent}\"inlineContextTurnsSaved\": {},", e.eliminated_followup_read_turns, e.partial_commit_turns_saved, e.inline_context_turns_saved);
+    let _ = writeln!(out, "{indent}\"estimatedTurnsSaved\": {},\n{indent}\"singleCallTokenOverheadCl100k\": {},", e.estimated_turns_saved, e.single_call_token_overhead_cl100k);
+    let _ = write!(out, "{indent}\"turnEfficiencyVerdict\": ");
     escape_json_str(e.turn_efficiency_verdict, out);
 }
 
@@ -204,7 +164,7 @@ fn write_by_command(rows: &[CommandHonestBucket], indent: &str, out: &mut String
     out.push('[');
     for (i, r) in rows.iter().enumerate() {
         if i > 0 { out.push(','); }
-        out.push_str(&format!("\n{indent}  {{\n{indent}    \"command\": "));
+        let _ = write!(out, "\n{indent}  {{\n{indent}    \"command\": ");
         escape_json_str(r.command.as_str(), out);
         let _ = write!(
             out,
@@ -221,9 +181,9 @@ fn write_by_operation(rows: &[OperationBucket], indent: &str, out: &mut String) 
     out.push('[');
     for (i, r) in rows.iter().enumerate() {
         if i > 0 { out.push(','); }
-        out.push_str(&format!("\n{indent}  {{\n{indent}    \"operation\": "));
+        let _ = write!(out, "\n{indent}  {{\n{indent}    \"operation\": ");
         escape_json_str(&r.operation, out);
-        out.push_str(&format!(",\n{indent}    \"surface\": "));
+        let _ = write!(out, ",\n{indent}    \"surface\": ");
         escape_json_str(&r.surface, out);
         let _ = write!(
             out,
@@ -241,7 +201,7 @@ fn write_by_language(rows: &[LanguageBucket], indent: &str, out: &mut String) {
     out.push('[');
     for (i, r) in rows.iter().enumerate() {
         if i > 0 { out.push(','); }
-        out.push_str(&format!("\n{indent}  {{\n{indent}    \"language\": "));
+        let _ = write!(out, "\n{indent}  {{\n{indent}    \"language\": ");
         escape_json_str(&r.language, out);
         let _ = write!(
             out,
@@ -259,9 +219,7 @@ fn write_projects(rows: &[ProjectGainSummary], indent: &str, out: &mut String) {
     out.push('[');
     for (i, p) in rows.iter().enumerate() {
         if i > 0 { out.push(','); }
-        out.push('\n');
-        out.push_str(indent);
-        out.push_str("  ");
+        let _ = write!(out, "\n{indent}  ");
         write_project_summary(p, &format!("{indent}  "), out);
     }
     if !rows.is_empty() { out.push('\n'); out.push_str(indent); }
@@ -271,9 +229,9 @@ fn write_projects(rows: &[ProjectGainSummary], indent: &str, out: &mut String) {
 fn write_project_summary(p: &ProjectGainSummary, indent: &str, out: &mut String) {
     let sub = format!("{indent}  ");
     out.push_str("{\n");
-    out.push_str(&format!("{sub}\"projectRoot\": "));
+    let _ = write!(out, "{sub}\"projectRoot\": ");
     escape_json_str(&p.project_root, out);
-    out.push_str(&format!(",\n{sub}\"projectName\": "));
+    let _ = write!(out, ",\n{sub}\"projectName\": ");
     escape_json_str(&p.project_name, out);
     let _ = writeln!(
         out,
@@ -283,14 +241,14 @@ fn write_project_summary(p: &ProjectGainSummary, indent: &str, out: &mut String)
         fmt_num(p.savings_pct), p.native_o200k, p.aice_o200k, p.saved_o200k, fmt_num(p.o200k_savings_pct)
     );
     write_econ_fields(&p.economics, &sub, out);
-    out.push_str(&format!(",\n{sub}\"honestDistribution\": "));
+    let _ = write!(out, ",\n{sub}\"honestDistribution\": ");
     crate::economics_dist::write_honest_distribution(&p.economics.honest_distribution, &sub, out);
-    out.push_str(&format!(",\n{sub}\"routingStats\": "));
+    let _ = write!(out, ",\n{sub}\"routingStats\": ");
     write_routing_stats(&p.routing_stats, &sub, out);
     let _ = write!(
         out,
-        ",\n{sub}\"realisticNativeCl100k\": {},\n{sub}\"realisticSavedCl100k\": {},\n{sub}\"realisticSavingsPct\": {}\n{indent}}}",
-        p.economics.realistic_native_cl100k, p.economics.realistic_saved_cl100k,
+        ",\n{sub}\"realisticNativeCl100k\": {},\n{sub}\"realisticAiceCl100k\": {},\n{sub}\"realisticSavedCl100k\": {},\n{sub}\"realisticSavingsPct\": {}\n{indent}}}",
+        p.economics.realistic_native_cl100k, p.economics.realistic_aice_cl100k, p.economics.realistic_saved_cl100k,
         fmt_num(calc_pct(p.economics.realistic_saved_cl100k, p.economics.realistic_native_cl100k))
     );
 }

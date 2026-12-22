@@ -1,15 +1,18 @@
 use std::collections::BTreeMap;
 
-use crate::economics_reconcile::{
-    HEALTHY_SPLICE_ERR_PCT_MAX, PARALLEL_SLICE_GAP_MS, classify_error_command, count_turns,
-    empty_cmd_bucket, finalize_cmd_bucket, mcp_schema_budget_cl100k, reconcile_failures,
-    rule_overhead_budget_cl100k,
-};
+pub use crate::economics_dist::{HonestDistributionStats, compute_honest_distribution};
+pub use crate::economics_reconcile::CommandHonestBucket;
 pub(crate) use crate::economics_reconcile::{
     RepeatReadTracker, calc_pct, compute_rule_break_even_metrics,
 };
-pub use crate::economics_dist::{HonestDistributionStats, compute_honest_distribution};
-pub use crate::economics_reconcile::CommandHonestBucket;
+use crate::economics_reconcile::{
+    HEALTHY_SPLICE_ERR_PCT_MAX, PARALLEL_SLICE_GAP_MS, classify_error_command, empty_cmd_bucket,
+    finalize_cmd_bucket, mcp_schema_budget_cl100k, reconcile_failures, rule_overhead_budget_cl100k,
+};
+use crate::economics_rollup::{
+    CACHED_TURN_REPLAY_CL100K, compute_partitioned_economics, compute_unified_verdict,
+    count_turns_and_sessions, sanitize_error_wasted_tokens,
+};
 use crate::economics_turns::compute_turn_economics;
 use crate::error_log::TelemetryErrorEvent;
 use crate::record::{CanonicalTelemetryCommand, TelemetryEvent};
@@ -23,6 +26,8 @@ pub struct ProjectSystemicEconomics {
     pub failed_retry_turns: usize,
     pub estimated_turns: usize,
     pub mcp_estimated_turns: usize,
+    pub estimated_sessions: usize,
+    pub mcp_estimated_sessions: usize,
     pub gross_rule_replay_cl100k: usize,
     pub rule_replay_tax_cl100k: usize,
     pub mcp_schema_budget_cl100k: usize,
@@ -33,6 +38,8 @@ pub struct ProjectSystemicEconomics {
     pub failed_retry_output_penalty_4x_cl100k: usize,
     pub retry_replay_tax_cl100k: usize,
     pub retry_cost_weighted_tax_cl100k: usize,
+    pub measured_systemic_tax_cl100k: usize,
+    pub modeled_replay_tax_cl100k: usize,
     pub total_systemic_tax_cl100k: usize,
     pub total_cost_weighted_tax_cl100k: usize,
     pub net_end_to_end_saved_cl100k: isize,
@@ -43,6 +50,7 @@ pub struct ProjectSystemicEconomics {
     pub single_file_read_loss_pct: f64,
     pub end_to_end_verdict: &'static str,
     pub realistic_native_cl100k: usize,
+    pub realistic_aice_cl100k: usize,
     pub realistic_saved_cl100k: isize,
     pub write_wire_saved_cl100k: isize,
     pub cost_weighted_write_delta_cl100k: isize,
@@ -51,11 +59,19 @@ pub struct ProjectSystemicEconomics {
     pub inline_context_turns_saved: usize,
     pub estimated_turns_saved: isize,
     pub single_call_token_overhead_cl100k: usize,
+    pub truncated_calls: usize,
     pub turn_efficiency_verdict: &'static str,
     pub honest_distribution: HonestDistributionStats,
 }
 
 pub fn compute_project_systemic_economics(
+    events: &[TelemetryEvent],
+    errors: &[TelemetryErrorEvent],
+) -> ProjectSystemicEconomics {
+    compute_partitioned_economics(events, errors)
+}
+
+pub(crate) fn compute_single_project_economics(
     events: &[TelemetryEvent],
     errors: &[TelemetryErrorEvent],
 ) -> ProjectSystemicEconomics {
@@ -71,16 +87,15 @@ pub fn compute_project_systemic_economics(
             .map(|c| (c, empty_cmd_bucket(c)))
             .collect();
 
-    let (mut wrapper_tax, mut parallel_calls, mut seq_pag_turns) = (0usize, 0usize, 0usize);
-    let (mut real_nat_sum, mut real_saved_sum) = (0usize, 0isize);
+    let (mut wrapper_tax, mut parallel_calls, mut seq_pag_turns, mut trunc_calls) = (0usize, 0usize, 0usize, 0usize);
+    let (mut real_nat_sum, mut real_aice_sum, mut real_saved_sum) = (0usize, 0usize, 0isize);
     let (mut read_non_err_saved, mut write_wire_saved, mut write_non_err_cw_delta) = (0isize, 0isize, 0isize);
     let (mut single_reads, mut single_losses) = (0usize, 0usize);
     let mut last_read_by_file: BTreeMap<String, (u64, bool)> = BTreeMap::new();
     let mut last_read_ts: Option<u64> = None;
     let mut last_write_ts: Option<u64> = None;
     let mut prev_wrap: Option<(u64, String, bool)> = None;
-    let mut mcp_ts = Vec::new();
-    let mut all_ts = Vec::new();
+    let (mut mcp_ts, mut all_ts) = (Vec::new(), Vec::new());
 
     for ev in &sorted {
         all_ts.push(ev.timestamp_ms);
@@ -97,11 +112,15 @@ pub fn compute_project_systemic_economics(
         if ev.surface == "mcp" {
             mcp_ts.push(ev.timestamp_ms);
         }
+        if ev.is_truncated() {
+            trunc_calls += 1;
+        }
 
         let rnat = ev.realistic_native();
         let raice = ev.realistic_aice();
         let rsav = ev.realistic_saved();
         real_nat_sum += rnat;
+        real_aice_sum += raice;
         real_saved_sum += rsav;
 
         let cmd = ev.classify_command();
@@ -112,9 +131,9 @@ pub fn compute_project_systemic_economics(
             b.raw_native_ref_cl100k += ev.native_cl100k;
             if ev.is_cli_error() {
                 b.error_calls += 1;
-            } else if raice <= rnat {
+            } else if rsav > 0 {
                 b.win_calls += 1;
-            } else {
+            } else if rsav < 0 {
                 b.loss_calls += 1;
             }
         }
@@ -145,8 +164,7 @@ pub fn compute_project_systemic_economics(
                         let is_auto_outline = !ev.is_search_mode
                             && rnat == ev.native_cl100k
                             && ev.native_cl100k >= 300
-                            && ev.aice_cl100k.saturating_mul(100)
-                                <= ev.native_cl100k.saturating_mul(40);
+                            && ev.aice_cl100k.saturating_mul(100) <= ev.native_cl100k.saturating_mul(40);
                         let is_targeted_slice = !ev.is_search_mode && rnat < ev.native_cl100k;
                         let same_turn = last_read_ts.is_some_and(|prev| {
                             ev.timestamp_ms >= prev && ev.timestamp_ms - prev < PARALLEL_SLICE_GAP_MS
@@ -166,17 +184,10 @@ pub fn compute_project_systemic_economics(
                                     pag = true;
                                 }
                             }
-                            last_read_by_file
-                                .insert(f.to_string(), (ev.timestamp_ms, is_auto_outline));
+                            last_read_by_file.insert(f.to_string(), (ev.timestamp_ms, is_auto_outline));
                         }
-                        if same_turn && is_targeted_slice {
-                            par = true;
-                        }
-                        if par {
-                            parallel_calls += 1;
-                        } else if pag {
-                            seq_pag_turns += 1;
-                        }
+                        if same_turn && is_targeted_slice { par = true; }
+                        if par { parallel_calls += 1; } else if pag { seq_pag_turns += 1; }
                         last_read_ts = Some(ev.timestamp_ms);
                     }
                 }
@@ -190,11 +201,13 @@ pub fn compute_project_systemic_economics(
         if u.surface == "mcp" {
             mcp_ts.push(u.timestamp_ms);
         }
+        let wi = sanitize_error_wasted_tokens(&u.operation, u.wasted_input_tokens);
         if let Some(b) = buckets.get_mut(&classify_error_command(u)) {
             b.calls += 1;
             b.error_calls += 1;
-            if let Some(wi) = u.wasted_input_tokens {
+            if wi > 0 {
                 b.aice_cl100k += wi;
+                real_aice_sum += wi;
                 real_saved_sum -= wi as isize;
             }
         }
@@ -204,96 +217,73 @@ pub fn compute_project_systemic_economics(
         .into_iter()
         .map(|c| finalize_cmd_bucket(buckets.remove(&c).unwrap_or_else(|| empty_cmd_bucket(c))))
         .collect();
-    let est_turns = count_turns(&mut all_ts);
-    let mcp_turns = count_turns(&mut mcp_ts);
+    let (est_turns, est_sessions) = count_turns_and_sessions(&mut all_ts);
+    let (mcp_turns, mcp_sessions) = count_turns_and_sessions(&mut mcp_ts);
     let failed_turns = failures.len();
+    // 1x actual measured error wasted input (zero fabricated 2x or magic fallback constants!)
     let wasted_retry_out: usize = failures
         .iter()
         .map(|f| match f.wasted_input {
-            Some(w) if w > 0 => w * 2,
-            _ if f.command == CanonicalTelemetryCommand::SpliceWrite => (f.aice_tokens * 2).max(450),
-            _ => f.aice_tokens.max(120),
+            Some(w) if w > 0 => w,
+            _ => f.aice_tokens,
         })
         .sum();
-    let penalty_4x = wasted_retry_out * 4;
+    let penalty_4x = wasted_retry_out.saturating_mul(4);
     let rule_budget = rule_overhead_budget_cl100k();
-    let gross_rule = rule_budget * est_turns;
-    let rule_tax = if est_turns == 0 {
-        0
-    } else {
-        rule_budget + ((rule_budget as f64 * (est_turns - 1) as f64 * 0.1).round() as usize)
-    };
+    let gross_rule = rule_budget.saturating_mul(est_turns);
+    let rule_cached_turns = est_turns.saturating_sub(est_sessions);
+    let rule_tax = rule_budget.saturating_mul(est_sessions)
+        + ((rule_budget as f64 * rule_cached_turns as f64 * 0.1).round() as usize);
     let mcp_budget = mcp_schema_budget_cl100k();
-    let mcp_tax = if mcp_turns == 0 {
-        0
-    } else {
-        mcp_budget + ((mcp_budget as f64 * (mcp_turns - 1) as f64 * 0.1).round() as usize)
-    };
-    let pag_tax = seq_pag_turns * 8_500;
-    let pag_cw = seq_pag_turns * (850 + 80 * 4);
-    let retry_tax = if failed_turns == 0 { 0 } else { failed_turns * 8_500 + wasted_retry_out };
-    let retry_cw = if failed_turns == 0 { 0 } else { failed_turns * 850 + penalty_4x };
-    let total_tax = wrapper_tax + rule_tax + mcp_tax + pag_tax + retry_tax;
+    let mcp_cached_turns = mcp_turns.saturating_sub(mcp_sessions);
+    let mcp_tax = mcp_budget.saturating_mul(mcp_sessions)
+        + ((mcp_budget as f64 * mcp_cached_turns as f64 * 0.1).round() as usize);
+    // Conservative 0.1x cached context replay rate (850 tok/turn) clearly separated from measured costs!
+    let pag_tax = seq_pag_turns.saturating_mul(CACHED_TURN_REPLAY_CL100K);
+    let pag_cw = pag_tax;
+    let retry_replay_only = failed_turns.saturating_mul(CACHED_TURN_REPLAY_CL100K);
+    let retry_tax = retry_replay_only.saturating_add(wasted_retry_out);
+    let retry_cw = retry_replay_only.saturating_add(penalty_4x);
+    let measured_tax = wrapper_tax + rule_tax + mcp_tax + wasted_retry_out;
+    let modeled_tax = pag_tax + retry_replay_only;
+    let total_tax = measured_tax + modeled_tax;
     let total_cw_tax = wrapper_tax + rule_tax + mcp_tax + pag_cw + retry_cw;
     let net_e2e = real_saved_sum - total_tax as isize;
     let cw_net = (read_non_err_saved + write_non_err_cw_delta) - total_cw_tax as isize;
-    let splice_b = by_command
-        .iter()
-        .find(|c| c.command == CanonicalTelemetryCommand::SpliceWrite);
+    let splice_b = by_command.iter().find(|c| c.command == CanonicalTelemetryCommand::SpliceWrite);
     let splice_err_pct = splice_b.map(|b| b.err_pct).unwrap_or(0.0);
     let healthy_splice =
         splice_b.map(|b| b.calls).unwrap_or(0) == 0 || splice_err_pct <= HEALTHY_SPLICE_ERR_PCT_MAX;
-    let verdict = if sorted.is_empty() && failed_turns == 0 {
-        "NEUTRAL"
-    } else if net_e2e > 0 && cw_net > 0 && healthy_splice {
-        "TOKEN-REDUCING"
-    } else if net_e2e > 0 && cw_net > 0 {
-        "NET-POSITIVE (HIGH SPLICE ERR)"
-    } else if net_e2e == 0 && cw_net == 0 && failed_turns == 0 {
-        "NEUTRAL"
-    } else {
-        "TOKEN-CONSUMING"
-    };
-
+    let honest_distribution = compute_honest_distribution(events);
+    let verdict = compute_unified_verdict(
+        sorted.is_empty(), failed_turns, net_e2e, cw_net, healthy_splice, &honest_distribution,
+    );
     let turn_econ = compute_turn_economics(&sorted, &failures, seq_pag_turns, healthy_splice);
 
     ProjectSystemicEconomics {
-        by_command,
-        wrapper_tax_cl100k: wrapper_tax,
-        parallel_slice_calls: parallel_calls,
-        sequential_pagination_turns: seq_pag_turns,
-        failed_retry_turns: failed_turns,
-        estimated_turns: est_turns,
-        mcp_estimated_turns: mcp_turns,
-        gross_rule_replay_cl100k: gross_rule,
-        rule_replay_tax_cl100k: rule_tax,
-        mcp_schema_budget_cl100k: mcp_budget,
-        mcp_schema_tax_cl100k: mcp_tax,
-        pagination_replay_tax_cl100k: pag_tax,
-        pagination_cost_weighted_tax_cl100k: pag_cw,
-        wasted_retry_output_tokens_cl100k: wasted_retry_out,
-        failed_retry_output_penalty_4x_cl100k: penalty_4x,
-        retry_replay_tax_cl100k: retry_tax,
-        retry_cost_weighted_tax_cl100k: retry_cw,
-        total_systemic_tax_cl100k: total_tax,
-        total_cost_weighted_tax_cl100k: total_cw_tax,
-        net_end_to_end_saved_cl100k: net_e2e,
-        cost_weighted_net_delta_cl100k: cw_net,
-        splice_error_rate_pct: splice_err_pct,
-        single_file_read_calls: single_reads,
-        single_file_read_loss_calls: single_losses,
-        single_file_read_loss_pct: calc_pct(single_losses as isize, single_reads),
-        end_to_end_verdict: verdict,
-        realistic_native_cl100k: real_nat_sum,
-        realistic_saved_cl100k: real_saved_sum,
-        write_wire_saved_cl100k: write_wire_saved,
-        cost_weighted_write_delta_cl100k: write_non_err_cw_delta,
+        by_command, wrapper_tax_cl100k: wrapper_tax, parallel_slice_calls: parallel_calls,
+        sequential_pagination_turns: seq_pag_turns, failed_retry_turns: failed_turns,
+        estimated_turns: est_turns, mcp_estimated_turns: mcp_turns,
+        estimated_sessions: est_sessions, mcp_estimated_sessions: mcp_sessions,
+        gross_rule_replay_cl100k: gross_rule, rule_replay_tax_cl100k: rule_tax,
+        mcp_schema_budget_cl100k: mcp_budget, mcp_schema_tax_cl100k: mcp_tax,
+        pagination_replay_tax_cl100k: pag_tax, pagination_cost_weighted_tax_cl100k: pag_cw,
+        wasted_retry_output_tokens_cl100k: wasted_retry_out, failed_retry_output_penalty_4x_cl100k: penalty_4x,
+        retry_replay_tax_cl100k: retry_tax, retry_cost_weighted_tax_cl100k: retry_cw,
+        measured_systemic_tax_cl100k: measured_tax, modeled_replay_tax_cl100k: modeled_tax,
+        total_systemic_tax_cl100k: total_tax, total_cost_weighted_tax_cl100k: total_cw_tax,
+        net_end_to_end_saved_cl100k: net_e2e, cost_weighted_net_delta_cl100k: cw_net,
+        splice_error_rate_pct: splice_err_pct, single_file_read_calls: single_reads,
+        single_file_read_loss_calls: single_losses, single_file_read_loss_pct: calc_pct(single_losses as isize, single_reads),
+        end_to_end_verdict: verdict, realistic_native_cl100k: real_nat_sum,
+        realistic_aice_cl100k: real_aice_sum, realistic_saved_cl100k: real_saved_sum,
+        write_wire_saved_cl100k: write_wire_saved, cost_weighted_write_delta_cl100k: write_non_err_cw_delta,
         eliminated_followup_read_turns: turn_econ.eliminated_followup_read_turns,
         partial_commit_turns_saved: turn_econ.partial_commit_turns_saved,
         inline_context_turns_saved: turn_econ.inline_context_turns_saved,
         estimated_turns_saved: turn_econ.estimated_turns_saved,
         single_call_token_overhead_cl100k: turn_econ.single_call_token_overhead_cl100k,
-        turn_efficiency_verdict: turn_econ.turn_efficiency_verdict,
-        honest_distribution: compute_honest_distribution(events),
+        truncated_calls: trunc_calls, turn_efficiency_verdict: turn_econ.turn_efficiency_verdict,
+        honest_distribution,
     }
 }

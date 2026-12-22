@@ -3,10 +3,9 @@ use std::collections::{BTreeSet, VecDeque};
 use crate::patterns::RawProblemEvent;
 use crate::patterns_transcript_extract::{PendingInvocation, TranscriptRecordLite};
 use crate::patterns_transcript_rules::{
-    CLI_TIMEOUT_SECS, collect_turn_sibling_created_ms, effective_batch_duration_secs,
     emit_v2_session_summaries, extract_task_desc, has_aice_raw_flag, has_hallucinated_aice_flag,
     is_client_mcp_error_text, is_cmd_failure_record, is_error_record, is_help_or_probe_cmd,
-    is_real_hook_denial_record, is_standalone_aice_cli_cmd,
+    is_real_hook_denial_record, is_standalone_aice_cli_cmd, is_timeout_error_text,
 };
 use crate::patterns_transcript_util::raw_pat_ev;
 use crate::problems_types::TurnReplayStep;
@@ -19,9 +18,10 @@ pub(crate) fn analyze_v2_transcript_patterns(
     project_name: &str,
     fallback_ts_ms: u64,
     is_swarm_worktree: bool,
+    max_turn: usize,
+    claimed_turns: &mut BTreeSet<usize>,
     out: &mut Vec<RawProblemEvent>,
 ) {
-    let sibling_created = collect_turn_sibling_created_ms(records);
     let (mut cur_turn, mut last_ts, mut agent) = (0usize, 0u64, "transcript");
     let mut seen_msg_ids = BTreeSet::new();
     let mut is_swarm = is_swarm_worktree || project_root.to_ascii_lowercase().contains("swarm-");
@@ -30,11 +30,11 @@ pub(crate) fn analyze_v2_transcript_patterns(
     let mut denials: Vec<(usize, u64, String)> = Vec::new();
     let mut last_denial: Option<(usize, String)> = None;
     let mut first_cli_step: Option<TurnReplayStep> = None;
-    let mut pending_invs: VecDeque<(usize, PendingInvocation, bool)> = VecDeque::new();
+    let mut pending_invs: VecDeque<(usize, PendingInvocation)> = VecDeque::new();
     let mut last_aice_mcp_call: Option<(usize, String, usize)> = None;
     let mut disabled_traps: Vec<(usize, u64, String, Option<TurnReplayStep>, usize)> = Vec::new();
 
-    for (rec_idx, rec) in records.iter().enumerate() {
+    for rec in records {
         if rec.timestamp_ms > 0 { last_ts = rec.timestamp_ms; }
         if rec.agent != "transcript" { agent = rec.agent; }
         if rec.is_swarm_marker { is_swarm = true; }
@@ -50,7 +50,6 @@ pub(crate) fn analyze_v2_transcript_patterns(
         let matched = if rec.is_tool_result { pending_invs.pop_front() } else { None };
         let lower_out = rec.output_text.to_ascii_lowercase();
 
-        // Real error/denial detection: NEVER match "hook_blocked" inside normal successful output_text!
         let err_source = if !rec.error_text.is_empty() {
             &rec.error_text
         } else if rec.status.eq_ignore_ascii_case("ERROR") {
@@ -72,7 +71,7 @@ pub(crate) fn analyze_v2_transcript_patterns(
         {
             let prev_step = matched
                 .as_ref()
-                .map(|(t, inv, _)| TurnReplayStep {
+                .map(|(t, inv)| TurnReplayStep {
                     turn: *t, role: "assistant".into(), tool: inv.tool_name.clone(),
                     summary: inv.summary.clone(), bytes: 0, input_tokens: inv.input_tokens,
                     cache_read_tokens: 0, output_tokens: 0,
@@ -87,12 +86,12 @@ pub(crate) fn analyze_v2_transcript_patterns(
             ok_aice_calls += 1;
         }
 
-        // Client-side MCP error (unlogged in errors.jsonl): e.g. "tool aice_read is not enabled for server aice"
-        let inv_is_aice_mcp = matched.as_ref().is_some_and(|(_, inv, _)| inv.is_aice_mcp);
+        // Client-side MCP error (unlogged in errors.jsonl): wasted_tokens = 0, extra_turns only if next turn observed
+        let inv_is_aice_mcp = matched.as_ref().is_some_and(|(_, inv)| inv.is_aice_mcp);
         if is_error_record(rec) && is_client_mcp_error_text(&lower_err, inv_is_aice_mcp) {
             let (call_turn, call_tool, call_sum) = matched
                 .as_ref()
-                .map(|(t, inv, _)| (*t, inv.tool_name.clone(), inv.summary.clone()))
+                .map(|(t, inv)| (*t, inv.tool_name.clone(), inv.summary.clone()))
                 .unwrap_or((cur_turn, "aice_mcp".to_string(), "call_mcp_tool(aice)".to_string()));
             let replay = vec![
                 TurnReplayStep {
@@ -105,18 +104,18 @@ pub(crate) fn analyze_v2_transcript_patterns(
                     input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
                 },
             ];
+            let extra = usize::from(cur_turn > 0 && cur_turn < max_turn && claimed_turns.insert(cur_turn));
             out.push(raw_pat_ev(
                 "pat:client_mcp_error",
                 "Client-side AICE MCP error (unlogged in errors.jsonl)",
                 "client_mcp_error",
                 eff_ts, project_root, project_name, session_id, &call_tool, "transcript", agent,
-                300, 1, err_source.chars().take(200).collect(), replay,
+                0, extra, err_source.chars().take(200).collect(), replay,
             ));
         }
 
-        // Failed hallucinated CLI flag on GENERIC result (including failed --raw)
-        if let Some((inv_turn, ref inv, already_flagged)) = matched
-            && !already_flagged
+        // Failed hallucinated CLI flag on GENERIC result: ALWAYS stays in hallucinated_cli_flag!
+        if let Some((inv_turn, ref inv)) = matched
             && !inv.raw_cmd.is_empty()
             && (is_cmd_failure_record(rec) || lower_out.contains("unknown option"))
             && (has_hallucinated_aice_flag(&inv.raw_cmd) || has_aice_raw_flag(&inv.raw_cmd))
@@ -133,57 +132,45 @@ pub(crate) fn analyze_v2_transcript_patterns(
                     input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
                 },
             ];
-            if let Some((dt, _)) = last_denial && inv_turn <= dt + 6 {
-                out.push(raw_pat_ev(
-                    "pat:hook_forced_help_turn", "Hook denial forced CLI discovery/help turn", "hook_forced_help_turn",
-                    eff_ts, project_root, project_name, session_id, "run_command", "transcript", agent,
-                    inv.input_tokens.clamp(300, 4_000), 1,
-                    format!("Turn {inv_turn} ran failed aice flag '{}' after turn {dt} hook denial", inv.raw_cmd.chars().take(100).collect::<String>()),
-                    replay,
-                ));
-            } else {
-                out.push(raw_pat_ev(
-                    "pat:hallucinated_cli_flag", "Hallucinated / invalid aice CLI flag", "hallucinated_cli_flag",
-                    eff_ts, project_root, project_name, session_id, "run_command", "transcript", agent,
-                    300, 1, format!("Failed aice CLI flag: {}", inv.raw_cmd.chars().take(140).collect::<String>()), replay,
-                ));
-            }
+            let extra = usize::from(inv_turn > 0 && inv_turn < max_turn && claimed_turns.insert(inv_turn));
+            out.push(raw_pat_ev(
+                "pat:hallucinated_cli_flag", "Hallucinated / invalid aice CLI flag", "hallucinated_cli_flag",
+                eff_ts, project_root, project_name, session_id, "run_command", "transcript", agent,
+                0, extra, format!("Failed aice CLI flag: {}", inv.raw_cmd.chars().take(140).collect::<String>()), replay,
+            ));
         }
 
-        // CLI command timeout (>5s) or backgrounded — 1-to-1 correlated, standalone aice only!
-        if !rec.output_text.is_empty() {
+        // CLI command timeout or backgrounded: ONLY true "running as a background task" OR non-zero timeout error!
+        // NEVER fire on exit_code == 0 step duration > 5s; standalone aice (excl. gain/analyze & compound cmds)!
+        if !rec.output_text.is_empty() || !rec.error_text.is_empty() {
             let is_bg = lower_out.contains("running as a background task");
+            let is_nonzero_timeout = is_cmd_failure_record(rec)
+                && !lower_out.contains("command exited with code 0")
+                && is_timeout_error_text(&lower_out, &lower_err);
             let task_desc = extract_task_desc(&rec.output_text);
-            let inv_standalone = matched.as_ref().is_some_and(|(_, inv, _)| is_standalone_aice_cli_cmd(&inv.raw_cmd));
+            let inv_standalone = matched.as_ref().is_some_and(|(_, inv)| is_standalone_aice_cli_cmd(&inv.raw_cmd));
             let bg_is_aice = if let Some(td) = task_desc {
                 is_standalone_aice_cli_cmd(td)
-                    && matched.as_ref().is_none_or(|(_, inv, _)| inv.raw_cmd.is_empty() || is_standalone_aice_cli_cmd(&inv.raw_cmd))
+                    && matched.as_ref().is_none_or(|(_, inv)| inv.raw_cmd.is_empty() || is_standalone_aice_cli_cmd(&inv.raw_cmd))
             } else {
                 inv_standalone
             };
-            let eff_dur = effective_batch_duration_secs(rec.created_ms, rec.completed_ms, &sibling_created[rec_idx])
-                .or(rec.duration_secs);
-            let slow_secs = eff_dur.filter(|&d| d > CLI_TIMEOUT_SECS);
-            let slow_is_aice = slow_secs.is_some()
-                && (inv_standalone
-                    || (matched.is_none() && lower_out.contains("pre-tool hook changed") && lower_out.contains("// file:")));
-
-            if (is_bg && bg_is_aice) || slow_is_aice {
+            if (is_bg && bg_is_aice) || (is_nonzero_timeout && inv_standalone) {
                 let (cmd_turn, cmd_sum) = match (task_desc, &matched) {
-                    (Some(td), Some((t, _, _))) if is_bg => (*t, td.chars().take(160).collect::<String>()),
+                    (Some(td), Some((t, _))) if is_bg => (*t, td.chars().take(160).collect::<String>()),
                     (Some(td), None) if is_bg => (cur_turn, td.chars().take(160).collect::<String>()),
-                    (_, Some((t, inv, _))) => (*t, inv.raw_cmd.chars().take(160).collect::<String>()),
+                    (_, Some((t, inv))) => (*t, inv.raw_cmd.chars().take(160).collect::<String>()),
                     _ => (cur_turn, "aice cli command".to_string()),
                 };
                 let reason = if is_bg {
                     format!("aice CLI command backgrounded: {cmd_sum}")
                 } else {
-                    format!("aice CLI command took {}s (>5s): {cmd_sum}", slow_secs.unwrap_or(0))
+                    format!("aice CLI command timed out (non-zero exit): {cmd_sum}")
                 };
                 let replay = vec![
                     TurnReplayStep {
                         turn: cmd_turn, role: "assistant".into(), tool: "run_command".into(),
-                        summary: cmd_sum.clone(), bytes: 0, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
+                        summary: cmd_sum, bytes: 0, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
                     },
                     TurnReplayStep {
                         turn: cur_turn, role: "tool".into(), tool: "cli_timeout_bg".into(),
@@ -191,23 +178,23 @@ pub(crate) fn analyze_v2_transcript_patterns(
                         input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
                     },
                 ];
+                let extra = usize::from(cur_turn > 0 && cur_turn < max_turn && claimed_turns.insert(cur_turn));
                 out.push(raw_pat_ev(
-                    "pat:cli_command_timeout_bg", "aice CLI command timed out (>5s) or backgrounded", "cli_command_timeout_bg",
+                    "pat:cli_command_timeout_bg", "aice CLI command timed out or backgrounded", "cli_command_timeout_bg",
                     eff_ts, project_root, project_name, session_id, "cli_timeout", "transcript", agent,
-                    300, 1, reason, replay,
+                    0, extra, reason, replay,
                 ));
             }
         }
 
-        // Queue invocations 1-to-1 and inspect tool calls
+        // Queue invocations 1-to-1 and inspect hook-forced help/probe turns (strictly cur_turn > dt && <= dt + 2)
         for inv in &rec.invocations {
-            let mut flagged_help = false;
             if !inv.raw_cmd.is_empty()
                 && let Some((dt, ref dsum)) = last_denial
-                && cur_turn <= dt + 6
-                && (is_help_or_probe_cmd(&inv.raw_cmd) || has_hallucinated_aice_flag(&inv.raw_cmd))
+                && cur_turn > dt
+                && cur_turn <= dt + 2
+                && is_help_or_probe_cmd(&inv.raw_cmd)
             {
-                flagged_help = true;
                 let replay = vec![
                     TurnReplayStep {
                         turn: dt, role: "tool".into(), tool: "hook_denied".into(),
@@ -220,15 +207,16 @@ pub(crate) fn analyze_v2_transcript_patterns(
                         output_tokens: rec.output_tokens,
                     },
                 ];
+                let extra = usize::from(claimed_turns.insert(cur_turn));
                 out.push(raw_pat_ev(
                     "pat:hook_forced_help_turn", "Hook denial forced CLI discovery/help turn", "hook_forced_help_turn",
                     eff_ts, project_root, project_name, session_id, "run_command", "transcript", agent,
-                    rec.input_tokens.clamp(300, 4_000), 1,
+                    0, extra,
                     format!("Turn {cur_turn} ran CLI help/probe '{}' after turn {dt} hook denial", inv.raw_cmd.chars().take(100).collect::<String>()),
                     replay,
                 ));
             }
-            pending_invs.push_back((cur_turn, inv.clone(), flagged_help));
+            pending_invs.push_back((cur_turn, inv.clone()));
         }
 
         for call in &rec.calls {
@@ -252,6 +240,6 @@ pub(crate) fn analyze_v2_transcript_patterns(
     let final_ts = if last_ts > 0 { last_ts } else { fallback_ts_ms };
     emit_v2_session_summaries(
         session_id, project_root, project_name, agent, final_ts, is_swarm,
-        aice_mcp_calls, aice_cli_calls, &denials, first_cli_step, &disabled_traps, out,
+        aice_mcp_calls, aice_cli_calls, max_turn, &denials, first_cli_step, &disabled_traps, claimed_turns, out,
     );
 }
