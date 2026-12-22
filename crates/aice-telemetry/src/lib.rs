@@ -104,8 +104,8 @@ pub use problems::{
     create_manual_problem, get_problem_detail, get_problem_detail_filtered,
     get_problem_detail_paged, get_problem_detail_with_options, get_project_detail,
     get_project_detail_filtered, list_projects, list_projects_filtered,
-    load_central_problems_snapshot, patch_problem_state, query_problems, query_problems_filtered,
-    query_problems_with_options,
+    load_central_problems_snapshot, patch_problem_state, preview_bulk_solve_scoped,
+    query_problems, query_problems_filtered, query_problems_with_options,
 };
 pub use problems_json::{
     build_central_stats_json, build_central_stats_json_filtered,
@@ -115,12 +115,12 @@ pub use problems_json::{
 };
 pub use problems_transcripts::select_live_transcripts_from_sources;
 pub use problems_types::{
-    AffectedFileCount, BulkSolveResult, BulkSolveScope, CategoryCount, ConversationDbStatus,
-    HistoryCoverage, ManualProblemInput, ProblemCounts, ProblemDetail, ProblemFilter, ProblemKind,
-    ProblemOccurrence, ProblemQueryExtra, ProblemQueryOptions, ProblemSort, ProblemStatePatch,
-    ProblemStatus, ProblemSummary, ProblemsFacets, ProblemsListResponse, ProjectDetailReport,
-    ProjectOverview, SessionAnomaly, StatsFilter, StatsFilterExt, SystemHealthWarningItem,
-    SystemHealthWarnings, TurnReplayStep,
+    AffectedFileCount, BulkSolvePreview, BulkSolveResult, BulkSolveScope, CategoryCount,
+    ConversationDbStatus, HistoryCoverage, ManualProblemInput, ProblemCounts, ProblemDetail,
+    ProblemFilter, ProblemKind, ProblemOccurrence, ProblemQueryExtra, ProblemQueryOptions,
+    ProblemSort, ProblemStatePatch, ProblemStatus, ProblemSummary, ProblemsFacets,
+    ProblemsListResponse, ProjectDetailReport, ProjectOverview, SessionAnomaly, StatsFilter,
+    StatsFilterExt, SystemHealthWarningItem, SystemHealthWarnings, TurnReplayStep,
 };
 pub use record::{CanonicalTelemetryCommand, TelemetryEvent, detect_language_name};
 pub use routing::{

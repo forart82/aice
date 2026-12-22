@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub use crate::economics_dist::{HonestDistributionStats, compute_honest_distribution};
 pub use crate::economics_reconcile::CommandHonestBucket;
@@ -91,24 +91,24 @@ pub(crate) fn compute_single_project_economics(
     let (mut real_nat_sum, mut real_aice_sum, mut real_saved_sum) = (0usize, 0usize, 0isize);
     let (mut read_non_err_saved, mut write_wire_saved, mut write_non_err_cw_delta) = (0isize, 0isize, 0isize);
     let (mut single_reads, mut single_losses) = (0usize, 0usize);
-    let mut last_read_by_file: BTreeMap<String, (u64, bool)> = BTreeMap::new();
+    let mut last_read_by_file: HashMap<&str, (u64, bool)> = HashMap::new();
     let mut last_read_ts: Option<u64> = None;
     let mut last_write_ts: Option<u64> = None;
-    let mut prev_wrap: Option<(u64, String, bool)> = None;
+    let mut prev_wrap: Option<(u64, &str, bool)> = None;
     let (mut mcp_ts, mut all_ts) = (Vec::new(), Vec::new());
 
     for ev in &sorted {
         all_ts.push(ev.timestamp_ms);
         let ev_write = !ev.is_cli_error() && ev.is_write;
         let same_batch = matches!(
-            &prev_wrap,
+            prev_wrap,
             Some((pts, psurf, true))
-                if ev_write && psurf == &ev.surface && ev.timestamp_ms >= *pts && ev.timestamp_ms - *pts < 50
+                if ev_write && psurf == ev.surface.as_str() && ev.timestamp_ms >= pts && ev.timestamp_ms - pts < 50
         );
         if !same_batch {
             wrapper_tax += if ev.surface == "mcp" { 45 } else { 70 };
         }
-        prev_wrap = Some((ev.timestamp_ms, ev.surface.clone(), ev_write));
+        prev_wrap = Some((ev.timestamp_ms, ev.surface.as_str(), ev_write));
         if ev.surface == "mcp" {
             mcp_ts.push(ev.timestamp_ms);
         }
@@ -184,7 +184,7 @@ pub(crate) fn compute_single_project_economics(
                                     pag = true;
                                 }
                             }
-                            last_read_by_file.insert(f.to_string(), (ev.timestamp_ms, is_auto_outline));
+                            last_read_by_file.insert(f, (ev.timestamp_ms, is_auto_outline));
                         }
                         if same_turn && is_targeted_slice { par = true; }
                         if par { parallel_calls += 1; } else if pag { seq_pag_turns += 1; }

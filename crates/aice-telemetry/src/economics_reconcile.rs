@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use aice_governance::MANDATORY_AGENT_RULES_MARKDOWN;
@@ -99,7 +99,7 @@ pub(crate) fn compute_rule_break_even_metrics(
 /// with identical `(operation, realistic_native, aice_cl100k)` within 90s and no intervening write.
 #[derive(Default)]
 pub(crate) struct RepeatReadTracker {
-    last_by_proj_file: BTreeMap<(String, String), (u64, String, usize, usize)>,
+    last_by_proj_file: HashMap<(String, String), (u64, String, usize, usize)>,
 }
 
 impl RepeatReadTracker {

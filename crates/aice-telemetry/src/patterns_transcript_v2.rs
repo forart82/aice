@@ -7,7 +7,7 @@ use crate::patterns_transcript_rules::{
     is_client_mcp_error_text, is_cmd_failure_record, is_error_record, is_help_or_probe_cmd,
     is_real_hook_denial_record, is_standalone_aice_cli_cmd, is_timeout_error_text,
 };
-use crate::patterns_transcript_util::raw_pat_ev;
+use crate::patterns_transcript_util::{pop_matching_invocation, raw_pat_ev};
 use crate::problems_types::TurnReplayStep;
 
 #[allow(clippy::too_many_arguments)]
@@ -47,7 +47,11 @@ pub(crate) fn analyze_v2_transcript_patterns(
             }
         }
         let eff_ts = if last_ts > 0 { last_ts } else { fallback_ts_ms };
-        let matched = if rec.is_tool_result { pending_invs.pop_front() } else { None };
+        let matched = if rec.is_tool_result {
+            pop_matching_invocation(&mut pending_invs, rec.step_index)
+        } else {
+            None
+        };
         let lower_out = rec.output_text.to_ascii_lowercase();
 
         let err_source = if !rec.error_text.is_empty() {

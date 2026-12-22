@@ -9,7 +9,7 @@ use crate::env::{
 };
 use crate::error_norm::classify_friction_cause_ext;
 use crate::ledger::{append_jsonl_line, is_telemetry_suppressed, stream_jsonl_lines};
-use crate::project_filter::{disambiguate_bare_project_filter, matches_project_with_disambiguated};
+use crate::project_filter::{ProjectFilterMatcher, disambiguate_bare_project_filter};
 use crate::time_hash::{current_epoch_ms, parse_iso_to_epoch_ms};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,17 +195,10 @@ pub fn load_telemetry_errors(
             .iter()
             .map(|e| (e.project_root.as_str(), e.project_name.as_str(), e.timestamp_ms)),
     );
+    let mut matcher = ProjectFilterMatcher::new(f, &cwd, disambig);
     raw_events
         .into_iter()
-        .filter(|ev| {
-            matches_project_with_disambiguated(
-                &ev.project_root,
-                &ev.project_name,
-                f,
-                &cwd,
-                disambig.as_deref(),
-            )
-        })
+        .filter(|ev| matcher.matches(&ev.project_root, &ev.project_name))
         .collect()
 }
 

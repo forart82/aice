@@ -12,7 +12,8 @@ use crate::patterns_transcript_args::{count_session_turns, infer_project_root};
 use crate::patterns_transcript_extract::{PendingInvocation, TranscriptRecordLite, extract_turn_record};
 use crate::patterns_transcript_rules::session_has_aice_activity;
 use crate::patterns_transcript_util::{
-    is_intentional_outside_read, norm_target_key, raw_pat_ev, selectors_disjoint, targets_match,
+    extract_spill_step_index, is_intentional_outside_read, norm_target_key,
+    pop_matching_invocation, raw_pat_ev, selectors_disjoint, targets_match,
 };
 use crate::problems_types::{SessionAnomaly, TurnReplayStep};
 use crate::project_rollup::{
@@ -113,7 +114,7 @@ fn analyze_records(
     let mut seen_reads: BTreeMap<String, Vec<SeenReadEntry>> = BTreeMap::new();
     let mut last_aice_reads: Vec<(usize, String, String)> = Vec::new();
     let mut pending_invs: VecDeque<(usize, PendingInvocation)> = VecDeque::new();
-    let mut pending_spill: Option<(usize, String, usize)> = None;
+    let mut pending_spills: Vec<(usize, Option<u64>, bool, String, usize)> = Vec::new();
     let mut pending_splice: Option<(usize, String, String)> = None;
     let mut last_cap_reads: Vec<(usize, String, String)> = Vec::new();
     let mut seen_msg_ids = BTreeSet::new();
@@ -153,14 +154,22 @@ fn analyze_records(
             prev_turn_total = denom;
             if rec.timestamp_ms > 0 { prev_turn_ts = rec.timestamp_ms; }
         }
-        let matched_inv = if rec.is_tool_result { pending_invs.pop_front() } else { None };
+        let matched_inv = if rec.is_tool_result { pop_matching_invocation(&mut pending_invs, rec.step_index) } else { None };
         if !rec.output_text.is_empty() && has_aice {
             let lower = rec.output_text.to_ascii_lowercase();
-            let inv_is_aice = matched_inv.as_ref().is_some_and(|(_, i)| i.is_aice)
-                || lower.contains("// file:")
-                || (lower.contains("pre-tool hook changed") && lower.contains("aice"));
-            if inv_is_aice && (lower.contains("output.txt") || lower.contains("saved to:")) {
-                pending_spill = Some((cur_turn, rec.output_text.chars().take(180).collect(), rec.output_bytes));
+            let inv_is_aice = match matched_inv.as_ref() {
+                Some((_, i)) => i.is_aice,
+                None => lower.contains("// file:") || (lower.contains("pre-tool hook changed") && lower.contains("aice")),
+            };
+            let path_step = extract_spill_step_index(&rec.output_text);
+            let is_spill_notice = lower.contains("saved to:")
+                || lower.contains("output was truncated")
+                || lower.contains("full output in a file")
+                || path_step.is_some();
+            let step_consistent = rec.step_index.is_none() || path_step.is_none() || rec.step_index == path_step;
+            if inv_is_aice && is_spill_notice && step_consistent {
+                pending_spills.retain(|(t, _, _, _, _)| cur_turn.saturating_sub(*t) <= 2);
+                pending_spills.push((cur_turn, path_step.or(rec.step_index), path_step.is_some(), rec.output_text.chars().take(180).collect(), rec.output_bytes));
             }
             if lower.contains("[capped at inline limit") || lower.contains("[compacted to :outline") || lower.contains("auto-outlined") {
                 if let Some((_, ref inv)) = matched_inv && inv.is_aice && !inv.targets.is_empty() {
@@ -180,17 +189,22 @@ fn analyze_records(
             if call.is_read {
                 read_calls += 1;
                 if call.is_aice { turn_aice_read = true; } else { turn_other = true; }
-                if has_aice && let Some((sp_turn, ref sp_sum, sp_bytes)) = pending_spill.clone()
-                    && call.is_native_read && cur_turn > sp_turn && cur_turn <= sp_turn + 2
-                    && call.targets.iter().any(|t| t.to_ascii_lowercase().contains("output.txt"))
+                if has_aice && call.is_native_read && !pending_spills.is_empty()
+                    && let Some(out_tgt) = call.targets.iter().find(|t| t.to_ascii_lowercase().contains("output.txt"))
                 {
-                    let replay = vec![
-                        TurnReplayStep { turn: sp_turn, role: "tool".into(), tool: "spill_output".into(), summary: sp_sum.clone(), bytes: sp_bytes, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 },
-                        TurnReplayStep { turn: cur_turn, role: "assistant".into(), tool: call.tool_name.clone(), summary: call.raw_summary.clone(), bytes: 0, input_tokens: rec.input_tokens, cache_read_tokens: rec.cache_read_tokens, output_tokens: rec.output_tokens },
-                    ];
-                    let extra = usize::from(claimed_turns.insert(cur_turn));
-                    events.push(raw_pat_ev("pat:spill_recovery_turn", "Spill recovery turn (output.txt -> native read)", "spill_recovery_turn", last_ts, project_root, project_name, call.targets.first().map_or(session_id, String::as_str), &call.tool_name, "transcript", agent, 0, extra, format!("Session {session_id} turn {cur_turn} read spilled output.txt after turn {sp_turn}"), replay));
-                    pending_spill = None;
+                    let tgt_step = extract_spill_step_index(out_tgt);
+                    if let Some(pos) = pending_spills.iter().position(|(sp_turn, sp_step, has_steps, _, _)| {
+                        cur_turn > *sp_turn && cur_turn <= *sp_turn + 2
+                            && match tgt_step { Some(ts) => *sp_step == Some(ts), None => !*has_steps }
+                    }) {
+                        let (sp_turn, _, _, sp_sum, sp_bytes) = pending_spills.remove(pos);
+                        let replay = vec![
+                            TurnReplayStep { turn: sp_turn, role: "tool".into(), tool: "spill_output".into(), summary: sp_sum, bytes: sp_bytes, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 },
+                            TurnReplayStep { turn: cur_turn, role: "assistant".into(), tool: call.tool_name.clone(), summary: call.raw_summary.clone(), bytes: 0, input_tokens: rec.input_tokens, cache_read_tokens: rec.cache_read_tokens, output_tokens: rec.output_tokens },
+                        ];
+                        let extra = usize::from(claimed_turns.insert(cur_turn));
+                        events.push(raw_pat_ev("pat:spill_recovery_turn", "Spill recovery turn (output.txt -> native read)", "spill_recovery_turn", last_ts, project_root, project_name, out_tgt, &call.tool_name, "transcript", agent, 0, extra, format!("Session {session_id} turn {cur_turn} read spilled output.txt after turn {sp_turn}"), replay));
+                    }
                 }
                 for tgt in &call.targets {
                     if is_sentinel_path(tgt) || is_intentional_outside_read(tgt) { continue; }

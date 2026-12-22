@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -27,6 +27,7 @@ pub use crate::problems_query::{
     get_problem_detail_with_options, query_problems, query_problems_filtered,
     query_problems_with_options,
 };
+pub use crate::problems_scope::preview_bulk_solve_scoped;
 use crate::problems_scope::BulkSolveScope;
 pub use crate::problems_shared::SharedTelemetryCache;
 use crate::problems_types::{
@@ -90,12 +91,12 @@ impl CentralTelemetrySnapshot {
 }
 
 pub fn available_versions(snapshot: &CentralTelemetrySnapshot) -> Vec<String> {
-    let mut set = BTreeSet::new();
-    for ev in snapshot.gains_events.iter() { if let Some(ref v) = ev.aice_version { set.insert(v.clone()); } }
-    for ev in snapshot.errors_events.iter() { if let Some(ref v) = ev.aice_version { set.insert(v.clone()); } }
-    for v in snapshot.routing_versions.iter().flatten() { set.insert(v.clone()); }
-    for g in snapshot.grouped.iter() { for o in &g.occurrences { if let Some(ref v) = o.aice_version { set.insert(v.clone()); } } }
-    sort_versions_desc(set)
+    let mut set: HashSet<&str> = HashSet::new();
+    for ev in snapshot.gains_events.iter() { if let Some(ref v) = ev.aice_version { set.insert(v.as_str()); } }
+    for ev in snapshot.errors_events.iter() { if let Some(ref v) = ev.aice_version { set.insert(v.as_str()); } }
+    for v in snapshot.routing_versions.iter().flatten() { set.insert(v.as_str()); }
+    for g in snapshot.grouped.iter() { for o in &g.occurrences { if let Some(ref v) = o.aice_version { set.insert(v.as_str()); } } }
+    sort_versions_desc(set.into_iter().map(str::to_string))
 }
 
 pub(crate) fn normalize_gains_hint(telemetry_path_or_dir: Option<&Path>) -> Option<PathBuf> {

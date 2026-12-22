@@ -13,6 +13,7 @@ use crate::time_hash::parse_iso_to_epoch_ms;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TranscriptRecordLite {
+    pub step_index: Option<u64>,
     pub timestamp_ms: u64,
     pub is_assistant_turn: bool,
     pub is_user_or_system_reset: bool,
@@ -129,6 +130,7 @@ fn has_swarm_text_marker(content: &str) -> bool {
 }
 
 fn extract_agy_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRecordLite) {
+    rec.step_index = obj.get("step_index").and_then(JsonValue::as_u64);
     if let Some(st) = obj.get("status").and_then(JsonValue::as_str) {
         rec.status = st.to_string();
     }
@@ -161,13 +163,14 @@ fn extract_agy_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut Tr
     read_usage(obj, rec);
     if rtype != "PLANNER_RESPONSE" { return; }
     rec.is_assistant_turn = true;
-    if let Some(step) = obj.get("step_index").and_then(JsonValue::as_u64) {
+    if let Some(step) = rec.step_index {
         rec.message_id = Some(format!("agy_{step}"));
     }
     let Some(calls) = obj.get("tool_calls").and_then(JsonValue::as_array) else { return };
-    for c in calls {
+    for (call_idx, c) in calls.iter().enumerate() {
         let Some(cobj) = c.as_object() else { continue };
         let Some(name) = cobj.get("name").and_then(JsonValue::as_str) else { continue };
+        let exp_step = rec.step_index.map(|s| s + 1 + call_idx as u64);
         if matches!(name, "read_board" | "post_message" | "swarm_wait" | "swarm") {
             rec.is_swarm_marker = true;
         }
@@ -182,17 +185,23 @@ fn extract_agy_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut Tr
             if let Some(ref po) = parsed_obj { collect_arg_paths(po, &mut rec.workspace_candidates); }
             let eff = if server.eq_ignore_ascii_case("aice") { tool } else { format!("mcp__{server}__{tool}") };
             let tc = build_tool_call(&eff, parsed_obj.as_ref().or(args));
-            rec.invocations.push(invocation_from_call(&tc, rec.input_tokens));
+            let mut inv = invocation_from_call(&tc, rec.input_tokens);
+            inv.expected_step_index = exp_step;
+            rec.invocations.push(inv);
             rec.calls.push(tc);
         } else if name == "run_command" {
             let cmd = args.and_then(|a| arg_str(a, &["CommandLine", "command", "cmd"])).unwrap_or_default();
             rec.workspace_candidates.extend(extract_paths_from_shell_cmd(&cmd));
             let before = rec.calls.len();
             push_shell_calls(&cmd, name, &mut rec.calls);
-            rec.invocations.push(invocation_from_shell(&cmd, name, &rec.calls[before..], rec.input_tokens));
+            let mut inv = invocation_from_shell(&cmd, name, &rec.calls[before..], rec.input_tokens);
+            inv.expected_step_index = exp_step;
+            rec.invocations.push(inv);
         } else {
             let tc = build_tool_call(name, args);
-            rec.invocations.push(invocation_from_call(&tc, rec.input_tokens));
+            let mut inv = invocation_from_call(&tc, rec.input_tokens);
+            inv.expected_step_index = exp_step;
+            rec.invocations.push(inv);
             rec.calls.push(tc);
         }
     }

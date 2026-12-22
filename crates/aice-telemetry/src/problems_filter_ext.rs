@@ -33,7 +33,17 @@ impl Default for StatsFilter {
 pub struct BulkSolveResult {
     pub solved_count: usize,
     pub skipped_active_count: usize,
+    pub skipped_shared_cross_project_count: usize,
     pub solved_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BulkSolvePreview {
+    pub target_version: String,
+    pub eligible_count: usize,
+    pub skipped_active_count: usize,
+    pub skipped_shared_cross_project_count: usize,
+    pub target_rollout_ms: Option<u64>,
 }
 
 fn strip_v(raw: &str) -> &str {

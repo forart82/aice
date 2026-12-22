@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-pub use crate::problems_filter_ext::{BulkSolveResult, ProblemQueryExtra, StatsFilter};
+pub use crate::problems_filter_ext::{BulkSolvePreview, BulkSolveResult, ProblemQueryExtra, StatsFilter};
 pub use crate::problems_scope::{BulkSolveScope, ProblemQueryOptions, StatsFilterExt};
 pub use crate::system_health::{
     ConversationDbStatus, HistoryCoverage, SystemHealthWarningItem, SystemHealthWarnings,

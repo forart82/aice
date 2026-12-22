@@ -1,13 +1,17 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use aice_governance::load_config;
 
-use crate::economics::{RepeatReadTracker, calc_pct, compute_single_project_economics};
+use crate::economics::{
+    RepeatReadTracker, calc_pct, compute_rule_break_even_metrics, compute_single_project_economics,
+};
 use crate::error_log::TelemetryErrorEvent;
 use crate::gain_types::{
-    FileGainBucket, LanguageBucket, OperationBucket, ProjectDetailReport, ProjectGainSummary,
+    FileGainBucket, FullGainReport, LanguageBucket, OperationBucket, ProjectDetailReport,
+    ProjectGainSummary,
 };
+use crate::project_rollup::canonical_repo_root;
 use crate::record::TelemetryEvent;
 use crate::routing::{RoutingEvent, compute_routing_stats};
 
@@ -218,4 +222,54 @@ pub(crate) fn finalize_lang(mut b: LanguageBucket) -> LanguageBucket {
     b.savings_pct = calc_pct(b.saved_cl100k, b.native_cl100k);
     b.realistic_savings_pct = calc_pct(b.realistic_saved_cl100k, b.realistic_native_cl100k);
     b
+}
+
+/// Fast zero-clone single-project `FullGainReport` built directly from a pre-computed
+/// `ProjectGainSummary` in `snapshot.gain_report_clean`, accumulating only `by_operation`,
+/// `by_language`, and `total_preserved_trivia_tokens` in a single read-only pass.
+pub(crate) fn build_single_project_report_fast(
+    gains_path: std::path::PathBuf,
+    proj: &ProjectGainSummary,
+    all_gains: &[TelemetryEvent],
+    known_roots: &BTreeSet<String>,
+) -> FullGainReport {
+    let mut repo_memo: HashMap<String, String> = HashMap::new();
+    let mut hit_memo: HashMap<&str, bool> = HashMap::new();
+    let mut op_map: BTreeMap<(String, String), OperationBucket> = BTreeMap::new();
+    let mut lang_map: BTreeMap<String, LanguageBucket> = BTreeMap::new();
+    let mut trivia_sum = 0usize;
+    for ev in all_gains {
+        let hit = *hit_memo.entry(ev.project_root.as_str()).or_insert_with(|| {
+            ev.project_root == proj.project_root
+                || canonical_repo_root(&ev.project_root, Some(known_roots), &mut repo_memo) == proj.project_root
+        });
+        if !hit { continue; }
+        trivia_sum += ev.preserved_trivia_tokens;
+        accumulate_op(&mut op_map, ev);
+        accumulate_lang(&mut lang_map, ev);
+    }
+    let rbe = compute_rule_break_even_metrics(proj.economics.realistic_saved_cl100k, proj.economics.rule_replay_tax_cl100k);
+    let mut by_operation: Vec<OperationBucket> = op_map.into_values().map(finalize_op).collect();
+    by_operation.sort_by(|a, b| b.realistic_saved_cl100k.cmp(&a.realistic_saved_cl100k).then(b.calls.cmp(&a.calls)));
+    let mut by_language: Vec<LanguageBucket> = lang_map.into_values().map(finalize_lang).collect();
+    by_language.sort_by(|a, b| b.realistic_saved_cl100k.cmp(&a.realistic_saved_cl100k).then(b.calls.cmp(&a.calls)));
+    FullGainReport {
+        telemetry_path: gains_path, unique: false,
+        total_operations: proj.calls, read_operations: proj.read_calls, write_operations: proj.write_calls,
+        overhead_operations: proj.overhead_calls, repeat_read_calls: proj.repeat_read_calls,
+        native_chars: proj.native_chars, aice_chars: proj.aice_chars, saved_chars: proj.saved_chars,
+        char_savings_pct: calc_pct(proj.saved_chars, proj.native_chars),
+        native_cl100k: proj.native_cl100k, aice_cl100k: proj.economics.realistic_aice_cl100k,
+        saved_cl100k: proj.saved_cl100k, cl100k_savings_pct: calc_pct(proj.saved_cl100k, proj.native_cl100k),
+        native_o200k: proj.native_o200k, aice_o200k: proj.aice_o200k, saved_o200k: proj.saved_o200k,
+        o200k_savings_pct: calc_pct(proj.saved_o200k, proj.native_o200k),
+        rule_budget_cl100k: rbe.rule_budget_cl100k, net_after_rule_budget_cl100k: rbe.net_after_rule_budget_cl100k,
+        rule_break_even_multiple: rbe.rule_break_even_multiple, rule_break_even_reached: rbe.rule_break_even_reached,
+        total_realistic_native_cl100k: proj.economics.realistic_native_cl100k,
+        total_realistic_saved_cl100k: proj.economics.realistic_saved_cl100k,
+        realistic_saved_cl100k_pct: calc_pct(proj.economics.realistic_saved_cl100k, proj.economics.realistic_native_cl100k),
+        total_preserved_trivia_tokens: trivia_sum, economics: proj.economics.clone(),
+        routing_stats: proj.routing_stats.clone(), by_operation, by_language,
+        projects: vec![proj.clone()], project_detail: None, problem_counts: Default::default(), top_problems: Vec::new(),
+    }
 }

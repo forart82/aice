@@ -17,9 +17,7 @@ use crate::api_format::{
     parse_manual_problem_body, parse_patch_body, parse_project_scope_query, parse_query_options,
     parse_stats_filter,
 };
-use crate::api_preview::{
-    RolloutTimelineCache, inject_bulk_solve_preview_json, preview_for_list_query,
-};
+use crate::api_preview::{inject_bulk_solve_preview_json, preview_for_list_query};
 use crate::config::MonitorConfig;
 use crate::http::{HttpRequest, HttpResponse};
 
@@ -27,7 +25,6 @@ pub struct MonitorContext {
     pub config: MonitorConfig,
     pub bind_display: String,
     pub cache: SharedTelemetryCache,
-    rollout_cache: RolloutTimelineCache,
     cache_warmed: AtomicBool,
 }
 
@@ -37,17 +34,19 @@ impl MonitorContext {
             config,
             bind_display,
             cache: SharedTelemetryCache::new(),
-            rollout_cache: RolloutTimelineCache::default(),
             cache_warmed: AtomicBool::new(false),
         }
     }
 
     pub fn warm_cache(&self) {
-        if let Ok(snap) = self.cache.snapshot(
-            Some(&self.config.telemetry_dir),
-            self.config.transcripts_dir.as_deref(),
-        ) {
-            self.rollout_cache.prime(&snap, &self.config.telemetry_dir);
+        if self
+            .cache
+            .snapshot(
+                Some(&self.config.telemetry_dir),
+                self.config.transcripts_dir.as_deref(),
+            )
+            .is_ok()
+        {
             self.cache_warmed.store(true, Ordering::Release);
         }
     }
@@ -97,11 +96,7 @@ pub fn handle_list_problems(req: &HttpRequest, ctx: &MonitorContext) -> HttpResp
     };
     let resp = query_problems_with_options(&snap, &filter, &opts);
     let target_ver = env!("CARGO_PKG_VERSION");
-    let rollout_ms =
-        ctx.rollout_cache
-            .first_seen_at_or_above(&snap, &ctx.config.telemetry_dir, target_ver);
-    let preview =
-        preview_for_list_query(&snap, rollout_ms, target_ver, &filter, &opts, &resp.problems);
+    let preview = preview_for_list_query(&snap, target_ver, &filter, &opts);
     let raw = problems_list_to_json(&resp);
     HttpResponse::json(200, inject_bulk_solve_preview_json(&raw, &preview))
 }

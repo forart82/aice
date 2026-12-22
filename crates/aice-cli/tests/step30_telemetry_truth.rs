@@ -10,8 +10,8 @@ use aice_telemetry::{
     build_gain_report_filtered_ext, bulk_solve_problems_before_version,
     bulk_solve_problems_before_version_scoped, get_project_detail_filtered,
     is_expected_bypass_reason, list_projects, list_projects_filtered,
-    load_central_problems_snapshot, query_problems, query_problems_filtered,
-    query_problems_with_options,
+    load_central_problems_snapshot, preview_bulk_solve_scoped, query_problems,
+    query_problems_filtered, query_problems_with_options,
 };
 use aice_telemetry::economics::compute_project_systemic_economics;
 use aice_telemetry::env::is_ephemeral_path;
@@ -876,4 +876,288 @@ fn step30_02_live_copied_telemetry_truth_invariants() {
     );
 
     let _ = fs::remove_dir_all(&copy_dir);
+}
+
+#[test]
+fn step30_03_scoped_bulk_solve_global_guard_and_zero_cross_project_wipeout() {
+    let dir = fresh_dir("s30_p0_guard");
+    let tr = dir.join("tr");
+    fs::create_dir_all(&tr).unwrap();
+
+    let t_v60 = 1_797_000_000_000u64;
+    let t_v61 = 1_797_500_000_000u64;
+    let t_v62 = 1_798_000_000_000u64;
+    let t_v63 = 1_798_500_000_000u64;
+
+    // Gains establish v0.9.61, v0.9.62, and v0.9.63 rollout timestamps
+    let gains = [
+        format!(r#"{{"t":{t_v61},"r":"/home/u/dev/ada","p":"ada","f":"src/a.rs","o":"read","s":"mcp","a":"agy","nc":4000,"ac":1000,"n1":1000,"a1":250,"n2":1000,"a2":250,"rn":1000,"rs":750,"v":"0.9.61"}}"#),
+        format!(r#"{{"t":{t_v62},"r":"/home/u/dev/aice","p":"aice","f":"src/lib.rs","o":"read","s":"mcp","a":"agy","nc":4000,"ac":1000,"n1":1000,"a1":250,"n2":1000,"a2":250,"rn":1000,"rs":750,"v":"0.9.62"}}"#),
+        format!(r#"{{"t":{t_v63},"r":"/home/u/dev/aice","p":"aice","f":"src/lib.rs","o":"read","s":"mcp","a":"agy","nc":4000,"ac":1000,"n1":1000,"a1":250,"n2":1000,"a2":250,"rn":1000,"rs":750,"v":"0.9.63"}}"#),
+    ];
+    fs::write(dir.join("gains.jsonl"), format!("{}\n", gains.join("\n"))).unwrap();
+
+    // Proof #1: Shared fingerprint (Hunk search block not found) has old v0.9.60 in ada AND live v0.9.63 in aice!
+    // Proof #3: Shared historical fingerprint (Path not found) has v0.9.60 in BOTH aice & ada!
+    // Exclusive historical fingerprints: Unsupported language ONLY in aice, Invalid line range ONLY in ada!
+    let errs = [
+        format!(r#"{{"timestamp":{},"projectRoot":"/home/u/dev/ada","projectName":"ada","filePath":"src/old.rs","operation":"splice","surface":"mcp","agent":"agy","aiceVersion":"0.9.60","wastedInputTokens":100,"errorMessage":"Hunk search block not found in old.rs"}}"#, t_v60 + 100),
+        format!(r#"{{"timestamp":{},"projectRoot":"/home/u/dev/aice","projectName":"aice","filePath":"src/cur.rs","operation":"splice","surface":"mcp","agent":"agy","aiceVersion":"0.9.63","wastedInputTokens":100,"errorMessage":"Hunk search block not found in cur.rs"}}"#, t_v63 + 100),
+        format!(r#"{{"timestamp":{},"projectRoot":"/home/u/dev/ada","projectName":"ada","filePath":"src/m1.rs","operation":"read","surface":"cli","agent":"agy","aiceVersion":"0.9.60","wastedInputTokens":50,"errorMessage":"Path not found: src/m1.rs"}}"#, t_v60 + 200),
+        format!(r#"{{"timestamp":{},"projectRoot":"/home/u/dev/aice","projectName":"aice","filePath":"src/m2.rs","operation":"read","surface":"cli","agent":"agy","aiceVersion":"0.9.60","wastedInputTokens":50,"errorMessage":"Path not found: src/m2.rs"}}"#, t_v60 + 300),
+        format!(r#"{{"timestamp":{},"projectRoot":"/home/u/dev/aice","projectName":"aice","filePath":"src/bin.dat","operation":"read","surface":"cli","agent":"agy","aiceVersion":"0.9.60","wastedInputTokens":0,"errorMessage":"Unsupported language for src/bin.dat"}}"#, t_v60 + 400),
+        format!(r#"{{"timestamp":{},"projectRoot":"/home/u/dev/ada","projectName":"ada","filePath":"src/r.rs","operation":"read","surface":"mcp","agent":"agy","aiceVersion":"0.9.60","wastedInputTokens":0,"errorMessage":"Invalid line range L99-L10"}}"#, t_v60 + 500),
+    ];
+    fs::write(dir.join("errors.jsonl"), format!("{}\n", errs.join("\n"))).unwrap();
+    fs::write(dir.join("routing.jsonl"), "").unwrap();
+
+    // Proof #2: Live v0.9.62 transcript problems (cli_command_timeout_bg, spill_recovery_turn, consecutive_read_streak)
+    // exist BOTH at v0.9.61 in ada AND at v0.9.62 in aice!
+    let mk_tr = |proj: &str, base_ts: u64| {
+        format!(
+            concat!(
+                r#"{{"step_index":0,"type":"USER_INPUT","timestamp":{t0},"content":"Active Workspaces:\n- {proj}"}}"#, "\n",
+                r#"{{"step_index":1,"type":"PLANNER_RESPONSE","timestamp":{t1},"tool_calls":[{{"name":"run_command","args":{{"CommandLine":"\"aice read {proj}/src/s1.rs\""}}}}]}}"#, "\n",
+                r#"{{"step_index":2,"type":"GENERIC","status":"RUNNING","timestamp":{t2},"content":"Tool is running as a background task\nTask Description: aice read {proj}/src/s1.rs"}}"#, "\n",
+                r#"{{"step_index":3,"type":"PLANNER_RESPONSE","timestamp":{t3},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"{proj}/src/s2.rs\"}}"}}}}]}}"#, "\n",
+                r#"{{"step_index":4,"type":"GENERIC","status":"DONE","exit_code":0,"timestamp":{t4},"content":"output saved to: /tmp/brain/steps/4/output.txt"}}"#, "\n",
+                r#"{{"step_index":5,"type":"PLANNER_RESPONSE","timestamp":{t5},"tool_calls":[{{"name":"read_file","args":{{"Path":"/tmp/brain/steps/4/output.txt"}}}}]}}"#, "\n",
+                r#"{{"step_index":6,"type":"PLANNER_RESPONSE","timestamp":{t6},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"{proj}/src/c1.rs\"}}"}}}}]}}"#, "\n",
+                r#"{{"step_index":7,"type":"PLANNER_RESPONSE","timestamp":{t7},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"{proj}/src/c2.rs\"}}"}}}}]}}"#, "\n",
+                r#"{{"step_index":8,"type":"PLANNER_RESPONSE","timestamp":{t8},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"{proj}/src/c3.rs\"}}"}}}}]}}"#, "\n",
+                r#"{{"step_index":9,"type":"PLANNER_RESPONSE","timestamp":{t9},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"{proj}/src/c4.rs\"}}"}}}}]}}"#, "\n",
+                r#"{{"step_index":10,"type":"PLANNER_RESPONSE","timestamp":{t10},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"{proj}/src/c5.rs\"}}"}}}}]}}"#, "\n"
+            ),
+            proj = proj,
+            t0 = base_ts,
+            t1 = base_ts + 1_000,
+            t2 = base_ts + 2_000,
+            t3 = base_ts + 3_000,
+            t4 = base_ts + 4_000,
+            t5 = base_ts + 5_000,
+            t6 = base_ts + 6_000,
+            t7 = base_ts + 7_000,
+            t8 = base_ts + 8_000,
+            t9 = base_ts + 9_000,
+            t10 = base_ts + 10_000,
+        )
+    };
+    fs::write(tr.join("ada_v61.jsonl"), mk_tr("/home/u/dev/ada", t_v61 + 5_000)).unwrap();
+    fs::write(tr.join("aice_v62.jsonl"), mk_tr("/home/u/dev/aice", t_v62 + 5_000)).unwrap();
+
+    let mut cache = CentralTelemetryCache::default();
+    let snap0 = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
+    let count_open = |snap: &aice_telemetry::CentralTelemetrySnapshot, proj: Option<&str>, ver: Option<&str>| {
+        query_problems_with_options(
+            snap,
+            &ProblemFilter {
+                project: proj.map(str::to_string),
+                status: Some(aice_telemetry::ProblemStatus::Open),
+                hide_ephemeral: true,
+                ..Default::default()
+            },
+            &ProblemQueryOptions {
+                version: ver.map(str::to_string),
+                ..Default::default()
+            },
+        )
+        .problems
+        .len()
+    };
+
+    assert_eq!(count_open(&snap0, Some("/home/u/dev/aice"), Some("0.9.63")), 1);
+    assert_eq!(count_open(&snap0, Some("/home/u/dev/aice"), Some("0.9.62")), 3);
+    let aice_all_before = count_open(&snap0, Some("/home/u/dev/aice"), None);
+    let ada_all_before = count_open(&snap0, Some("/home/u/dev/ada"), None);
+    assert_eq!(aice_all_before, 6);
+    assert_eq!(ada_all_before, 6);
+
+    // Proof #1 + Proof #2: Bulk-solve before 0.9.62 scoped to project=ada MUST NOT wipe aice@v0.9.63, aice@v0.9.62, OR shared v0.9.60!
+    // ONLY ada's 1 exclusive old problem (Invalid line range) is archivable!
+    let ada_scope = BulkSolveScope {
+        hide_ephemeral: true,
+        project: Some("/home/u/dev/ada".into()),
+        window_ms: None,
+        since_ms: None,
+    };
+    let prev_ada = preview_bulk_solve_scoped(&snap0, "0.9.62", &ada_scope, None);
+    assert_eq!(prev_ada.eligible_count, 1, "ada preview must allow ONLY 1 exclusive problem");
+    assert_eq!(prev_ada.skipped_active_count, 4, "1 aice@0.9.63 + 3 aice@0.9.62 globally active");
+    assert_eq!(prev_ada.skipped_shared_cross_project_count, 1, "1 shared v0.9.60 Path not found skipped");
+    let res_ada = bulk_solve_problems_before_version_scoped(
+        &mut cache,
+        Some(&dir),
+        Some(&tr),
+        "0.9.62",
+        &ada_scope,
+        None,
+        Some("proof 1 & 2 ada scoped"),
+    )
+    .expect("ada scoped bulk solve");
+    assert_eq!(res_ada.solved_count, prev_ada.eligible_count, "preview N MUST equal solvedCount 1:1");
+    assert_eq!(res_ada.skipped_active_count, prev_ada.skipped_active_count);
+    assert_eq!(res_ada.skipped_shared_cross_project_count, prev_ada.skipped_shared_cross_project_count);
+    let snap1 = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
+    assert_eq!(count_open(&snap1, Some("/home/u/dev/aice"), Some("0.9.63")), 1, "Proof #1: aice@v0.9.63 MUST survive ada bulk-solve!");
+    assert_eq!(count_open(&snap1, Some("/home/u/dev/aice"), Some("0.9.62")), 3, "Proof #2: all 3 aice@v0.9.62 transcript issues MUST survive ada bulk-solve!");
+    assert_eq!(count_open(&snap1, Some("/home/u/dev/aice"), None), aice_all_before, "Proof #1/#2/#3: aice(All) open count MUST NOT drop from ada bulk-solve!");
+
+    // Proof #3: Bulk-solve before 0.9.63 scoped to project=aice MUST archive ONLY aice's 1 exclusive problem (Unsupported language),
+    // NEVER silently wiping shared v0.9.60 (Path not found) or v0.9.62/v0.9.61 transcript issues from ada!
+    let ada_before_aice_bulk = count_open(&snap1, Some("/home/u/dev/ada"), None);
+    let aice_scope = BulkSolveScope {
+        hide_ephemeral: true,
+        project: Some("/home/u/dev/aice".into()),
+        window_ms: None,
+        since_ms: None,
+    };
+    let prev_aice = preview_bulk_solve_scoped(&snap1, "0.9.63", &aice_scope, None);
+    assert_eq!(prev_aice.eligible_count, 1);
+    assert_eq!(prev_aice.skipped_active_count, 1, "aice@0.9.63 kept open");
+    assert_eq!(prev_aice.skipped_shared_cross_project_count, 4, "4 shared cross-project fingerprints skipped");
+    let res_aice = bulk_solve_problems_before_version_scoped(
+        &mut cache,
+        Some(&dir),
+        Some(&tr),
+        "0.9.63",
+        &aice_scope,
+        None,
+        Some("proof 3 aice scoped"),
+    )
+    .expect("aice scoped bulk solve");
+    assert_eq!(res_aice.solved_count, prev_aice.eligible_count, "Proof #3: preview N == solvedCount 1:1");
+    assert_eq!(res_aice.skipped_shared_cross_project_count, 4);
+    let snap2 = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
+    assert_eq!(
+        count_open(&snap2, Some("/home/u/dev/ada"), None),
+        ada_before_aice_bulk,
+        "Proof #3: ada open count MUST NOT drop silently when archiving aice!"
+    );
+    assert_eq!(count_open(&snap2, Some("/home/u/dev/aice"), Some("0.9.63")), 1, "aice@v0.9.63 MUST stay open!");
+
+    // All-projects scope (project: None) archives the 4 shared pre-0.9.63 fingerprints while keeping aice@0.9.63 open!
+    let all_scope = BulkSolveScope { hide_ephemeral: true, project: None, window_ms: None, since_ms: None };
+    let prev_all = preview_bulk_solve_scoped(&snap2, "0.9.63", &all_scope, None);
+    assert_eq!(prev_all.eligible_count, 4);
+    assert_eq!(prev_all.skipped_active_count, 1);
+    assert_eq!(prev_all.skipped_shared_cross_project_count, 0);
+    let res_all = bulk_solve_problems_before_version_scoped(&mut cache, Some(&dir), Some(&tr), "0.9.63", &all_scope, None, None).unwrap();
+    assert_eq!(res_all.solved_count, 4);
+    let snap3 = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
+    assert_eq!(count_open(&snap3, None, Some("0.9.63")), 1, "v0.9.63 MUST remain open even after All-projects pre-0.9.63 archive!");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn step30_03_project_stats_perf_and_24h_detector_precision() {
+    let dir = fresh_dir("s30_perf_prec");
+    let tr = dir.join("tr");
+    fs::create_dir_all(&tr).unwrap();
+    let t0 = 1_798_000_000_000u64;
+
+    // 1. Perf regression test: 60,000 gain rows (matching live 61k ledger!) across 20 projects (incl. /tmp ephemeral) -> filtered /api/stats?project=... MUST be < 80ms in release!
+    let mut g_buf = String::with_capacity(9_500_000);
+    for i in 0..60_000u64 {
+        let (root, pname) = match i % 20 {
+            0..=2 => ("/home/u/dev/aice", "aice"),
+            3..=4 => ("/tmp/ephem_noise_bench", "ephem_noise_bench"),
+            k => match k % 5 {
+                0 => ("/home/u/dev/proj_a", "proj_a"),
+                1 => ("/home/u/dev/proj_b", "proj_b"),
+                2 => ("/home/u/dev/proj_c", "proj_c"),
+                3 => ("/home/u/dev/proj_d", "proj_d"),
+                _ => ("/home/u/dev/proj_e", "proj_e"),
+            },
+        };
+        g_buf.push_str(&format!(
+            r#"{{"t":{},"r":"{root}","p":"{pname}","f":"src/f{}.rs","o":"read","s":"mcp","a":"agy","nc":4000,"ac":1000,"n1":1000,"a1":250,"n2":1000,"a2":250,"rn":1000,"rs":750,"v":"0.9.63"}}"#,
+            t0 + i * 10,
+            i % 40
+        ));
+        g_buf.push('\n');
+    }
+    fs::write(dir.join("gains.jsonl"), &g_buf).unwrap();
+    fs::write(dir.join("errors.jsonl"), "").unwrap();
+    fs::write(dir.join("routing.jsonl"), "").unwrap();
+
+    // 2. 24h detector precision transcript:
+    // - Parallel turn (step 18): aice_read (step 19, returns "// file: src/lib.rs" mentioning "output.txt")
+    //   + python3 (step 20, spills to steps/20/output.txt, preview includes "// file:")
+    //   -> next turn reads steps/20/output.txt -> MUST emit ZERO spill_recovery_turn!
+    // - Out-of-order parallel turn (step 28): aice_read (step 29) + python3 (step 30, spills to steps/30/output.txt),
+    //   GENERIC step 30 arrives BEFORE step 29 -> next turn reads steps/30/output.txt -> MUST emit ZERO spill_recovery_turn!
+    // - Real AICE spill (step 38): aice_read (step 39) spills to steps/39/output.txt -> next turn reads steps/39/output.txt -> MUST emit 1 spill_recovery_turn!
+    // - 1-line inclusive boundary continuations: L590-L680 -> L680-L735, L25-L70 -> L70-L85, L1-L95 -> L95-L315 -> MUST emit ZERO duplicate_file_read!
+    // - True duplicate reads: L680-L680 -> L680-L680 AND L590-L680 -> L600-L735 -> MUST emit duplicate_file_read!
+    let tr_prec = concat!(
+        r#"{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-22T12:00:00Z","content":"Active Workspaces:\n- /home/u/dev/aice"}"#, "\n",
+        r#"{"step_index":18,"type":"PLANNER_RESPONSE","created_at":"2026-12-22T12:00:01Z","tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"path\":\"/home/u/dev/aice/src/a.rs\",\"lines\":\"590-680\"}"}},{"name":"run_command","args":{"CommandLine":"\"python3 audit.py\""}}]}"#, "\n",
+        r#"{"step_index":19,"type":"GENERIC","status":"DONE","exit_code":0,"created_at":"2026-12-22T12:00:02Z","content":"// file: src/a.rs\n// mentions output.txt in comment"}"#, "\n",
+        r#"{"step_index":20,"type":"GENERIC","status":"DONE","exit_code":0,"created_at":"2026-12-22T12:00:03Z","content":"The tool's output was truncated due to being too long. You can find the full output in a file at file:///home/u/.gemini/brain/s/.system_generated/steps/20/output.txt\n// file: audit preview"}"#, "\n",
+        r#"{"step_index":21,"type":"PLANNER_RESPONSE","created_at":"2026-12-22T12:00:05Z","tool_calls":[{"name":"read_file","args":{"Path":"/home/u/.gemini/brain/s/.system_generated/steps/20/output.txt"}},{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"path\":\"/home/u/dev/aice/src/a.rs\",\"lines\":\"680-735\"}"}}]}"#, "\n",
+        // Out-of-order parallel completion: step 30 (python3) completes before step 29 (aice_read)
+        r#"{"step_index":28,"type":"PLANNER_RESPONSE","created_at":"2026-12-22T12:00:10Z","tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"path\":\"/home/u/dev/aice/src/b.rs\",\"lines\":\"25-70\"}"}},{"name":"run_command","args":{"CommandLine":"\"python3 check.py\""}}]}"#, "\n",
+        r#"{"step_index":30,"type":"GENERIC","status":"DONE","exit_code":0,"created_at":"2026-12-22T12:00:11Z","content":"The tool's output was truncated. file:///home/u/.gemini/brain/s/.system_generated/steps/30/output.txt"}"#, "\n",
+        r#"{"step_index":29,"type":"GENERIC","status":"DONE","exit_code":0,"created_at":"2026-12-22T12:00:12Z","content":"// file: src/b.rs"}"#, "\n",
+        r#"{"step_index":31,"type":"PLANNER_RESPONSE","created_at":"2026-12-22T12:00:15Z","tool_calls":[{"name":"read_file","args":{"Path":"/home/u/.gemini/brain/s/.system_generated/steps/30/output.txt"}},{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"path\":\"/home/u/dev/aice/src/b.rs\",\"lines\":\"70-85\"}"}}]}"#, "\n",
+        // Boundary continuation L1-L95 -> L95-L315 + real AICE spill at step 39
+        r#"{"step_index":38,"type":"PLANNER_RESPONSE","created_at":"2026-12-22T12:00:20Z","tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"path\":\"/home/u/dev/aice/src/c.rs\",\"lines\":\"1-95\"}"}},{"name":"run_command","args":{"CommandLine":"\"aice read /home/u/dev/aice/src/big.rs\""}}]}"#, "\n",
+        r#"{"step_index":39,"type":"GENERIC","status":"DONE","exit_code":0,"created_at":"2026-12-22T12:00:21Z","content":"// file: src/c.rs"}"#, "\n",
+        r#"{"step_index":40,"type":"GENERIC","status":"DONE","exit_code":0,"created_at":"2026-12-22T12:00:22Z","content":"The tool's output was truncated. file:///home/u/.gemini/brain/s/.system_generated/steps/40/output.txt"}"#, "\n",
+        r#"{"step_index":41,"type":"PLANNER_RESPONSE","created_at":"2026-12-22T12:00:25Z","tool_calls":[{"name":"read_file","args":{"Path":"/home/u/.gemini/brain/s/.system_generated/steps/40/output.txt"}},{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"path\":\"/home/u/dev/aice/src/c.rs\",\"lines\":\"95-315\"}"}}]}"#, "\n",
+        // True duplicates MUST still fire: exact 1-line repeat (L680-L680 twice) + multi-line overlap (L590-L680 -> L600-L735)
+        r#"{"step_index":45,"type":"PLANNER_RESPONSE","created_at":"2026-12-22T12:00:30Z","tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"path\":\"/home/u/dev/aice/src/d.rs\",\"lines\":\"680-680\"}"}}]}"#, "\n",
+        r#"{"step_index":46,"type":"PLANNER_RESPONSE","created_at":"2026-12-22T12:00:35Z","tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"path\":\"/home/u/dev/aice/src/d.rs\",\"lines\":\"680-680\"}"}},{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"path\":\"/home/u/dev/aice/src/a.rs\",\"lines\":\"600-735\"}"}}]}"#, "\n"
+    );
+    fs::write(tr.join("prec_24h.jsonl"), tr_prec).unwrap();
+
+    let mut cache = CentralTelemetryCache::default();
+    let snap = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
+
+    // Perf check on filtered project stats
+    let t_start = std::time::Instant::now();
+    let stats_json = build_central_stats_json_filtered_ext(
+        &snap,
+        &StatsFilterExt {
+            hide_ephemeral: true,
+            project: Some("/home/u/dev/aice".into()),
+            version: None,
+            window_ms: None,
+            since_ms: None,
+        },
+    );
+    let elapsed_ms = t_start.elapsed().as_millis();
+    let sv = parse_json(&stats_json).expect("valid stats json");
+    assert_eq!(
+        sv.as_object()
+            .and_then(|o| o.get("globalGain"))
+            .and_then(JsonValue::as_object)
+            .and_then(|g| g.get("totalOperations"))
+            .and_then(JsonValue::as_u64),
+        Some(9_000)
+    );
+    let max_ms = if cfg!(debug_assertions) { 600 } else { 80 };
+    eprintln!("[step30_03_perf] 60k-row filtered project stats elapsed={}ms (limit={}ms)", elapsed_ms, max_ms);
+    assert!(
+        elapsed_ms < max_ms,
+        "filtered project stats took {elapsed_ms}ms (must be < {max_ms}ms)"
+    );
+
+    // Precision check on 24h detectors
+    let list = query_problems(&snap, &ProblemFilter { hide_ephemeral: false, ..Default::default() });
+    let spill = list.problems.iter().find(|p| p.category == "spill_recovery_turn").expect("genuine AICE spill at step 40 must fire");
+    assert_eq!(
+        spill.occurrences, 1,
+        "ONLY genuine AICE step 40 spill must fire (parallel python3 steps 20 & 30 MUST NOT!), got {}",
+        spill.occurrences
+    );
+    let dup = list.problems.iter().find(|p| p.category == "duplicate_file_read").expect("true duplicates must still fire");
+    assert_eq!(
+        dup.occurrences, 2,
+        "1-line boundary continuations (590-680->680-735, 25-70->70-85, 1-95->95-315) must NOT fire; ONLY 680-680 repeat & 600-735 overlap (2) must fire, got {}",
+        dup.occurrences
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

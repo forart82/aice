@@ -26,6 +26,7 @@ pub(crate) struct PendingInvocation {
     pub targets: Vec<String>,
     pub summary: String,
     pub input_tokens: usize,
+    pub expected_step_index: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -57,6 +58,7 @@ pub(crate) fn invocation_from_call(call: &TurnToolCall, input_tokens: usize) -> 
         targets: call.targets.clone(),
         summary: call.raw_summary.clone(),
         input_tokens,
+        expected_step_index: None,
     }
 }
 
@@ -77,7 +79,37 @@ pub(crate) fn invocation_from_shell(
         targets,
         summary: cmd.chars().take(160).collect(),
         input_tokens,
+        expected_step_index: None,
     }
+}
+
+pub(crate) fn pop_matching_invocation(
+    pending: &mut std::collections::VecDeque<(usize, PendingInvocation)>,
+    step_index: Option<u64>,
+) -> Option<(usize, PendingInvocation)> {
+    if let Some(si) = step_index
+        && let Some(pos) = pending.iter().position(|(_, inv)| inv.expected_step_index == Some(si))
+    {
+        return pending.remove(pos);
+    }
+    pending.pop_front()
+}
+
+pub(crate) fn extract_spill_step_index(s: &str) -> Option<u64> {
+    let norm = s.replace('\\', "/").to_ascii_lowercase();
+    let mut rest = norm.as_str();
+    while let Some(idx) = rest.find("steps/") {
+        let after = &rest[idx + "steps/".len()..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0
+            && after[digits..].starts_with("/output.txt")
+            && let Ok(n) = after[..digits].parse::<u64>()
+        {
+            return Some(n);
+        }
+        rest = after;
+    }
+    None
 }
 
 pub(crate) fn is_intentional_outside_read(path: &str) -> bool {
@@ -105,7 +137,11 @@ pub(crate) fn targets_match(a: &str, b: &str) -> bool {
 
 pub(crate) fn ranges_disjoint(r1: Option<(usize, usize)>, r2: Option<(usize, usize)>) -> bool {
     match (r1, r2) {
-        (Some((a1, b1)), Some((a2, b2))) => b1 < a2 || b2 < a1,
+        (Some((a1, b1)), Some((a2, b2))) => {
+            b1 < a2
+                || b2 < a1
+                || ((a1, b1) != (a2, b2) && ((b1 == a2 && a1 < b2) || (b2 == a1 && a2 < b1)))
+        }
         _ => false,
     }
 }

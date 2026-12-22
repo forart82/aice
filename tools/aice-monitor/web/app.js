@@ -141,6 +141,7 @@
     bulkTargetVersion: "",
     bulkEligibleCount: 0,
     bulkSkippedActiveCount: 0,
+    bulkSkippedSharedCount: 0,
     bulkTargetRolloutMs: null,
     lastProblemsData: null,
     problemsDirty: false,
@@ -1170,12 +1171,14 @@
     let targetVer = state.serverVersion || state.availableVersions[0] || "";
     let eligible = 0;
     let skipped = 0;
+    let skippedShared = 0;
     let rolloutMs = null;
 
     if (preview && typeof preview === "object") {
       targetVer = String(preview.targetVersion || targetVer).trim().replace(/^v/i, "");
       eligible = asNumber(preview.eligibleCount, 0);
       skipped = asNumber(preview.skippedActiveCount, 0);
+      skippedShared = asNumber(preview.skippedSharedCrossProjectCount, 0);
       rolloutMs = preview.targetRolloutMs ? asNumber(preview.targetRolloutMs, 0) : null;
     } else if (targetVer) {
       const problems = state.lastProblemsData && Array.isArray(state.lastProblemsData.problems)
@@ -1200,13 +1203,17 @@
     state.bulkTargetVersion = targetVer;
     state.bulkEligibleCount = eligible;
     state.bulkSkippedActiveCount = skipped;
+    state.bulkSkippedSharedCount = skippedShared;
     state.bulkTargetRolloutMs = rolloutMs;
     if (targetVer && eligible > 0) {
       const scopeHint = state.filters.project || state.filters.window !== "all"
         ? ` in ${state.filters.project ? projectShortName(state.filters.project) : "all projects"} (${formatWindowScope(state.filters.window)})`
         : "";
+      const sharedHint = skippedShared > 0
+        ? `, ${fmtInt(skippedShared)} shared cross-project skipped`
+        : "";
       els.btnBulkSolve.textContent = `Archive Pre-v${targetVer} History (${fmtInt(eligible)})`;
-      els.btnBulkSolve.title = `Mark ${fmtInt(eligible)} open historical problem(s) prior to v${targetVer}${scopeHint} as solved (${fmtInt(skipped)} active kept open; auto-reopens on recurrence)`;
+      els.btnBulkSolve.title = `Mark ${fmtInt(eligible)} open historical problem(s) prior to v${targetVer}${scopeHint} as solved (${fmtInt(skipped)} active kept open${sharedHint}; auto-reopens on recurrence)`;
       els.btnBulkSolve.classList.remove("is-hidden");
     } else {
       els.btnBulkSolve.classList.add("is-hidden");
@@ -2071,10 +2078,15 @@
     const ephScope = hideEph ? "excluding temp/ephemeral" : "including temp/ephemeral";
     const scopeLine = `Scope: ${projScope} · ${winScope} · ${ephScope}.`;
     const matchesPreview = targetVer === state.bulkTargetVersion && hideEph === state.filters.hide_ephemeral;
+    const sharedNote = state.filters.project
+      ? (matchesPreview && state.bulkSkippedSharedCount > 0
+          ? ` ${fmtInt(state.bulkSkippedSharedCount)} shared cross-project fingerprint(s) also seen in other projects are skipped to prevent cross-project wipeout.`
+          : " Only fingerprints exclusive to this project are archived; shared cross-project fingerprints are skipped.")
+      : "";
     if (matchesPreview) {
-      els.bulkSolveSummary.textContent = `${scopeLine} Exactly ${fmtInt(state.bulkEligibleCount)} open historical problem(s) prior to v${targetVer} will be archived as solved (${fmtInt(state.bulkSkippedActiveCount)} active v${targetVer}+ / post-rollout kept open). Any archived problem auto-reopens as REGRESSED if it recurs.`;
+      els.bulkSolveSummary.textContent = `${scopeLine} Exactly ${fmtInt(state.bulkEligibleCount)} open historical problem(s) prior to v${targetVer} will be archived as solved (${fmtInt(state.bulkSkippedActiveCount)} active v${targetVer}+ / post-rollout kept open).${sharedNote} Any archived problem auto-reopens as REGRESSED if it recurs.`;
     } else {
-      els.bulkSolveSummary.textContent = `${scopeLine} All open historical problems strictly prior to v${targetVer} in this scope will be archived as solved (active v${targetVer}+ & post-rollout live issues stay open, and recurrences auto-reopen as REGRESSED).`;
+      els.bulkSolveSummary.textContent = `${scopeLine} All open historical problems strictly prior to v${targetVer} in this scope will be archived as solved (active v${targetVer}+ & post-rollout live issues stay open, and recurrences auto-reopen as REGRESSED).${sharedNote}`;
     }
   }
 
@@ -2119,8 +2131,10 @@
       closeBulkSolveModal();
       const solved = asNumber(res.solvedCount, 0);
       const skipped = asNumber(res.skippedActiveCount, 0);
+      const skippedShared = asNumber(res.skippedSharedCrossProjectCount, 0);
+      const sharedToast = skippedShared > 0 ? `, ${fmtInt(skippedShared)} shared cross-project skipped` : "";
       toast(
-        `Archived ${fmtInt(solved)} pre-v${beforeVersion} problem${solved === 1 ? "" : "s"} (${fmtInt(skipped)} active kept open).`,
+        `Archived ${fmtInt(solved)} pre-v${beforeVersion} problem${solved === 1 ? "" : "s"} (${fmtInt(skipped)} active kept open${sharedToast}).`,
         "success"
       );
       state.statsLoaded = false;
@@ -2236,7 +2250,7 @@
     });
   }
 
-  function renderByCommandTable(rows) {
+  function renderByCommandTable(rows, totalOperations) {
     clear(els.statsByCommandTbody);
     const list = Array.isArray(rows) ? rows.filter((r) => asNumber(r && r.calls, 0) > 0) : [];
     if (list.length === 0) {
@@ -2298,7 +2312,12 @@
     totalRow.appendChild(el("td", `num${totDelta > 0 ? " is-pos" : totDelta < 0 ? " is-neg" : ""}`, fmtSignedTokens(totDelta)));
     totalRow.appendChild(el("td", `num${totDeltaPct > 0 ? " is-pos" : totDeltaPct < 0 ? " is-neg" : ""}`, fmtPct(totDeltaPct)));
     els.statsByCommandTbody.appendChild(totalRow);
-    els.statsByCommandMeta.textContent = `${fmtInt(totCalls)} total calls · SUM(commands) = ${fmtTokens(totNative)} native − ${fmtTokens(totAice)} AICE = ${fmtSignedTokens(totDelta)}`;
+    const baseOps = asNumber(totalOperations, NaN);
+    const unmatchedErrs = Number.isFinite(baseOps) && totCalls > baseOps ? totCalls - baseOps : 0;
+    const callsSummary = unmatchedErrs > 0
+      ? `${fmtInt(totCalls)} total calls (includes +${fmtInt(unmatchedErrs)} unmatched error rows)`
+      : `${fmtInt(totCalls)} total calls`;
+    els.statsByCommandMeta.textContent = `${callsSummary} · SUM(commands) = ${fmtTokens(totNative)} native − ${fmtTokens(totAice)} AICE = ${fmtSignedTokens(totDelta)}`;
   }
 
   function renderRoutingCard(routing) {
@@ -2687,7 +2706,7 @@
     }
 
     renderHonestDistribution(data, gain);
-    renderByCommandTable(gain.byCommand);
+    renderByCommandTable(gain.byCommand, totalOps);
     renderRoutingCard(routing);
 
     // Categories

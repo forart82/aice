@@ -110,6 +110,53 @@ impl ExplicitPathMatcher {
         canonical_root_matches(project_root, &self.cand_norm, memo)
             || canonical_root_matches(project_root, &self.cand_root, memo)
     }
+
+    pub(crate) fn matches_cached(&self, project_root: &str, hit_memo: &mut HashMap<String, bool>) -> bool {
+        if let Some(&hit) = hit_memo.get(project_root) {
+            return hit;
+        }
+        let mut local: HashMap<&str, String> = HashMap::new();
+        let hit = self.matches(project_root, &mut local);
+        hit_memo.insert(project_root.to_string(), hit);
+        hit
+    }
+}
+
+/// Request-scoped memoized project matcher eliminating repeated `canonicalize` / `find_project_root`
+/// syscalls across tens of thousands of telemetry rows.
+pub(crate) struct ProjectFilterMatcher<'a> {
+    trimmed: &'a str,
+    explicit: Option<ExplicitPathMatcher>,
+    disambig: Option<String>,
+    hit_memo: HashMap<String, bool>,
+}
+
+impl<'a> ProjectFilterMatcher<'a> {
+    pub(crate) fn new(filter: &'a str, cwd: &Path, disambig: Option<String>) -> Self {
+        let trimmed = filter.trim();
+        let explicit = (!trimmed.is_empty() && is_explicit_project_path_query(trimmed))
+            .then(|| ExplicitPathMatcher::new(trimmed, cwd));
+        Self { trimmed, explicit, disambig, hit_memo: HashMap::new() }
+    }
+
+    pub(crate) fn matches(&mut self, project_root: &str, project_name: &str) -> bool {
+        if self.trimmed.is_empty() {
+            return true;
+        }
+        if let Some(ref em) = self.explicit {
+            return em.matches_cached(project_root, &mut self.hit_memo);
+        }
+        if let Some(ref target_canon) = self.disambig {
+            if let Some(&hit) = self.hit_memo.get(project_root) {
+                return hit;
+            }
+            let ev_canon = canonical_root_str(project_root);
+            let hit = !ev_canon.is_empty() && ev_canon == *target_canon;
+            self.hit_memo.insert(project_root.to_string(), hit);
+            return hit;
+        }
+        matches_bare_name(project_root, project_name, self.trimmed)
+    }
 }
 
 pub(crate) fn matches_explicit_path_filter(

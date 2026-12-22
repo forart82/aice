@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -6,8 +6,9 @@ use aice_governance::escape_json_str;
 
 use crate::env::{is_ephemeral_path, is_explicit_project_path_query};
 use crate::error_log::TelemetryErrorEvent;
+use crate::gain_buckets::build_single_project_report_fast;
 use crate::gain_json::{gain_report_to_json_with_problems, write_routing_stats};
-use crate::gain_report::{FullGainReport, GainQuery, build_gain_report_from_slices};
+use crate::gain_report::{FullGainReport, GainQuery, build_gain_report_from_refs};
 use crate::problems::{CentralTelemetrySnapshot, available_versions};
 use crate::problems_filter_ext::{StatsFilter, version_matches};
 use crate::problems_json::{
@@ -15,7 +16,7 @@ use crate::problems_json::{
 };
 use crate::problems_projects::list_projects_filtered;
 use crate::problems_query::query_problems_without_projects;
-use crate::problems_scope::{ProblemQueryOptions, StatsFilterExt, build_legacy_mix_warning};
+use crate::problems_scope::{ProblemQueryOptions, StatsFilterExt, build_legacy_mix_warning_counts};
 use crate::problems_types::{CategoryCount, ProblemFilter, ProblemKind};
 use crate::project_filter::{ExplicitPathMatcher, matches_bare_name};
 use crate::project_rollup::canonical_repo_root;
@@ -57,51 +58,75 @@ pub fn build_gain_report_filtered_ext(
             (*snapshot.gain_report_all()).clone()
         };
     }
-    let filtered_gains: Vec<TelemetryEvent> = snapshot
+    // Fast path: project-only explicit non-ephemeral filter reuses precomputed ProjectGainSummary!
+    if ver_f.is_none() && filter.window_ms.is_none() && filter.since_ms.is_none() && filter.hide_ephemeral
+        && let Some(pf) = proj_opt
+        && is_explicit_project_path_query(pf)
+        && !is_ephemeral_path(Path::new(pf))
+    {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let em = ExplicitPathMatcher::new(pf, &cwd);
+        let mut cm: HashMap<&str, String> = HashMap::new();
+        let hits: Vec<_> = snapshot.gain_report_clean.projects.iter().filter(|p| em.matches(&p.project_root, &mut cm)).collect();
+        if hits.len() == 1 {
+            let known: BTreeSet<String> = snapshot.gain_report_clean.projects.iter().map(|p| p.project_root.clone()).collect();
+            return build_single_project_report_fast(snapshot.telemetry_dir.join("gains.jsonl"), hits[0], &snapshot.gains_events, &known);
+        }
+    }
+    let eff_hide_eph = filter.hide_ephemeral
+        && proj_opt.is_none_or(|pf| is_explicit_project_path_query(pf) && !is_ephemeral_path(Path::new(pf)));
+    let mut ephem_memo: HashMap<String, bool> = HashMap::new();
+    let mut is_eph = |r: &str| -> bool {
+        if !eff_hide_eph || r.is_empty() { return false; }
+        if let Some(&v) = ephem_memo.get(r) { return v; }
+        let v = is_ephemeral_path(Path::new(r));
+        ephem_memo.insert(r.to_string(), v);
+        v
+    };
+    let filtered_gains: Vec<&TelemetryEvent> = snapshot
         .gains_events
         .iter()
         .filter(|e| {
-            !(filter.hide_ephemeral && proj_opt.is_none() && !e.project_root.is_empty() && is_ephemeral_path(Path::new(&e.project_root)))
+            !is_eph(&e.project_root)
                 && passes_time_filter(e.timestamp_ms, snapshot.now_ms, filter.window_ms, filter.since_ms)
                 && ver_f.is_none_or(|v| version_matches(e.aice_version.as_deref(), v))
         })
-        .cloned()
         .collect();
-    let filtered_errs: Vec<TelemetryErrorEvent> = snapshot
+    let filtered_errs: Vec<&TelemetryErrorEvent> = snapshot
         .errors_events
         .iter()
         .filter(|e| {
-            !(filter.hide_ephemeral && proj_opt.is_none() && !e.project_root.is_empty() && is_ephemeral_path(Path::new(&e.project_root)))
+            !is_eph(&e.project_root)
                 && passes_time_filter(e.timestamp_ms, snapshot.now_ms, filter.window_ms, filter.since_ms)
                 && ver_f.is_none_or(|v| version_matches(e.aice_version.as_deref(), v))
         })
-        .cloned()
         .collect();
-    let filtered_routing: Vec<RoutingEvent> = snapshot
+    let filtered_routing: Vec<&RoutingEvent> = snapshot
         .routing_events
         .iter()
         .enumerate()
         .filter(|(idx, r)| {
             let rv = snapshot.routing_versions.get(*idx).and_then(|v| v.as_deref());
-            !(filter.hide_ephemeral && proj_opt.is_none() && !r.project_root.is_empty() && is_ephemeral_path(Path::new(&r.project_root)))
+            !is_eph(&r.project_root)
                 && passes_time_filter(r.timestamp_ms, snapshot.now_ms, filter.window_ms, filter.since_ms)
                 && ver_f.is_none_or(|v| version_matches(rv, v))
         })
-        .map(|(_, r)| r.clone())
+        .map(|(_, r)| r)
         .collect();
 
     let gains_path = snapshot.telemetry_dir.join("gains.jsonl");
-    build_gain_report_from_slices(
+    build_gain_report_from_refs(
         gains_path.clone(),
         &GainQuery {
             project: proj_opt.map(str::to_string),
             unique: false,
             telemetry_path: Some(gains_path),
-            drop_ephemeral: filter.hide_ephemeral && proj_opt.is_none(),
+            drop_ephemeral: eff_hide_eph,
         },
         &filtered_gains,
         &filtered_errs,
         &filtered_routing,
+        false,
     )
 }
 
@@ -165,29 +190,39 @@ pub fn build_central_stats_json_filtered_ext(
     };
 
     // Detect mixing of legacy pre-v0.9.60 unversioned rows with v0.9.60+ rows in active scope.
+    let eff_hide_eph = filter.hide_ephemeral
+        && proj_opt.is_none_or(|pf| is_explicit_project_path_query(pf) && !is_ephemeral_path(Path::new(pf)));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let explicit_matcher = proj_opt.filter(|pf| is_explicit_project_path_query(pf)).map(|pf| ExplicitPathMatcher::new(pf, &cwd));
+    let mut ephem_memo: HashMap<&str, bool> = HashMap::new();
     let mut repo_memo: HashMap<String, String> = HashMap::new();
     let mut canon_memo: HashMap<&str, String> = HashMap::new();
-    let mut scoped_gains_for_mix: Vec<TelemetryEvent> = Vec::new();
+    let mut hit_memo: HashMap<&str, bool> = HashMap::new();
+    let pf_canon = proj_opt.map(|pf| canonical_repo_root(pf, None, &mut repo_memo));
+    let (mut legacy_rows, mut modern_rows) = (0usize, 0usize);
     for e in snapshot.gains_events.iter() {
-        if filter.hide_ephemeral && proj_opt.is_none() && !e.project_root.is_empty() && is_ephemeral_path(Path::new(&e.project_root)) {
+        if eff_hide_eph && !e.project_root.is_empty()
+            && *ephem_memo.entry(e.project_root.as_str()).or_insert_with(|| is_ephemeral_path(Path::new(&e.project_root)))
+        {
             continue;
         }
         if !passes_time_filter(e.timestamp_ms, snapshot.now_ms, filter.window_ms, filter.since_ms) { continue; }
         if let Some(vf) = ver_opt && !version_matches(e.aice_version.as_deref(), vf) { continue; }
         if let Some(pf) = proj_opt {
-            let cr = canonical_repo_root(&e.project_root, None, &mut repo_memo);
             let hit = if let Some(ref em) = explicit_matcher {
-                em.matches(&e.project_root, &mut canon_memo) || cr == canonical_repo_root(pf, None, &mut repo_memo)
+                *hit_memo.entry(e.project_root.as_str()).or_insert_with(|| {
+                    em.matches(&e.project_root, &mut canon_memo)
+                        || pf_canon.as_deref() == Some(canonical_repo_root(&e.project_root, None, &mut repo_memo).as_str())
+                })
             } else {
+                let cr = canonical_repo_root(&e.project_root, None, &mut repo_memo);
                 matches_bare_name(&cr, &e.project_name, pf)
             };
             if !hit { continue; }
         }
-        scoped_gains_for_mix.push(e.clone());
+        if e.aice_version.as_deref().is_none_or(|v| v.trim().is_empty()) { legacy_rows += 1; } else { modern_rows += 1; }
     }
-    let (legacy_rows, modern_rows, legacy_mix_warn) = build_legacy_mix_warning(&scoped_gains_for_mix);
+    let legacy_mix_warn = build_legacy_mix_warning_counts(legacy_rows, modern_rows);
 
     let top_problems: Vec<_> = list.problems.iter().take(5).cloned().collect();
     let mut out = String::from("{\"globalGain\":");
@@ -218,16 +253,21 @@ pub fn build_central_stats_json_filtered_ext(
     let mut an_written = 0usize;
     for a in snapshot.anomalies.iter() {
         if an_written >= 20 { break; }
-        if filter.hide_ephemeral && proj_opt.is_none() && !a.project_root.is_empty() && is_ephemeral_path(Path::new(&a.project_root)) {
+        if eff_hide_eph && !a.project_root.is_empty()
+            && *ephem_memo.entry(a.project_root.as_str()).or_insert_with(|| is_ephemeral_path(Path::new(&a.project_root)))
+        {
             continue;
         }
         if !passes_time_filter(a.timestamp_ms, snapshot.now_ms, filter.window_ms, filter.since_ms) { continue; }
         if let Some(vf) = ver_opt && !version_matches(a.aice_version.as_deref(), vf) { continue; }
         if let Some(pf) = proj_opt {
-            let cr = canonical_repo_root(&a.project_root, None, &mut repo_memo);
             let hit = if let Some(ref em) = explicit_matcher {
-                em.matches(&a.project_root, &mut canon_memo) || cr == canonical_repo_root(pf, None, &mut repo_memo)
+                *hit_memo.entry(a.project_root.as_str()).or_insert_with(|| {
+                    em.matches(&a.project_root, &mut canon_memo)
+                        || pf_canon.as_deref() == Some(canonical_repo_root(&a.project_root, None, &mut repo_memo).as_str())
+                })
             } else {
+                let cr = canonical_repo_root(&a.project_root, None, &mut repo_memo);
                 matches_bare_name(&cr, "", pf)
             };
             if !hit { continue; }

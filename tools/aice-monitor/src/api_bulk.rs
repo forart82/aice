@@ -90,8 +90,8 @@ pub fn format_bulk_solve_json(before_version: &str, res: &BulkSolveResult) -> St
     let mut out = String::from("{\"ok\":true,\"beforeVersion\":");
     escape_json_str(before_version, &mut out);
     out.push_str(&format!(
-        ",\"solvedCount\":{},\"skippedActiveCount\":{},\"solvedIds\":[",
-        res.solved_count, res.skipped_active_count
+        ",\"solvedCount\":{},\"skippedActiveCount\":{},\"skippedSharedCrossProjectCount\":{},\"solvedIds\":[",
+        res.solved_count, res.skipped_active_count, res.skipped_shared_cross_project_count
     ));
     for (i, id) in res.solved_ids.iter().enumerate() {
         if i > 0 {

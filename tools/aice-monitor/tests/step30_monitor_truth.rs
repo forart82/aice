@@ -580,3 +580,144 @@ fn unified_outlier_skewed_verdict_routing_split_and_ui_static_truth_contract() {
         );
     }
 }
+
+#[test]
+fn scoped_bulk_solve_global_guard_zero_cross_project_wipeout_and_ui_clarity() {
+    let cur_ver = env!("CARGO_PKG_VERSION");
+    let now = now_ms();
+    let t_old = now.saturating_sub(15 * 86_400_000);
+    let t_v61 = now.saturating_sub(8 * 86_400_000);
+    let t_v62 = now.saturating_sub(2 * 86_400_000);
+    let t_cur = now.saturating_sub(3_600_000);
+
+    // Proof #1: Shared fingerprint (Hunk search block not found) has old v0.9.60 in /repo/ada + live cur_ver in /repo/aice
+    // Proof #3: Shared historical fingerprint (Path not found) has v0.9.60 in BOTH /repo/aice & /repo/ada
+    // Exclusive historical fingerprints: Unsupported language ONLY in /repo/aice, Invalid line range ONLY in /repo/ada
+    let errors = format!(
+        concat!(
+            "{{\"timestamp\":{old},\"projectRoot\":\"/repo/ada\",\"projectName\":\"ada\",\"filePath\":\"src/o1.rs\",\"operation\":\"splice\",\"surface\":\"mcp\",\"agent\":\"agy\",\"aiceVersion\":\"0.9.60\",\"errorMessage\":\"Hunk search block not found in o1.rs\",\"wastedInputTokens\":100}}\n",
+            "{{\"timestamp\":{cur_t},\"projectRoot\":\"/repo/aice\",\"projectName\":\"aice\",\"filePath\":\"src/c1.rs\",\"operation\":\"splice\",\"surface\":\"mcp\",\"agent\":\"agy\",\"aiceVersion\":\"{cur}\",\"errorMessage\":\"Hunk search block not found in c1.rs\",\"wastedInputTokens\":100}}\n",
+            "{{\"timestamp\":{old},\"projectRoot\":\"/repo/ada\",\"projectName\":\"ada\",\"filePath\":\"src/m1.rs\",\"operation\":\"read\",\"surface\":\"cli\",\"agent\":\"agy\",\"aiceVersion\":\"0.9.60\",\"errorMessage\":\"Path not found: src/m1.rs\",\"wastedInputTokens\":50}}\n",
+            "{{\"timestamp\":{old},\"projectRoot\":\"/repo/aice\",\"projectName\":\"aice\",\"filePath\":\"src/m2.rs\",\"operation\":\"read\",\"surface\":\"cli\",\"agent\":\"agy\",\"aiceVersion\":\"0.9.60\",\"errorMessage\":\"Path not found: src/m2.rs\",\"wastedInputTokens\":50}}\n",
+            "{{\"timestamp\":{old},\"projectRoot\":\"/repo/aice\",\"projectName\":\"aice\",\"filePath\":\"src/e.dat\",\"operation\":\"read\",\"surface\":\"cli\",\"agent\":\"agy\",\"aiceVersion\":\"0.9.60\",\"errorMessage\":\"Unsupported language for src/e.dat\",\"wastedInputTokens\":0}}\n",
+            "{{\"timestamp\":{old},\"projectRoot\":\"/repo/ada\",\"projectName\":\"ada\",\"filePath\":\"src/r.rs\",\"operation\":\"read\",\"surface\":\"mcp\",\"agent\":\"agy\",\"aiceVersion\":\"0.9.60\",\"errorMessage\":\"Invalid line range L99-L10\",\"wastedInputTokens\":0}}\n"
+        ),
+        old = t_old,
+        cur_t = t_cur,
+        cur = cur_ver,
+    );
+    let gains = format!(
+        concat!(
+            "{{\"t\":{v61},\"r\":\"/repo/ada\",\"p\":\"ada\",\"f\":\"src/a.rs\",\"l\":\"rust\",\"o\":\"read\",\"nc\":4000,\"ac\":1000,\"n1\":1000,\"a1\":250,\"rn\":1000,\"n2\":1000,\"a2\":250,\"s\":\"mcp\",\"v\":\"0.9.61\",\"h\":\"g1\"}}\n",
+            "{{\"t\":{v62},\"r\":\"/repo/aice\",\"p\":\"aice\",\"f\":\"src/b.rs\",\"l\":\"rust\",\"o\":\"read\",\"nc\":4000,\"ac\":1000,\"n1\":1000,\"a1\":250,\"rn\":1000,\"n2\":1000,\"a2\":250,\"s\":\"mcp\",\"v\":\"0.9.62\",\"h\":\"g2\"}}\n",
+            "{{\"t\":{cur_t},\"r\":\"/repo/aice\",\"p\":\"aice\",\"f\":\"src/c.rs\",\"l\":\"rust\",\"o\":\"read\",\"nc\":4000,\"ac\":1000,\"n1\":1000,\"a1\":250,\"rn\":1000,\"n2\":1000,\"a2\":250,\"s\":\"mcp\",\"v\":\"{cur}\",\"h\":\"g3\"}}\n"
+        ),
+        v61 = t_v61,
+        v62 = t_v62,
+        cur_t = t_cur,
+        cur = cur_ver,
+    );
+
+    let srv = Step30Server::start(&errors, &gains, "");
+    // Proof #2: Write transcripts for /repo/ada (v0.9.61) & /repo/aice (v0.9.62) sharing cli_command_timeout_bg
+    let mk_tr = |proj: &str, base_ts: u64| {
+        format!(
+            concat!(
+                r#"{{"step_index":0,"type":"USER_INPUT","timestamp":{t0},"content":"Active Workspaces:\n- {proj}"}}"#, "\n",
+                r#"{{"step_index":1,"type":"PLANNER_RESPONSE","timestamp":{t1},"tool_calls":[{{"name":"run_command","args":{{"CommandLine":"\"aice read {proj}/src/big.rs\""}}}}]}}"#, "\n",
+                r#"{{"step_index":2,"type":"GENERIC","status":"RUNNING","timestamp":{t2},"content":"Tool is running as a background task\nTask Description: aice read {proj}/src/big.rs"}}"#, "\n",
+                r#"{{"step_index":3,"type":"PLANNER_RESPONSE","timestamp":{t3},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"{proj}/src/ok.rs\"}}"}}}}]}}"#, "\n"
+            ),
+            proj = proj,
+            t0 = base_ts,
+            t1 = base_ts + 1_000,
+            t2 = base_ts + 2_000,
+            t3 = base_ts + 3_000,
+        )
+    };
+    fs::write(srv.dir.join("transcripts").join("ada_v61.jsonl"), mk_tr("/repo/ada", t_v61 + 5_000)).unwrap();
+    fs::write(srv.dir.join("transcripts").join("aice_v62.jsonl"), mk_tr("/repo/aice", t_v62 + 5_000)).unwrap();
+
+    let origin = format!("http://{}", srv.addr);
+
+    // 1. Preview for project=/repo/ada: ONLY 1 exclusive problem (Invalid line range) is eligible!
+    // Shared active (Hunk mismatch on cur_ver) -> skippedActiveCount == 1;
+    // Shared historical (Path not found + cli_command_timeout_bg) -> skippedSharedCrossProjectCount == 2!
+    let (c, _, ada_prev_body) = srv.request("GET", "/api/problems?project=%2Frepo%2Fada", &[], "");
+    assert_eq!(c, 200);
+    let ada_prev = parse_json(&ada_prev_body)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .get("bulkSolvePreview")
+        .and_then(JsonValue::as_object)
+        .cloned()
+        .expect("bulkSolvePreview");
+    assert_eq!(ada_prev.get("eligibleCount").and_then(JsonValue::as_u64), Some(1), "ada preview must exclude active + shared: {ada_prev_body}");
+    assert_eq!(ada_prev.get("skippedActiveCount").and_then(JsonValue::as_u64), Some(1), "ada preview must globally guard active aice@cur_ver: {ada_prev_body}");
+    assert_eq!(ada_prev.get("skippedSharedCrossProjectCount").and_then(JsonValue::as_u64), Some(2), "ada preview must count shared cross-project skips: {ada_prev_body}");
+
+    // 2. Proof #2 via HTTP: POST bulk-solve before 0.9.62 on /repo/ada MUST NOT archive aice@v0.9.62 or aice@cur_ver!
+    let (bc1, _, b1_body) = srv.request(
+        "POST",
+        "/api/problems/bulk-solve",
+        &[("Origin", origin.as_str())],
+        r#"{"beforeVersion":"0.9.62","hideEphemeral":true,"project":"/repo/ada","window":"all"}"#,
+    );
+    assert_eq!(bc1, 200, "ada bulk-solve failed: {b1_body}");
+    let b1 = parse_json(&b1_body).unwrap();
+    let b1o = b1.as_object().unwrap();
+    assert_eq!(b1o.get("solvedCount").and_then(JsonValue::as_u64), Some(1), "only ada-exclusive problem solved: {b1_body}");
+    assert_eq!(b1o.get("skippedActiveCount").and_then(JsonValue::as_u64), Some(2), "both cur_ver & 0.9.62 active in aice skipped: {b1_body}");
+    assert_eq!(b1o.get("skippedSharedCrossProjectCount").and_then(JsonValue::as_u64), Some(1), "shared v0.9.60 Path not found skipped: {b1_body}");
+
+    // Verify aice@cur_ver == 1, aice@0.9.62 == 1, aice(All) == 4 (100% untouched!)
+    let count_http = |qs: &str| -> usize {
+        let (_, _, b) = srv.request("GET", &format!("/api/problems?{qs}"), &[], "");
+        parse_json(&b)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get("problems")
+            .and_then(JsonValue::as_array)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count_http(&format!("project=%2Frepo%2Faice&version={cur_ver}&status=open")), 1, "Proof #1: aice@cur_ver MUST remain 1!");
+    assert_eq!(count_http("project=%2Frepo%2Faice&version=0.9.62&status=open"), 1, "Proof #2: aice@0.9.62 MUST remain 1!");
+    assert_eq!(count_http("project=%2Frepo%2Faice&status=open"), 4, "Proof #1/#2/#3: aice(All) open MUST remain 4!");
+
+    // 3. Proof #3 via HTTP: Preview & POST bulk-solve before cur_ver on /repo/aice MUST archive ONLY aice's 1 exclusive problem,
+    // keeping /repo/ada's remaining 3 open problems 100% untouched!
+    let ada_open_before = count_http("project=%2Frepo%2Fada&status=open");
+    assert_eq!(ada_open_before, 3);
+    let (_, _, aice_prev_body) = srv.request("GET", "/api/problems?project=%2Frepo%2Faice", &[], "");
+    let aice_prev = parse_json(&aice_prev_body)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .get("bulkSolvePreview")
+        .and_then(JsonValue::as_object)
+        .cloned()
+        .unwrap();
+    let prev_n = aice_prev.get("eligibleCount").and_then(JsonValue::as_u64).unwrap();
+    assert_eq!(prev_n, 1, "aice preview must match 1 exclusive problem: {aice_prev_body}");
+    assert_eq!(aice_prev.get("skippedSharedCrossProjectCount").and_then(JsonValue::as_u64), Some(2));
+
+    let (bc2, _, b2_body) = srv.request(
+        "POST",
+        "/api/problems/bulk-solve",
+        &[("Origin", origin.as_str())],
+        &format!("{{\"beforeVersion\":\"{cur_ver}\",\"hideEphemeral\":true,\"project\":\"/repo/aice\",\"window\":\"all\"}}"),
+    );
+    assert_eq!(bc2, 200);
+    let b2 = parse_json(&b2_body).unwrap();
+    let b2o = b2.as_object().unwrap();
+    assert_eq!(b2o.get("solvedCount").and_then(JsonValue::as_u64), Some(prev_n), "preview N MUST equal solvedCount 1:1!");
+    assert_eq!(count_http("project=%2Frepo%2Fada&status=open"), ada_open_before, "Proof #3: ada MUST NOT lose any open problem!");
+
+    // 4. UI static contracts for cross-project modal disclosure + byCommand unmatched error note
+    let (_, _, js) = srv.request("GET", "/app.js", &[], "");
+    assert!(js.contains("skippedSharedCrossProjectCount"), "app.js must read skippedSharedCrossProjectCount");
+    assert!(js.contains("unmatched error rows"), "app.js must explain byCommand unmatched error rows");
+}
