@@ -2,7 +2,7 @@ use aice_find_engine::{FindWalkOpts, WalkOutput, rank_candidates, walk_governed_
 use aice_governance::{FindOp, Governed, OutputSurface, PipelineRequest, ReadOp, authorize};
 
 use crate::BatchReadPack;
-use crate::budget::{effective_token_budget, resolve_discovery_byte_cap};
+use crate::budget::{count_cl100k_exact, effective_token_budget, resolve_discovery_byte_cap};
 use crate::discovery_format::{
     DiscoveryEntry, DiscoveryFmtOpts, build_fd_baseline, format_discovery_json,
     format_discovery_text_with_opts,
@@ -86,79 +86,44 @@ fn strip_target_prefix<'a>(rel_path: &'a str, targets: &[String]) -> Option<&'a 
 }
 
 fn filter_entries_by_query(
-    entries: &[DiscoveryEntry],
-    raw_q: &str,
-    explicit_targets: &[String],
+    entries: &[DiscoveryEntry], raw_q: &str, explicit_targets: &[String],
 ) -> Vec<DiscoveryEntry> {
-    if raw_q.starts_with('/')
-        && raw_q.len() >= 2
-        && let Ok(rx) = compile_slash_regex(raw_q)
-    {
-        return entries
-            .iter()
-            .filter(|e| rx.is_match(&e.rel_path))
-            .cloned()
-            .collect();
+    if raw_q.starts_with('/') && raw_q.len() >= 2 && let Ok(rx) = compile_slash_regex(raw_q) {
+        return entries.iter().filter(|e| rx.is_match(&e.rel_path)).cloned().collect();
     }
-
     let clean_q = strip_leading_dot_slashes(raw_q);
     let q_str = clean_q.as_str();
-    let is_glob = q_str.contains('*') || q_str.contains('?') || q_str.contains('[');
-    if is_glob {
+    if q_str.contains('*') || q_str.contains('?') || q_str.contains('[') {
         let has_slash = q_str.contains('/');
-        let mut matched: Vec<DiscoveryEntry> = entries
-            .iter()
-            .filter(|e| {
-                if has_slash {
-                    glob_matches(q_str, &e.rel_path)
-                        || strip_target_prefix(&e.rel_path, explicit_targets)
-                            .is_some_and(|sub| glob_matches(q_str, sub))
-                } else {
-                    let base = e.rel_path.rsplit('/').next().unwrap_or(&e.rel_path);
-                    glob_matches(q_str, base) || glob_matches(q_str, &e.rel_path)
-                }
-            })
-            .cloned()
-            .collect();
+        let mut matched: Vec<DiscoveryEntry> = entries.iter().filter(|e| {
+            if has_slash {
+                glob_matches(q_str, &e.rel_path)
+                    || strip_target_prefix(&e.rel_path, explicit_targets).is_some_and(|sub| glob_matches(q_str, sub))
+            } else {
+                let base = e.rel_path.rsplit('/').next().unwrap_or(&e.rel_path);
+                glob_matches(q_str, base) || glob_matches(q_str, &e.rel_path)
+            }
+        }).cloned().collect();
         matched.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         return matched;
     }
-
     let q_low = q_str.to_ascii_lowercase();
     let mut sub: Vec<DiscoveryEntry> = entries
-        .iter()
-        .filter(|e| e.rel_path.to_ascii_lowercase().contains(&q_low))
-        .cloned()
-        .collect();
+        .iter().filter(|e| e.rel_path.to_ascii_lowercase().contains(&q_low)).cloned().collect();
     if !sub.is_empty() {
         sub.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         return sub;
     }
-
     let paths: Vec<String> = entries.iter().map(|e| e.rel_path.clone()).collect();
-    let ranked = rank_candidates(q_str, &paths);
-    let mut out = Vec::new();
-    for m in ranked {
-        if m.score >= 0.35
-            && let Some(e) = entries.iter().find(|e| e.rel_path == m.target)
-        {
-            out.push(e.clone());
-        }
-    }
-    out
+    rank_candidates(q_str, &paths).into_iter().filter(|m| m.score >= 0.35)
+        .filter_map(|m| entries.iter().find(|e| e.rel_path == m.target).cloned()).collect()
 }
 
 pub fn format_find_pack(governed: &Governed, walk: WalkOutput, op: &FindOp) -> BatchReadPack {
     let query_opt = op.pattern.clone().or_else(|| op.search.clone());
     let (eff_walk, eff_targets) = rewalk_backslash_targets(
-        governed,
-        &op.targets,
-        op.depth,
-        op.dirs_only,
-        op.full,
-        query_opt.clone(),
-    )
-    .unwrap_or_else(|| (walk, op.targets.clone()));
+        governed, &op.targets, op.depth, op.dirs_only, op.full, query_opt.clone(),
+    ).unwrap_or_else(|| (walk, op.targets.clone()));
     let (valid_targets, missing) = match partition_explicit_targets(governed, &eff_targets) {
         Ok(pair) => pair,
         Err(msg) => return error_pack_with_mode("<workspace-files>", msg, false, true),
@@ -239,14 +204,23 @@ fn finish_discovery_pack(
             &entries, &boundary_dirs, DiscoveryFmtOpts { depth, max_tokens, max_bytes, dirs_only, is_mcp },
         )
     };
-    let read_flags = crate::inline_cap_meta::collect_output_flags(emitted.contains("... ("), false, false, false, &emitted, Some("sel:find"));
+    let is_truncated = !json
+        && (emitted.starts_with("// +")
+            || emitted.contains("\n// +")
+            || emitted.trim_end() == "// ..."
+            || emitted.ends_with("\n// ...\n")
+            || (emitted.is_empty() && (!entries.is_empty() || !boundary_dirs.is_empty())));
+    let realistic_native_payload = is_truncated.then(|| delivered_discovery_baseline(&emitted));
+    let read_flags = crate::inline_cap_meta::collect_output_flags(
+        is_truncated, false, false, false, &emitted, Some("sel:find"),
+    );
     BatchReadPack {
         raw_baseline,
         emitted_output: emitted,
         file_label: "<workspace-files>".to_string(),
         stderr_output: String::new(),
         exit_code: 0,
-        realistic_native_payload: None,
+        realistic_native_payload,
         multi_files: Vec::new(),
         language: Some("Multi".to_string()),
         is_search_mode: false,
@@ -256,6 +230,33 @@ fn finish_discovery_pack(
         wasted_input_tokens: None,
         read_flags,
     }
+}
+
+fn strip_line_count_suffix(item: &str) -> &str {
+    if let Some((head, tail)) = item.rsplit_once(" (")
+        && tail.len() >= 3
+        && tail.ends_with("L)")
+        && tail[..tail.len() - 2].bytes().all(|b| b.is_ascii_digit())
+    {
+        return head;
+    }
+    item
+}
+
+fn delivered_discovery_baseline(emitted: &str) -> String {
+    let (mut body_lines, mut fd_lines) = (Vec::new(), Vec::new());
+    for line in emitted.lines() {
+        if line.starts_with("// +") || line == "// ..." { continue; }
+        body_lines.push(line);
+        if let Some((dir, rest)) = line.split_once("/: ") {
+            for it in rest.split(", ") { fd_lines.push(format!("{dir}/{}", strip_line_count_suffix(it))); }
+        } else {
+            for it in line.split(", ") { fd_lines.push(strip_line_count_suffix(it).to_string()); }
+        }
+    }
+    let body = if body_lines.is_empty() { String::new() } else { format!("{}\n", body_lines.join("\n")) };
+    let fd = if fd_lines.is_empty() { String::new() } else { format!("{}\n", fd_lines.join("\n")) };
+    if count_cl100k_exact(&fd) <= count_cl100k_exact(&body) { fd } else { body }
 }
 
 fn normalize_win_target(raw: &str) -> String {

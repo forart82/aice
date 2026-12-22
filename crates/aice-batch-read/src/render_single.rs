@@ -214,7 +214,7 @@ pub(crate) fn render_resolved_target_enriched(
             session_seen: session_seen.as_deref_mut(),
         };
         if let Err(msg) = render_selector_part_enriched(sel, &ctx, &mut out) {
-            return err_result(msg, Some(src));
+            return err_result(msg, None);
         }
         if !body.ends_with('\n') { body.push('\n'); }
     }

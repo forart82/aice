@@ -19,19 +19,12 @@ pub enum AiceSurfaceMode {
 
 impl AiceSurfaceMode {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Cli => "cli",
-            Self::Mcp => "mcp",
-            Self::Both => "both",
-        }
+        match self { Self::Cli => "cli", Self::Mcp => "mcp", Self::Both => "both" }
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "cli" => Some(Self::Cli),
-            "mcp" => Some(Self::Mcp),
-            "both" => Some(Self::Both),
-            _ => None,
+            "cli" => Some(Self::Cli), "mcp" => Some(Self::Mcp), "both" => Some(Self::Both), _ => None,
         }
     }
 }
@@ -72,39 +65,95 @@ fn has_explicit_aice_marker(dir: &Path) -> bool {
             .is_ok_and(|m| m.get("aice").is_some_and(|v| v.as_object().is_some()))
 }
 
-fn walk_markers(initial: &Path, pred: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    let home_dir = std::env::var_os("HOME").map(PathBuf::from);
-    let home_canon = home_dir.as_deref().and_then(|h| std::fs::canonicalize(h).ok());
-    let tmp_root = std::env::temp_dir();
-    let tmp_canon = std::fs::canonicalize(&tmp_root).ok();
-    let mut cur = initial.to_path_buf();
-    loop {
-        if cur != initial
-            && (home_dir.as_ref().is_some_and(|h| *h == cur)
-                || home_canon.as_ref().is_some_and(|h| *h == cur)
-                || cur == Path::new("/")
-                || cur == Path::new("/home")
-                || cur == Path::new("/Users")
-                || cur == Path::new("/tmp")
-                || cur == Path::new("/var/tmp")
-                || cur == tmp_root
-                || tmp_canon.as_ref().is_some_and(|t| *t == cur)
-                || is_wsl_mount_boundary(&cur))
-        {
-            return None;
+struct WalkBounds {
+    home_dir: Option<PathBuf>,
+    home_canon: Option<PathBuf>,
+    tmp_root: PathBuf,
+    tmp_canon: Option<PathBuf>,
+}
+
+impl WalkBounds {
+    fn current() -> Self {
+        let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+        let home_canon = home_dir.as_deref().and_then(|h| std::fs::canonicalize(h).ok());
+        let tmp_root = std::env::temp_dir();
+        let tmp_canon = std::fs::canonicalize(&tmp_root).ok();
+        Self { home_dir, home_canon, tmp_root, tmp_canon }
+    }
+
+    fn is_stop(&self, dir: &Path) -> bool {
+        self.home_dir.as_deref() == Some(dir) || self.home_canon.as_deref() == Some(dir)
+            || dir == self.tmp_root || self.tmp_canon.as_deref() == Some(dir)
+            || matches!(dir.to_str(), Some("/" | "/home" | "/Users" | "/tmp" | "/var/tmp"))
+            || is_wsl_mount_boundary(dir)
+    }
+}
+
+fn is_inside_node_modules(dir: &Path) -> bool {
+    dir.components().any(|c| c.as_os_str() == "node_modules")
+}
+
+fn is_inside_test_fixtures(dir: &Path) -> bool {
+    let mut saw_tests = false;
+    for c in dir.components() {
+        let Some(s) = c.as_os_str().to_str() else { continue; };
+        if matches!(s, "tests" | "test" | "__tests__") {
+            saw_tests = true;
+        } else if saw_tests && matches!(s, "fixtures" | "fixture" | "__fixtures__") {
+            return true;
         }
-        if cur != Path::new("/") && pred(&cur) {
-            return Some(cur);
-        }
+    }
+    false
+}
+
+fn is_cargo_workspace_root(dir: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+        return false;
+    };
+    raw.lines().any(|line| {
+        let t = line.trim();
+        t == "[workspace]"
+            || (t.starts_with("[workspace]") && t["[workspace]".len()..].trim_start().starts_with('#'))
+            || t.starts_with("[workspace.")
+    })
+}
+
+fn strip_node_modules_ancestor(dir: &Path) -> Option<PathBuf> {
+    let mut cur = dir.to_path_buf();
+    let mut found_nm = false;
+    while is_inside_node_modules(&cur) {
+        found_nm = true;
         if !cur.pop() {
             return None;
+        }
+    }
+    found_nm.then_some(cur)
+}
+
+fn walk_markers(
+    initial: &Path, bounds: &WalkBounds, outermost: bool, pred: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let mut cur = initial.to_path_buf();
+    let mut best = None;
+    loop {
+        if cur != initial && bounds.is_stop(&cur) {
+            return best;
+        }
+        if !bounds.is_stop(&cur) && pred(&cur) {
+            if !outermost {
+                return Some(cur);
+            }
+            best = Some(cur.clone());
+        }
+        if !cur.pop() {
+            return best;
         }
     }
 }
 
 pub fn find_project_root(start: &Path) -> PathBuf {
-    const FALLBACK_MARKERS: [&str; 6] = [
-        "package.json", "composer.json", "Cargo.toml", "go.mod", "pyproject.toml", ".git",
+    const FALLBACK_MARKERS: [&str; 5] = [
+        "package.json", "composer.json", "Cargo.toml", "go.mod", "pyproject.toml",
     ];
     let abs_start = if start.is_absolute() {
         start.to_path_buf()
@@ -118,19 +167,47 @@ pub fn find_project_root(start: &Path) -> PathBuf {
     } else {
         abs_start
     };
-    if let Some(root) = walk_markers(&initial, has_explicit_aice_marker) {
+    let bounds = WalkBounds::current();
+    // Pass 1: Explicit AICE configuration markers (highest precedence for opt-out/overrides).
+    if let Some(root) = walk_markers(&initial, &bounds, false, |d| {
+        !is_inside_node_modules(d) && has_explicit_aice_marker(d)
+    }) {
         return root;
     }
-    if let Some(root) = walk_markers(&initial, |d| FALLBACK_MARKERS.iter().any(|m| d.join(m).exists())) {
+    // Pass 2: Enclosing Git repository or worktree root (`.git` dir or file).
+    if let Some(root) = walk_markers(&initial, &bounds, false, |d| {
+        !is_inside_node_modules(d) && !is_inside_test_fixtures(d) && d.join(".git").exists()
+    }) {
+        return root;
+    }
+    // Pass 3: Outermost enclosing Cargo `[workspace]` root (for non-git Cargo workspaces).
+    if let Some(root) = walk_markers(&initial, &bounds, true, |d| {
+        !is_inside_node_modules(d) && !is_inside_test_fixtures(d) && is_cargo_workspace_root(d)
+    }) {
+        return root;
+    }
+    // Pass 4: Innermost fallback manifest outside `node_modules` and `tests/*/fixtures`.
+    if let Some(root) = walk_markers(&initial, &bounds, false, |d| {
+        !is_inside_node_modules(d)
+            && !is_inside_test_fixtures(d)
+            && FALLBACK_MARKERS.iter().any(|m| d.join(m).exists())
+    }) {
         return root;
     }
     if let Some(name) = initial.file_name().and_then(|n| n.to_str())
         && (name == "src" || name == "tests")
         && let Some(parent) = initial.parent()
+        && !bounds.is_stop(parent)
+        && !is_inside_node_modules(parent)
         && parent.join("src").exists()
         && parent.join("tests").exists()
     {
         return parent.to_path_buf();
+    }
+    if let Some(outside_nm) = strip_node_modules_ancestor(&initial)
+        && !bounds.is_stop(&outside_nm)
+    {
+        return outside_nm;
     }
     initial
 }

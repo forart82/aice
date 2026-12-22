@@ -55,45 +55,24 @@ pub fn execute_search_with_session(
     let has_raw = !op.targets.is_empty() || !op.target_paths.is_empty();
     verify_authorized_targets(governed, OperationKind::Search, &expected, has_raw)?;
     let params = SearchParams {
-        pattern: &op.pattern,
-        targets: &op.targets,
-        context_lines: op.context_lines,
-        line_numbers: op.line_numbers,
-        symbol: op.symbol.as_deref(),
-        files_with_matches: op.files_with_matches,
-        full: op.full,
-        raw: false,
-        include_deps: false,
-        include_callers: false,
-        max_tokens: op.max_tokens,
-        json: op.json,
-        stats: op.stats,
-        from_read_flag: false,
+        pattern: &op.pattern, targets: &op.targets, context_lines: op.context_lines,
+        line_numbers: op.line_numbers, symbol: op.symbol.as_deref(),
+        files_with_matches: op.files_with_matches, full: op.full, raw: false,
+        include_deps: false, include_callers: false, max_tokens: op.max_tokens,
+        json: op.json, stats: op.stats, from_read_flag: false,
     };
     Ok(run_search_core(governed, &params, seen_idioms))
 }
 
 pub fn execute_read_search_with_session(
-    governed: &Governed,
-    op: &ReadOp,
-    seen_idioms: Option<&mut SeenIdiomsMap>,
+    governed: &Governed, op: &ReadOp, seen_idioms: Option<&mut SeenIdiomsMap>,
 ) -> Result<BatchReadPack, String> {
-    let pat = op.search.as_deref().unwrap_or("");
     let params = SearchParams {
-        pattern: pat,
-        targets: &op.targets,
-        context_lines: op.context_lines,
-        line_numbers: true,
-        symbol: op.symbol.as_deref(),
-        files_with_matches: false,
-        full: op.full,
-        raw: op.raw,
-        include_deps: op.include_deps,
-        include_callers: op.include_callers,
-        max_tokens: op.max_tokens,
-        json: op.json,
-        stats: op.stats,
-        from_read_flag: true,
+        pattern: op.search.as_deref().unwrap_or(""), targets: &op.targets,
+        context_lines: op.context_lines, line_numbers: true, symbol: op.symbol.as_deref(),
+        files_with_matches: false, full: op.full, raw: op.raw, include_deps: op.include_deps,
+        include_callers: op.include_callers, max_tokens: op.max_tokens, json: op.json,
+        stats: op.stats, from_read_flag: true,
     };
     Ok(run_search_core(governed, &params, seen_idioms))
 }
@@ -176,14 +155,10 @@ fn run_search_core(
     }
 
     candidate_hits.sort_by(|a, b| {
-        b.0.score
-            .total_cmp(&a.0.score)
-            .then_with(|| a.0.rel_path.cmp(&b.0.rel_path))
+        b.0.score.total_cmp(&a.0.score).then_with(|| a.0.rel_path.cmp(&b.0.rel_path))
     });
-
     let hits: Vec<SearchHit> = candidate_hits.iter().map(|(h, _)| h.clone()).collect();
     let sources: Vec<SearchSource> = candidate_hits.into_iter().map(|(_, s)| s).collect();
-
     let max_tokens = effective_token_budget(governed.surface(), params.max_tokens);
     let est_chars: usize = sources.iter().map(SearchSource::char_count).sum();
     let (fill_budget, reserved_stats) = resolve_stats_fill_budget(
@@ -265,32 +240,45 @@ fn run_search_core(
 
     if params.stats && !params.json && !emitted_output.is_empty() && !multi_files.is_empty() {
         append_stats_footer_within_budget(
-            &mut emitted_output,
-            if params.include_deps { dep_cnt } else { 0 },
-            if params.include_callers { caller_cnt } else { 0 },
-            included_chars,
-            params.max_tokens,
+            &mut emitted_output, if params.include_deps { dep_cnt } else { 0 },
+            if params.include_callers { caller_cnt } else { 0 }, included_chars, params.max_tokens,
         );
     }
     let capped = cap_surface_search_output(
         governed.surface(), params.full, params.raw, params.json, params.max_tokens.is_some(),
         &stderr_output, &mut emitted_output,
     );
-    let read_flags = crate::inline_cap_meta::collect_output_flags(capped, false, false, false, &emitted_output, Some("sel:search"));
+    let content_truncated = capped
+        || (!params.json
+            && (emitted_output.contains("\n  .. (+")
+                || emitted_output.contains("// ... [truncated")
+                || emitted_output.ends_with("// ...\n")));
+    let realistic_native_payload = (content_truncated && !raw_baseline.is_empty())
+        .then(|| delivered_body_for_truncated_search(&emitted_output));
+    let read_flags = crate::inline_cap_meta::collect_output_flags(
+        content_truncated, false, false, false, &emitted_output, Some("sel:search"),
+    );
     BatchReadPack {
-        raw_baseline,
-        emitted_output,
-        file_label: "<directory>".to_string(),
-        stderr_output,
-        exit_code: 0,
-        realistic_native_payload: None,
-        multi_files,
-        language: Some("Multi".to_string()),
-        is_search_mode: true,
-        is_files_mode: false,
-        has_expanded_context: true,
-        preserved_trivia_tokens: 0,
-        wasted_input_tokens: None,
-        read_flags,
+        raw_baseline, emitted_output, file_label: "<directory>".to_string(), stderr_output,
+        exit_code: 0, realistic_native_payload, multi_files, language: Some("Multi".to_string()),
+        is_search_mode: true, is_files_mode: false, has_expanded_context: true,
+        preserved_trivia_tokens: 0, wasted_input_tokens: None, read_flags,
     }
+}
+
+fn delivered_body_for_truncated_search(emitted: &str) -> String {
+    let mut out = Vec::new();
+    for line in emitted.lines() {
+        let t = line.trim_start();
+        if t.starts_with("// #") || t.starts_with("// git") || t.starts_with("// uses:")
+            || t.starts_with("// used-by:") || t.starts_with("// also-in")
+            || t.starts_with("// ... [search capped") || t.starts_with("// ... [truncated")
+            || t.starts_with("// +") || t.starts_with("// [auto:") || t.starts_with("// top #1")
+            || t.starts_with("// stats:") || t.starts_with(".. (+") || t == "// ..."
+        {
+            continue;
+        }
+        out.push(line);
+    }
+    if out.is_empty() { String::new() } else { format!("{}\n", out.join("\n")) }
 }
