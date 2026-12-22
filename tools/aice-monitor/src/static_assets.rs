@@ -20,8 +20,16 @@ pub fn serve_static(path: &str) -> Option<HttpResponse> {
             )
             .with_cache("no-cache"),
         ),
+        "/favicon.svg" => Some(
+            HttpResponse::new(
+                200,
+                "image/svg+xml; charset=utf-8",
+                FAVICON_SVG.as_bytes().to_vec(),
+            )
+            .with_cache("public, max-age=86400"),
+        ),
         "/favicon.ico" => Some(
-            HttpResponse::new(200, "image/svg+xml", b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec())
+            HttpResponse::new(200, "image/x-icon", FAVICON_ICO.to_vec())
                 .with_cache("public, max-age=86400"),
         ),
         _ => None,

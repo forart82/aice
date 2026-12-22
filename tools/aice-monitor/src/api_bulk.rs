@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
 
 use aice_governance::{JsonValue, escape_json_str};
-use aice_telemetry::BulkSolveResult;
+use aice_telemetry::{BulkSolveResult, BulkSolveScope};
 
+use crate::api_format::parse_window_str;
 use crate::config::is_loopback_host;
 use crate::http::HttpRequest;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BulkSolveRequest {
     pub before_version: String,
-    pub hide_ephemeral: bool,
+    pub scope: BulkSolveScope,
     pub before_ts_ms: Option<u64>,
     pub note: Option<String>,
 }
@@ -31,6 +32,32 @@ pub fn parse_bulk_solve_body(map: &BTreeMap<String, JsonValue>) -> Result<BulkSo
             .as_bool()
             .ok_or_else(|| "'hideEphemeral' must be a boolean".to_string())?,
     };
+    let project = match map.get("project") {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| "'project' must be a string".to_string())?
+                .trim();
+            (!s.is_empty()).then(|| s.to_string())
+        }
+    };
+    let window_ms = match map.get("window") {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| "'window' must be a string".to_string())?;
+            parse_window_str(s)?
+        }
+    };
+    let since_ms = match map.get("sinceMs").or_else(|| map.get("since_ms")) {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| "'sinceMs' must be a non-negative integer".to_string())?,
+        ),
+    };
     let before_ts_ms = match map.get("beforeTsMs") {
         None | Some(JsonValue::Null) => None,
         Some(v) => Some(
@@ -48,7 +75,12 @@ pub fn parse_bulk_solve_body(map: &BTreeMap<String, JsonValue>) -> Result<BulkSo
 
     Ok(BulkSolveRequest {
         before_version: clean.to_string(),
-        hide_ephemeral,
+        scope: BulkSolveScope {
+            hide_ephemeral,
+            project,
+            window_ms,
+            since_ms,
+        },
         before_ts_ms,
         note,
     })

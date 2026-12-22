@@ -1,12 +1,11 @@
-use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use aice_governance::{JsonValue, escape_json_str, parse_json};
+use aice_governance::escape_json_str;
 use aice_telemetry::{
-    ManualProblemInput, ProblemStatePatch, ProblemStatus, SharedTelemetryCache,
-    build_central_stats_json_filtered, central_project_detail_to_json, get_problem_detail_filtered,
-    get_project_detail, list_projects, problem_detail_to_json, problem_summary_to_json,
-    problems_list_to_json, projects_list_to_json, query_problems_filtered, render_problem_brief_md,
+    SharedTelemetryCache, build_central_stats_json_filtered_ext, central_project_detail_to_json,
+    get_problem_detail_with_options, get_project_detail_filtered, list_projects_filtered,
+    problem_detail_to_json, problem_summary_to_json, problems_list_to_json, projects_list_to_json,
+    query_problems_with_options, render_problem_brief_md,
 };
 
 use crate::api_bulk::{
@@ -14,8 +13,12 @@ use crate::api_bulk::{
     validate_same_origin,
 };
 use crate::api_format::{
-    DEFAULT_DETAIL_LIMIT, parse_detail_query, parse_filter, parse_flag, parse_query_extra,
+    DEFAULT_DETAIL_LIMIT, parse_detail_query, parse_filter, parse_json_object,
+    parse_manual_problem_body, parse_patch_body, parse_project_scope_query, parse_query_options,
     parse_stats_filter,
+};
+use crate::api_preview::{
+    RolloutTimelineCache, inject_bulk_solve_preview_json, preview_for_list_query,
 };
 use crate::config::MonitorConfig;
 use crate::http::{HttpRequest, HttpResponse};
@@ -24,6 +27,7 @@ pub struct MonitorContext {
     pub config: MonitorConfig,
     pub bind_display: String,
     pub cache: SharedTelemetryCache,
+    rollout_cache: RolloutTimelineCache,
     cache_warmed: AtomicBool,
 }
 
@@ -33,19 +37,17 @@ impl MonitorContext {
             config,
             bind_display,
             cache: SharedTelemetryCache::new(),
+            rollout_cache: RolloutTimelineCache::default(),
             cache_warmed: AtomicBool::new(false),
         }
     }
 
     pub fn warm_cache(&self) {
-        if self
-            .cache
-            .snapshot(
-                Some(&self.config.telemetry_dir),
-                self.config.transcripts_dir.as_deref(),
-            )
-            .is_ok()
-        {
+        if let Ok(snap) = self.cache.snapshot(
+            Some(&self.config.telemetry_dir),
+            self.config.transcripts_dir.as_deref(),
+        ) {
+            self.rollout_cache.prime(&snap, &self.config.telemetry_dir);
             self.cache_warmed.store(true, Ordering::Release);
         }
     }
@@ -85,16 +87,23 @@ pub fn handle_list_problems(req: &HttpRequest, ctx: &MonitorContext) -> HttpResp
         Ok(f) => f,
         Err(msg) => return HttpResponse::error_json(400, &msg),
     };
-    let extra = match parse_query_extra(req) {
-        Ok(e) => e,
+    let opts = match parse_query_options(req) {
+        Ok(o) => o,
         Err(msg) => return HttpResponse::error_json(400, &msg),
     };
     let snap = match ctx.snapshot() {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    let resp = query_problems_filtered(&snap, &filter, &extra);
-    HttpResponse::json(200, problems_list_to_json(&resp))
+    let resp = query_problems_with_options(&snap, &filter, &opts);
+    let target_ver = env!("CARGO_PKG_VERSION");
+    let rollout_ms =
+        ctx.rollout_cache
+            .first_seen_at_or_above(&snap, &ctx.config.telemetry_dir, target_ver);
+    let preview =
+        preview_for_list_query(&snap, rollout_ms, target_ver, &filter, &opts, &resp.problems);
+    let raw = problems_list_to_json(&resp);
+    HttpResponse::json(200, inject_bulk_solve_preview_json(&raw, &preview))
 }
 
 pub fn handle_get_problem(id: &str, req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
@@ -106,11 +115,11 @@ pub fn handle_get_problem(id: &str, req: &HttpRequest, ctx: &MonitorContext) -> 
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    match get_problem_detail_filtered(
+    match get_problem_detail_with_options(
         &snap,
         id,
         Some(&dq.filter),
-        Some(&dq.extra),
+        Some(&dq.opts),
         dq.offset,
         dq.limit,
     ) {
@@ -124,15 +133,22 @@ pub fn handle_get_problem_brief(id: &str, req: &HttpRequest, ctx: &MonitorContex
         Ok(f) => f,
         Err(msg) => return HttpResponse::error_json(400, &msg),
     };
-    let extra = match parse_query_extra(req) {
-        Ok(e) => e,
+    let opts = match parse_query_options(req) {
+        Ok(o) => o,
         Err(msg) => return HttpResponse::error_json(400, &msg),
     };
     let snap = match ctx.snapshot() {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    match get_problem_detail_filtered(&snap, id, Some(&filter), Some(&extra), 0, DEFAULT_DETAIL_LIMIT) {
+    match get_problem_detail_with_options(
+        &snap,
+        id,
+        Some(&filter),
+        Some(&opts),
+        0,
+        DEFAULT_DETAIL_LIMIT,
+    ) {
         Some(detail) => HttpResponse::markdown(render_problem_brief_md(&detail)),
         None => HttpResponse::error_json(404, "problem not found"),
     }
@@ -143,18 +159,9 @@ pub fn handle_patch_problem(id: &str, req: &HttpRequest, ctx: &MonitorContext) -
         Ok(m) => m,
         Err(resp) => return resp,
     };
-    let status = match map.get("status").and_then(JsonValue::as_str) {
-        Some(raw) => match ProblemStatus::from_str(raw) {
-            Ok(s) => Some(s),
-            Err(_) => return HttpResponse::error_json(400, "'status' must be 'open' or 'solved'"),
-        },
-        None => None,
-    };
-    let patch = ProblemStatePatch {
-        status,
-        resolution_note: opt_str(&map, "resolutionNote"),
-        fixed_in_version: opt_str(&map, "fixedInVersion"),
-        fixed_commit: opt_str(&map, "fixedCommit"),
+    let patch = match parse_patch_body(&map) {
+        Ok(p) => p,
+        Err(msg) => return HttpResponse::error_json(400, &msg),
     };
     match ctx.cache.patch_problem_state(
         Some(&ctx.config.telemetry_dir),
@@ -162,10 +169,10 @@ pub fn handle_patch_problem(id: &str, req: &HttpRequest, ctx: &MonitorContext) -
         id,
         &patch,
     ) {
-        Ok(summary) => {
-            let body = format!("{{\"ok\":true,\"summary\":{}}}", problem_summary_to_json(&summary));
-            HttpResponse::json(200, body)
-        }
+        Ok(summary) => HttpResponse::json(
+            200,
+            format!("{{\"ok\":true,\"summary\":{}}}", problem_summary_to_json(&summary)),
+        ),
         Err(err) if err.starts_with("problem not found:") => {
             HttpResponse::error_json(404, "problem not found")
         }
@@ -178,28 +185,19 @@ pub fn handle_create_problem(req: &HttpRequest, ctx: &MonitorContext) -> HttpRes
         Ok(m) => m,
         Err(resp) => return resp,
     };
-    let title = map.get("title").and_then(JsonValue::as_str).unwrap_or("").trim();
-    if title.is_empty() {
-        return HttpResponse::error_json(400, "'title' is required");
-    }
-    let input = ManualProblemInput {
-        title: title.chars().take(240).collect(),
-        project_root: map.get("projectRoot").and_then(JsonValue::as_str).unwrap_or("").trim().to_string(),
-        category: opt_str(&map, "category"),
-        description: opt_str(&map, "description").map(|s| s.chars().take(4000).collect()),
-        file_path: opt_str(&map, "filePath"),
-        operation: opt_str(&map, "operation"),
-        surface: opt_str(&map, "surface"),
+    let input = match parse_manual_problem_body(&map) {
+        Ok(i) => i,
+        Err(msg) => return HttpResponse::error_json(400, &msg),
     };
     match ctx.cache.create_manual_problem(
         Some(&ctx.config.telemetry_dir),
         ctx.config.transcripts_dir.as_deref(),
         &input,
     ) {
-        Ok(summary) => {
-            let body = format!("{{\"ok\":true,\"summary\":{}}}", problem_summary_to_json(&summary));
-            HttpResponse::json(201, body)
-        }
+        Ok(summary) => HttpResponse::json(
+            201,
+            format!("{{\"ok\":true,\"summary\":{}}}", problem_summary_to_json(&summary)),
+        ),
         Err(err) => HttpResponse::error_json(500, &err),
     }
 }
@@ -216,11 +214,11 @@ pub fn handle_bulk_solve(req: &HttpRequest, ctx: &MonitorContext) -> HttpRespons
         Ok(b) => b,
         Err(msg) => return HttpResponse::error_json(400, &msg),
     };
-    match ctx.cache.bulk_solve_problems_before_version(
+    match ctx.cache.bulk_solve_problems_before_version_scoped(
         Some(&ctx.config.telemetry_dir),
         ctx.config.transcripts_dir.as_deref(),
         &body.before_version,
-        body.hide_ephemeral,
+        &body.scope,
         body.before_ts_ms,
         body.note.as_deref(),
     ) {
@@ -230,15 +228,21 @@ pub fn handle_bulk_solve(req: &HttpRequest, ctx: &MonitorContext) -> HttpRespons
 }
 
 pub fn handle_projects(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
-    let hide_ephemeral = req
-        .query_param("hide_ephemeral")
-        .and_then(parse_flag)
-        .unwrap_or(true);
+    let scope = match parse_project_scope_query(req) {
+        Ok(s) => s,
+        Err(msg) => return HttpResponse::error_json(400, &msg),
+    };
     let snap = match ctx.snapshot() {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    let projects = list_projects(&snap, hide_ephemeral);
+    let projects = list_projects_filtered(
+        &snap,
+        scope.hide_ephemeral,
+        scope.version.as_deref(),
+        scope.window_ms,
+        scope.since_ms,
+    );
     HttpResponse::json(200, projects_list_to_json(&projects))
 }
 
@@ -249,11 +253,22 @@ pub fn handle_project_detail(req: &HttpRequest, ctx: &MonitorContext) -> HttpRes
     if root.contains('\0') || root.split('/').any(|s| s == "..") {
         return HttpResponse::error_json(400, "invalid 'root' path");
     }
+    let scope = match parse_project_scope_query(req) {
+        Ok(s) => s,
+        Err(msg) => return HttpResponse::error_json(400, &msg),
+    };
     let snap = match ctx.snapshot() {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    match get_project_detail(&snap, root) {
+    match get_project_detail_filtered(
+        &snap,
+        root,
+        scope.hide_ephemeral,
+        scope.version.as_deref(),
+        scope.window_ms,
+        scope.since_ms,
+    ) {
         Some(detail) => HttpResponse::json(200, central_project_detail_to_json(&detail)),
         None => HttpResponse::error_json(404, "project not found"),
     }
@@ -268,22 +283,6 @@ pub fn handle_stats(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    let raw = build_central_stats_json_filtered(&snap, &filter);
+    let raw = build_central_stats_json_filtered_ext(&snap, &filter);
     HttpResponse::json(200, slim_global_gain_projects_json(&raw))
-}
-
-fn parse_json_object(
-    body: &[u8],
-) -> Result<std::collections::BTreeMap<String, JsonValue>, HttpResponse> {
-    let body_str = std::str::from_utf8(body)
-        .map_err(|_| HttpResponse::error_json(400, "request body must be valid UTF-8"))?;
-    let val = parse_json(body_str)
-        .map_err(|e| HttpResponse::error_json(400, &format!("invalid JSON: {e}")))?;
-    val.as_object()
-        .cloned()
-        .ok_or_else(|| HttpResponse::error_json(400, "JSON body must be an object"))
-}
-
-fn opt_str(map: &std::collections::BTreeMap<String, JsonValue>, key: &str) -> Option<String> {
-    map.get(key).and_then(JsonValue::as_str).map(str::to_string)
 }

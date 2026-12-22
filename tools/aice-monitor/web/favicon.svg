@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="AICE Monitor">
+  <defs>
+    <linearGradient id="aiceGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0b0f17" stroke="url(#aiceGrad)" stroke-width="2.5"/>
+  <path fill="url(#aiceGrad)" fill-rule="evenodd" d="M28.5 14 H35.5 L49 50 H41.2 L38.2 41.8 H25.8 L22.8 50 H15 Z M32 23.2 L27.9 35.6 H36.1 Z"/>
+  <circle cx="49" cy="15" r="8.2" fill="#10b981" fill-opacity="0.24"/>
+  <circle cx="49" cy="15" r="6" fill="#0b0f17"/>
+  <circle cx="49" cy="15" r="4.4" fill="#10b981"/>
+</svg>

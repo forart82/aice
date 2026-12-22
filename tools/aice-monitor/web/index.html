@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>AICE Monitor — Problems &amp; Telemetry</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -102,7 +104,7 @@
           <button type="button" class="kpi-card kpi-solved" id="kpi-solved" title="Filter to solved problems">
             <span class="kpi-label">Solved</span>
             <span class="kpi-value" id="kpi-solved-value">—</span>
-            <span class="kpi-sub" id="kpi-occ7d-sub">Occurrences (7d): —</span>
+            <span class="kpi-sub">Archived · auto-reopens on recurrence</span>
           </button>
         </div>
 
@@ -155,11 +157,24 @@
               <select id="filter-category" class="select-input">
                 <option value="">All detectors</option>
                 <option value="cli_output_spill">CLI Output Spill</option>
+                <option value="mcp_output_spill">MCP Output Spill</option>
+                <option value="spill_recovery_turn">Spill Recovery Turn</option>
                 <option value="client_mcp_error">Client MCP Error</option>
+                <option value="duplicate_file_read">Duplicate File Read</option>
+                <option value="uncached_input_spike">Uncached Input Spike</option>
+                <option value="post_splice_reread_or_resplice">Post-Splice Re-Read / Re-Splice</option>
+                <option value="chunked_full_file_split">Chunked Full-File Split</option>
+                <option value="consecutive_read_streak">Consecutive Read Streak</option>
+                <option value="truncation_pagination_chain">Truncation Pagination Chain</option>
+                <option value="post_read_outline">Post-Read Outline</option>
+                <option value="aice_to_native_reread">AICE → Native Re-Read</option>
+                <option value="silent_token_bloat">Silent Token Bloat</option>
+                <option value="sliced_read_framing_bloat">Sliced Read Framing Bloat</option>
                 <option value="hook_denial_storm">Hook Denial Storm</option>
                 <option value="hook_forced_help_turn">Hook-Forced Help Turn</option>
+                <option value="hallucinated_cli_flag">Hallucinated CLI Flag</option>
+                <option value="hook_fallback_spike">Hook Fallback Spike</option>
                 <option value="swarm_no_mcp_cli_fallback">Swarm No-MCP CLI Fallback</option>
-                <option value="sliced_read_framing_bloat">Sliced Read Framing Bloat</option>
                 <option value="cli_command_timeout_bg">CLI Command Timeout / BG</option>
                 <option value="disabled_project_turn1_trap">Disabled Project Turn-1 Trap</option>
                 <option value="config_and_rule_health">Config &amp; Rule Health</option>
@@ -220,6 +235,7 @@
             </label>
 
             <span class="filter-meta" id="results-summary">Loading problems…</span>
+            <span class="scope-occ-pill is-hidden" id="problems-occ-pill"></span>
             <button type="button" class="btn btn-secondary btn-sm is-hidden" id="btn-bulk-solve" title="Archive open historical problems older than the current AICE version">
               Archive Pre-Version History
             </button>
@@ -280,6 +296,10 @@
         <div class="history-banner is-hidden" id="stats-history-banner" role="status" aria-live="polite"></div>
         <div class="stats-toolbar">
           <div class="select-group">
+            <label class="sr-only" for="stats-filter-project">Stats project folder</label>
+            <select id="stats-filter-project" class="select-input select-project">
+              <option value="">All project folders</option>
+            </select>
             <label class="sr-only" for="stats-filter-version">Stats AICE version</label>
             <select id="stats-filter-version" class="select-input">
               <option value="">All versions</option>
@@ -293,17 +313,18 @@
             </select>
           </div>
           <label class="toggle-chip">
-            <input type="checkbox" id="toggle-stats-include-ephemeral">
-            <span>Include temp/worktree</span>
+            <input type="checkbox" id="stats-toggle-hide-ephemeral" checked>
+            <span>Hide temp/ephemeral</span>
           </label>
-          <span class="muted-text" id="stats-scope-note">Hiding temp/ephemeral &amp; worktree directories (matches Problems tab)</span>
+          <span class="muted-text" id="stats-scope-note">Scope: All projects · All versions · All time · real repos only</span>
         </div>
+        <div class="banner banner-warn is-hidden" id="stats-legacy-mix-banner" role="status"></div>
         <div class="stats-loading is-hidden" id="stats-loading">Loading telemetry &amp; gain summary…</div>
         <div id="stats-content" class="stats-content">
           <div class="kpi-strip" id="stats-kpi-strip"></div>
 
           <div class="stats-grid">
-            <div class="card">
+            <div class="card" id="stats-gain-card">
               <div class="card-head">
                 <div class="card-head-title-row">
                   <h2>Token Savings &amp; Operations</h2>
@@ -311,6 +332,7 @@
                 </div>
                 <span class="card-meta" id="stats-gain-meta"></span>
               </div>
+              <div class="reconcile-note is-hidden" id="stats-gain-reconcile"></div>
               <div id="stats-gain-body" class="kv-grid"></div>
             </div>
 
@@ -326,13 +348,39 @@
               <div class="honest-bar-wrap is-hidden" id="stats-honest-bar-wrap">
                 <div class="honest-bar-labels">
                   <span id="stats-honest-win-label">Winning calls</span>
-                  <span id="stats-honest-loss-label">Losing calls (rs ≤ 0)</span>
+                  <span id="stats-honest-neutral-label">Neutral (0 tok)</span>
+                  <span id="stats-honest-loss-label">Losing calls (rs &lt; 0)</span>
                 </div>
                 <div class="honest-bar-track" aria-hidden="true">
+                  <div class="honest-bar-neutral" id="stats-honest-neutral-bar" data-level="0"></div>
                   <div class="honest-bar-loss" id="stats-honest-loss-bar" data-level="0"></div>
                 </div>
               </div>
               <div id="stats-honest-body" class="kv-grid"></div>
+            </div>
+
+            <div class="card card-span-2" id="stats-by-command-card">
+              <div class="card-head">
+                <h2>Per-Command Economics (Additive Breakdown)</h2>
+                <span class="card-meta" id="stats-by-command-meta">SUM(commands) reconciles 1:1 with global Realistic Native, AICE Total &amp; Direct Delta</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table compact">
+                  <thead>
+                    <tr>
+                      <th>Command</th>
+                      <th class="num">Calls</th>
+                      <th class="num">Win%</th>
+                      <th class="num">Err%</th>
+                      <th class="num">Realistic Native</th>
+                      <th class="num">AICE Total</th>
+                      <th class="num">Direct Delta</th>
+                      <th class="num">Delta%</th>
+                    </tr>
+                  </thead>
+                  <tbody id="stats-by-command-tbody"></tbody>
+                </table>
+              </div>
             </div>
 
             <div class="card">
@@ -341,6 +389,7 @@
                 <span class="card-meta" id="stats-routing-meta"></span>
               </div>
               <div id="stats-routing-body" class="kv-grid"></div>
+              <div id="stats-routing-reasons" class="routing-reasons-wrap"></div>
             </div>
 
             <div class="card">
@@ -423,6 +472,8 @@
     </div>
 
     <div class="drawer-body" id="drawer-body">
+      <div class="drawer-empty-scope is-hidden" id="drawer-empty-scope-banner" role="status"></div>
+
       <div class="drawer-brief-preview is-hidden" id="brief-preview-wrap">
         <div class="section-head">
           <h3>AI Repair Brief (Markdown)</h3>
@@ -522,6 +573,7 @@
         <div>
           <h2 id="project-modal-title">Project Detail</h2>
           <div class="muted-text mono" id="project-modal-root"></div>
+          <div class="muted-text project-modal-scope" id="project-modal-scope"></div>
         </div>
         <button type="button" class="btn btn-icon" id="project-modal-close" aria-label="Close project detail">✕</button>
       </div>
@@ -559,21 +611,27 @@
             <datalist id="known-categories-list">
               <option value="manual"></option>
               <option value="cli_output_spill"></option>
+              <option value="mcp_output_spill"></option>
+              <option value="spill_recovery_turn"></option>
               <option value="client_mcp_error"></option>
+              <option value="duplicate_file_read"></option>
+              <option value="uncached_input_spike"></option>
+              <option value="post_splice_reread_or_resplice"></option>
+              <option value="chunked_full_file_split"></option>
+              <option value="consecutive_read_streak"></option>
+              <option value="truncation_pagination_chain"></option>
+              <option value="post_read_outline"></option>
+              <option value="aice_to_native_reread"></option>
+              <option value="silent_token_bloat"></option>
+              <option value="sliced_read_framing_bloat"></option>
               <option value="hook_denial_storm"></option>
               <option value="hook_forced_help_turn"></option>
+              <option value="hallucinated_cli_flag"></option>
+              <option value="hook_fallback_spike"></option>
               <option value="swarm_no_mcp_cli_fallback"></option>
-              <option value="sliced_read_framing_bloat"></option>
               <option value="cli_command_timeout_bg"></option>
               <option value="disabled_project_turn1_trap"></option>
               <option value="config_and_rule_health"></option>
-              <option value="splice_mismatch"></option>
-              <option value="malformed_hunk"></option>
-              <option value="mcp_output_spill"></option>
-              <option value="aice_to_native_reread"></option>
-              <option value="silent_token_bloat"></option>
-              <option value="hook_fallback_spike"></option>
-              <option value="symbol_not_found"></option>
             </datalist>
           </div>
         </div>
