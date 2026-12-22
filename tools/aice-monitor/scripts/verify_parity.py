@@ -40,6 +40,7 @@ HONEST_DIST_FIELDS = (
     "p75DeltaCl100k",
     "losingCallsCount",
     "losingCallsPct",
+    "neutralCallsCount",
     "slicedReadCalls",
     "slicedReadWinPct",
     "slicedReadLosingCalls",
@@ -60,6 +61,7 @@ HISTORY_COVERAGE_FIELDS = (
     "realTranscriptsScanned",
     "ephemeralTranscriptsSkipped",
     "dbWorkspaceEntriesLoaded",
+    "oldestScannedTranscriptMs",
 )
 
 

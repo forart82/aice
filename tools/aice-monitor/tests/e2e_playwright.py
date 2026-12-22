@@ -86,6 +86,27 @@ def check_health(base_url: str) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def check_favicons(base_url: str) -> None:
+    with urllib.request.urlopen(f"{base_url}/favicon.svg", timeout=5) as resp:
+        assert resp.status == 200, f"Expected 200 from /favicon.svg, got {resp.status}"
+        ctype = resp.headers.get("Content-Type", "")
+        assert "image/svg+xml" in ctype, f"Wrong Content-Type for /favicon.svg: {ctype!r}"
+        svg = resp.read().decode("utf-8")
+        assert "<svg" in svg and "#0b0f17" in svg and "#38bdf8" in svg and "#10b981" in svg, (
+            "favicon.svg missing expected AICE monitor SVG geometry"
+        )
+    with urllib.request.urlopen(f"{base_url}/favicon.ico", timeout=5) as resp:
+        assert resp.status == 200, f"Expected 200 from /favicon.ico, got {resp.status}"
+        ctype = resp.headers.get("Content-Type", "")
+        assert "image/x-icon" in ctype, f"Wrong Content-Type for /favicon.ico: {ctype!r}"
+        ico = resp.read()
+        assert len(ico) > 100 and ico[:4] == b"\x00\x00\x01\x00", (
+            f"favicon.ico invalid ICO header/length: len={len(ico)}, head={ico[:4]!r}"
+        )
+        assert b"\x89PNG\r\n\x1a\n" in ico, "favicon.ico must wrap a valid 32x32 PNG image"
+    print("PASS favicon checks (/favicon.svg + binary 32x32 /favicon.ico)")
+
+
 def run_browser_suite(
     base_url: str,
     screenshots_dir: Path,
@@ -147,10 +168,27 @@ def run_browser_suite(
                 f"History banner must show honest scanned / total real sessions ratio: {hist_text}"
             )
 
-        # Verify client_mcp_error option exists in detector filter dropdown
-        assert page.locator('#filter-category option[value="client_mcp_error"]').count() == 1, (
-            "Missing client_mcp_error option in #filter-category"
+        # Verify <head> links both CSP-safe favicons
+        assert page.locator('head link[rel="icon"][href="/favicon.svg"]').count() == 1, (
+            "Missing <link rel='icon' href='/favicon.svg'> in <head>"
         )
+        assert page.locator('head link[rel="icon"][href="/favicon.ico"]').count() == 1, (
+            "Missing <link rel='icon' href='/favicon.ico'> in <head>"
+        )
+
+        # Solved card must NOT embed hardcoded Occurrences (7d); dynamic pill lives in filter bar
+        solved_card_txt = page.locator("#kpi-solved").text_content() or ""
+        assert "Occurrences (7d)" not in solved_card_txt, (
+            f"SOLVED card must not embed hardcoded Occurrences (7d): {solved_card_txt!r}"
+        )
+        occ_pill_txt = page.locator("#problems-occ-pill").text_content() or ""
+        assert "Occurrences (All):" in occ_pill_txt, f"Expected dynamic Occurrences (All) pill, got {occ_pill_txt!r}"
+
+        # Verify client_mcp_error & Step 30 active detectors exist in detector filter dropdown
+        for det in ("client_mcp_error", "duplicate_file_read", "uncached_input_spike", "chunked_full_file_split"):
+            assert page.locator(f'#filter-category option[value="{det}"]').count() == 1, (
+                f"Missing {det} option in #filter-category"
+            )
 
         # Verify zero XSS execution even on real telemetry containing <...>
         xss_val = page.evaluate("() => window.__xss")
@@ -182,15 +220,42 @@ def run_browser_suite(
         page.locator('[data-kind="all"]').click()
         page.wait_for_timeout(250)
 
-        # Detector dropdown filter check (including new client_mcp_error)
+        # Detector dropdown filter check (dedicated category param, never hijacks #filter-q!)
         page.locator("#filter-category").select_option("client_mcp_error")
         page.wait_for_timeout(200)
-        assert "q=client_mcp_error" in page.url, f"Expected q=client_mcp_error in URL, got {page.url}"
+        assert "category=client_mcp_error" in page.url and "q=client_mcp_error" not in page.url, (
+            f"Expected dedicated category=client_mcp_error in URL, got {page.url}"
+        )
+        assert page.locator("#filter-q").input_value() == "", "#filter-category must not overwrite #filter-q"
         page.locator("#filter-category").select_option("cli_output_spill")
         page.wait_for_timeout(200)
-        assert "q=cli_output_spill" in page.url, f"Expected q=cli_output_spill in URL, got {page.url}"
+        assert "category=cli_output_spill" in page.url, f"Expected category=cli_output_spill in URL, got {page.url}"
+        # Test mixed-case category persistence if present
+        mixed_opt = page.evaluate(
+            "() => Array.from(document.querySelectorAll('#filter-category option')).map(o => o.value).find(v => /[A-Z]/.test(v)) || ''"
+        )
+        if mixed_opt:
+            page.locator("#filter-category").select_option(mixed_opt)
+            page.wait_for_timeout(250)
+            assert page.locator("#filter-category").input_value() == mixed_opt, (
+                f"Mixed-case category {mixed_opt!r} reset unexpectedly to {page.locator('#filter-category').input_value()!r}"
+            )
         page.locator("#filter-category").select_option("")
         page.wait_for_timeout(250)
+
+        # Dynamic Occurrences (<window>) pill label updates with Time filter
+        page.locator("#filter-window").select_option("24h")
+        page.wait_for_function(
+            "() => (document.getElementById('problems-occ-pill').textContent || '').includes('Occurrences (24h):')",
+            timeout=8000,
+        )
+        occ_24h_txt = page.locator("#problems-occ-pill").text_content() or ""
+        assert "Occurrences (24h):" in occ_24h_txt, f"Expected Occurrences (24h) pill, got {occ_24h_txt!r}"
+        page.locator("#filter-window").select_option("all")
+        page.wait_for_function(
+            "() => (document.getElementById('problems-occ-pill').textContent || '').includes('Occurrences (All):')",
+            timeout=8000,
+        )
 
         # 2b. Version dropdown URL-sync + Stats tab sync check
         ver_opts = page.locator("#filter-version option")
@@ -301,7 +366,7 @@ def run_browser_suite(
             page.keyboard.press("Escape")
             page.wait_for_selector("#problem-drawer.is-hidden", state="attached", timeout=4000)
 
-        # 4. Project Detail Modal check (if any project option exists)
+        # 4. Project Detail Modal check (filter consistency + zero "0 Occurrences" drawer bug!)
         proj_options = page.locator("#filter-project option")
         if proj_options.count() > 1:
             first_proj_val = proj_options.nth(1).get_attribute("value") or ""
@@ -315,46 +380,111 @@ def run_browser_suite(
                     "() => !document.getElementById('project-modal-body').textContent.includes('Loading')",
                     timeout=8000,
                 )
+                modal_txt = page.locator("#project-modal-body").text_content() or ""
+                assert "Actionable Fallbacks" in modal_txt, f"Project modal missing Actionable Fallbacks: {modal_txt[:300]}"
                 shot_proj = screenshots_dir / "monitor_project_modal_1440x900.png"
                 page.screenshot(path=str(shot_proj), full_page=False)
                 saved.append(shot_proj)
-                page.keyboard.press("Escape")
-                page.wait_for_selector("#project-modal.is-hidden", state="attached", timeout=4000)
+                # Click first problem inside Inspect Project modal -> drawer MUST NOT show 0 occurrences!
+                modal_prob_rows = page.locator("#project-modal-body .mini-row.is-clickable")
+                if modal_prob_rows.count() > 0:
+                    modal_prob_rows.first.click()
+                    page.wait_for_selector("#problem-drawer:not(.is-hidden)", timeout=8000)
+                    page.wait_for_function(
+                        "() => !document.getElementById('drawer-title').textContent.includes('Loading')",
+                        timeout=8000,
+                    )
+                    occ_val = (
+                        page.locator("#drawer-meta-grid .kv-item").first.locator(".kv-val").text_content() or "0"
+                    ).replace(",", "").strip()
+                    assert occ_val.isdigit() and int(occ_val) > 0, (
+                        f"Clicking problem from Inspect Project modal opened broken 0-occurrence drawer: {occ_val!r}"
+                    )
+                    page.keyboard.press("Escape")
+                    page.wait_for_selector("#problem-drawer.is-hidden", state="attached", timeout=4000)
+                else:
+                    page.keyboard.press("Escape")
+                    page.wait_for_selector("#project-modal.is-hidden", state="attached", timeout=4000)
                 page.locator("#filter-project").select_option("")
                 page.wait_for_timeout(250)
 
-        # 5. Telemetry & Gain Tab (lazy load + prove no stale race after rapid version/window toggles)
+        # 5. Telemetry & Gain Tab (reconciled additive math, unified verdicts, byCommand, routing split, shared project filter)
         page.locator("#tab-stats").click()
         page.wait_for_selector("#panel-stats:not(.is-hidden)", timeout=5000)
         page.wait_for_selector("#stats-content:not(.is-hidden)", timeout=15000)
         page.wait_for_timeout(150)
         assert "tab=stats" in page.url, f"Expected tab=stats in URL, got {page.url}"
+        assert page.locator("#stats-toggle-hide-ephemeral").is_checked(), "Stats hide-ephemeral toggle must match Problems tab default"
         with urllib.request.urlopen(f"{base_url}/api/stats?hide_ephemeral=1", timeout=10) as sr:
             api_stats_all = json.loads(sr.read().decode("utf-8"))
-        expected_ops_str = f"{int(api_stats_all.get('globalGain', {}).get('totalOperations', 0)):,}"
+        gg_api = api_stats_all.get("globalGain", {})
+        # Verify exact additive equations from live API
+        rn = int(gg_api.get("totalRealisticNativeCl100k", 0))
+        ra = int(gg_api.get("totalRealisticAiceCl100k", 0))
+        rs = int(gg_api.get("totalRealisticSavedCl100k", 0))
+        meas_tax = int(gg_api.get("measuredSystemicTaxCl100k", 0))
+        mod_tax = int(gg_api.get("modeledReplayTaxCl100k", 0))
+        tot_tax = int(gg_api.get("totalSystemicTaxCl100k", 0))
+        net_e2e = int(gg_api.get("netEndToEndSavedCl100k", 0))
+        assert rn - ra == rs, f"API additive mismatch rn-ra!=rs: {rn}-{ra}!={rs}"
+        assert meas_tax + mod_tax == tot_tax, f"API tax split mismatch: {meas_tax}+{mod_tax}!={tot_tax}"
+        assert rs - tot_tax == net_e2e, f"API net mismatch rs-tax!=net: {rs}-{tot_tax}!={net_e2e}"
+
+        expected_ops_str = f"{int(gg_api.get('totalOperations', 0)):,}"
         kpi_text = page.locator("#stats-kpi-strip").text_content() or ""
         gain_text = page.locator("#stats-gain-body").text_content() or ""
         honest_text = page.locator("#stats-honest-body").text_content() or ""
+        routing_text = page.locator("#stats-routing-body").text_content() or ""
+        by_cmd_text = page.locator("#stats-by-command-tbody").text_content() or ""
         assert expected_ops_str in gain_text, (
             f"Stats All-time view showed stale filtered ops! expected {expected_ops_str} in {gain_text!r}"
         )
+        for label in ("Realistic Native", "AICE Total (incl. write wire)", "Direct Token Delta", "Measured Overhead", "Modeled 0.1× Replay", "Net End-to-End Delta"):
+            assert label in gain_text, f"Token Savings card missing reconciled label {label!r}: {gain_text!r}"
+        assert "Native Cl100k" not in gain_text, f"Headline gain card must demote raw legacy Native Cl100k: {gain_text!r}"
         assert "Median Delta (p50)" in honest_text, f"Honest Economics Distribution missing Median Delta: {honest_text}"
         assert "% Calls Losing Tokens" in honest_text, f"Honest Economics Distribution missing losing %: {honest_text}"
+        assert "Neutral Calls (0 tok)" in honest_text, f"Honest Economics Distribution missing Neutral Calls: {honest_text}"
         assert "Outlier Concentration" in honest_text, f"Honest Economics Distribution missing outlier concentration: {honest_text}"
+        assert "Actionable Fallbacks" in routing_text and "Expected / Configured Bypasses" in routing_text, (
+            f"Routing card missing human-readable actionable vs expected split: {routing_text!r}"
+        )
+        assert "non Voluntary Pct" not in routing_text and "direct Ops" not in routing_text, (
+            f"Routing card leaked raw camelCase keys: {routing_text!r}"
+        )
+        if int(gg_api.get("totalOperations", 0)) > 0:
+            assert "Total (SUM)" in by_cmd_text, f"byCommand table missing Total (SUM) row: {by_cmd_text!r}"
+
         gain_verdict_el = page.locator("#stats-gain-verdict")
         gain_verdict_txt = (gain_verdict_el.text_content() or "").strip()
         gain_verdict_cls = gain_verdict_el.get_attribute("class") or ""
+        honest_verdict_txt = (page.locator("#stats-honest-verdict").text_content() or "").strip()
+        honest_verdict_cls = page.locator("#stats-honest-verdict").get_attribute("class") or ""
+        # Never show green TOKEN-REDUCING beside red MAJORITY LOSING!
+        assert not ("is-healthy" in gain_verdict_cls and "is-danger" in honest_verdict_cls), (
+            f"Contradicting verdicts! left={gain_verdict_txt!r} ({gain_verdict_cls}) right={honest_verdict_txt!r} ({honest_verdict_cls})"
+        )
+        if "OUTLIER-SKEWED" in gain_verdict_txt:
+            assert "OUTLIER-SKEWED" in honest_verdict_txt and "is-danger" in gain_verdict_cls and "is-danger" in honest_verdict_cls, (
+                f"OUTLIER-SKEWED must match across both cards: left={gain_verdict_txt!r} right={honest_verdict_txt!r}"
+            )
         if "NET-POSITIVE (HIGH SPLICE ERR)" in gain_verdict_txt:
             assert "is-warn" in gain_verdict_cls and "is-danger" not in gain_verdict_cls, (
                 f"NET-POSITIVE (HIGH SPLICE ERR) must render amber warning badge, got: {gain_verdict_cls}"
             )
-            honest_verdict_cls = page.locator("#stats-honest-verdict").get_attribute("class") or ""
             assert "is-healthy" not in honest_verdict_cls, (
                 "Honest Distribution card must not contradict NET-POSITIVE (HIGH SPLICE ERR) with a green healthy badge"
             )
-        if "32,009" in gain_text:
-            assert "Net End-to-End Saved" in kpi_text, "Expected updated KPI label 'Net End-to-End Saved'"
-            assert "TotalOperations0" not in kpi_text.replace(" ", ""), "Stats KPI strip showed 0 despite non-zero gain!"
+        # Verify Stats project selector filters /api/stats and updates URL + topbar badge
+        stats_proj_opts = page.locator("#stats-filter-project option")
+        if stats_proj_opts.count() > 1:
+            sp_val = stats_proj_opts.nth(1).get_attribute("value") or ""
+            if sp_val:
+                page.locator("#stats-filter-project").select_option(sp_val)
+                page.wait_for_selector("#stats-content:not(.is-hidden)", timeout=15000)
+                assert "project=" in page.url, f"Expected project= in URL after Stats project select: {page.url}"
+                page.locator("#stats-filter-project").select_option("")
+                page.wait_for_selector("#stats-content:not(.is-hidden)", timeout=15000)
         shot3 = screenshots_dir / "monitor_stats_1440x900.png"
         page.screenshot(path=str(shot3), full_page=False)
         saved.append(shot3)
@@ -453,11 +583,23 @@ def run_browser_suite(
             page.keyboard.press("Escape")
             page.wait_for_selector("#problem-drawer.is-hidden", state="attached", timeout=4000)
 
-            # 6b. 1-Click Archive Pre-Version History modal & POST /api/problems/bulk-solve
+            # 6b. Scoped 1-Click Archive Pre-Version History modal & POST /api/problems/bulk-solve
             bulk_btn = page.locator("#btn-bulk-solve")
             if "is-hidden" not in (bulk_btn.get_attribute("class") or ""):
+                # Verify badge count matches /api/problems bulkSolvePreview.eligibleCount 1:1
+                with urllib.request.urlopen(f"{base_url}/api/problems?hide_ephemeral=1", timeout=10) as pr:
+                    api_probs = json.loads(pr.read().decode("utf-8"))
+                expected_n = int(api_probs.get("bulkSolvePreview", {}).get("eligibleCount", 0))
+                btn_txt = bulk_btn.text_content() or ""
+                assert f"({expected_n:,})" in btn_txt, (
+                    f"Bulk-solve button badge {btn_txt!r} != API bulkSolvePreview.eligibleCount ({expected_n})"
+                )
                 bulk_btn.click()
                 page.wait_for_selector("#bulk-solve-modal:not(.is-hidden)", timeout=4000)
+                modal_sum = page.locator("#bulk-solve-summary").text_content() or ""
+                assert "Scope:" in modal_sum and f"Exactly {expected_n:,}" in modal_sum, (
+                    f"Bulk-solve modal must display exact scope and count ({expected_n}): {modal_sum!r}"
+                )
                 shot_bulk = screenshots_dir / "monitor_bulk_solve_modal_1440x900.png"
                 page.screenshot(path=str(shot_bulk), full_page=False)
                 saved.append(shot_bulk)
@@ -522,6 +664,7 @@ def main() -> int:
 
     health = check_health(base_url)
     print(f"Health OK: {health}")
+    check_favicons(base_url)
     saved = run_browser_suite(base_url, Path(args.screenshots_dir), args.test_mutations)
     print(f"PASS Playwright E2E suite ({len(saved)} screenshots saved):")
     for s in saved:

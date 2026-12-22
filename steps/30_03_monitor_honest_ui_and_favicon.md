@@ -1,0 +1,41 @@
+# Step 30_03: Honest Monitor UI/API Overhaul, Filter Consistency & Real Embedded Favicon
+- **Type:** Child (Parent: 30)
+- **SSOT Target:** `SPEC.md` §§1–4 — Filter-Consistent Monitor HTTP API, Reconciled Additive Economics UI, Unified Verdicts, Scoped Triage Actions & CSP-Safe SVG+ICO Favicon
+- **TDD (No Mocking Data):**
+  - `tools/aice-monitor/tests/step30_monitor_truth.rs` (written Red-first before production edits):
+    1. **Real Embedded SVG + Binary ICO Favicon (`GET`/`HEAD`/`405`):**
+       - `/favicon.svg` returns `200 OK`, `Content-Type: image/svg+xml; charset=utf-8`, non-empty 64×64 SVG with `#0b0f17`, `#38bdf8`, `#10b981` and real `<rect>`/`<path>`/`<circle>` geometry.
+       - `/favicon.ico` returns `200 OK`, `Content-Type: image/x-icon`, valid binary ICO header `\x00\x00\x01\x00` wrapping a 32×32 PNG (`\x89PNG\r\n\x1a\n`), `> 100` bytes.
+       - `index.html` links both `/favicon.svg` and `/favicon.ico` with zero external URLs; non-GET/HEAD methods return `405 Allow: GET, HEAD`.
+    2. **100% Filter-Consistent API (`projects`, `projects/detail`, `stats`, `problems`, `category`):**
+       - `/api/projects` and `/api/projects/detail` honor `hide_ephemeral`, `version`, `window`, and `since_ms` (and reject invalid params with `400`).
+       - Every problem returned by `/api/projects/detail` opens with `totalOccurrences > 0` under the same active filters (zero `"0 Occurrences"` drawer mismatches).
+       - `/api/stats` honors `project` alongside `version`/`window`/`since_ms`/`hide_ephemeral`, keeps `globalGain.projects == []`, filters top-level `projects` and `anomalies`, and reconciles exact additive equations (`realisticNative - realisticAice == realisticSaved`, `measuredTax + modeledTax == totalSystemicTax`, `realisticSaved - totalSystemicTax == netEndToEndSaved`) plus `legacyMixWarning`.
+       - `/api/problems` honors dedicated case-insensitive `category` filter independently from `q`, and returns scope-filtered `projects`.
+    3. **Scoped Bulk-Solve 1:1 Parity & Post-Rollout Protection:**
+       - `POST /api/problems/bulk-solve` accepts optional `project`, `window`, `sinceMs` into `BulkSolveScope` and invokes `SharedTelemetryCache::bulk_solve_problems_before_version_scoped`.
+       - `/api/problems` returns `bulkSolvePreview` matching `solvedCount` 1:1, never archiving other projects or post-rollout live unversioned problems, and rejecting invalid `window`/`sinceMs` with `400`.
+    4. **Unified Verdict, Actionable vs Expected Routing Split & UI Static Contracts:**
+       - `OUTLIER-SKEWED (MAJORITY LOSING)` verdict + `neutralCallsCount` + `actionableFallbackReasons` vs `expectedBypassReasons` verified via HTTP JSON.
+       - Zero `innerHTML`, zero `.style.`, zero external `http(s)://` URLs in `index.html`/`app.js`/`styles.css`, and every `tools/aice-monitor/src/*.rs <= 300` lines with `0` `unsafe`.
+- **BDD / HEBAR (No Mocking Data):**
+  - `tools/aice-monitor/scripts/verify_parity.py` (CLI vs Web 1:1 parity against isolated copy of live `~/.aice/telemetry`).
+  - `tools/aice-monitor/tests/e2e_playwright.py --test-mutations` against isolated live-copied temp server on `127.0.0.1:3148`, verifying `/favicon.svg`, `/favicon.ico`, reconciled Stats math, unified non-contradicting verdicts, `byCommand` table, `Inspect Project` filter consistency, dedicated `category` filter, scoped bulk-solve, zero console/page/HTTP errors, and zero XSS execution.
+- **Visual Proof (No Mocking Data):**
+  - Headless Chromium Playwright screenshots at `1440x900` and `900x900` (Problems, Stats, Project Modal, Problem Drawer, Bulk-Solve Modal) visually inspected via `read_file` against real isolated copied telemetry.
+- **Adversarial Honesty / Disproof & Limitations:**
+  - **What failed initially and was fixed:**
+    1. TDD RED (`step30_monitor_truth.rs`) failed `0/4` prior to production edits (`/favicon.svg` returned `404`, `/api/projects` ignored `version`/`window`, `/api/problems` lacked `bulkSolvePreview`, `index.html` lacked Step 30 controls).
+    2. First Playwright run on live-copied 34k-row telemetry caught a `250ms` hardcoded sleep racing `GET /api/problems?window=24h` because `compute_bulk_solve_preview` was redundantly invoking `query_problems_with_options` (and `list_projects_filtered`) twice. Fixed both by adding the `preview_for_list_query` zero-cost slice fast path (`0.01ms`) and deterministic `wait_for_function` assertions in `e2e_playwright.py`.
+    3. Visual Proof inspection of `monitor_stats_1440x900.png` and `monitor_stats_7d_1440x900.png` caught three subtle UI flaws: the `Last 7d` quick-filter button remained visible in the Legacy Era Mix Warning banner even while `window=7d` was already selected, the `Net End-to-End Delta` tile glowed green on `Last 7d` despite `MAJORITY LOSING (83.0%)`, and `1.9%` neutral calls rendered at `10%` width under coarse 10% CSS steps. Fixed all three (context-aware banner buttons, unified amber/danger tile styling when `isHighSpliceWarn || isMajorityLosing`, and finer `3%` CSS `data-level="1"` step without `.style.`), then re-ran all Rust, parity, and Playwright visual gates.
+  - **Remaining limitations / what is NOT proven:**
+    - `RolloutTimelineCache` reads `gains.jsonl`/`errors.jsonl` once per `gains_arc_ptr()` / row-count change (primed during startup warmup) to compute `targetRolloutMs` matching `aice-telemetry::VersionTimeline` without touching `crates/**`; if `aice-telemetry` later exposes `VersionTimeline::first_seen_at_or_above` publicly, that small helper can be retired.
+    - When a user edits `beforeVersion` or `hideEphemeral` manually inside the Bulk-Solve confirmation modal to a value different from the active page scope, the modal displays the exact active scope description rather than an uncomputed speculative count (whereas matching scope shows the exact 1:1 server-verified `eligibleCount`).
+    - The 3-segment Winning/Neutral/Losing distribution bar uses quantized pure-CSS `data-level` widths (`0%`, `3%`, `10%`..`100%`) to stay strictly compliant with zero `.style.` CSP rules; exact percentages and call counts are printed directly above the bar.
+    - Host `systemd` service rollout (`127.0.0.1:3131`) is NOT performed in Child `30_03` (all Playwright E2E/mutation runs executed strictly against an isolated temp server on `127.0.0.1:3148` with copied telemetry; live `~/.aice/telemetry/problems_state.json` untouched).
+- **Verified Result:** `✅ Verified`
+  - **Guardrails:** `12` Rust files in `tools/aice-monitor/src/*.rs`, max `298` lines (`<= 300`), `0` Rust `unsafe`, `0` external crates (`std::net::TcpListener`), `0` `innerHTML`, `0` `.style.`, `0` inline scripts/styles/handlers, `0` external URLs, `node --check` PASS.
+  - **Clippy:** `CARGO_TARGET_DIR=/home/forart/.cache/cargo-target-s30-monitor cargo clippy --manifest-path tools/aice-monitor/Cargo.toml --all-targets -- -D warnings -W dead_code -W unused_imports -W unreachable_pub`: `0` warnings / `0` errors.
+  - **Rust Tests (`debug` & `--release`):** `21/21` PASS (`1` unit + `11` `http_server_tests` + `5` `step29_monitor_fixes` + `4` `step30_monitor_truth`) in both debug and `--release` (`0.12s` release).
+  - **CLI-vs-Web Parity (`verify_parity.py`, isolated copy of live `~/.aice/telemetry`):** PASS across all 4 phases (`Phase A` global `50` open / `585` projects / `aice` `23` open 1:1 parity including `neutralCallsCount` & `oldestScannedTranscriptMs`; `Phase B1` PATCH solved; `Phase B2` auto-reopen regression; `Phase C` `aice gain --reset --yes` byte-for-byte `problems_state.json` preservation).
+  - **Playwright E2E & Visual Proof (`e2e_playwright.py --test-mutations` + extra `v0.9.62`/`7d`/filtered-modal checks against isolated `127.0.0.1:3148`, screenshots in `/tmp/aice_monitor_s30_vp/`):** PASS (`0` console errors, `0` page errors, `0` failed requests, `0` XSS execution, `<= 2px` overflow at `1440x900` and `900x900`, `/favicon.svg` + 32×32 PNG-wrapped `/favicon.ico` verified, exact additive Stats math verified, unified `OUTLIER-SKEWED (MAJORITY LOSING)` on `v0.9.62`, filtered `Inspect Project` -> `4` occurrences drawer verified, scoped `Archive Pre-v0.9.62 History (55)` archiving exact `55` while preserving `7` active issues, `13` screenshots captured and visually inspected via `read_file`).
