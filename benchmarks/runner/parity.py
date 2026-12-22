@@ -190,6 +190,18 @@ def verify_post_hoc_parity(
             mismatches.append(f"analyze.routingStats.{key}={av} != stream={sv}")
         if dv != gv:
             mismatches.append(f"doctor.routingStats.{key}={dv} != gain={gv}")
+    for key in ("expectedBypassOps", "totalFallbackOps"):
+        if key in gain_rs or key in an_rs or key in doc_rs:
+            sv = int(stream_rs.get(key, 0))
+            gv = int(gain_rs.get(key, -1))
+            av = int(an_rs.get(key, -1))
+            dv = int(doc_rs.get(key, -1))
+            if gv != sv:
+                mismatches.append(f"gain.routingStats.{key}={gv} != stream={sv}")
+            if av != sv:
+                mismatches.append(f"analyze.routingStats.{key}={av} != stream={sv}")
+            if dv != gv:
+                mismatches.append(f"doctor.routingStats.{key}={dv} != gain={gv}")
 
     if gain_rs.get("fallbackReasons") != stream_rs.get("fallbackReasons"):
         mismatches.append(

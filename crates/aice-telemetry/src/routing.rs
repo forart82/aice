@@ -180,15 +180,18 @@ pub(crate) fn compute_routing_stats_refs<'a>(
         }
     }
 
+    const ROUTING_SESSION_GRACE_MS: u64 = 30 * 60 * 1000;
     let window_start = (min_routing_ts != u64::MAX).then_some(min_routing_ts);
+    let gains_cutoff = window_start.map(|ts| ts.saturating_sub(ROUTING_SESSION_GRACE_MS));
     let mut gains_direct = 0usize;
     let mut gains_hook_routed = 0usize;
     for ev in events {
         if ev.is_cli_error() {
             continue;
         }
-        // Align gains strictly to the overlapping routing window (`>= min_routing_ts`)!
-        if let Some(min_ts) = window_start
+        // Align gains to the overlapping routing era while keeping same-session direct ops
+        // that executed before the session's first hook/fallback event (30-min session grace).
+        if let Some(min_ts) = gains_cutoff
             && ev.timestamp_ms > 0
             && ev.timestamp_ms < min_ts
         {

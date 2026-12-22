@@ -949,7 +949,9 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertGreaterEqual(tt["isolation_violations"], 1)
             self.assertEqual(rs["directOps"], 0)
             self.assertEqual(rs["hookRoutedOps"], 1)
-            self.assertEqual(rs["fallbackOps"], 1)
+            self.assertEqual(rs["fallbackOps"], 0)
+            self.assertEqual(rs["expectedBypassOps"], 1)
+            self.assertEqual(rs["totalFallbackOps"], 1)
             self.assertEqual(rs["fallbackReasons"], {"multimodal_or_binary": 1})
 
     def test_post_hoc_doctor_gain_analyze_parity_against_stream(self) -> None:
@@ -1059,7 +1061,9 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertGreaterEqual(rep["analyze_session_count"], 1)
             self.assertEqual(rep["gain_routing_stats"]["directOps"], 1)
             self.assertEqual(rep["gain_routing_stats"]["hookRoutedOps"], 1)
-            self.assertEqual(rep["gain_routing_stats"]["fallbackOps"], 1)
+            self.assertEqual(rep["gain_routing_stats"]["fallbackOps"], 0)
+            self.assertEqual(rep["gain_routing_stats"]["expectedBypassOps"], 1)
+            self.assertEqual(rep["gain_routing_stats"]["totalFallbackOps"], 1)
             self.assertEqual(rep["unlogged_bypasses"], 0)
 
             # Negative check: an unlogged native file bypass MUST fail parity!

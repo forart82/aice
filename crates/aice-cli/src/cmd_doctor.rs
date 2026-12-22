@@ -227,8 +227,8 @@ fn render_doctor_json(r: &DoctorReport) -> String {
         r.routing.exists, r.routing.readable, r.routing.writable, r.routing.event_count
     ));
     out.push_str(&format!(
-        "\n  \"routingStats\": {{\"directOps\": {}, \"hookRoutedOps\": {}, \"hookBlockedOps\": {}, \"fallbackOps\": {}, \"directPct\": {:.1}, \"nonVoluntaryPct\": {:.1}, \"fallbackPct\": {:.1}}},",
-        rs.direct_ops, rs.hook_routed_ops, rs.hook_blocked_ops, rs.fallback_ops, rs.direct_pct, rs.non_voluntary_pct, rs.fallback_pct
+        "\n  \"routingStats\": {{\"directOps\": {}, \"hookRoutedOps\": {}, \"hookBlockedOps\": {}, \"fallbackOps\": {}, \"actionableFallbackOps\": {}, \"expectedBypassOps\": {}, \"totalFallbackOps\": {}, \"directPct\": {:.1}, \"nonVoluntaryPct\": {:.1}, \"fallbackPct\": {:.1}}},",
+        rs.direct_ops, rs.hook_routed_ops, rs.hook_blocked_ops, rs.fallback_ops, rs.fallback_ops, rs.expected_bypass_ops, rs.total_fallback_ops, rs.direct_pct, rs.non_voluntary_pct, rs.fallback_pct
     ));
     out.push_str("\n  \"checks\": [");
     for (i, c) in r.checks.iter().enumerate() {

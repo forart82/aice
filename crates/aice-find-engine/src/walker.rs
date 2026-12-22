@@ -151,7 +151,7 @@ pub fn walk_governed_with_opts(
     let (pooled_files, mut boundary_dirs, walked_entered) =
         run_parallel_walk(initial_tasks, &ctx);
     files.extend(pooled_files);
-    files.sort_unstable_by(|a, b| a.path.cmp(&b.path).then_with(|| a.depth.cmp(&b.depth)));
+    files.sort_unstable_by(|a, b| fast_path_cmp(&a.path, &b.path).then_with(|| a.depth.cmp(&b.depth)));
     if has_overlapping_roots || had_seeded_files || opts.dirs_only {
         files.dedup_by(|a, b| a.path == b.path);
     }
@@ -163,7 +163,7 @@ pub fn walk_governed_with_opts(
             }
             entered_dirs.insert(d);
         }
-        boundary_dirs.sort_unstable();
+        boundary_dirs.sort_unstable_by(|a, b| fast_path_cmp(a, b));
         boundary_dirs.dedup();
         boundary_dirs.retain(|bd| {
             !entered_dirs.contains(bd)
@@ -171,4 +171,59 @@ pub fn walk_governed_with_opts(
         });
     }
     Ok(WalkOutput { files, boundary_dirs })
+}
+
+#[inline]
+fn fast_path_cmp(a: &std::path::Path, b: &std::path::Path) -> std::cmp::Ordering {
+    #[cfg(unix)]
+    {
+        let ab = a.as_os_str().as_encoded_bytes();
+        let bb = b.as_os_str().as_encoded_bytes();
+        let min = ab.len().min(bb.len());
+        let mut i = 0;
+        while i + 8 <= min && ab[i..i + 8] == bb[i..i + 8] {
+            i += 8;
+        }
+        while i < min && ab[i] == bb[i] {
+            i += 1;
+        }
+        if i == min {
+            if ab.len() == bb.len() {
+                return std::cmp::Ordering::Equal;
+            }
+            return a.cmp(b);
+        }
+        let prev_dot = i > 0 && ab[i - 1] == b'.';
+        if !prev_dot
+            && !matches!(ab[i], b'/' | b'\\' | b'.')
+            && !matches!(bb[i], b'/' | b'\\' | b'.')
+        {
+            return ab[i].cmp(&bb[i]);
+        }
+    }
+    a.cmp(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fast_path_cmp;
+    use std::path::Path;
+
+    #[test]
+    fn fast_path_cmp_matches_std_path_cmp_exhaustively() {
+        let samples = [
+            "/", "/a", "/a/", "/a/b", "/a/b/c", "/a/b-c", "/a/b.rs", "/a/b.ts",
+            "/a/.", "/a/..", "/a/.hidden", "/a/..hidden", "/a//b", "a/b", "a-b/c",
+            "a/./b", "a/../b", "a/foo.rs", "a/foo_bar.rs", "a/foo-bar.rs",
+            "/home/forart/.gemini/antigravity-cli/worktrees/uuid/swarm/crates/aice-cli/src/main.rs",
+            "/home/forart/.gemini/antigravity-cli/worktrees/uuid/swarm/crates/aice-cli/src/lib.rs",
+            "/home/forart/.gemini/antigravity-cli/worktrees/uuid/swarm/crates/aice-cli-ext/src/lib.rs",
+        ];
+        for a in samples {
+            for b in samples {
+                let (pa, pb) = (Path::new(a), Path::new(b));
+                assert_eq!(fast_path_cmp(pa, pb), pa.cmp(pb), "mismatch for {a:?} vs {b:?}");
+            }
+        }
+    }
 }

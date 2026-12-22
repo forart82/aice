@@ -19,11 +19,11 @@ dependencies = [
 
 [[package]]
 name = "aice-governance"
-version = "0.9.62"
+version = "0.9.63"
 
 [[package]]
 name = "aice-monitor"
-version = "0.9.62"
+version = "0.9.63"
 dependencies = [
  "aice-governance",
  "aice-telemetry",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "aice-telemetry"
-version = "0.9.62"
+version = "0.9.63"
 dependencies = [
  "aice-governance",
  "bpe-openai",

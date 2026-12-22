@@ -174,9 +174,10 @@ pub(crate) fn has_aice_raw_flag(cmd: &str) -> bool {
     false
 }
 
-/// Strict standalone `aice` CLI check for timeout/bg detection:
+/// Strict standalone/pure-batch `aice` CLI check for timeout/bg detection:
 /// - Excludes `aice gain` / `aice analyze` (legitimately scan full ledgers).
-/// - Excludes compound commands containing any non-setup external command (`ls`, `curl`, `cargo`, etc.).
+/// - Excludes compound commands containing any non-setup external command (`ls`, `curl`, `cargo`, etc.),
+///   while allowing pure-AICE batches separated only by `cd`/`export`/`true`/`echo`/`printf`.
 pub(crate) fn is_standalone_aice_cli_cmd(cmd: &str) -> bool {
     let segs = split_cmd_segments(cmd);
     let mut aice_count = 0usize;
@@ -191,11 +192,11 @@ pub(crate) fn is_standalone_aice_cli_cmd(cmd: &str) -> bool {
             } else {
                 return false;
             }
-        } else if !matches!(base.as_str(), "cd" | "export" | "true") {
+        } else if !matches!(base.as_str(), "cd" | "export" | "true" | "echo" | "printf") {
             return false;
         }
     }
-    aice_count == 1
+    aice_count >= 1
 }
 
 pub(crate) fn extract_task_desc(content: &str) -> Option<&str> {

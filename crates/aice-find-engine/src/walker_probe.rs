@@ -193,8 +193,8 @@ pub(crate) fn inspect_file(
     if scratch.len() < STREAM_BUF_LEN {
         scratch.resize(STREAM_BUF_LEN, 0);
     }
-    let first_target = if opts.measure_lines && file_len as usize <= STREAM_BUF_LEN {
-        file_len as usize
+    let first_target = if opts.measure_lines {
+        (file_len as usize).min(STREAM_BUF_LEN)
     } else {
         (file_len as usize).min(DEFAULT_BINARY_PROBE_BYTES)
     };
@@ -202,13 +202,18 @@ pub(crate) fn inspect_file(
     let probe_len = n.min(DEFAULT_BINARY_PROBE_BYTES);
     let partial = file_len > probe_len as u64;
     let mut utf8 = Utf8StreamValidator::new();
-    if opts.probe_binary
-        && (!matches!(probe_bytes_with_partial(&scratch[..probe_len], partial), BinaryProbeResult::Text)
-            || (n > probe_len && scratch[probe_len..n].contains(&0))
-            || !utf8.push(&scratch[..n])
-            || (file_len <= n as u64 && !utf8.finish()))
-    {
-        return opts.include_binary.then(|| binary_entry(path, file_len, depth));
+    if opts.probe_binary {
+        if !matches!(probe_bytes_with_partial(&scratch[..probe_len], partial), BinaryProbeResult::Text) {
+            return opts.include_binary.then(|| binary_entry(path, file_len, depth));
+        }
+        // Files <= DEFAULT_BINARY_PROBE_BYTES are already completely UTF-8 validated above.
+        if partial
+            && ((n > probe_len && scratch[probe_len..n].contains(&0))
+                || !utf8.push(&scratch[..n])
+                || (file_len <= n as u64 && !utf8.finish()))
+        {
+            return opts.include_binary.then(|| binary_entry(path, file_len, depth));
+        }
     }
     let language = known_lang.unwrap_or_else(|| {
         detect_language(&path, lossy_utf8_prefix(&scratch[..probe_len]))

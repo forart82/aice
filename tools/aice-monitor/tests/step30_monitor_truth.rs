@@ -376,6 +376,7 @@ fn filter_consistent_projects_project_detail_stats_and_category() {
 
 #[test]
 fn scoped_bulk_solve_matches_preview_and_protects_live_unversioned_and_other_projects() {
+    let cur_ver = env!("CARGO_PKG_VERSION");
     let now = now_ms();
     let old_ts = now.saturating_sub(10 * 86_400_000);
     let rollout_ts = now.saturating_sub(3_600_000);
@@ -384,17 +385,19 @@ fn scoped_bulk_solve_matches_preview_and_protects_live_unversioned_and_other_pro
     let errors = format!(
         concat!(
             "{{\"timestamp\":{old},\"projectRoot\":\"/repo/alpha\",\"projectName\":\"alpha\",\"filePath\":\"src/old_a.rs\",\"operation\":\"splice\",\"surface\":\"mcp\",\"agent\":\"mcp-agent\",\"aiceVersion\":\"0.9.60\",\"errorMessage\":\"Hunk search block not found in old_a.rs\",\"wastedInputTokens\":100}}\n",
-            "{{\"timestamp\":{roll},\"projectRoot\":\"/repo/alpha\",\"projectName\":\"alpha\",\"filePath\":\"src/cur_a.rs\",\"operation\":\"splice\",\"surface\":\"mcp\",\"agent\":\"mcp-agent\",\"aiceVersion\":\"0.9.62\",\"errorMessage\":\"Line-range splice (L4) rejected (pre-write syntax validation failed) cur_a\",\"wastedInputTokens\":100}}\n",
+            "{{\"timestamp\":{roll},\"projectRoot\":\"/repo/alpha\",\"projectName\":\"alpha\",\"filePath\":\"src/cur_a.rs\",\"operation\":\"splice\",\"surface\":\"mcp\",\"agent\":\"mcp-agent\",\"aiceVersion\":\"{cur}\",\"errorMessage\":\"Line-range splice (L4) rejected (pre-write syntax validation failed) cur_a\",\"wastedInputTokens\":100}}\n",
             "{{\"timestamp\":{live},\"projectRoot\":\"/repo/alpha\",\"projectName\":\"alpha\",\"filePath\":\"src/live_unver.rs\",\"operation\":\"read\",\"surface\":\"cli\",\"agent\":\"cli\",\"errorMessage\":\"Unsupported language for src/live_unver.bin\",\"wastedInputTokens\":0}}\n",
             "{{\"timestamp\":{old},\"projectRoot\":\"/repo/beta\",\"projectName\":\"beta\",\"filePath\":\"src/old_b.rs\",\"operation\":\"read\",\"surface\":\"cli\",\"agent\":\"cli\",\"aiceVersion\":\"0.9.60\",\"errorMessage\":\"Path not found: src/old_b.rs\",\"wastedInputTokens\":100}}\n"
         ),
         old = old_ts,
         roll = rollout_ts,
         live = live_unver_ts,
+        cur = cur_ver,
     );
     let gains = format!(
-        "{{\"t\":{roll},\"r\":\"/repo/alpha\",\"p\":\"alpha\",\"f\":\"src/cur_a.rs\",\"l\":\"rust\",\"o\":\"read\",\"nc\":4000,\"ac\":400,\"n1\":1000,\"a1\":100,\"rn\":1000,\"n2\":1000,\"a2\":100,\"s\":\"mcp\",\"v\":\"0.9.62\",\"h\":\"g1\"}}\n",
-        roll = rollout_ts
+        "{{\"t\":{roll},\"r\":\"/repo/alpha\",\"p\":\"alpha\",\"f\":\"src/cur_a.rs\",\"l\":\"rust\",\"o\":\"read\",\"nc\":4000,\"ac\":400,\"n1\":1000,\"a1\":100,\"rn\":1000,\"n2\":1000,\"a2\":100,\"s\":\"mcp\",\"v\":\"{cur}\",\"h\":\"g1\"}}\n",
+        roll = rollout_ts,
+        cur = cur_ver,
     );
 
     let srv = Step30Server::start(&errors, &gains, "");
@@ -419,7 +422,7 @@ fn scoped_bulk_solve_matches_preview_and_protects_live_unversioned_and_other_pro
             "POST",
             "/api/problems/bulk-solve",
             &[("Origin", origin.as_str())],
-            "{\"beforeVersion\":\"0.9.62\",\"window\":\"99y\"}",
+            &format!("{{\"beforeVersion\":\"{cur_ver}\",\"window\":\"99y\"}}"),
         )
         .0,
         400
@@ -429,7 +432,7 @@ fn scoped_bulk_solve_matches_preview_and_protects_live_unversioned_and_other_pro
             "POST",
             "/api/problems/bulk-solve",
             &[("Origin", origin.as_str())],
-            "{\"beforeVersion\":\"0.9.62\",\"sinceMs\":\"bad\"}",
+            &format!("{{\"beforeVersion\":\"{cur_ver}\",\"sinceMs\":\"bad\"}}"),
         )
         .0,
         400
@@ -440,7 +443,7 @@ fn scoped_bulk_solve_matches_preview_and_protects_live_unversioned_and_other_pro
         "POST",
         "/api/problems/bulk-solve",
         &[("Origin", origin.as_str())],
-        "{\"beforeVersion\":\"0.9.62\",\"hideEphemeral\":true,\"project\":\"/repo/alpha\",\"window\":\"all\",\"note\":\"scoped alpha archive\"}",
+        &format!("{{\"beforeVersion\":\"{cur_ver}\",\"hideEphemeral\":true,\"project\":\"/repo/alpha\",\"window\":\"all\",\"note\":\"scoped alpha archive\"}}"),
     );
     assert_eq!(bc, 200, "scoped bulk-solve failed: {bbody}");
     let bj = parse_json(&bbody).unwrap();

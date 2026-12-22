@@ -1162,28 +1162,54 @@ def parse_stream_and_audit(
     cli_share = round((aice_cli_calls / total_aice) * 100.0, 1) if total_aice > 0 else 0.0
 
     # Compute routingStats matching crates/aice-telemetry/src/routing.rs
+    _EXPECTED_BYPASS_REASONS = frozenset({
+        "disabled_project",
+        "multimodal_or_binary",
+        "external_path",
+        "exempt_aice_file",
+        "shell_read_passthrough",
+        "no_target",
+        "binary_file",
+        "unsupported_extension",
+        "non_file_command",
+    })
     r_direct = sum(1 for r in routing_records if r.get("routing") == "direct")
     r_hook_routed = sum(1 for r in routing_records if r.get("routing") == "hook_routed")
     r_hook_blocked = sum(1 for r in routing_records if r.get("routing") == "hook_blocked")
-    r_fallback = sum(1 for r in routing_records if r.get("routing") == "fallback")
+    actionable_fallback_ops = 0
+    expected_bypass_ops = 0
     fallback_reasons: dict[str, int] = {}
+    actionable_fallback_reasons: dict[str, int] = {}
+    expected_bypass_reasons: dict[str, int] = {}
     for r in routing_records:
         if r.get("routing") == "fallback":
             rk = str(r.get("reason") or "unknown").strip() or "unknown"
             fallback_reasons[rk] = fallback_reasons.get(rk, 0) + 1
+            if rk.lower() in _EXPECTED_BYPASS_REASONS:
+                expected_bypass_ops += 1
+                expected_bypass_reasons[rk] = expected_bypass_reasons.get(rk, 0) + 1
+            else:
+                actionable_fallback_ops += 1
+                actionable_fallback_reasons[rk] = actionable_fallback_reasons.get(rk, 0) + 1
     if not routing_records and audit_records:
         r_hook_routed = max(r_hook_routed, sum(1 for r in audit_records if r.get("hook_routed") is True))
         r_hook_blocked = max(r_hook_blocked, sum(1 for r in audit_records if r.get("routing") == "hook_blocked"))
         for r in audit_records:
             if r.get("routing") == "fallback":
-                r_fallback += 1
                 rk = str(r.get("fallback_reason") or "unknown").strip() or "unknown"
                 fallback_reasons[rk] = fallback_reasons.get(rk, 0) + 1
+                if rk.lower() in _EXPECTED_BYPASS_REASONS:
+                    expected_bypass_ops += 1
+                    expected_bypass_reasons[rk] = expected_bypass_reasons.get(rk, 0) + 1
+                else:
+                    actionable_fallback_ops += 1
+                    actionable_fallback_reasons[rk] = actionable_fallback_reasons.get(rk, 0) + 1
 
     direct_ops = max(stream_direct_ops, r_direct)
     hook_routed_ops = max(stream_hook_routed_ops, r_hook_routed)
     hook_blocked_ops = max(r_hook_blocked, hook_blocked_calls)
-    fallback_ops = r_fallback
+    fallback_ops = actionable_fallback_ops
+    total_fallback_ops = actionable_fallback_ops + expected_bypass_ops
     routing_total = direct_ops + hook_routed_ops + hook_blocked_ops + fallback_ops
     non_voluntary = hook_routed_ops + hook_blocked_ops
     routing_stats = {
@@ -1191,10 +1217,15 @@ def parse_stream_and_audit(
         "hookRoutedOps": hook_routed_ops,
         "hookBlockedOps": hook_blocked_ops,
         "fallbackOps": fallback_ops,
+        "actionableFallbackOps": actionable_fallback_ops,
+        "expectedBypassOps": expected_bypass_ops,
+        "totalFallbackOps": total_fallback_ops,
         "directPct": _calc_pct_rust_parity(direct_ops, routing_total),
         "nonVoluntaryPct": _calc_pct_rust_parity(non_voluntary, routing_total),
         "fallbackPct": _calc_pct_rust_parity(fallback_ops, routing_total),
         "fallbackReasons": dict(sorted(fallback_reasons.items())),
+        "actionableFallbackReasons": dict(sorted(actionable_fallback_reasons.items())),
+        "expectedBypassReasons": dict(sorted(expected_bypass_reasons.items())),
     }
 
     return {

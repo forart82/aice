@@ -108,8 +108,8 @@ pub(crate) fn next_task(state: &Mutex<WorkState>, cvar: &Condvar) -> Option<Walk
     }
 }
 
-pub(crate) const FILE_BATCH_SPLIT_THRESHOLD: usize = 24;
-pub(crate) const FILE_BATCH_SIZE: usize = 16;
+pub(crate) const FILE_BATCH_SPLIT_THRESHOLD: usize = 16;
+pub(crate) const FILE_BATCH_SIZE: usize = 8;
 
 pub(crate) fn split_excess_files(
     depth: usize,

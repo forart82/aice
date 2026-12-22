@@ -32,7 +32,7 @@ pub(crate) fn run_parallel_walk(
     }
     let visited_dirs =
         ctx.has_overlapping_roots.then(|| Mutex::new(HashMap::<PathBuf, usize>::new()));
-    let max_workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 4);
+    let max_workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
     let mut initial_queue = VecDeque::new();
     let mut prescan_dirs = Vec::new();
     let mut prescan_boundaries = Vec::new();
