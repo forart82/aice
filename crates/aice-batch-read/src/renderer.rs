@@ -8,7 +8,9 @@ use aice_lang_registry::LanguageId;
 use crate::budget::{count_cl100k_exact, effective_read_token_budget};
 use crate::budget_fill::{BudgetCandidate, apply_water_fill_budget};
 use crate::enrich_ctx::{READ_ENRICH_WALL_BUDGET_MS, WorkspaceEnrichCtx};
-use crate::inline_cap::{greedy_cap_bundle_to_bytes, resolve_inline_cap};
+use crate::inline_cap::{
+    delivered_body_for_truncated_read, greedy_cap_bundle_to_bytes, resolve_inline_cap,
+};
 use crate::inline_cap_meta::collect_output_flags;
 use crate::matcher::{ResolvedTarget, apply_cli_symbol_flag, resolve_targets_with_governance};
 use crate::read_enrich::{
@@ -180,6 +182,18 @@ pub(crate) fn render_pack_with_session(
     }
 
     let has_expanded = !topo.dep_paths.is_empty() || !caller_paths.is_empty();
+    let raw_baseline = raw_parts.join("\n");
+    let mut realistic_native_payload =
+        (!realistic_parts.is_empty()).then(|| realistic_parts.join("\n"));
+    if outcome.any_truncated && !raw_baseline.is_empty() {
+        let delivered = delivered_body_for_truncated_read(&bundle);
+        let keep_existing = realistic_native_payload
+            .as_deref()
+            .is_some_and(|rn| count_cl100k_exact(rn) <= count_cl100k_exact(&delivered));
+        if !keep_existing {
+            realistic_native_payload = Some(delivered);
+        }
+    }
 
     let mut emitted_output = if op.json {
         let primary_path = multi_files.first().map_or(file_label.as_str(), String::as_str);
@@ -206,12 +220,6 @@ pub(crate) fn render_pack_with_session(
     }
 
     let language = resolve_pack_language(&detected_langs);
-    let raw_baseline = raw_parts.join("\n");
-    let realistic_native_payload = if realistic_parts.is_empty() {
-        None
-    } else {
-        Some(realistic_parts.join("\n"))
-    };
     let preserved_trivia_tokens = emitted_output
         .lines()
         .filter(|l| l.trim_start().starts_with('#'))
@@ -223,16 +231,23 @@ pub(crate) fn render_pack_with_session(
         format!("{}\n", errors.join("\n"))
     };
 
+    let has_sel_kind = |pred: fn(&TargetSelector) -> bool| {
+        working_specs.iter().any(|sp| sp.selectors.iter().any(pred))
+    };
     let sel_kind = if op.outline || op.outline_target {
         Some("sel:outline")
-    } else if specs.iter().any(|sp| sp.selectors.iter().any(|s| matches!(s, TargetSelector::LineRange { .. } | TargetSelector::InvertedLineRange { .. }))) {
+    } else if has_sel_kind(|s| matches!(s, TargetSelector::LineRange { .. } | TargetSelector::InvertedLineRange { .. })) {
         Some("sel:lines")
-    } else if specs.iter().any(|sp| sp.selectors.iter().any(|s| matches!(s, TargetSelector::Symbol(_)))) {
+    } else if has_sel_kind(|s| matches!(s, TargetSelector::Symbol(_))) {
         Some("sel:symbol")
-    } else if specs.iter().any(|sp| sp.selectors.iter().any(|s| matches!(s, TargetSelector::Regex(_)))) {
+    } else if has_sel_kind(|s| matches!(s, TargetSelector::Regex(_))) {
         Some("sel:regex")
-    } else if specs.iter().any(|sp| sp.selectors.iter().any(|s| matches!(s, TargetSelector::IntraBlock(_)))) {
+    } else if has_sel_kind(|s| matches!(s, TargetSelector::IntraBlock(_))) {
         Some("sel:intra")
+    } else if has_sel_kind(|s| matches!(s, TargetSelector::Imports)) {
+        Some("sel:imports")
+    } else if has_sel_kind(|s| matches!(s, TargetSelector::Outline)) {
+        Some("sel:outline")
     } else {
         Some("sel:full")
     };

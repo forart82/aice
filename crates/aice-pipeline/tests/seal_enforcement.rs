@@ -366,7 +366,7 @@ fn meter_and_seal_error_path_telemetry_invariants_and_operation_targets() {
     let errors = dir.join("telemetry/errors.jsonl");
     std::fs::write(dir.join("sample.rs"), "pub fn alpha() {}\n").unwrap();
 
-    // 1. ReadOp failure with wasted_input_tokens: Some(...) (missing symbol)
+    // 1. ReadOp failure with missing symbol never bills unsent file bytes (wasted_input_tokens: None)
     let mut bad_sym_read = read_op("sample.rs:nonexistent_sym");
     bad_sym_read.target_paths.clear();
     let gov1 = authorize(PipelineRequest::new(bad_sym_read, dir.clone(), OutputSurface::Cli)).unwrap();
@@ -421,14 +421,14 @@ fn meter_and_seal_error_path_telemetry_invariants_and_operation_targets() {
         assert_eq!(row.native_cl100k, 0);
         assert_eq!(row.saved_cl100k, -(row.aice_cl100k as isize));
     }
-    assert!(gain_rows[0].wasted_input_tokens.is_some());
+    assert_eq!(gain_rows[0].wasted_input_tokens, None);
     assert_eq!(gain_rows[1].wasted_input_tokens, None);
     assert_eq!(gain_rows[2].wasted_input_tokens, expected_wasted);
 
     let err_rows = load_telemetry_errors(None, Some(&errors));
     assert_eq!(err_rows.len(), 3, "expected 3 rows in errors.jsonl");
     assert_eq!(err_rows[0].file_path, "sample.rs");
-    assert!(err_rows[0].wasted_input_tokens.is_some());
+    assert_eq!(err_rows[0].wasted_input_tokens, None);
     assert_eq!(err_rows[1].wasted_input_tokens, None);
     assert_eq!(err_rows[2].file_path, "sample.rs");
     assert_eq!(err_rows[2].wasted_input_tokens, expected_wasted);

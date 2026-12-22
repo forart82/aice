@@ -21,6 +21,7 @@ pub(crate) fn run(
         true,
         SealRichMeta {
             stderr_payload: pack.stderr_output,
+            realistic_native_payload: pack.realistic_native_payload,
             language: pack.language,
             wasted_input_tokens: pack.wasted_input_tokens,
             read_flags: pack.read_flags,

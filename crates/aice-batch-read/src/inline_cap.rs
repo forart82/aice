@@ -8,24 +8,40 @@ use crate::inline_cap_meta::{
 };
 
 pub(crate) fn resolve_inline_cap(
-    surface: OutputSurface,
-    op: &ReadOp,
-    cand_count: usize,
-    has_explicit_selectors: bool,
+    surface: OutputSurface, op: &ReadOp, cand_count: usize, has_explicit_selectors: bool,
 ) -> Option<usize> {
     let agent_env = surface == OutputSurface::Cli && is_coding_agent_env();
     let tty = surface != OutputSurface::Cli || is_interactive_tty();
     resolve_cli_agent_cap_for_test(
-        surface,
-        op.full,
-        op.raw,
-        op.json,
-        op.max_tokens.is_some(),
-        cand_count,
-        has_explicit_selectors,
-        agent_env,
-        tty,
+        surface, op.full, op.raw, op.json, op.max_tokens.is_some(),
+        cand_count, has_explicit_selectors, agent_env, tty,
     )
+}
+
+/// Strips AICE headers and truncation/omission footers from a truncated read bundle
+/// so `realistic_native_payload` reflects only delivered body content (never omitted bytes).
+pub(crate) fn delivered_body_for_truncated_read(bundle: &str) -> String {
+    let mut out = Vec::new();
+    let mut in_header = false;
+    for line in bundle.lines() {
+        if line.starts_with("// file: ") {
+            in_header = true;
+            continue;
+        }
+        if in_header && (is_aice_metadata_line(line) || parse_slice_header(line).is_some()) {
+            continue;
+        }
+        in_header = false;
+        if line == "// ..."
+            || line.starts_with("// ... [capped at inline limit")
+            || line.starts_with("// ... [truncated")
+            || (line.starts_with("// +") && line.contains("omitted"))
+        {
+            continue;
+        }
+        out.push(line);
+    }
+    if out.is_empty() { String::new() } else { format!("{}\n", out.join("\n")) }
 }
 
 struct ByteSlot {
@@ -264,19 +280,11 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
         }
     }
 
-    let mut bundle = slots
-        .iter()
-        .map(|s| s.current.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut bundle = slots.iter().map(|s| s.current.as_str()).collect::<Vec<_>>().join("\n");
     if bundle.len() > max_bytes {
         let mut end = max_bytes;
-        while end > 0 && !bundle.is_char_boundary(end) {
-            end -= 1;
-        }
-        if let Some(nl) = bundle[..end].rfind('\n') {
-            end = nl + 1;
-        }
+        while end > 0 && !bundle.is_char_boundary(end) { end -= 1; }
+        if let Some(nl) = bundle[..end].rfind('\n') { end = nl + 1; }
         bundle.truncate(end);
         outcome.any_truncated = true;
     }

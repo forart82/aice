@@ -237,12 +237,12 @@ fn monorepo_root_discovery_save_config_aicerc_and_claude_md_lifecycle() {
     fs::write(sub_aice.join("package.json"), "{\"name\":\"sub\",\"aice\":{\"enabled\":false}}\n").unwrap();
     assert_eq!(find_project_root(&sub_aice.join("src/index.ts")), sub_aice);
 
-    // Non-AICE repo falls back to nested manifest (Pass 2)
+    // Non-AICE git monorepo prefers enclosing `.git` root over nested member manifest (Step 30_01)
     let non_aice = fresh_dir("non_aice_mono");
     fs::create_dir_all(non_aice.join(".git")).unwrap();
     fs::create_dir_all(non_aice.join("crates/sub/src")).unwrap();
     fs::write(non_aice.join("crates/sub/Cargo.toml"), "[package]\nname=\"sub\"\n").unwrap();
-    assert_eq!(find_project_root(&non_aice.join("crates/sub/src/lib.rs")), non_aice.join("crates/sub"));
+    assert_eq!(find_project_root(&non_aice.join("crates/sub/src/lib.rs")), non_aice);
 
     // save_config updates .aicerc in-place without creating aice.config.json; default enable does NOT create CLAUDE.md
     let rc_repo = fresh_dir("aicerc_save");

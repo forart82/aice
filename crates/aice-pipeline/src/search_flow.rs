@@ -33,6 +33,7 @@ pub(crate) fn run_with_session(
         SealRichMeta {
             stderr_payload: pack.stderr_output,
             is_search_mode: true,
+            realistic_native_payload: pack.realistic_native_payload,
             multi_files,
             language: pack.language.or_else(|| Some("Multi".to_string())),
             wasted_input_tokens: pack.wasted_input_tokens,
