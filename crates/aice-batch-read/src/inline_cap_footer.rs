@@ -11,6 +11,8 @@ pub(crate) struct CapFooterCtx<'a> {
     pub file_end: Option<usize>,
     pub chunk_quota: usize,
     pub is_outline: bool,
+    pub is_dir: bool,
+    pub is_mcp: bool,
     pub ir_body: bool,
     pub cli_full_hint: bool,
 }
@@ -184,6 +186,23 @@ fn plan_outline_continuation_chunks(
 }
 
 pub(crate) fn format_cap_footer(ctx: &CapFooterCtx<'_>, kept_total: usize) -> String {
+    if ctx.is_dir {
+        let clean = ctx.rel_path.trim_end_matches('/');
+        let (sub_prefix, dir_arg) = if clean.is_empty() || clean == "." {
+            (String::new(), ".".to_string())
+        } else {
+            (format!("{clean}/"), format!("{clean}/"))
+        };
+        return if ctx.is_mcp {
+            format!(
+                "// ... [capped at inline limit; narrow with path:\"{sub_prefix}<subdir>/\" or glob:\"*.ext\"]\n"
+            )
+        } else {
+            format!(
+                "// ... [capped at inline limit; narrow with aice find {sub_prefix}<subdir> or aice search <pat> {dir_arg}]\n"
+            )
+        };
+    }
     let idx = kept_total.min(ctx.lines.len());
     let (next_ln, end_line) = ctx.states[idx];
     let full_opt = if ctx.cli_full_hint { ", or pass --full" } else { "" };

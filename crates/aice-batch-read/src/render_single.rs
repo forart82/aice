@@ -149,22 +149,23 @@ pub(crate) fn render_resolved_target_enriched(
         let meta = ReadTargetMeta { line_range: opt_range.map(|(s, e)| (s.max(1).min(total_lines.max(1)), e.max(s).min(total_lines.max(1)))), ..ReadTargetMeta::default() };
         let header = build_read_header(target, lang, total_lines, &syms, &meta, op, is_single_target, enrich);
         let mut emitted = header.clone();
-        let is_outline_body = if let Some((s, e)) = opt_range {
+        let (is_outline_body, realistic_native) = if let Some((s, e)) = opt_range {
             emitted.push_str(&crate::outline_range::render_outline_range(outline_view.as_ref(), lang, &src, &target.rel_path, total_lines, s, e));
-            true
+            let slice = crate::render_selector::slice_lines(&src, s, e).content;
+            (true, (!slice.is_empty()).then_some(slice))
         } else if let Some(ov) = outline_view.as_ref() {
             if let Some(imp) = format_import_summary_if_hidden(&src, lang, None) { emitted.push_str(&imp); }
             emitted.push_str(&render_outline_aice_with_src(ov, lang, &src, &target.rel_path, false));
-            true
+            (true, None)
         } else if use_ir {
             emitted.push_str(&transpile_full_aice(transpiler, tree.as_ref(), lang, &src, &opts));
-            false
+            (false, None)
         } else {
             emitted.push_str(&src);
-            false
+            (false, None)
         };
         return SingleRenderResult {
-            header, raw_baseline: src, realistic_native: None, emitted, outline_text, lang,
+            header, raw_baseline: src, realistic_native, emitted, outline_text, lang,
             error: None, wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false, is_outline: is_outline_body,
         };
     }
@@ -239,7 +240,7 @@ pub(crate) fn render_resolved_target_enriched(
     header = crate::read_header_cap::enforce_whole_file_header_ceiling(header, &target.rel_path, &body, &src, enforce_whole_cap);
     let emitted = format!("{header}{body}");
     let has_full_or_outline = target.spec.selectors.iter()
-        .any(|s| matches!(s, TargetSelector::Full | TargetSelector::Outline | TargetSelector::OutlineRange { .. }));
+        .any(|s| matches!(s, TargetSelector::Full | TargetSelector::Outline));
     let is_outline = !target.spec.selectors.is_empty()
         && target.spec.selectors.iter().all(|s| matches!(s, TargetSelector::Outline | TargetSelector::OutlineRange { .. }))
         && (tree.is_some() || target.spec.selectors.iter().any(|s| matches!(s, TargetSelector::OutlineRange { .. })));

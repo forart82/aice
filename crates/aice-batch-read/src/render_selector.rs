@@ -147,8 +147,8 @@ pub(crate) fn render_selector_part_enriched(
             } else { out.emitted.push_str(ctx.src); }
         }
         TargetSelector::OutlineRange { start, end } => {
-            let (s, e) = ((*start).max(1).min(ctx.total_lines.max(1)), (*end).max(*start).min(ctx.total_lines.max(1)));
-            out.meta.line_range = Some((s, e));
+            let slice = slice_lines(ctx.src, *start, *end);
+            out.meta.line_range = Some((slice.start_line, slice.end_line)); out.realistic_parts.push(slice.content);
             let ov = ctx.registry.slicer(ctx.lang).zip(ctx.tree).map(|(sl, t)| sl.outline(t, ctx.src, ctx.op.depth.unwrap_or(0), ctx.op.include_types));
             out.emitted.push_str(&crate::outline_range::render_outline_range(ov.as_ref(), ctx.lang, ctx.src, &ctx.target.rel_path, ctx.total_lines, *start, *end));
         }
@@ -291,7 +291,7 @@ fn find_symbol_for_slice(syms: &[SymbolNode], name: &str, start_line: usize) -> 
         .or_else(|| syms.iter().find(|s| s.qualified_name == name || s.name == name))
         .or_else(|| find_enclosing_symbol(syms, start_line)).cloned()
 }
-fn slice_lines(src: &str, start: usize, end: usize) -> AstSlice {
+pub(crate) fn slice_lines(src: &str, start: usize, end: usize) -> AstSlice {
     let lines: Vec<&str> = src.lines().collect();
     if lines.is_empty() { return AstSlice { start_line: 1, end_line: 1, content: String::new() }; }
     let s = start.clamp(1, lines.len());

@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use aice_find_engine::{FindWalkOpts, walk_governed_with_opts};
-use aice_governance::{Governed, OutputSurface, ReadOp};
+use aice_find_engine::{FindWalkOpts, WalkOutput, walk_governed_with_opts};
+use aice_governance::{FindOp, Governed, OutputSurface, PipelineRequest, ReadOp, authorize};
 use aice_lang_registry::LanguageId;
 
 use crate::budget::{DEFAULT_MCP_MULTI_BYTE_BUDGET, effective_token_budget};
@@ -14,6 +14,10 @@ use crate::matcher::ResolvedTarget;
 use crate::render_single::{SingleRenderResult, err_result};
 use crate::selector::{ParsedTargetSpec, TargetSelector};
 
+pub(crate) fn is_dir_files_selector(sel: &TargetSelector) -> bool {
+    matches!(sel, TargetSelector::Symbol(s) if s.name.eq_ignore_ascii_case("files"))
+}
+
 /// Returns true when every requested target is a bare directory (or `<dir>:files`) and the op
 /// does not explicitly request `--full`, `--outline`, `--outline-target`, or `--symbol`.
 pub(crate) fn should_route_all_dirs_to_files_only(
@@ -25,7 +29,6 @@ pub(crate) fn should_route_all_dirs_to_files_only(
         return false;
     }
     let mut saw_files = false;
-    let mut all_bare_dirs = true;
     for sp in specs {
         let p = Path::new(&sp.file_path);
         let abs = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
@@ -34,25 +37,28 @@ pub(crate) fn should_route_all_dirs_to_files_only(
         }
         match sp.selectors.as_slice() {
             [TargetSelector::Full] => {}
-            [TargetSelector::Symbol(s)] if s.name.eq_ignore_ascii_case("files") => {
+            [sel] if is_dir_files_selector(sel) => {
                 saw_files = true;
             }
-            _ => {
-                all_bare_dirs = false;
-            }
+            _ => return false,
         }
     }
     if saw_files {
         return true;
     }
-    all_bare_dirs && !op.full && !op.outline && !op.outline_target
+    !op.full && !op.outline && !op.outline_target
 }
 
 /// Returns true when a resolved directory target should be kept as a compact directory listing
 /// instead of being exploded into dozens of individual file targets.
 pub(crate) fn should_keep_dir_as_listing(target: &ResolvedTarget, op: &ReadOp) -> bool {
-    target.is_dir
-        && !op.full
+    if !target.is_dir {
+        return false;
+    }
+    if target.spec.selectors.len() == 1 && is_dir_files_selector(&target.spec.selectors[0]) {
+        return true;
+    }
+    !op.full
         && !op.outline
         && !op.outline_target
         && target
@@ -62,6 +68,59 @@ pub(crate) fn should_keep_dir_as_listing(target: &ResolvedTarget, op: &ReadOp) -
             .all(|s| matches!(s, TargetSelector::Full))
 }
 
+/// Authorizes a single-target `FindOp` strictly for `target` from `governed.project_root()` so
+/// multi-target batches never leak sibling directories or files into this directory's walk.
+pub(crate) fn walk_single_dir_target(
+    governed: &Governed,
+    target: &ResolvedTarget,
+    depth: Option<usize>,
+    include_hidden: bool,
+    probe_binary: bool,
+    measure_lines: bool,
+) -> Result<(WalkOutput, String), String> {
+    let dir_target = if target.rel_path.is_empty() {
+        ".".to_string()
+    } else {
+        target.rel_path.clone()
+    };
+    let find_target = if Path::new(&dir_target).is_absolute() {
+        target.canonical.display().to_string()
+    } else {
+        dir_target.clone()
+    };
+    let find_op = FindOp {
+        pattern: None,
+        targets: vec![find_target.clone()],
+        target_paths: Vec::new(),
+        depth,
+        dirs_only: false,
+        search: None,
+        full: include_hidden,
+        max_tokens: None,
+        json: false,
+    };
+    let find_gov = authorize(PipelineRequest::new(
+        find_op,
+        governed.project_root().to_path_buf(),
+        governed.surface(),
+    ))
+    .map_err(|e| e.to_string())?;
+    let opts = FindWalkOpts {
+        max_depth: depth,
+        dirs_only: false,
+        include_hidden,
+        skip_lockfiles: true,
+        include_binary: false,
+        probe_binary,
+        measure_lines,
+        query: None,
+        explicit_targets: vec![find_target],
+        walk_project_root_if_untargeted: false,
+    };
+    let walk = walk_governed_with_opts(find_gov.state(), &opts).map_err(|e| e.to_string())?;
+    Ok((walk, dir_target))
+}
+
 /// Renders a bare directory target inside a mixed `file + dir/` read as a compact directory
 /// listing matching single-dir `aice read dir/` behavior (never exploding files into stubs).
 pub(crate) fn render_dir_listing_target(
@@ -69,26 +128,11 @@ pub(crate) fn render_dir_listing_target(
     target: &ResolvedTarget,
     op: &ReadOp,
 ) -> SingleRenderResult {
-    let dir_target = if target.rel_path.is_empty() {
-        ".".to_string()
-    } else {
-        target.rel_path.clone()
-    };
-    let opts = FindWalkOpts {
-        max_depth: op.depth,
-        dirs_only: false,
-        include_hidden: op.full,
-        skip_lockfiles: true,
-        include_binary: false,
-        probe_binary: true,
-        measure_lines: true,
-        query: None,
-        explicit_targets: vec![dir_target.clone()],
-        walk_project_root_if_untargeted: false,
-    };
-    let walk = match walk_governed_with_opts(governed, &opts) {
-        Ok(w) => w,
-        Err(e) => return err_result(e.to_string(), None),
+    let (walk, dir_target) = match walk_single_dir_target(
+        governed, target, op.depth, op.full, true, true,
+    ) {
+        Ok(res) => res,
+        Err(e) => return err_result(e, None),
     };
     let explicit = [dir_target.clone()];
     let (entries, boundary_dirs) = walk_to_entries_with_dirs(governed, walk, None, &explicit, false);

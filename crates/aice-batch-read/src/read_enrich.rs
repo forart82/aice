@@ -4,7 +4,6 @@ use aice_ast_engine::git_meta::{
     GitCommitSummary, GitMetaReport, HIGH_CHURN_THRESHOLD, blame_line_span, file_churn_and_latest,
     focused_symbol_git_meta, is_file_dirty,
 };
-use aice_find_engine::{FindWalkOpts, walk_governed_with_opts};
 use aice_governance::{Governed, ReadOp};
 use aice_lang_registry::{LanguageId, SymbolKind, SymbolNode};
 
@@ -271,14 +270,9 @@ pub(crate) fn expand_directory_targets(
             out.push(t);
             continue;
         }
-        let opts = FindWalkOpts {
-            include_binary: false,
-            measure_lines: false,
-            explicit_targets: vec![t.rel_path.clone()],
-            walk_project_root_if_untargeted: false,
-            ..FindWalkOpts::default()
-        };
-        if let Ok(mut walk) = walk_governed_with_opts(governed, &opts) {
+        if let Ok((mut walk, _)) =
+            crate::dir_listing::walk_single_dir_target(governed, &t, None, false, false, false)
+        {
             filter_walk_output(governed, &mut walk, &[]);
             for f in walk.files {
                 let rel = to_rel_posix(root, &f.path);

@@ -134,7 +134,7 @@ pub(crate) fn render_pack_with_session(
             raw_lines: count_lines_exact(&s.raw_baseline),
             raw_bytes: s.raw_baseline.len(),
             is_markdown: s.lang == LanguageId::Markdown,
-            is_outline: s.is_outline,
+            is_outline: s.is_outline, is_dir: t.is_dir,
         })
         .collect();
     let caller_paths: Vec<String> = topo.caller_hits.iter().map(|h| h.caller_path.clone()).collect();

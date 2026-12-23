@@ -97,8 +97,9 @@ pub(crate) fn stream_outline_or_ast_target(
                 format!("// file: {} [L{cs}-L{ce}]\n", target.rel_path)
             };
             let body = crate::outline_range::render_outline_range(outline_view.as_ref(), lang, &src, &target.rel_path, total_lines, s, e);
+            let slice = crate::render_selector::slice_lines(&src, s, e).content;
             return SingleRenderResult {
-                header: r_hdr.clone(), raw_baseline: body.clone(), realistic_native: None,
+                header: r_hdr.clone(), raw_baseline: slice.clone(), realistic_native: (!slice.is_empty()).then_some(slice),
                 emitted: format!("{r_hdr}{body}"), outline_text, lang, error: None,
                 wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false, is_outline: true,
             };

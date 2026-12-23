@@ -28,7 +28,7 @@ pub(crate) fn delivered_body_for_truncated_read(bundle: &str) -> String {
     let mut out = Vec::new();
     let mut in_header = false;
     for line in bundle.lines() {
-        if line.starts_with("// file: ") {
+        if line.starts_with("// file: ") || line.starts_with("// dir: ") {
             in_header = true;
             continue;
         }
@@ -39,7 +39,8 @@ pub(crate) fn delivered_body_for_truncated_read(bundle: &str) -> String {
         if line == "// ..."
             || line.starts_with("// ... [capped at inline limit")
             || line.starts_with("// ... [truncated")
-            || (line.starts_with("// +") && line.contains("omitted"))
+            || (line.starts_with("// +")
+                && (line.contains("omitted") || line.contains(" more entries") || line.ends_with(" more")))
         {
             continue;
         }
@@ -90,25 +91,32 @@ struct TrimSlotResult {
     orig_content: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct TrimFlags {
+    is_outline: bool,
+    is_dir: bool,
+    is_mcp: bool,
+    cli_full_hint: bool,
+}
+
 fn trim_slot_to_bytes(
     rel_path: &str,
     header: &str,
     text: &str,
     quota: usize,
     chunk_quota: usize,
-    explicit_outline: bool,
-    cli_full_hint: bool,
+    flags: TrimFlags,
 ) -> TrimSlotResult {
     let lines: Vec<&str> = text.lines().collect();
     let LineStates { states, file_end, min_keep, is_outline, ir_body } =
-        build_line_states(header, &lines, explicit_outline);
+        build_line_states(header, &lines, flags.is_outline);
     let orig_content = lines.len().saturating_sub(min_keep);
     if text.len() <= quota {
         return TrimSlotResult { text: text.to_string(), kept_content: orig_content, orig_content };
     }
     let footer_ctx = CapFooterCtx {
-        rel_path, lines: &lines, states: &states, file_end, chunk_quota, is_outline, ir_body, cli_full_hint,
+        rel_path, lines: &lines, states: &states, file_end, chunk_quota,
+        is_outline, is_dir: flags.is_dir, is_mcp: flags.is_mcp, ir_body, cli_full_hint: flags.cli_full_hint,
     };
     let make_footer = |kept_total: usize| format_cap_footer(&footer_ctx, kept_total);
     let build = |k: usize, footer: &str| -> String {
@@ -225,13 +233,18 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
         for (slot, quota) in slots.iter().zip(quotas.iter().copied()) {
             if slot.current.len() > quota {
                 let cand = &items[slot.orig_idx];
-                let explicit_ol = cand.is_outline || slot.compacted;
+                let flags = TrimFlags {
+                    is_outline: cand.is_outline || slot.compacted,
+                    is_dir: cand.is_dir || slot.header.starts_with("// dir: "),
+                    is_mcp: surface == OutputSurface::Mcp,
+                    cli_full_hint: cli_single_full_hint,
+                };
                 let res = match cand.native_alt.as_deref().filter(|_| !slot.compacted) {
                     Some(native) => {
                         let hdr = shed_header_lines(&slot.header.replacen(IR_READ_ONLY_TAG, "", 1), |l| l.starts_with("// idioms:"));
-                        trim_slot_to_bytes(&cand.rel_path, &hdr, &format!("{hdr}{native}"), quota, max_bytes, explicit_ol, cli_single_full_hint)
+                        trim_slot_to_bytes(&cand.rel_path, &hdr, &format!("{hdr}{native}"), quota, max_bytes, flags)
                     }
-                    None => trim_slot_to_bytes(&cand.rel_path, &slot.header, &slot.current, quota, max_bytes, explicit_ol, cli_single_full_hint),
+                    None => trim_slot_to_bytes(&cand.rel_path, &slot.header, &slot.current, quota, max_bytes, flags),
                 };
                 if res.orig_content > 0 && res.kept_content == 0 {
                     any_zero_stub = true;
@@ -249,7 +262,7 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
             }
             .unwrap_or(slots.len() - 1);
             let dropped = slots.remove(drop_pos);
-            omitted_paths.push(items[dropped.orig_idx].rel_path.clone());
+            omitted_paths.insert(0, items[dropped.orig_idx].rel_path.clone());
             outcome.any_truncated = true;
             continue;
         }

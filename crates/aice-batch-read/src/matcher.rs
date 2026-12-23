@@ -201,11 +201,10 @@ pub(crate) fn validate_dir_selectors(
 ) -> Vec<String> {
     let mut errs = Vec::new();
     for t in targets.iter().filter(|t| t.is_dir) {
-        let bad = t
-            .spec
-            .selectors
-            .iter()
-            .find(|s| !matches!(s, TargetSelector::Full | TargetSelector::Outline));
+        let bad = t.spec.selectors.iter().find(|s| {
+            !matches!(s, TargetSelector::Full | TargetSelector::Outline)
+                && !crate::dir_listing::is_dir_files_selector(s)
+        });
         if let Some(sel) = bad {
             let lbl = match sel {
                 TargetSelector::Imports => ":imports".to_string(),

@@ -975,3 +975,206 @@ fn s33_06_missing_explicit_dir_suggests_closest_siblings() {
     assert_eq!(miss_nested.exit_code, 1);
     assert!(miss_nested.stderr_output.contains("Target path does not exist"));
 }
+
+// ───────── Rework Regression Gates (Board #20 P1 Bugs 1-4 + Omitted Order) ─────────
+
+#[test]
+fn s33_07_rework_dir_isolation_cap_hint_dir_selectors_and_outline_range_rn() {
+    let ws = TempWs::new("rework_p1_bugs");
+    ws.write("dirA/a1.rs", "pub fn alpha_one() -> i32 { 1 }\n");
+    ws.write("dirA/a2.rs", "pub fn alpha_two() -> i32 { 2 }\n");
+    ws.write("dirB/b1.rs", "pub fn beta_one() -> i32 { 10 }\n");
+    ws.write("dirB/b2.rs", "pub fn beta_two() -> i32 { 20 }\n");
+    ws.write("src/core.rs", "pub fn core_root() -> i32 { 42 }\npub fn core_tail() -> i32 { 99 }\n");
+
+    // 1. Bug #1: Multi-dir + file MUST NOT leak cross-target entries across `// dir:` sections.
+    let mix = ws.read(read_op(&["dirA/", "dirB/", "src/core.rs:L1-L1"]), OutputSurface::Cli);
+    assert_eq!(mix.exit_code, 0, "stderr={}", mix.stderr_output);
+    let out = &mix.emitted_output;
+    let slice_section = |hdr: &str| -> &str {
+        let start = out.find(hdr).unwrap_or_else(|| panic!("missing {hdr}:\n{out}"));
+        let rest = &out[start + hdr.len()..];
+        let next = rest
+            .find("\n// dir: ")
+            .into_iter()
+            .chain(rest.find("\n// file: "))
+            .min()
+            .unwrap_or(rest.len());
+        &out[start..start + hdr.len() + next]
+    };
+    assert!(out.contains("// file: src/core.rs"), "missing core.rs header:\n{out}");
+    let sec_a = slice_section("// dir: dirA/");
+    let sec_b = slice_section("// dir: dirB/");
+    assert!(sec_a.contains("a1.rs") && sec_a.contains("a2.rs"), "dirA missing own files:\n{sec_a}");
+    assert!(
+        !sec_a.contains("dirB") && !sec_a.contains("b1.rs") && !sec_a.contains("core.rs"),
+        "dirA leaked cross-target files:\n{sec_a}"
+    );
+    assert!(sec_b.contains("b1.rs") && sec_b.contains("b2.rs"), "dirB missing own files:\n{sec_b}");
+    assert!(
+        !sec_b.contains("dirA") && !sec_b.contains("a1.rs") && !sec_b.contains("core.rs"),
+        "dirB leaked cross-target files:\n{sec_b}"
+    );
+    assert_eq!(out.matches("a1.rs").count(), 1, "a1.rs duplicated:\n{out}");
+    assert_eq!(out.matches("b1.rs").count(), 1, "b1.rs duplicated:\n{out}");
+
+    // 2. Bug #3: `dirA/:files dirB/:L1-L5` MUST reject `:L1-L5` (rc=1), NEVER silently swallow it;
+    //    and `dirA/:files dirB/:outline` MUST list dirA/ AND outline ONLY dirB/'s symbols.
+    let bad_sel = ws.read(read_op(&["dirA/:files", "dirB/:L1-L5"]), OutputSurface::Cli);
+    assert_eq!(bad_sel.exit_code, 1, "expected rc=1, stdout={}", bad_sel.emitted_output);
+    assert!(
+        bad_sel.stderr_output.contains("Cannot apply selector ':L1-L5' to directory 'dirB/'"),
+        "missing dir selector error:\n{}",
+        bad_sel.stderr_output
+    );
+    assert!(bad_sel.emitted_output.is_empty(), "failed dir selector must not emit stdout");
+
+    let bad_sym = ws.read(read_op(&["dirA/:files", "dirB/:bogus"]), OutputSurface::Cli);
+    assert_eq!(bad_sym.exit_code, 1, "expected rc=1 for dirB/:bogus");
+    assert!(bad_sym.stderr_output.contains("Cannot apply selector ':bogus' to directory 'dirB/'"));
+
+    let mixed_ol = ws.read(read_op(&["dirA/:files", "dirB/:outline"]), OutputSurface::Cli);
+    assert_eq!(mixed_ol.exit_code, 0, "stderr={}", mixed_ol.stderr_output);
+    assert!(mixed_ol.emitted_output.contains("// dir: dirA/"), "missing dirA listing:\n{}", mixed_ol.emitted_output);
+    assert!(mixed_ol.emitted_output.contains("beta_one") && mixed_ol.emitted_output.contains("beta_two"), "dirB/:outline was swallowed:\n{}", mixed_ol.emitted_output);
+    assert!(!mixed_ol.emitted_output.contains("// file: dirA/"), "dirB/:outline leaked dirA files:\n{}", mixed_ol.emitted_output);
+
+    // 3. Bug #2: Capped `// dir:` slot MUST NEVER emit `:Lx-Ly` cursors (CLI & MCP),
+    //    MUST emit valid discovery narrow hints, and `delivered_body_for_truncated_read` skips `// dir: `.
+    let big_ws = TempWs::new("rework_big_dir_cap");
+    for d in 0..24 {
+        for f in 0..18 {
+            big_ws.write(
+                &format!("big_dir/sub_module_{d:02}/component_file_{f:02}.rs"),
+                &format!("pub fn f_{d}_{f}() -> i32 {{ {} }}\n", d * 100 + f),
+            );
+        }
+    }
+    let mut main_src = String::new();
+    for i in 0..70 {
+        main_src.push_str(&format!(
+            "pub fn main_worker_{i:02}(v: i64) -> i64 {{ v.wrapping_add({i}) }} // keep_explicit_slice_bytes_{i:02}\n"
+        ));
+    }
+    big_ws.write("src/main.rs", &main_src);
+
+    let cli_cap = big_ws.read(read_op(&["big_dir/", "src/main.rs:L1-L70"]), OutputSurface::Cli);
+    assert_eq!(cli_cap.exit_code, 0, "stderr={}", cli_cap.stderr_output);
+    assert!(cli_cap.emitted_output.len() <= 8_800, "CLI exceeded 8800B: {}", cli_cap.emitted_output.len());
+    assert!(
+        !cli_cap.emitted_output.contains("big_dir:L"),
+        "CLI emitted self-poisoning :Lx-Ly cursor on dir slot:\n{}",
+        cli_cap.emitted_output
+    );
+    assert!(
+        cli_cap.emitted_output.contains("aice find big_dir/<subdir>")
+            && cli_cap.emitted_output.contains("aice search <pat> big_dir/"),
+        "CLI capped dir slot missing valid narrow hint:\n{}",
+        cli_cap.emitted_output
+    );
+    let rn = cli_cap
+        .realistic_native_payload
+        .as_deref()
+        .expect("capped mixed dir+file bundle MUST populate realistic_native_payload");
+    assert!(!rn.contains("// dir: big_dir/"), "delivered rn leaked `// dir:` header:\n{rn}");
+    assert!(!rn.contains("[capped at inline limit"), "delivered rn leaked cap footer:\n{rn}");
+
+    let mcp_cap = big_ws.read(read_op(&["big_dir/", "src/main.rs:L1-L70"]), OutputSurface::Mcp);
+    assert_eq!(mcp_cap.exit_code, 0, "stderr={}", mcp_cap.stderr_output);
+    assert!(mcp_cap.emitted_output.len() <= 8_800, "MCP exceeded 8800B: {}", mcp_cap.emitted_output.len());
+    assert!(
+        !mcp_cap.emitted_output.contains("big_dir:L"),
+        "MCP emitted self-poisoning :Lx-Ly cursor on dir slot:\n{}",
+        mcp_cap.emitted_output
+    );
+    assert!(
+        mcp_cap
+            .emitted_output
+            .contains("[capped at inline limit; narrow with path:\"big_dir/<subdir>/\" or glob:\"*.ext\"]"),
+        "MCP capped dir slot missing valid narrow hint:\n{}",
+        mcp_cap.emitted_output
+    );
+
+    // 4. Bug #4: Producer-truth `rn` on `OutlineRange` (direct selector AND `--outline` flag)
+    //    MUST bill only `slice_lines(src, start, end)`, NEVER the entire file on every chunk.
+    let mut huge = String::new();
+    for i in 0..40 {
+        huge.push_str(&format!("pub fn stage_{i:02}(input: i64) -> i64 {{\n"));
+        for k in 0..27 {
+            huge.push_str(&format!("    let acc_{k} = input.wrapping_mul({} + {k});\n", i + 1));
+        }
+        huge.push_str("    acc_26.wrapping_add(1)\n}\n");
+    }
+    ws.write("src/huge_mod.rs", &huge);
+    let full_tok = count_cl100k_exact(&huge);
+    let total_l = huge.lines().count();
+    let ranges = [(1, 300), (301, 600), (601, 900), (901, total_l)];
+    let mut sum_rn_tok = 0usize;
+    for (s, e) in ranges {
+        let target = format!("src/huge_mod.rs:L{s}-L{e}:outline");
+        let p = ws.read_with_base_auth(&["src/huge_mod.rs"], read_op(&[&target]), OutputSurface::Cli);
+        assert_eq!(p.exit_code, 0, "stderr={}", p.stderr_output);
+        let rn = p.realistic_native_payload.as_deref().unwrap_or_else(|| {
+            panic!("OutlineRange {target} MUST set realistic_native_payload (not fall back to full file)")
+        });
+        let rn_tok = count_cl100k_exact(rn);
+        assert!(
+            rn_tok * 100 <= full_tok * 35,
+            "OutlineRange {target} inflated rn={rn_tok}t vs full_tok={full_tok}t"
+        );
+        sum_rn_tok += rn_tok;
+    }
+    assert!(
+        sum_rn_tok <= full_tok + 20,
+        "4 disjoint OutlineRange chunks inflated sum(rn)={sum_rn_tok}t vs full_tok={full_tok}t"
+    );
+
+    let mut flag_ol = read_op(&["src/huge_mod.rs:L1-L300"]);
+    flag_ol.outline = true;
+    let p_flag = ws.read(flag_ol, OutputSurface::Cli);
+    assert_eq!(p_flag.exit_code, 0, "stderr={}", p_flag.stderr_output);
+    let rn_flag = p_flag.realistic_native_payload.as_deref().unwrap_or_else(|| {
+        panic!("--outline with LineRange MUST set realistic_native_payload to ranged slice")
+    });
+    let rn_flag_tok = count_cl100k_exact(rn_flag);
+    assert!(
+        rn_flag_tok * 100 <= full_tok * 35,
+        "--outline src/huge_mod.rs:L1-L300 inflated rn={rn_flag_tok}t vs full_tok={full_tok}t"
+    );
+
+    // 5. Minor polish: omitted inline footer lists omitted files in natural target order.
+    let ord_ws = TempWs::new("rework_omitted_order");
+    let big_body = (0..12)
+        .map(|i| format!("row_{i:02}: {}", "x".repeat(240)))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let mut targets = Vec::new();
+    for i in 0..45 {
+        let p = format!("docs/z_{i:02}.txt");
+        ord_ws.write(&p, &big_body);
+        targets.push(p);
+    }
+    let refs: Vec<&str> = targets.iter().map(String::as_str).collect();
+    let mut tight_op = read_op(&refs);
+    tight_op.raw = true;
+    let ord_pack = ord_ws.read(tight_op, OutputSurface::Mcp);
+    assert_eq!(ord_pack.exit_code, 0);
+    let omit_line = ord_pack
+        .emitted_output
+        .lines()
+        .find(|l| l.contains("omitted (inline limit):"))
+        .unwrap_or_else(|| panic!("expected omitted (inline limit) footer:\n{}", ord_pack.emitted_output));
+    let mut prev_pos: Option<usize> = None;
+    let mut found = 0usize;
+    for t in &targets {
+        if let Some(pos) = omit_line.find(t.as_str()) {
+            if let Some(pp) = prev_pos {
+                assert!(pos > pp, "omitted files out of natural order in: {omit_line}");
+            }
+            prev_pos = Some(pos);
+            found += 1;
+        }
+    }
+    assert!(found >= 2, "expected >=2 named omitted files in footer: {omit_line}");
+}
