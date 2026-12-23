@@ -8,8 +8,12 @@ use crate::analyze_transcript::normalize_path_str;
 use crate::analyze_transcript_db::extract_agy_uuid_from_path;
 use crate::analyze_transcript_scan::read_bounded_line;
 use crate::patterns::{RawProblemEvent, is_sentinel_path};
-use crate::patterns_transcript_args::{count_session_turns, infer_project_root};
+use crate::patterns_transcript_args::{
+    count_session_turns, infer_project_root, is_core_aice_call, is_swarm_coord_only_turn,
+    is_transient_provider_cache_blip, mega_line_has_signal,
+};
 use crate::patterns_transcript_extract::{PendingInvocation, TranscriptRecordLite, extract_turn_record};
+use crate::patterns_transcript_res::{PendingSpill, SeenReadEntry, process_tool_result};
 use crate::patterns_transcript_rules::session_has_aice_activity;
 use crate::patterns_transcript_util::{
     extract_spill_step_index, is_intentional_outside_read, norm_target_key,
@@ -25,6 +29,7 @@ const UNCACHED_SPIKE_THRESHOLD: usize = 4_000;
 const CACHE_HIT_DROP_PCT: f64 = 75.0;
 const CACHE_TTL_GAP_MS: u64 = 180_000;
 const MIN_AICE_READ_STREAK: usize = 5;
+const MEGA_FILE_STREAM_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CachedTranscriptPatterns {
@@ -54,12 +59,14 @@ pub(crate) fn parse_transcript_patterns(
         .and_then(|ws| ws.first())
         .cloned()
         .unwrap_or_default();
+    let is_mega = byte_len > MEGA_FILE_STREAM_BYTES;
     let mut records = Vec::new();
     let mut min_ts_ms = u64::MAX;
     while let Ok(true) = read_bounded_line(&mut reader, &mut buf) {
         let Ok(line) = std::str::from_utf8(&buf) else { continue };
         let trimmed = line.trim();
         if trimmed.is_empty() || !trimmed.starts_with('{') { continue; }
+        if is_mega && !mega_line_has_signal(trimmed) { continue; }
         let Ok(val) = parse_json(trimmed) else { continue };
         let Some(obj) = val.as_object() else { continue };
         let rec = extract_turn_record(obj);
@@ -87,39 +94,35 @@ pub(crate) fn parse_transcript_patterns(
     let (events, anomaly_candidate) = analyze_records(
         &records, &session_id, &project_root, &project_name, fallback_ts, is_swarm_wt,
     );
+    drop(records);
     Some(CachedTranscriptPatterns { mtime_ns, byte_len, min_ts_ms: eff_min_ts, project_root, events, anomaly_candidate })
 }
 
-// (turn, is_outline, is_aice, line_range, symbol)
-type SeenReadEntry = (usize, bool, bool, Option<(usize, usize)>, Option<String>);
-
 fn analyze_records(
-    records: &[TranscriptRecordLite],
-    session_id: &str,
-    project_root: &str,
-    project_name: &str,
-    fallback_ts_ms: u64,
-    is_swarm_worktree: bool,
+    records: &[TranscriptRecordLite], session_id: &str, project_root: &str,
+    project_name: &str, fallback_ts_ms: u64, is_swarm_worktree: bool,
 ) -> (Vec<RawProblemEvent>, Option<(SessionAnomaly, u64)>) {
     let has_aice = session_has_aice_activity(records);
     let max_turn = count_session_turns(records);
     let mut events = Vec::new();
     let mut claimed_turns = BTreeSet::new();
-    let (mut cur_turn, mut last_ts, mut agent) = (0usize, 0u64, "transcript");
+    let (mut cur_turn, mut work_turns, mut last_ts, mut agent) = (0usize, 0usize, 0u64, "transcript");
     let (mut read_calls, mut cur_aice_streak, mut max_aice_streak) = (0usize, 0usize, 0usize);
-    let mut cur_streak_turns: Vec<usize> = Vec::new();
-    let mut qualifying_streak_turns: Vec<usize> = Vec::new();
-    let (mut prev_turn_had_aice, mut had_reset, mut prev_turn_ts, mut prev_turn_total) = (false, false, 0u64, 0usize);
+    let (mut aice_ops, mut last_aice_ts, mut session_write_count) = (0usize, 0u64, 0usize);
+    let (mut cur_streak_end_ts, mut qualifying_streak_ts) = (0u64, 0u64);
+    let (mut cur_streak_turns, mut qualifying_streak_turns) = (Vec::new(), Vec::new());
+    let (mut prev_turn_had_aice, mut had_reset, mut prev_turn_ts, mut prev_turn_total, mut prev_cache_tok) =
+        (false, false, 0u64, 0usize, 0usize);
     let mut files_touched = BTreeSet::new();
     let mut seen_reads: BTreeMap<String, Vec<SeenReadEntry>> = BTreeMap::new();
     let mut last_aice_reads: Vec<(usize, String, String)> = Vec::new();
     let mut pending_invs: VecDeque<(usize, PendingInvocation)> = VecDeque::new();
-    let mut pending_spills: Vec<(usize, Option<u64>, bool, String, usize)> = Vec::new();
+    let mut pending_spills: Vec<PendingSpill> = Vec::new();
     let mut pending_splice: Option<(usize, String, String)> = None;
     let mut last_cap_reads: Vec<(usize, String, String)> = Vec::new();
     let mut seen_msg_ids = BTreeSet::new();
 
-    for rec in records {
+    for (rec_idx, rec) in records.iter().enumerate() {
         if rec.timestamp_ms > 0 { last_ts = rec.timestamp_ms; }
         if rec.agent != "transcript" { agent = rec.agent; }
         if rec.is_user_or_system_reset { had_reset = true; }
@@ -127,6 +130,7 @@ fn analyze_records(
             && rec.message_id.as_ref().is_none_or(|id| seen_msg_ids.insert(id.clone()));
         if is_new_turn {
             cur_turn += 1;
+            if !is_swarm_coord_only_turn(rec) { work_turns += 1; }
             if !rec.invocations.is_empty() { pending_invs.clear(); }
             let denom = rec.input_tokens + rec.cache_read_tokens;
             let hit_pct = if denom > 0 { (rec.cache_read_tokens as f64 / denom as f64) * 100.0 } else { 100.0 };
@@ -136,6 +140,7 @@ fn analyze_records(
                 && rec.cache_read_tokens.saturating_mul(100) < prev_turn_total.saturating_mul(75);
             if has_aice && cur_turn >= 2 && prev_turn_had_aice && !had_reset && gap_ok
                 && retention_dropped && hit_pct < CACHE_HIT_DROP_PCT && rec.input_tokens > UNCACHED_SPIKE_THRESHOLD
+                && !is_transient_provider_cache_blip(records, rec_idx, last_ts, prev_cache_tok)
             {
                 let step = TurnReplayStep {
                     turn: cur_turn, role: "assistant".into(), tool: "llm_turn".into(),
@@ -152,36 +157,20 @@ fn analyze_records(
                 || rec.invocations.iter().any(|i| i.is_aice || i.is_aice_mcp || i.is_aice_cli);
             had_reset = false;
             prev_turn_total = denom;
+            prev_cache_tok = rec.cache_read_tokens;
             if rec.timestamp_ms > 0 { prev_turn_ts = rec.timestamp_ms; }
         }
         let matched_inv = if rec.is_tool_result { pop_matching_invocation(&mut pending_invs, rec.step_index) } else { None };
-        if !rec.output_text.is_empty() && has_aice {
-            let lower = rec.output_text.to_ascii_lowercase();
-            let inv_is_aice = match matched_inv.as_ref() {
-                Some((_, i)) => i.is_aice,
-                None => lower.contains("// file:") || (lower.contains("pre-tool hook changed") && lower.contains("aice")),
-            };
-            let path_step = extract_spill_step_index(&rec.output_text);
-            let is_spill_notice = lower.contains("saved to:")
-                || lower.contains("output was truncated")
-                || lower.contains("full output in a file")
-                || path_step.is_some();
-            let step_consistent = rec.step_index.is_none() || path_step.is_none() || rec.step_index == path_step;
-            if inv_is_aice && is_spill_notice && step_consistent {
-                pending_spills.retain(|(t, _, _, _, _)| cur_turn.saturating_sub(*t) <= 2);
-                pending_spills.push((cur_turn, path_step.or(rec.step_index), path_step.is_some(), rec.output_text.chars().take(180).collect(), rec.output_bytes));
-            }
-            if lower.contains("[capped at inline limit") || lower.contains("[compacted to :outline") || lower.contains("auto-outlined") {
-                if let Some((_, ref inv)) = matched_inv && inv.is_aice && !inv.targets.is_empty() {
-                    last_cap_reads = inv.targets.iter().map(|t| (cur_turn, t.clone(), inv.summary.clone())).collect();
-                } else if let Some((_, f, s)) = last_aice_reads.last() {
-                    last_cap_reads = vec![(cur_turn, f.clone(), s.clone())];
-                }
-            }
+        if rec.is_tool_result && has_aice {
+            process_tool_result(
+                rec, cur_turn, matched_inv.as_ref(), &mut seen_reads,
+                &mut last_aice_reads, &mut pending_spills, &mut last_cap_reads,
+            );
         }
         for inv in &rec.invocations { pending_invs.push_back((cur_turn, inv.clone())); }
         let (mut turn_aice_read, mut turn_other) = (false, false);
         for call in &rec.calls {
+            if is_core_aice_call(call) { aice_ops += 1; if last_ts > 0 { last_aice_ts = last_ts; } }
             if call.is_test_cmd { pending_splice = None; }
             for t in &call.targets {
                 if !is_sentinel_path(t) && !is_intentional_outside_read(t) { files_touched.insert(norm_target_key(t)); }
@@ -216,9 +205,11 @@ fn analyze_records(
                         let extra = usize::from(claimed_turns.insert(cur_turn));
                         events.push(raw_pat_ev("pat:aice_to_native_reread", "AICE read followed by native re-read", "aice_to_native_reread", last_ts, project_root, project_name, tgt, &call.tool_name, "transcript", agent, 0, extra, format!("Turn {cur_turn} fell back to {} on {tgt} right after turn {pt} aice_read ({pf})", call.tool_name), replay));
                     }
+                    let mut was_cap_paginated = false;
                     if call.is_aice && !call.is_outline {
                         if let Some(pos) = last_cap_reads.iter().position(|(ct, cf, _)| cur_turn > *ct && cur_turn <= *ct + 2 && targets_match(cf, tgt)) {
                             let (ct, _, csum) = last_cap_reads.remove(pos);
+                            was_cap_paginated = true;
                             let replay = vec![
                                 TurnReplayStep { turn: ct, role: "assistant".into(), tool: "aice_read".into(), summary: csum, bytes: 0, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 },
                                 TurnReplayStep { turn: cur_turn, role: "assistant".into(), tool: call.tool_name.clone(), summary: call.raw_summary.clone(), bytes: 0, input_tokens: rec.input_tokens, cache_read_tokens: rec.cache_read_tokens, output_tokens: rec.output_tokens },
@@ -235,7 +226,7 @@ fn analyze_records(
                         if has_aice && call.is_outline && prev_list.iter().any(|(pt, o, _, _, _)| cur_turn > *pt && !o) {
                             let extra = usize::from(claimed_turns.insert(cur_turn));
                             events.push(raw_pat_ev("pat:post_read_outline", "Post-read outline on already-read file", "post_read_outline", last_ts, project_root, project_name, tgt, &call.tool_name, "transcript", agent, 0, extra, format!("Turn {cur_turn} requested outline for {tgt} after full/slice read"), Vec::new()));
-                        } else if has_aice && !call.is_outline && prev_list.iter().any(|(pt, o, pa, r, sym)| cur_turn > *pt && !o && !selectors_disjoint(*r, sym.as_deref(), call.line_range, call.symbol.as_deref()) && (call.is_aice || *pa)) {
+                        } else if has_aice && !call.is_outline && !was_cap_paginated && prev_list.iter().any(|(pt, o, pa, r, sym)| cur_turn > *pt && !o && !selectors_disjoint(*r, sym.as_deref(), call.line_range, call.symbol.as_deref()) && (call.is_aice || *pa)) {
                             let extra = usize::from(claimed_turns.insert(cur_turn));
                             events.push(raw_pat_ev("pat:duplicate_file_read", "Duplicate file read within same session", "duplicate_file_read", last_ts, project_root, project_name, tgt, &call.tool_name, "transcript", agent, 0, extra, format!("Turn {cur_turn} re-read {tgt} in session {session_id}"), Vec::new()));
                         }
@@ -250,13 +241,16 @@ fn analyze_records(
             } else {
                 turn_other = true;
                 if call.is_write {
+                    session_write_count += 1;
                     for tgt in &call.targets { seen_reads.remove(&norm_target_key(tgt)); }
-                    if has_aice && let Some(tgt) = call.targets.first().filter(|t| !is_non_code_or_binary_path(t)) {
+                    if call.is_aice && let Some(tgt) = call.targets.first().filter(|t| !is_non_code_or_binary_path(t)) {
                         if let Some((spt, ref spf, _)) = pending_splice && cur_turn > spt && cur_turn <= spt + 2 && targets_match(spf, tgt) {
                             let extra = usize::from(claimed_turns.insert(cur_turn));
                             events.push(raw_pat_ev("pat:post_splice_re-splice", "Immediate post-splice re-splice (no verify)", "post_splice_reread_or_resplice", last_ts, project_root, project_name, tgt, &call.tool_name, "transcript", agent, 0, extra, format!("Turn {cur_turn} re-spliced {tgt} right after splice at turn {spt} without running tests"), Vec::new()));
                         }
                         pending_splice = Some((cur_turn, tgt.clone(), call.raw_summary.clone()));
+                    } else if let Some((_, ref spf, _)) = pending_splice && call.targets.iter().any(|t| targets_match(spf, t)) {
+                        pending_splice = None;
                     }
                 }
             }
@@ -264,33 +258,42 @@ fn analyze_records(
         if is_new_turn && turn_aice_read && !turn_other {
             cur_aice_streak += 1;
             cur_streak_turns.push(cur_turn);
+            if last_ts > 0 { cur_streak_end_ts = last_ts; }
             max_aice_streak = max_aice_streak.max(cur_aice_streak);
         } else if is_new_turn || turn_other {
             if cur_streak_turns.len() >= MIN_AICE_READ_STREAK {
                 qualifying_streak_turns.extend(cur_streak_turns.iter().skip(1).copied());
+                if cur_streak_end_ts > 0 { qualifying_streak_ts = cur_streak_end_ts; }
             }
-            cur_aice_streak = 0;
-            cur_streak_turns.clear();
+            cur_aice_streak = 0; cur_streak_end_ts = 0; cur_streak_turns.clear();
         }
     }
     if cur_streak_turns.len() >= MIN_AICE_READ_STREAK {
         qualifying_streak_turns.extend(cur_streak_turns.iter().skip(1).copied());
+        if cur_streak_end_ts > 0 { qualifying_streak_ts = cur_streak_end_ts; }
     }
     let eff_ts = if last_ts > 0 { last_ts } else { fallback_ts_ms };
     crate::patterns_transcript_v2::analyze_v2_transcript_patterns(
         records, session_id, project_root, project_name, eff_ts, is_swarm_worktree, max_turn, &mut claimed_turns, &mut events,
     );
-    let streak_extra = qualifying_streak_turns.iter().filter(|&&t| claimed_turns.insert(t)).count();
+    let streak_extra = if session_write_count == 0 {
+        0
+    } else {
+        qualifying_streak_turns.iter().filter(|&&t| claimed_turns.insert(t)).count()
+    };
     if has_aice && max_aice_streak >= MIN_AICE_READ_STREAK {
-        events.push(raw_pat_ev("pat:consecutive_read_streak", "Excessive consecutive AICE read streak (>=5 turns)", "consecutive_read_streak", eff_ts, project_root, project_name, session_id, "read", "transcript", agent, 0, streak_extra, format!("Session {session_id} hit max_consecutive_aice_read_streak={max_aice_streak}"), Vec::new()));
+        let streak_ts = if qualifying_streak_ts > 0 { qualifying_streak_ts } else { eff_ts };
+        let ro_note = if session_write_count == 0 { " (read-only audit session; 0 extra-turn penalty)" } else { "" };
+        events.push(raw_pat_ev("pat:consecutive_read_streak", "Excessive consecutive AICE read streak (>=5 turns)", "consecutive_read_streak", streak_ts, project_root, project_name, session_id, "read", "transcript", agent, 0, streak_extra, format!("Session {session_id} hit max_consecutive_aice_read_streak={max_aice_streak}{ro_note}"), Vec::new()));
     }
-    let anomaly = (has_aice && !files_touched.is_empty() && cur_turn > 0).then(|| (SessionAnomaly {
-        session_id: session_id.to_string(), project_root: project_root.to_string(), turns: cur_turn,
+    let anom_ts = if last_aice_ts > 0 { last_aice_ts } else { eff_ts };
+    let anomaly = (aice_ops > 0 && !files_touched.is_empty() && work_turns > 0).then(|| (SessionAnomaly {
+        session_id: session_id.to_string(), project_root: project_root.to_string(), turns: work_turns,
         files_touched: files_touched.len(), read_calls,
-        turns_per_file: cur_turn as f64 / files_touched.len() as f64,
+        turns_per_file: work_turns as f64 / files_touched.len() as f64,
         reads_per_file: read_calls as f64 / files_touched.len() as f64,
         max_consecutive_read_streak: max_aice_streak, extra_read_turns: streak_extra,
-        timestamp_ms: eff_ts, aice_version: None,
-    }, eff_ts));
+        timestamp_ms: anom_ts, aice_version: None,
+    }, anom_ts));
     (events, anomaly)
 }

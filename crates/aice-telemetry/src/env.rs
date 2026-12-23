@@ -84,6 +84,11 @@ pub fn is_ephemeral_path(path: &Path) -> bool {
     false
 }
 
+pub(crate) fn is_raw_or_canon_ephemeral(raw: &str, canon: &str) -> bool {
+    (!raw.is_empty() && is_ephemeral_path(Path::new(raw)))
+        || (!canon.is_empty() && canon != "<unknown>" && is_ephemeral_path(Path::new(canon)))
+}
+
 pub(crate) fn is_ephemeral_workspace_with(
     cwd: Option<&Path>,
     project_root: Option<&Path>,

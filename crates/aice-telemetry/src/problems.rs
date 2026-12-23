@@ -11,6 +11,8 @@ use crate::env::{
 use crate::error_log::TelemetryErrorEvent;
 use crate::gain_report::{FullGainReport, GainQuery, build_gain_report_from_slices};
 use crate::ledger_read::resolve_problems_state_path_with;
+use crate::logs_index::{ErrorLogMeta, build_log_index};
+use crate::logs_types::{EphemeralExcludedCounts, LogIndexEntry};
 pub use crate::problems_cache::CentralTelemetryCache;
 use crate::problems_cache::{
     DEFAULT_TRANSCRIPT_RESCAN_TTL, FileStamp, SnapshotKey, file_stamp, load_cached_errors,
@@ -24,8 +26,8 @@ pub use crate::problems_projects::{
 use crate::problems_query::build_grouped_problems;
 pub use crate::problems_query::{
     get_problem_detail, get_problem_detail_filtered, get_problem_detail_paged,
-    get_problem_detail_with_options, query_problems, query_problems_filtered,
-    query_problems_with_options,
+    get_problem_detail_with_options, get_problem_detail_with_search, query_problems,
+    query_problems_filtered, query_problems_with_options,
 };
 pub use crate::problems_scope::preview_bulk_solve_scoped;
 use crate::problems_scope::BulkSolveScope;
@@ -52,38 +54,30 @@ pub(crate) struct GroupedProblem {
 
 #[derive(Debug, Clone)]
 pub struct CentralTelemetrySnapshot {
-    pub telemetry_dir: PathBuf,
-    pub state_path: PathBuf,
-    pub state_corrupt: bool,
-    pub now_ms: u64,
-    pub history_coverage: HistoryCoverage,
-    pub system_health: SystemHealthWarnings,
-    pub(crate) grouped: Arc<Vec<GroupedProblem>>,
-    pub(crate) state: ProblemsStateFile,
-    pub(crate) gains_path: PathBuf,
-    pub(crate) gains_events: Arc<Vec<TelemetryEvent>>,
+    pub telemetry_dir: PathBuf, pub state_path: PathBuf, pub state_corrupt: bool, pub now_ms: u64,
+    pub history_coverage: HistoryCoverage, pub system_health: SystemHealthWarnings,
+    pub(crate) grouped: Arc<Vec<GroupedProblem>>, pub(crate) state: ProblemsStateFile,
+    pub(crate) gains_path: PathBuf, pub(crate) gains_events: Arc<Vec<TelemetryEvent>>,
     pub(crate) errors_events: Arc<Vec<TelemetryErrorEvent>>,
     pub(crate) routing_events: Arc<Vec<RoutingEvent>>,
     pub(crate) routing_versions: Arc<Vec<Option<String>>>,
     pub(crate) gain_report_all_cell: Arc<OnceLock<Arc<FullGainReport>>>,
     pub(crate) gain_report_clean: Arc<FullGainReport>,
     pub(crate) version_timeline: VersionTimeline,
+    pub(crate) log_index: Arc<Vec<LogIndexEntry>>,
+    pub(crate) error_meta: Arc<Vec<ErrorLogMeta>>,
+    pub(crate) ephemeral_excluded: EphemeralExcludedCounts,
     pub anomalies: Arc<Vec<SessionAnomaly>>,
 }
 
 impl CentralTelemetrySnapshot {
-    pub fn gains_arc_ptr(&self) -> usize {
-        Arc::as_ptr(&self.gains_events) as usize
-    }
+    pub fn gains_arc_ptr(&self) -> usize { Arc::as_ptr(&self.gains_events) as usize }
 
     pub(crate) fn gain_report_all(&self) -> Arc<FullGainReport> {
         Arc::clone(self.gain_report_all_cell.get_or_init(|| {
             Arc::new(build_gain_report_from_slices(
                 self.gains_path.clone(),
-                &GainQuery {
-                    project: None, unique: false,
-                    telemetry_path: Some(self.gains_path.clone()), drop_ephemeral: false,
-                },
+                &GainQuery { project: None, unique: false, telemetry_path: Some(self.gains_path.clone()), drop_ephemeral: false },
                 &self.gains_events, &self.errors_events, &self.routing_events,
             ))
         }))
@@ -138,13 +132,22 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
     cache: &mut CentralTelemetryCache, telemetry_path_or_dir: Option<&Path>,
     transcripts_dir: Option<&Path>, include_default_transcripts: bool,
 ) -> CentralTelemetrySnapshot {
+    load_central_problems_snapshot_core(cache, telemetry_path_or_dir, transcripts_dir, include_default_transcripts, None)
+}
+
+pub(crate) fn load_central_problems_snapshot_core(
+    cache: &mut CentralTelemetryCache, telemetry_path_or_dir: Option<&Path>,
+    transcripts_dir: Option<&Path>, include_default_transcripts: bool,
+    force_tr_miss_budget: Option<usize>,
+) -> CentralTelemetrySnapshot {
     let hint = normalize_gains_hint(telemetry_path_or_dir);
     let gains_path = resolve_gains_path_with(hint.as_deref(), &std_env);
     let errors_path = resolve_errors_path_with(hint.as_deref(), &std_env);
     let routing_path = resolve_routing_path_with(hint.as_deref(), &std_env);
     let state_path = resolve_problems_state_path_with(hint.as_deref(), &std_env);
     let (key, explicit_tr) = compute_snapshot_key(telemetry_path_or_dir, transcripts_dir, include_default_transcripts);
-    if let Some((ref old_key, at, ref snap)) = cache.last_snapshot
+    if force_tr_miss_budget.is_none()
+        && let Some((ref old_key, at, ref snap)) = cache.last_snapshot
         && *old_key == key
         && (explicit_tr || !include_default_transcripts || at.elapsed() < DEFAULT_TRANSCRIPT_RESCAN_TTL)
     {
@@ -152,11 +155,12 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
     }
 
     cache.last_snapshot = None;
+    let telemetry_dir = gains_path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let (gains_events, gains_pats) = load_cached_gains(cache, &gains_path);
     let (errors_events, errors_pats) = load_cached_errors(cache, &errors_path);
     let (routing_events, raw_routing_versions, raw_routing_pats) = load_cached_routing(cache, &routing_path);
     let (state, state_corrupt) = load_cached_state(cache, &state_path);
-    let tr = load_transcripts_cached(cache, transcripts_dir, include_default_transcripts, &key.explicit_tr);
+    let tr = load_transcripts_cached(cache, &telemetry_dir, transcripts_dir, include_default_transcripts, &key.explicit_tr, force_tr_miss_budget);
 
     // Build sorted (timestamp_ms, version) timeline from gains/errors so transcript & routing events inherit active version!
     let version_timeline = VersionTimeline::build(&gains_events, &errors_events);
@@ -184,7 +188,6 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
         }
     };
 
-    let telemetry_dir = gains_path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let include_host_health = !is_ephemeral_path(&telemetry_dir) && !explicit_tr && include_default_transcripts;
     let home_opt = include_host_health.then(|| std_env("HOME").map(PathBuf::from)).flatten();
     let mut obs_roots = BTreeSet::new();
@@ -195,12 +198,13 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
     let (system_health, health_events) = evaluate_system_health_with_events(home_opt.as_deref(), &obs_vec, db_stat);
 
     let mut raw_non_manual = merge_and_dedup_cross_source(&errors_pats, &gains_pats, &routing_pats, &tr_events, health_events);
-    // Canonicalize project roots on all problem occurrences & anomalies so sub-crates roll up cleanly everywhere!
     let mut known_roots: BTreeSet<String> = obs_roots;
     for ev in gains_events.iter() { if !ev.project_root.is_empty() { known_roots.insert(normalize_root(&ev.project_root)); } }
     let mut repo_memo: HashMap<String, String> = HashMap::new();
     for ev in &mut raw_non_manual {
-        if !ev.occurrence.project_root.is_empty() && !ev.occurrence.project_root.starts_with('<') {
+        if !ev.occurrence.project_root.is_empty() && !ev.occurrence.project_root.starts_with('<')
+            && !is_ephemeral_path(Path::new(&ev.occurrence.project_root))
+        {
             let rolled = canonical_repo_root(&ev.occurrence.project_root, Some(&known_roots), &mut repo_memo);
             if rolled != normalize_root(&ev.occurrence.project_root)
                 && let Some(bn) = Path::new(&rolled).file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty())
@@ -210,12 +214,15 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
             ev.occurrence.project_root = rolled;
         }
     }
+    if !gains_events.is_empty() {
+        let active_roots: HashSet<&str> = gain_report_clean.projects.iter().filter(|p| p.calls > 0).map(|p| p.project_root.as_str()).collect();
+        raw_non_manual.retain(|ev| ev.category != "swarm_silent_native_bypass" || active_roots.contains(ev.occurrence.project_root.as_str()));
+    }
     for a in &mut anomalies_vec {
-        if !a.project_root.is_empty() {
+        if !a.project_root.is_empty() && !is_ephemeral_path(Path::new(&a.project_root)) {
             a.project_root = canonical_repo_root(&a.project_root, Some(&known_roots), &mut repo_memo);
         }
     }
-
     let (mut first_ms, mut last_ms) = (u64::MAX, 0u64);
     let mut touch = |ts: u64| { if ts > 0 { first_ms = first_ms.min(ts); last_ms = last_ms.max(ts); } };
     for e in gains_events.iter() { touch(e.timestamp_ms); }
@@ -223,22 +230,26 @@ pub(crate) fn load_central_problems_snapshot_with_mode(
     for e in routing_events.iter() { touch(e.timestamp_ms); }
     for e in &raw_non_manual { touch(e.occurrence.timestamp_ms); }
     if first_ms == u64::MAX { first_ms = 0; }
+    let grouped = Arc::new(build_grouped_problems(raw_non_manual, &state));
+    let built_logs = build_log_index(&errors_events, &gains_events, &routing_events, &grouped, &known_roots, tr.ephemeral_skipped);
     let history_coverage = HistoryCoverage {
         first_seen_ms: first_ms, last_seen_ms: last_ms,
-        total_error_rows: errors_events.len(), total_gain_rows: gains_events.len(), total_routing_rows: routing_events.len(),
+        total_error_rows: errors_events.len(), benign_errors_excluded: built_logs.benign_error_rows,
+        total_gain_rows: gains_events.len(), total_routing_rows: routing_events.len(),
         real_transcripts_scanned: tr.real_scanned, total_real_transcripts_found: tr.total_real_found,
-        ephemeral_transcripts_skipped: tr.ephemeral_skipped,
+        transcripts_indexed: tr.real_scanned, transcripts_total_real: tr.total_real_found,
+        transcripts_pending: tr.pending_backfill, backfill_complete: tr.pending_backfill == 0,
+        transcript_index_mode: tr.index_mode, ephemeral_transcripts_skipped: tr.ephemeral_skipped,
         db_workspace_entries_loaded: if explicit_tr { 0 } else { cache.db_workspaces.len() },
         oldest_scanned_transcript_ms: tr.oldest_scanned_transcript_ms,
     };
-
-    let grouped = Arc::new(build_grouped_problems(raw_non_manual, &state));
     let snap = CentralTelemetrySnapshot {
         telemetry_dir, state_path, state_corrupt, now_ms: current_epoch_ms(),
         history_coverage, system_health, grouped, state, gains_path,
         gains_events, errors_events, routing_events, routing_versions,
         gain_report_all_cell, gain_report_clean, version_timeline,
-        anomalies: Arc::new(anomalies_vec),
+        log_index: Arc::new(built_logs.entries), error_meta: Arc::new(built_logs.error_meta),
+        ephemeral_excluded: built_logs.ephemeral_excluded, anomalies: Arc::new(anomalies_vec),
     };
     cache.last_snapshot = Some((key, Instant::now(), snap.clone()));
     snap

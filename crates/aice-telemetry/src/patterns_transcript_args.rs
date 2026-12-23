@@ -186,3 +186,93 @@ pub(crate) fn raw_pat_ev(
         },
     }
 }
+
+/// Parses AICE inline-cap continuation cursors like `next: SPEC.md:L35-L100` -> `("SPEC.md", 35)`.
+pub(crate) fn extract_next_cursors(output: &str) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    let lower = output.to_ascii_lowercase();
+    let mut start = 0usize;
+    while let Some(pos) = lower[start..].find("next:") {
+        let abs = start + pos + 5;
+        let tail = output[abs..].trim_start();
+        let tok: &str = tail
+            .split(|c: char| c.is_whitespace() || matches!(c, ']' | ',' | ';' | ')' | '\'' | '"'))
+            .find(|s| !s.is_empty())
+            .unwrap_or("");
+        if let Some((s_line, _)) = extract_line_range(tok) && s_line > 1 {
+            let file_only = strip_selector_suffix(tok);
+            if !file_only.is_empty() {
+                out.push((file_only, s_line));
+            }
+        }
+        start = abs;
+    }
+    out
+}
+
+/// Returns true when a `cache_read_tokens == 0` turn is a transient 1-turn upstream
+/// provider cache-shard blip whose immediately following turn restores cache within 60s.
+pub(crate) fn is_transient_provider_cache_blip(
+    records: &[TranscriptRecordLite],
+    idx: usize,
+    cur_ts: u64,
+    prev_cache: usize,
+) -> bool {
+    let cur = &records[idx];
+    if cur.cache_read_tokens != 0 || prev_cache == 0 {
+        return false;
+    }
+    for next in &records[idx + 1..] {
+        if next.is_user_or_system_reset {
+            return false;
+        }
+        if !next.is_assistant_turn {
+            continue;
+        }
+        if cur.message_id.is_some() && next.message_id == cur.message_id {
+            continue;
+        }
+        let denom = next.input_tokens + next.cache_read_tokens;
+        if denom == 0 {
+            continue;
+        }
+        let gap_ok = cur_ts == 0
+            || next.timestamp_ms == 0
+            || (next.timestamp_ms >= cur_ts && next.timestamp_ms - cur_ts <= 60_000);
+        let restored = next.cache_read_tokens.saturating_mul(100) >= prev_cache.saturating_mul(80);
+        let healthy_hit = next.cache_read_tokens.saturating_mul(100) >= denom.saturating_mul(75);
+        return gap_ok && restored && healthy_hit;
+    }
+    false
+}
+
+pub(crate) fn is_swarm_coord_only_turn(rec: &TranscriptRecordLite) -> bool {
+    !rec.calls.is_empty()
+        && rec.calls.iter().all(|c| {
+            matches!(
+                c.tool_name.as_str(),
+                "read_board" | "swarm_wait" | "post_message" | "swarm"
+            )
+        })
+}
+
+pub(crate) fn is_core_aice_call(call: &crate::patterns_transcript_util::TurnToolCall) -> bool {
+    call.is_aice && (call.is_aice_mcp || call.is_read || call.is_write)
+}
+
+pub(crate) fn mega_line_has_signal(raw: &str) -> bool {
+    raw.contains("\"tool_calls\"")
+        || raw.contains("\"tool_use\"")
+        || raw.contains("\"tool_result\"")
+        || raw.contains("\"function_call\"")
+        || raw.contains("\"PLANNER_RESPONSE\"")
+        || raw.contains("\"GENERIC\"")
+        || raw.contains("\"USER_INPUT\"")
+        || raw.contains("\"SYSTEM_MESSAGE\"")
+        || raw.contains("\"session_meta\"")
+        || raw.contains("\"event_msg\"")
+        || raw.contains("\"usage\"")
+        || raw.contains("\"error\"")
+        || raw.contains("aice")
+        || raw.contains("AICE")
+}

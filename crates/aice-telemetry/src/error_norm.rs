@@ -1,50 +1,7 @@
 use std::cmp::Ordering;
 
+pub(crate) use crate::error_classify::classify_friction_cause_ext;
 use crate::time_hash::sha256_hex;
-
-pub(crate) fn classify_friction_cause_ext(error_text: &str) -> &'static str {
-    let lower = error_text.to_ascii_lowercase();
-    if lower.contains("half-open")
-        || (lower.contains("delimiter") && !lower.contains("unexpected closing") && !lower.contains("unclosed delimiter"))
-        || (lower.contains("ambiguous") && lower.contains("boundary"))
-    {
-        "Line-range delimiter / boundary rejection"
-    } else if lower.contains("pre-write syntax") || lower.contains("unbalanced braces") {
-        "Pre-write syntax validation rejection"
-    } else if lower.contains("escapes workspace root") || lower.contains("outside allowed project roots") {
-        "Access denied: path escapes workspace"
-    } else if lower.contains("method not found") && lower.contains("server/discover") {
-        "MCP client capability probe"
-    } else if lower.contains("did not match target scope") || lower.contains("search block did not match") || lower.contains("search block not found") {
-        "Hunk search block mismatch"
-    } else if lower.contains("malformed hunk") || lower.contains("missing closing '>>>'") || lower.contains("without matching '==='") {
-        "Malformed hunk delimiter / terminator"
-    } else if lower.contains("empty or malformed splice block") || (lower.contains("malformed") && lower.contains("header")) {
-        "Malformed splice stream header / block"
-    } else if lower.contains("symbol") && lower.contains("not found") {
-        "Symbol not found (or header hijack)"
-    } else if lower.contains("unsupported target") || lower.contains("unsupported language") {
-        "Unsupported file extension"
-    } else if lower.contains("unknown option") || lower.contains("unknown command") {
-        "CLI unknown option / subcommand"
-    } else if lower.contains("already exists") && lower.contains("lines") {
-        "Pre-existing file overwrite guard"
-    } else if lower.contains("file not found") || lower.contains("path not found") || lower.contains("target path does not exist") || lower.contains("no such file") || lower.contains("failed reading") || lower.contains("failed to stat") {
-        "File read / path not found"
-    } else if lower.contains("verify command exited") || lower.contains("exited non-zero") {
-        "Verify command failure"
-    } else if lower.contains("json") || lower.contains("yaml") {
-        "Dialect hunk / JSON-YAML parse error"
-    } else if lower.contains("syntax") || lower.contains("indentation") || lower.contains("unterminated") || lower.contains("unclosed delimiter") || lower.contains("unexpected closing delimiter") {
-        "Syntax / indentation validation error"
-    } else if lower.contains("invalid line range") {
-        "Invalid line range"
-    } else if lower.contains("partial ") && lower.contains("written") {
-        "Partial batch-splice failure"
-    } else {
-        "AICE execution / tool error"
-    }
-}
 
 pub fn normalize_error_text(raw: &str) -> String {
     let mut text = raw.trim();
@@ -140,10 +97,14 @@ fn replace_quoted_tokens(input: &str) -> String {
 
 fn replace_paths_and_locs(input: &str) -> String {
     let mut out_tokens = Vec::new();
+    let mut prev_sym_kw = false;
     for raw_tok in input.split_whitespace() {
         let tok = raw_tok.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | '.'));
         let lower = tok.to_ascii_lowercase();
-        let replacement = if tok == "<q>" {
+        let replacement = if prev_sym_kw {
+            prev_sym_kw = false;
+            "<sym>".to_string()
+        } else if tok == "<q>" {
             "<q>".to_string()
         } else if looks_like_line_range(tok) {
             "<loc>".to_string()
@@ -154,6 +115,7 @@ fn replace_paths_and_locs(input: &str) -> String {
         } else if tok.ends_with('t') && tok.len() > 1 && tok[..tok.len() - 1].trim_start_matches(['-', '+']).chars().all(|c| c.is_ascii_digit()) {
             "<tok>".to_string()
         } else {
+            prev_sym_kw = matches!(lower.as_str(), "fn" | "method" | "class" | "struct") && raw_tok.starts_with('(');
             lower
         };
         out_tokens.push(replacement);

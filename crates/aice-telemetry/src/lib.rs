@@ -15,6 +15,7 @@ pub mod economics_reconcile;
 mod economics_rollup;
 mod economics_turns;
 pub mod env;
+mod error_classify;
 pub mod error_log;
 pub mod error_norm;
 mod gain_buckets;
@@ -24,12 +25,19 @@ pub mod gain_report;
 mod gain_types;
 pub mod ledger;
 mod ledger_read;
+mod logs_filter;
+mod logs_index;
+pub mod logs_json;
+mod logs_materialize;
+pub mod logs_query;
+pub mod logs_types;
 pub mod meter;
 mod patterns;
 mod patterns_extra;
 mod patterns_transcript;
 mod patterns_transcript_args;
 mod patterns_transcript_extract;
+mod patterns_transcript_res;
 mod patterns_transcript_rules;
 mod patterns_transcript_util;
 mod patterns_transcript_v2;
@@ -55,6 +63,8 @@ mod sqlite_btree;
 mod sqlite_wal;
 mod system_health;
 pub mod time_hash;
+mod transcript_index;
+mod transcript_index_codec;
 mod triage_codec;
 mod triage_store;
 mod version_timeline;
@@ -71,8 +81,9 @@ pub use economics_reconcile::{
 };
 pub use env::{resolve_effective_project_root, resolve_worktree_parent_repo};
 pub use error_log::{
-    RecordTelemetryErrorInput, TelemetryErrorEvent, classify_friction_cause,
-    is_benign_non_error_message, load_telemetry_errors, record_error_event,
+    LEGACY_ERROR_MESSAGE_CAP, MAX_ERROR_MESSAGE_CHARS, RecordTelemetryErrorInput,
+    TelemetryErrorEvent, classify_friction_cause, is_benign_non_error_message,
+    is_legacy_truncated_error_message, load_telemetry_errors, record_error_event,
 };
 pub use gain_format::{
     format_global_gain_dashboard, format_global_gain_dashboard_with_options,
@@ -92,6 +103,13 @@ pub use ledger::{
     record_hook_routing_event, reset_telemetry_history, with_suppressed_telemetry,
 };
 pub use ledger_read::load_routing_events_with_versions;
+pub use logs_json::complete_logs_to_json;
+pub use logs_query::{export_complete_logs, query_complete_logs};
+pub use logs_types::{
+    CompleteLogFacets, CompleteLogFilter, CompleteLogItem, CompleteLogMetrics, CompleteLogResponse,
+    DEFAULT_COMPLETE_LOG_LIMIT, EphemeralExcludedCounts, LogExportFormat, LogIndexEntry, LogSort,
+    LogStream, MAX_COMPLETE_LOG_LIMIT, ProblemDetailSearchOptions, StreamCounts,
+};
 pub use meter::{
     TelemetryMeterInput, TelemetryOpKind, TelemetryRichInput, TelemetryRichSummary,
     TelemetrySummary, meter_payload, meter_rich_payload, meter_rich_payload_with_write_wire,
@@ -102,18 +120,22 @@ pub use problems::{
     CentralTelemetryCache, CentralTelemetrySnapshot, SharedTelemetryCache, available_versions,
     bulk_solve_problems_before_version, bulk_solve_problems_before_version_scoped,
     create_manual_problem, get_problem_detail, get_problem_detail_filtered,
-    get_problem_detail_paged, get_problem_detail_with_options, get_project_detail,
-    get_project_detail_filtered, list_projects, list_projects_filtered,
+    get_problem_detail_paged, get_problem_detail_with_options, get_problem_detail_with_search,
+    get_project_detail, get_project_detail_filtered, list_projects, list_projects_filtered,
     load_central_problems_snapshot, patch_problem_state, preview_bulk_solve_scoped,
     query_problems, query_problems_filtered, query_problems_with_options,
 };
+pub use problems_shared::run_background_transcript_backfill;
 pub use problems_json::{
     build_central_stats_json, build_central_stats_json_filtered,
     build_central_stats_json_filtered_ext, build_gain_report_filtered,
     build_gain_report_filtered_ext, central_project_detail_to_json, problem_detail_to_json,
     problem_summary_to_json, problems_list_to_json, projects_list_to_json,
 };
-pub use problems_transcripts::select_live_transcripts_from_sources;
+pub use problems_transcripts::{
+    BACKFILL_CHUNK_SIZE, SYNC_STARTUP_MISS_BUDGET, backfill_transcripts_from_sources,
+    select_live_transcripts_from_sources,
+};
 pub use problems_types::{
     AffectedFileCount, BulkSolvePreview, BulkSolveResult, BulkSolveScope, CategoryCount,
     ConversationDbStatus, HistoryCoverage, ManualProblemInput, ProblemCounts, ProblemDetail,

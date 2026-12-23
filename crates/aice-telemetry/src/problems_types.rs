@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+pub use crate::logs_types::EphemeralExcludedCounts;
 pub use crate::problems_filter_ext::{BulkSolvePreview, BulkSolveResult, ProblemQueryExtra, StatsFilter};
 pub use crate::problems_scope::{BulkSolveScope, ProblemQueryOptions, StatsFilterExt};
 pub use crate::system_health::{
@@ -200,40 +201,31 @@ pub struct ProblemDetail {
     pub limit: usize,
     pub has_more: bool,
     pub affected_files: Vec<AffectedFileCount>,
+    pub total_affected_files: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProblemCounts {
-    pub open: usize,
-    pub regressed: usize,
-    pub solved: usize,
-    pub repeating: usize,
-    pub errors: usize,
-    pub silent_patterns: usize,
-    pub manual: usize,
-    pub occurrences_7d: usize,
+    pub open: usize, pub regressed: usize, pub solved: usize, pub repeating: usize,
+    pub errors: usize, pub silent_patterns: usize, pub manual: usize,
+    pub occurrences_7d: usize, pub total_occurrences: usize,
+    pub error_occurrences: usize, pub silent_occurrences: usize,
+    pub manual_occurrences: usize, pub benign_errors: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProblemsFacets {
-    pub surfaces: Vec<String>,
-    pub operations: Vec<String>,
-    pub agents: Vec<String>,
-    pub versions: Vec<String>,
+    pub surfaces: Vec<String>, pub operations: Vec<String>,
+    pub agents: Vec<String>, pub versions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectOverview {
-    pub project_root: String,
-    pub project_name: String,
-    pub open_problems: usize,
-    pub regressed_problems: usize,
-    pub solved_problems: usize,
-    pub repeating_problems: usize,
-    pub total_occurrences: usize,
-    pub total_calls: usize,
-    pub net_saved_tokens: isize,
-    pub fallback_ops: usize,
+    pub project_root: String, pub project_name: String,
+    pub open_problems: usize, pub regressed_problems: usize,
+    pub solved_problems: usize, pub repeating_problems: usize,
+    pub total_occurrences: usize, pub total_calls: usize,
+    pub net_saved_tokens: isize, pub fallback_ops: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -244,6 +236,7 @@ pub struct ProblemsListResponse {
     pub problems: Vec<ProblemSummary>,
     pub history_coverage: HistoryCoverage,
     pub system_health: SystemHealthWarnings,
+    pub ephemeral_excluded: EphemeralExcludedCounts,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

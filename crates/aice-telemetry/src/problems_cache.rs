@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::analyze_transcript_db::{agy_db_roots, load_agy_db_workspaces_with_status};
-use crate::env::std_env;
+use crate::env::{is_ephemeral_path, std_env};
 use crate::error_log::TelemetryErrorEvent;
 use crate::gain_report::FullGainReport;
 use crate::ledger::{load_telemetry_events, stream_jsonl_lines};
@@ -16,10 +16,15 @@ use crate::patterns::{
 };
 use crate::patterns_transcript::CachedTranscriptPatterns;
 use crate::problems::CentralTelemetrySnapshot;
-use crate::problems_transcripts::load_and_parse_transcripts;
+use crate::problems_transcripts::{
+    SYNC_STARTUP_MISS_BUDGET, load_and_parse_transcripts_budgeted,
+};
 use crate::problems_types::{ConversationDbStatus, SessionAnomaly};
 use crate::record::TelemetryEvent;
 use crate::routing::{RoutingEvent, parse_routing_line_with_version};
+use crate::transcript_index::{
+    TRANSCRIPT_INDEX_FILENAME, load_transcript_index, save_transcript_index,
+};
 use crate::triage_store::{ProblemsStateFile, load_problems_state_lenient};
 
 pub(crate) const DEFAULT_TRANSCRIPT_RESCAN_TTL: Duration = Duration::from_secs(60);
@@ -40,8 +45,8 @@ pub(crate) struct TranscriptCacheEntry {
     pub checked_at: Instant, pub explicit_mode: bool, pub dir: Option<PathBuf>,
     pub explicit_stamps: Vec<FileStamp>, pub raw_events: Arc<Vec<RawProblemEvent>>,
     pub anomalies: Arc<Vec<SessionAnomaly>>, pub observed_roots: Vec<String>,
-    pub real_scanned: usize, pub total_real_found: usize, pub ephemeral_skipped: usize,
-    pub oldest_scanned_transcript_ms: u64,
+    pub real_scanned: usize, pub total_real_found: usize, pub pending_backfill: usize,
+    pub ephemeral_skipped: usize, pub oldest_scanned_transcript_ms: u64, pub index_mode: String,
 }
 
 pub(crate) type ReportsCacheKey = (Option<FileStamp>, Option<FileStamp>, Option<FileStamp>);
@@ -60,34 +65,25 @@ pub struct CentralTelemetryCache {
     db_stamps: Vec<FileStamp>,
     pub(crate) db_workspaces: BTreeMap<String, Vec<String>>,
     pub(crate) db_status: ConversationDbStatus,
-    transcripts: BTreeMap<PathBuf, CachedTranscriptPatterns>,
-    tr_cache: Option<TranscriptCacheEntry>,
+    pub(crate) transcripts: BTreeMap<PathBuf, CachedTranscriptPatterns>,
+    pub(crate) transcript_index_loaded: bool,
+    pub(crate) tr_cache: Option<TranscriptCacheEntry>,
     pub(crate) gain_reports: Option<CachedGainReports>,
     pub(crate) last_snapshot: Option<(SnapshotKey, Instant, CentralTelemetrySnapshot)>,
 }
 
 pub(crate) fn file_stamp(path: &Path) -> Option<FileStamp> {
     let meta = std::fs::metadata(path).ok()?;
-    let mtime_ns = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos());
+    let mtime_ns = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
     let mut head_fp = [0u8; 64];
-    if meta.len() > 0 && let Ok(mut f) = File::open(path) {
-        let _ = f.read(&mut head_fp);
-    }
+    if meta.len() > 0 && let Ok(mut f) = File::open(path) { let _ = f.read(&mut head_fp); }
     Some(FileStamp { path: path.to_path_buf(), mtime_ns, byte_len: meta.len(), head_fp })
 }
 
 fn can_tail_append(old: &FileStamp, cur: &FileStamp) -> bool {
-    if old.byte_len == 0 || cur.byte_len <= old.byte_len || old.head_fp != cur.head_fp {
-        return false;
-    }
+    if old.byte_len == 0 || cur.byte_len <= old.byte_len || old.head_fp != cur.head_fp { return false; }
     let Ok(mut f) = File::open(&cur.path) else { return false };
-    if f.seek(SeekFrom::Start(old.byte_len - 1)).is_err() {
-        return false;
-    }
+    if f.seek(SeekFrom::Start(old.byte_len - 1)).is_err() { return false; }
     let mut b = [0u8; 1];
     f.read_exact(&mut b).is_ok() && b[0] == b'\n'
 }
@@ -118,15 +114,9 @@ pub(crate) fn load_cached_gains(
     if let Some((ref old, ref data, ref pats)) = cache.gains && *old == stamp {
         return (Arc::clone(data), Arc::clone(pats));
     }
-    let data_vec = if let Some((old, old_data, _)) = cache.gains.take()
-        && can_tail_append(&old, &stamp)
-    {
+    let data_vec = if let Some((old, old_data, _)) = cache.gains.take() && can_tail_append(&old, &stamp) {
         let mut vec = Arc::try_unwrap(old_data).unwrap_or_else(|a| (*a).clone());
-        let _ = stream_tail_from(path, old.byte_len, |line| {
-            if let Some(ev) = TelemetryEvent::from_json_line(line) {
-                vec.push(ev);
-            }
-        });
+        let _ = stream_tail_from(path, old.byte_len, |line| { if let Some(ev) = TelemetryEvent::from_json_line(line) { vec.push(ev); } });
         vec
     } else {
         load_telemetry_events(path, false)
@@ -148,23 +138,13 @@ pub(crate) fn load_cached_errors(
     if let Some((ref old, ref data, ref pats)) = cache.errors && *old == stamp {
         return (Arc::clone(data), Arc::clone(pats));
     }
-    let data_vec = if let Some((old, old_data, _)) = cache.errors.take()
-        && can_tail_append(&old, &stamp)
-    {
+    let data_vec = if let Some((old, old_data, _)) = cache.errors.take() && can_tail_append(&old, &stamp) {
         let mut vec = Arc::try_unwrap(old_data).unwrap_or_else(|a| (*a).clone());
-        let _ = stream_tail_from(path, old.byte_len, |line| {
-            if let Some(ev) = TelemetryErrorEvent::from_json_line(line) {
-                vec.push(ev);
-            }
-        });
+        let _ = stream_tail_from(path, old.byte_len, |line| { if let Some(ev) = TelemetryErrorEvent::from_json_line(line) { vec.push(ev); } });
         vec
     } else {
         let mut vec = Vec::new();
-        let _ = stream_jsonl_lines(path, |line| {
-            if let Some(ev) = TelemetryErrorEvent::from_json_line(line) {
-                vec.push(ev);
-            }
-        });
+        let _ = stream_jsonl_lines(path, |line| { if let Some(ev) = TelemetryErrorEvent::from_json_line(line) { vec.push(ev); } });
         vec
     };
     let data = Arc::new(data_vec);
@@ -246,21 +226,24 @@ fn refresh_db_workspaces(cache: &mut CentralTelemetryCache) {
 
 pub(crate) fn load_transcripts_cached(
     cache: &mut CentralTelemetryCache,
+    telemetry_dir: &Path,
     transcripts_dir: Option<&Path>,
     include_default_transcripts: bool,
     explicit_stamps: &[FileStamp],
+    miss_budget: Option<usize>,
 ) -> TranscriptCacheEntry {
     let explicit_mode = transcripts_dir.is_some() || std_env("AICE_TRANSCRIPTS_DIR").is_some();
     if !explicit_mode && !include_default_transcripts {
         return TranscriptCacheEntry {
             checked_at: Instant::now(), explicit_mode: false, dir: None, explicit_stamps: Vec::new(),
             raw_events: Arc::new(Vec::new()), anomalies: Arc::new(Vec::new()), observed_roots: Vec::new(),
-            real_scanned: 0, total_real_found: 0, ephemeral_skipped: 0,
-            oldest_scanned_transcript_ms: 0,
+            real_scanned: 0, total_real_found: 0, pending_backfill: 0, ephemeral_skipped: 0,
+            oldest_scanned_transcript_ms: 0, index_mode: "disabled".into(),
         };
     }
     let dir_buf = transcripts_dir.map(Path::to_path_buf);
-    if let Some(ref ex) = cache.tr_cache
+    if miss_budget.is_none()
+        && let Some(ref ex) = cache.tr_cache
         && ex.explicit_mode == explicit_mode
         && ex.dir == dir_buf
         && ((explicit_mode && ex.explicit_stamps == explicit_stamps)
@@ -268,22 +251,35 @@ pub(crate) fn load_transcripts_cached(
     {
         return ex.clone();
     }
+    let persist_index = !explicit_mode && !is_ephemeral_path(telemetry_dir);
+    let idx_path = telemetry_dir.join(TRANSCRIPT_INDEX_FILENAME);
     if !explicit_mode {
         refresh_db_workspaces(cache);
+        if persist_index && !cache.transcript_index_loaded {
+            cache.transcripts = load_transcript_index(&idx_path);
+            cache.transcript_index_loaded = true;
+        }
     }
-    let loaded = load_and_parse_transcripts(
+    let loaded = load_and_parse_transcripts_budgeted(
         &mut cache.transcripts,
         transcripts_dir,
+        None,
         &cache.db_workspaces,
+        miss_budget.unwrap_or(SYNC_STARTUP_MISS_BUDGET),
         |p| file_stamp(p).map(|s| (s.mtime_ns, s.byte_len)),
     );
+    if persist_index && loaded.index_dirty {
+        let _ = save_transcript_index(&idx_path, &cache.transcripts);
+    }
     let entry = TranscriptCacheEntry {
         checked_at: Instant::now(), explicit_mode, dir: dir_buf,
         explicit_stamps: explicit_stamps.to_vec(),
         raw_events: Arc::new(loaded.raw_events), anomalies: Arc::new(loaded.anomalies),
         observed_roots: loaded.observed_roots, real_scanned: loaded.real_scanned,
-        total_real_found: loaded.total_real_found, ephemeral_skipped: loaded.ephemeral_skipped,
+        total_real_found: loaded.total_real_found, pending_backfill: loaded.pending_backfill,
+        ephemeral_skipped: loaded.ephemeral_skipped,
         oldest_scanned_transcript_ms: loaded.oldest_scanned_transcript_ms,
+        index_mode: loaded.index_mode,
     };
     cache.tr_cache = Some(entry.clone());
     entry

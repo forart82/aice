@@ -33,7 +33,23 @@ pub(crate) fn is_ranged_sliced_read(ev: &TelemetryEvent) -> bool {
         return false;
     }
     let rn = ev.realistic_native();
-    rn > 0 && rn < ev.native_cl100k
+    if rn == 0 || rn >= ev.native_cl100k {
+        return false;
+    }
+    if !ev.read_flags.is_empty() {
+        let has_slice_sel = ev
+            .read_flags
+            .iter()
+            .any(|f| matches!(f.as_str(), "sel:lines" | "sel:symbol" | "sel:regex" | "sel:intra"));
+        let non_slice_mode = ev.read_flags.iter().any(|f| {
+            matches!(
+                f.as_str(),
+                "truncated" | "compacted" | "sel:outline" | "sel:full" | "sel:search"
+            )
+        });
+        return has_slice_sel && !non_slice_mode;
+    }
+    true
 }
 
 pub fn compute_honest_distribution(events: &[TelemetryEvent]) -> HonestDistributionStats {

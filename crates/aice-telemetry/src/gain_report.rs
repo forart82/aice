@@ -6,8 +6,8 @@ use crate::economics::{
 };
 use crate::economics_rollup::rollup_project_economics;
 use crate::env::{
-    is_ephemeral_path, is_explicit_project_path_query, resolve_gains_path_with,
-    resolve_project_filter_target, std_env,
+    is_ephemeral_path, is_explicit_project_path_query, is_raw_or_canon_ephemeral,
+    resolve_gains_path_with, resolve_project_filter_target, std_env,
 };
 use crate::error_log::{
     TelemetryErrorEvent, is_benign_non_error_message, load_non_benign_errors_by_project,
@@ -126,7 +126,7 @@ pub(crate) fn build_gain_report_from_refs(
     let mut resolve_idx = |raw: &str| -> (usize, bool) {
         if let Some(&hit) = raw_to_idx.get(raw) { return hit; }
         let canon = if raw.is_empty() { "<unknown>".to_string() } else { canonical_repo_root(raw, Some(&known_roots), &mut repo_memo) };
-        let eph = drop_eph && canon != "<unknown>" && is_ephemeral_path(Path::new(&canon));
+        let eph = drop_eph && is_raw_or_canon_ephemeral(raw, &canon);
         let idx = roots_pool.len();
         roots_pool.push(canon);
         raw_to_idx.insert(raw.to_string(), (idx, eph));

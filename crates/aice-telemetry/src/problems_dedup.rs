@@ -31,6 +31,7 @@ fn fork_normalized_key(ev: &RawProblemEvent) -> String {
     let proj = normalize_root(&o.project_root);
     match ev.category.as_str() {
         "cli_command_timeout_bg"
+        | "chained_aice_cli_spill"
         | "hook_forced_help_turn"
         | "hallucinated_cli_flag"
         | "client_mcp_error"
@@ -45,7 +46,7 @@ fn fork_normalized_key(ev: &RawProblemEvent) -> String {
         "uncached_input_spike" => {
             format!("{proj}|{}", o.wasted_tokens)
         }
-        "hook_denial_storm" | "swarm_no_mcp_cli_fallback" => {
+        "hook_denial_storm" | "swarm_no_mcp_cli_fallback" | "swarm_silent_native_bypass" => {
             format!("{proj}|{}|{}", o.operation, o.wasted_tokens)
         }
         _ => {
