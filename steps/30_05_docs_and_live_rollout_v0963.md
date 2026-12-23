@@ -1,0 +1,16 @@
+# Step 30_05: Documentation & SSOT Sync and Live Host Rollout (`v0.9.63`)
+- **Type:** Child (Parent: 30)
+- **SSOT Target:** `SPEC.md`, `README.md`, `docs/AICE_SPEC.md`, `docs/RUST_ARCHITECTURE.md`, `steps/30_v0963_honest_monitor_and_favicon.md`, `steps/30_04_v0963_gates_and_redteam_audit.md`, `steps/30_05_docs_and_live_rollout_v0963.md` (Part A), plus live host `~/.local/bin/{aice,aice-monitor}`, `~/.gemini/*`, and `systemd --user` `aice-monitor.service` rollout & strictly read-only post-rollout verification (Part B)
+- **TDD (No Mocking Data):**
+  - **Part A (Docs & SSOT Sync — `✅ Verified` on `0d3fcfd`):** Synced `SPEC.md` (`v0.9.63`, Evidence Wall, 12-Rule Compliance Matrix `12/12 PASS` preserving `ba84408` live LLM benchmark row, Verified Steps Step 30 row, full Step 30 section with verbatim `#162` Disproof & Limitations), `README.md`, `docs/AICE_SPEC.md`, `docs/RUST_ARCHITECTURE.md`, `steps/30_v0963_honest_monitor_and_favicon.md`, `steps/30_04_v0963_gates_and_redteam_audit.md`, and `steps/30_05_docs_and_live_rollout_v0963.md` with zero Rust/Cargo/test edits; verified `python3 tools/check_line_limits.py` (`665/665 <= 300L`) and `cargo test --workspace --release -p aice-cli --test anti_bypass_audit --test modularity_gate` (`8/8` + `2/2` PASS).
+  - **Part B (Live Host `v0.9.63` Rollout & Fresh Post-Rollout Verification — `⏳ In Progress`):**
+    - *(Populated with fresh post-rollout live measurements after `./install.sh --yes --no-update`, `aice agents setup --hook=off`, `aice doctor`, clean `aice-monitor` systemd rebuild/install, live `http://127.0.0.1:3131` API/perf/favicon checks, and read-only Playwright Visual Proof.)*
+- **BDD / HEBAR (No Mocking Data):**
+  - **Part A:** `N/A — documentation & SSOT sync only` (all runtime behaviors verified on `0d3fcfd` in `30_01`..`30_04`, `#152`, `#158`, and `#162`).
+  - **Part B:** *(Pending live host deployment & read-only verification on `http://127.0.0.1:3131`.)*
+- **Visual Proof (No Mocking Data):**
+  - **Part A:** `N/A — Part A is markdown/SSOT sync only`.
+  - **Part B:** *(Pending strictly read-only `uv run --with playwright python3 tools/aice-monitor/tests/e2e_playwright.py --url http://127.0.0.1:3131 --screenshots-dir /tmp/aice_monitor_v0963_live_vp` without `--test-mutations`.)*
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Inherited `#162` Disproof & Limitations (truncation continuation & multi-range `duplicate_file_read` with `0` waste; `style-src 'self' 'unsafe-inline'` CSP; `uv run --with playwright`; live LLM suites from `ba84408` not re-run on `0d3fcfd`); live host rollout caveats populated in Part B.
+- **Verified Result:** `Part A ✅ Verified (Docs/SSOT synced)` | `Part B ⏳ Pending Live Host Rollout`
