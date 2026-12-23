@@ -733,6 +733,216 @@ fn step33_real_host_forensic_transcripts_readonly_verification() {
     }
 }
 
+#[test]
+fn step33_rework1_clamp_seen_reads_preserves_prior_delivered_slice() {
+    // 1. False-negative loophole in clamp_seen_reads_for_cursors:
+    // Slice 0 (L500-L700) delivered in full, Slice 1 (L1-L200) capped at L100 -> Turn 2 re-reading L520-L680 MUST fire!
+    let tr_bug1_dup = concat!(
+        r#"{"step_index":0,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:00Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/a.rs:L500-L700","src/a.rs:L1-L200"]}}]}"#, "\n",
+        r#"{"step_index":1,"type":"GENERIC","created_at":"2026-12-23T14:00:01Z","content":"// file: src/a.rs [L500-L700]\nfn top() {}\n// file: src/a.rs [L1-L99]\nfn low() {}\n// ... [capped at inline limit; next: src/a.rs:L100-L200]"}"#, "\n",
+        r#"{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:05Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/a.rs:L520-L680"]}}]}"#, "\n",
+        r#"{"step_index":3,"type":"GENERIC","created_at":"2026-12-23T14:00:06Z","content":"// file: src/a.rs [L520-L680]\nfn top() {}"}"#, "\n"
+    );
+    let probs_b1_dup = run_single("rework_b1_dup", "b1_dup.jsonl", tr_bug1_dup);
+    assert!(
+        probs_b1_dup.iter().any(|(c, _, _)| c == "duplicate_file_read"),
+        "Rework #1: Turn 2 re-read of already-delivered Slice 0 (L500-L700) when Slice 1 (L1-L200) capped at L100 MUST fire duplicate_file_read; got {probs_b1_dup:?}"
+    );
+    // And non-monotonic Slice 0 cap (Slice 0 caps at L600 -> Slice 1 L1-L200 never delivered) still MUST NOT fire!
+    let tr_bug1_ok = concat!(
+        r#"{"step_index":0,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:00Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/a.rs:L500-L700","src/a.rs:L1-L200"]}}]}"#, "\n",
+        r#"{"step_index":1,"type":"GENERIC","created_at":"2026-12-23T14:00:01Z","content":"// file: src/a.rs [L500-L599]\nfn top() {}\n// ... [capped at inline limit; next: src/a.rs:L600-L700]"}"#, "\n",
+        r#"{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:05Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/a.rs:L1-L200"]}}]}"#, "\n",
+        r#"{"step_index":3,"type":"GENERIC","created_at":"2026-12-23T14:00:06Z","content":"// file: src/a.rs [L1-L200]\nfn low() {}"}"#, "\n"
+    );
+    let probs_b1_ok = run_single("rework_b1_ok", "b1_ok.jsonl", tr_bug1_ok);
+    assert!(
+        probs_b1_ok.iter().all(|(c, _, _)| c != "duplicate_file_read"),
+        "Rework #1: undelivered Slice 1 after Slice 0 cap must still NOT fire duplicate_file_read; got {probs_b1_ok:?}"
+    );
+
+}
+
+#[test]
+fn step33_rework2_codex_v2_unquoted_cmd_and_json_exit_code() {
+    // 2. Codex v2 unquoted {cmd:"..."}, backtick {cmd:`...`}, \n unescaping, negative guards, and JSON "exit_code":N
+    let codex_v2 = concat!(
+        r#"{"type":"session_meta","timestamp":"2026-12-23T14:00:00Z","payload":{"id":"codex-v2-rework","cwd":"/home/u/codex_app"}}"#, "\n",
+        r#"{"type":"response_item","timestamp":"2026-12-23T14:00:01Z","payload":{"type":"custom_tool_call","call_id":"c1","name":"exec","input":"const r = await tools.exec_command({cmd:\"aice read src/app.rs\\naice read src/other.rs\",\"workdir\":\"/home/u/codex_app\"});"}}"#, "\n",
+        r#"{"type":"response_item","timestamp":"2026-12-23T14:00:02Z","payload":{"type":"custom_tool_call_output","call_id":"c1","output":[{"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},{"type":"input_text","text":"{\"chunk_id\":\"c0\",\"exit_code\":0,\"output\":\"grep hit: \\\"exit_code\\\":1\"}"}]}}"#, "\n",
+        r#"{"type":"response_item","timestamp":"2026-12-23T14:00:04Z","payload":{"type":"custom_tool_call","call_id":"c2","name":"exec","input":"const r = await tools.exec_command({cmd:`aice read src/app.rs --bogus`,workdir:\"/home/u/codex_app\"});"}}"#, "\n",
+        r#"{"type":"response_item","timestamp":"2026-12-23T14:00:05Z","payload":{"type":"custom_tool_call_output","call_id":"c2","output":[{"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},{"type":"input_text","text":"{\"chunk_id\":\"4e4eee\",\"exit_code\":2,\"output\":\"error: unexpected argument '--bogus' found\"}"}]}}"#, "\n",
+        r#"{"type":"response_item","timestamp":"2026-12-23T14:00:07Z","payload":{"type":"custom_tool_call","call_id":"c3","name":"exec","input":"const r = await tools.exec_command({cmd:\"aice splice << 'EOF'\\n=== src/app.rs ===\\n<<<\\na\\n===\\nb\\n>>>\\nEOF\",\"workdir\":\"/home/u/codex_app\"});"}}"#, "\n",
+        r#"{"type":"response_item","timestamp":"2026-12-23T14:00:08Z","payload":{"type":"custom_tool_call_output","call_id":"c3","output":[{"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},{"type":"input_text","text":"{\"chunk_id\":\"sp1\",\"exit_code\":1,\"output\":\"hunk mismatch\"}"}]}}"#, "\n",
+        r#"{"type":"response_item","timestamp":"2026-12-23T14:00:10Z","payload":{"type":"custom_tool_call","call_id":"c4","name":"exec","input":"const r = await tools.exec_command({cmd:\"aice splice << 'EOF'\\n=== src/app.rs ===\\n<<<\\na2\\n===\\nb2\\n>>>\\nEOF\",\"workdir\":\"/home/u/codex_app\"});"}}"#, "\n",
+        r#"{"type":"response_item","timestamp":"2026-12-23T14:00:11Z","payload":{"type":"custom_tool_call_output","call_id":"c4","output":[{"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},{"type":"input_text","text":"{\"chunk_id\":\"sp2\",\"exit_code\":0,\"output\":\"ok\"}"}]}}"#, "\n",
+        r#"{"type":"response_item","timestamp":"2026-12-23T14:00:12Z","payload":{"type":"custom_tool_call","call_id":"c5","name":"exec","input":"tools.exec_command({ workdir: \"/home/u/codex_app\", cmd: 'aice read src/single.rs' })"}}"#, "\n",
+        r#"{"type":"response_item","timestamp":"2026-12-23T14:00:12Z","payload":{"type":"custom_tool_call_output","call_id":"c5","output":"{\"chunk_id\":\"trunc\",\"exit_code\": 2, \"output\":\"truncated..."}}"#, "\n",
+        r#"{"type":"response_item","timestamp":"2026-12-23T14:00:13Z","payload":{"type":"custom_tool_call","call_id":"c6","name":"exec","input":"const x = {my_cmd:\"aice read src/fake.rs\", cmd: cmd, workdir:\"/home/u/codex_app\"};"}}"#, "\n"
+    );
+    let dir_c = tmp_dir("rework_b2_codex");
+    let cfile = dir_c.join("codex_v2.jsonl");
+    fs::write(&cfile, codex_v2).unwrap();
+    let sessions = aice_telemetry::analyze_transcript::parse_transcript_sessions(
+        std::slice::from_ref(&cfile),
+        Path::new("/home/u/codex_app"),
+    );
+    assert_eq!(sessions.len(), 1, "Rework #2: codex_v2 session must parse");
+    // 2 aice reads in c1 (\n unescaped!) + 1 in c2 (backtick) + 1 in c5 (single-quoted) + 2 splices in c3/c4; c6 must NOT match my_cmd!
+    let aice_read_cnt = sessions[0].aice_subcommands.get("aice read").copied().unwrap_or(0);
+    let aice_splice_cnt = sessions[0].aice_subcommands.get("aice splice").copied().unwrap_or(0);
+    assert_eq!(aice_read_cnt, 4, "Rework #2: unquoted cmd:\"..\\\\n..\" + backtick + single-quote must parse 4 aice read (and ignore my_cmd); subcommands={:?}", sessions[0].aice_subcommands);
+    assert_eq!(aice_splice_cnt, 2, "Rework #2: unquoted cmd:\"aice splice\" must parse 2 aice splice; subcommands={:?}", sessions[0].aice_subcommands);
+    assert_eq!(sessions[0].errors.len(), 3, "Rework #2: JSON exit_code 2 + 1 + truncated exit_code: 2 must produce 3 errors while exit_code 0 with grep text must NOT error; got {:?}", sessions[0].errors);
+    let _ = fs::remove_dir_all(&dir_c);
+
+    let probs_b2 = run_single("rework_b2_probs", "codex_v2.jsonl", codex_v2);
+    assert!(
+        probs_b2.iter().any(|(c, _, _)| c == "hallucinated_cli_flag"),
+        "Rework #2: backtick cmd + JSON exit_code:2 must detect hallucinated_cli_flag; got {probs_b2:?}"
+    );
+    assert!(
+        probs_b2.iter().all(|(c, _, _)| c != "post_splice_reread_or_resplice"),
+        "Rework #2: JSON exit_code:1 on failed splice c3 must clear pending_splice so retry c4 is NOT post_splice_re-splice; got {probs_b2:?}"
+    );
+    // Real host Codex v2 rollout verification (read-only, skipped cleanly if absent on host):
+    let real_codex = PathBuf::from(std::env::var("HOME").unwrap_or_default())
+        .join(".codex/sessions/2026/07/29/rollout-2026-07-29T12-55-57-019fad84-4f88-7693-8a3c-8d87525a6b85.jsonl");
+    if real_codex.exists() {
+        let real_sessions = aice_telemetry::analyze_transcript::parse_transcript_sessions(
+            std::slice::from_ref(&real_codex),
+            Path::new("/home/forart/dev/dicer"),
+        );
+        assert_eq!(real_sessions.len(), 1, "real host Codex rollout must parse");
+        let bypass_cnt: usize = real_sessions[0].native_file_bypasses.values().sum();
+        assert!(
+            bypass_cnt > 0,
+            "real host Codex rollout with 46 unquoted {{cmd:\"...\"}} calls must classify shell commands; got {real_sessions:?}"
+        );
+        assert!(
+            !real_sessions[0].errors.is_empty(),
+            "real host Codex rollout with JSON exit_code:1 chunk must extract error; got {:?}",
+            real_sessions[0].errors
+        );
+    }
+}
+
+#[test]
+fn step33_rework3_clip_output_snaps_line_boundaries() {
+    // 3. clip_output_preserving_signals mid-line bisection (head_end=2400, tail_start=len-1500, and outline header straddle)
+    // 3A: cap banner straddling byte 2400 right through `[capped at inline limit` AND through `next: src/...`
+    let mut head_straddle = String::from("// file: src/head_straddle.rs [L1-L99]\n");
+    while head_straddle.len() < 2_382 {
+        head_straddle.push_str("let v = 1234567890;\n");
+    }
+    let cur_pos = head_straddle.len();
+    assert!(cur_pos < 2_400 && cur_pos + 69 > 2_400, "cursor line must straddle byte 2400 (pos={cur_pos})");
+    head_straddle.push_str("// ... [capped at inline limit; next: src/head_straddle.rs:L100-L200]\n");
+    while head_straddle.len() < 5_000 {
+        head_straddle.push_str("let tail_pad = 9876543210;\n");
+    }
+    let tr_b3a = format!(
+        "{}\n{{\"step_index\":1,\"type\":\"GENERIC\",\"created_at\":\"2026-12-23T14:00:01Z\",\"content\":{}}}\n{}\n{}\n",
+        r#"{"step_index":0,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:00Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/head_straddle.rs:L1-L200"]}}]}"#,
+        serde_json_escape(&head_straddle),
+        r#"{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:05Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/head_straddle.rs:L100-L200"]}}]}"#,
+        r#"{"step_index":3,"type":"GENERIC","created_at":"2026-12-23T14:00:06Z","content":"// file: src/head_straddle.rs [L100-L200]\nfn rest() {}"}"#,
+    );
+    let probs_b3a = run_single("rework_b3a", "b3a.jsonl", &tr_b3a);
+    assert!(
+        probs_b3a.iter().all(|(c, _, _)| c != "duplicate_file_read"),
+        "Rework #3A: cap cursor straddling byte 2400 must NOT be bisected into false duplicate_file_read; got {probs_b3a:?}"
+    );
+    // 3A-neg: when cursor straddles byte 2400 right through `next: src/...`, re-reading ALREADY-DELIVERED L10-L80 MUST STILL fire duplicate_file_read!
+    let mut head_straddle_neg = String::from("// file: src/head_straddle.rs [L1-L99]\n");
+    while head_straddle_neg.len() < 2_350 {
+        head_straddle_neg.push_str("let v = 1234567890;\n");
+    }
+    head_straddle_neg.push_str("// ... [capped at inline limit; next: src/head_straddle.rs:L100-L200]\n");
+    while head_straddle_neg.len() < 5_000 {
+        head_straddle_neg.push_str("let tail_pad = 9876543210;\n");
+    }
+    let tr_b3a_neg = format!(
+        "{}\n{{\"step_index\":1,\"type\":\"GENERIC\",\"created_at\":\"2026-12-23T14:00:01Z\",\"content\":{}}}\n{}\n{}\n",
+        r#"{"step_index":0,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:00Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/head_straddle.rs:L1-L200"]}}]}"#,
+        serde_json_escape(&head_straddle_neg),
+        r#"{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:05Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/head_straddle.rs:L10-L80"]}}]}"#,
+        r#"{"step_index":3,"type":"GENERIC","created_at":"2026-12-23T14:00:06Z","content":"// file: src/head_straddle.rs [L10-L80]\nfn dup() {}"}"#,
+    );
+    let probs_b3a_neg = run_single("rework_b3a_neg", "b3a_neg.jsonl", &tr_b3a_neg);
+    assert!(
+        probs_b3a_neg.iter().any(|(c, _, _)| c == "duplicate_file_read"),
+        "Rework #3A-neg: preserved next cursor at byte 2400 must clamp to L1-L99 so re-reading L10-L80 still fires duplicate_file_read; got {probs_b3a_neg:?}"
+    );
+
+    // 3B: cap cursor straddling len - 1500 even after middle budget is exhausted by earlier // file: lines
+    let mut tail_straddle = String::from("// file: src/tail_straddle.rs [L1-L99]\n");
+    while tail_straddle.len() < 2_500 {
+        tail_straddle.push_str("let head_pad = 1234567890;\n");
+    }
+    for i in 0..80 {
+        tail_straddle.push_str(&format!("// file: src/filler_module_{i:02}_with_a_long_path_name.rs [L1-L10]\n"));
+    }
+    tail_straddle.push_str("// ... [capped at inline limit; next: src/tail_straddle.rs:L100-L200]\n");
+    let mut trailing = String::new();
+    while trailing.len() < 1_475 {
+        trailing.push_str("let after_cursor_pad = 11111111;\n");
+    }
+    tail_straddle.push_str(&trailing);
+    let tr_b3b = format!(
+        "{}\n{{\"step_index\":1,\"type\":\"GENERIC\",\"created_at\":\"2026-12-23T14:00:01Z\",\"content\":{}}}\n{}\n{}\n",
+        r#"{"step_index":0,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:00Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/tail_straddle.rs:L1-L200"]}}]}"#,
+        serde_json_escape(&tail_straddle),
+        r#"{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:05Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/tail_straddle.rs:L100-L200"]}}]}"#,
+        r#"{"step_index":3,"type":"GENERIC","created_at":"2026-12-23T14:00:06Z","content":"// file: src/tail_straddle.rs [L100-L200]\nfn rest() {}"}"#,
+    );
+    let probs_b3b = run_single("rework_b3b", "b3b.jsonl", &tr_b3b);
+    assert!(
+        probs_b3b.iter().all(|(c, _, _)| c != "duplicate_file_read"),
+        "Rework #3B: cap cursor straddling len-1500 must NOT be bisected into false duplicate_file_read; got {probs_b3b:?}"
+    );
+
+    // 3C: // file: banner straddling byte 2400 before // [compacted to :outline]
+    let mut outline_straddle = String::from("// file: src/first.rs [L1-L20]\n");
+    while outline_straddle.len() < 2_385 {
+        outline_straddle.push_str("let pad_line = 42;\n");
+    }
+    outline_straddle.push_str("// file: src/outline_straddle.rs\n// [compacted to :outline; budget reached]\nfn sig();\n");
+    while outline_straddle.len() < 5_000 {
+        outline_straddle.push_str("let end_pad = 99;\n");
+    }
+    let tr_b3c = format!(
+        "{}\n{{\"step_index\":1,\"type\":\"GENERIC\",\"created_at\":\"2026-12-23T14:00:01Z\",\"content\":{}}}\n{}\n{}\n",
+        r#"{"step_index":0,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:00Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/first.rs","src/outline_straddle.rs"]}}]}"#,
+        serde_json_escape(&outline_straddle),
+        r#"{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:05Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/outline_straddle.rs:L1-L50"]}}]}"#,
+        r#"{"step_index":3,"type":"GENERIC","created_at":"2026-12-23T14:00:06Z","content":"// file: src/outline_straddle.rs [L1-L50]\nfn sig() {}"}"#,
+    );
+    let probs_b3c = run_single("rework_b3c", "b3c.jsonl", &tr_b3c);
+    assert!(
+        probs_b3c.iter().all(|(c, _, _)| c != "duplicate_file_read"),
+        "Rework #3C: // file: header straddling byte 2400 before outline banner must NOT be bisected; got {probs_b3c:?}"
+    );
+
+}
+
+#[test]
+fn step33_rework4_failing_parallel_sibling_preserves_ok_seen_reads() {
+    // 4. Optional polish: failing parallel sibling call must NOT wipe succeeding sibling's seen_reads entry
+    let tr_b4 = concat!(
+        r#"{"step_index":0,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:00Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/sib.rs:L1-L100"]}},{"name":"aice_read","args":{"paths":["src/sib.rs:L500-L600"]}}]}"#, "\n",
+        r#"{"step_index":1,"type":"GENERIC","created_at":"2026-12-23T14:00:01Z","content":"// file: src/sib.rs [L1-L100]\nfn ok() {}"}"#, "\n",
+        r#"{"step_index":2,"type":"GENERIC","created_at":"2026-12-23T14:00:01Z","status":"ERROR","content":"Range out of bounds"}"#, "\n",
+        r#"{"step_index":3,"type":"PLANNER_RESPONSE","created_at":"2026-12-23T14:00:05Z","tool_calls":[{"name":"aice_read","args":{"paths":["src/sib.rs:L10-L80"]}}]}"#, "\n",
+        r#"{"step_index":4,"type":"GENERIC","created_at":"2026-12-23T14:00:06Z","content":"// file: src/sib.rs [L10-L80]\nfn ok() {}"}"#, "\n"
+    );
+    let probs_b4 = run_single("rework_b4", "b4.jsonl", tr_b4);
+    assert!(
+        probs_b4.iter().any(|(c, _, _)| c == "duplicate_file_read"),
+        "Rework #4: failing parallel sibling call must NOT wipe succeeding sibling's seen_reads entry; got {probs_b4:?}"
+    );
+}
+
 fn serde_json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');

@@ -21,11 +21,24 @@ pub(crate) fn clip_output_preserving_signals(s: &str) -> String {
     if s.len() <= 4_096 { return s.to_string(); }
     let mut head_end = s.len().min(2_400);
     while head_end > 0 && !s.is_char_boundary(head_end) { head_end -= 1; }
+    if head_end < s.len() && head_end > 0 && s.as_bytes()[head_end - 1] != b'\n'
+        && let Some(nl) = s[..head_end].rfind('\n')
+    {
+        head_end = nl + 1;
+    }
     let mut tail_start = s.len().saturating_sub(1_500).max(head_end);
     while tail_start < s.len() && !s.is_char_boundary(tail_start) { tail_start += 1; }
+    if tail_start > head_end && s.as_bytes()[tail_start - 1] != b'\n' {
+        let line_start = s[head_end..tail_start].rfind('\n').map_or(head_end, |i| head_end + i + 1);
+        if tail_start - line_start <= 512 {
+            tail_start = line_start;
+        } else if let Some(off) = s[tail_start..].find('\n') {
+            tail_start += off + 1;
+        }
+    }
     let mut out = String::with_capacity(6_000);
     out.push_str(&s[..head_end]);
-    out.push('\n');
+    if !out.ends_with('\n') { out.push('\n'); }
     let mut mid_budget = 2_400usize;
     for line in s[head_end..tail_start].lines() {
         let t = line.trim();
@@ -69,10 +82,10 @@ pub(crate) fn extract_splice_heredoc_targets(cmd: &str) -> Vec<String> {
 pub(crate) fn extract_cli_lines_flag(seg_txt: &str) -> Option<(usize, usize)> {
     let mut toks = seg_txt.split_whitespace();
     while let Some(tok) = toks.next() {
-        if let Some(rest) = tok.strip_prefix("--lines=") {
-            if let Some(r) = parse_lines_param(rest) {
-                return Some(r);
-            }
+        if let Some(rest) = tok.strip_prefix("--lines=")
+            && let Some(r) = parse_lines_param(rest)
+        {
+            return Some(r);
         } else if matches!(tok, "--lines" | "-L")
             && let Some(next) = toks.next()
             && let Some(r) = parse_lines_param(next)
@@ -84,14 +97,10 @@ pub(crate) fn extract_cli_lines_flag(seg_txt: &str) -> Option<(usize, usize)> {
 }
 
 fn is_outline_banner_line(raw_line: &str) -> bool {
-    if raw_line.starts_with([' ', '\t']) {
-        return false;
-    }
+    if raw_line.starts_with([' ', '\t']) { return false; }
     let tl = raw_line.trim().to_ascii_lowercase();
-    tl.starts_with("// [compacted to :outline")
-        || tl.starts_with("[compacted to :outline")
-        || tl.starts_with("// auto-outlined")
-        || tl.starts_with("auto-outlined ")
+    tl.starts_with("// [compacted to :outline") || tl.starts_with("[compacted to :outline")
+        || tl.starts_with("// auto-outlined") || tl.starts_with("auto-outlined ")
 }
 
 fn classify_output_sections(output: &str) -> (Vec<String>, Vec<String>, bool, bool, bool) {
@@ -140,15 +149,9 @@ fn mark_seen_read_outlined(
     inv_turn: Option<usize>,
 ) {
     for (k, list) in seen_reads.iter_mut() {
-        if !targets_match(k, target) {
-            continue;
-        }
+        if !targets_match(k, target) { continue; }
         if let Some(t) = inv_turn {
-            for entry in list.iter_mut().rev() {
-                if entry.0 == t {
-                    entry.2 = true;
-                }
-            }
+            for entry in list.iter_mut().rev() { if entry.0 == t { entry.2 = true; } }
         } else if let Some(last) = list.last_mut() {
             last.2 = true;
         }
@@ -197,7 +200,7 @@ pub(crate) fn process_tool_result(
         }
         for t in &inv.targets {
             if let Some(entries) = seen_reads.get_mut(&norm_target_key(t)) {
-                entries.retain(|e| e.0 != *inv_t);
+                entries.retain(|e| !(e.0 == *inv_t && e.1 == inv.inv_idx));
             }
         }
     }

@@ -80,7 +80,9 @@ pub(crate) fn extract_codex_record(obj: &BTreeMap<String, JsonValue>) -> Option<
             ev.workspace_candidates.extend(extract_paths_from_shell_cmd(input_str));
             extract_apply_patch_paths(input_str, &mut ev.workspace_candidates);
             if name == "exec" {
-                push_detailed_shell(&extract_codex_exec_cmd(input_str), &mut ev, name);
+                let cmd = extract_codex_exec_cmd(input_str);
+                ev.workspace_candidates.extend(extract_paths_from_shell_cmd(&cmd));
+                push_detailed_shell(&cmd, &mut ev, name);
             } else if !name.is_empty() {
                 ev.tools.push(name.to_string());
             }
@@ -109,51 +111,142 @@ fn push_detailed_shell(cmd: &str, ev: &mut RecordEvents, fallback: &str) {
     }
 }
 
-pub(crate) fn extract_codex_exec_cmd(input: &str) -> String {
-    if let Some(pos) = input.find("\"cmd\"") {
-        let rest = &input[pos + 5..];
-        if let Some(q1) = rest.find('"') {
-            let mut out = String::new();
-            let mut esc = false;
-            for ch in rest[q1 + 1..].chars() {
-                if esc { out.push(ch); esc = false; }
-                else if ch == '\\' { esc = true; }
-                else if ch == '"' { break; }
-                else { out.push(ch); }
+fn find_codex_cmd_literal(input: &str) -> Option<(char, &str)> {
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let after_key = if bytes[i..].starts_with(b"\"cmd\"") {
+            Some(i + 5)
+        } else if bytes[i..].starts_with(b"cmd")
+            && (i == 0 || matches!(bytes[i - 1], b'{' | b',' | b' ' | b'\t' | b'\n' | b'\r'))
+            && !bytes.get(i + 3).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            Some(i + 3)
+        } else {
+            None
+        };
+        if let Some(mut j) = after_key {
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
             }
-            return out;
+            if bytes.get(j) == Some(&b':') {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if let Some(&q) = bytes.get(j)
+                    && matches!(q, b'"' | b'\'' | b'`')
+                {
+                    return Some((q as char, &input[j + 1..]));
+                }
+            }
         }
+        i += 1;
+    }
+    None
+}
+
+pub(crate) fn extract_codex_exec_cmd(input: &str) -> String {
+    if let Some((quote, rest)) = find_codex_cmd_literal(input) {
+        let mut out = String::new();
+        let mut esc = false;
+        for ch in rest.chars() {
+            if esc {
+                match ch {
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    '\\' => out.push('\\'),
+                    '"' => out.push('"'),
+                    '\'' => out.push('\''),
+                    '`' => out.push('`'),
+                    other => out.push(other),
+                }
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == quote {
+                break;
+            } else {
+                out.push(ch);
+            }
+        }
+        return out;
     }
     input.to_string()
 }
 
-pub(crate) fn extract_codex_exit_code(val: Option<&JsonValue>) -> Option<i64> {
-    let v = val?;
-    let text = if let Some(s) = v.as_str() {
-        s.to_string()
-    } else {
-        v.as_array()?
-            .iter()
-            .filter_map(|x| x.as_object()?.get("text")?.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let lower = text.to_ascii_lowercase();
+fn parse_leading_i64(s: &str) -> Option<i64> {
+    let digits: String = s
+        .trim_start()
+        .chars()
+        .enumerate()
+        .take_while(|&(i, c)| c.is_ascii_digit() || (i == 0 && c == '-'))
+        .map(|(_, c)| c)
+        .collect();
+    digits.parse::<i64>().ok()
+}
+
+fn scan_chunk_exit_code(chunk: &str) -> Option<i64> {
+    let trimmed = chunk.trim();
+    if trimmed.starts_with('{')
+        && let Ok(JsonValue::Object(obj)) = parse_json(trimmed)
+        && (obj.contains_key("exit_code") || obj.contains_key("chunk_id"))
+    {
+        return obj.get("exit_code").and_then(JsonValue::as_i64);
+    }
+    let lower = chunk.to_ascii_lowercase();
+    let mut found_zero = false;
     for pat in ["exit code: ", "process exited with code "] {
-        if let Some(idx) = lower.find(pat) {
-            let after = lower[idx + pat.len()..].trim_start();
-            let digits: String = after
-                .chars()
-                .enumerate()
-                .take_while(|&(i, c)| c.is_ascii_digit() || (i == 0 && c == '-'))
-                .map(|(_, c)| c)
-                .collect();
-            if let Ok(code) = digits.parse::<i64>() {
-                return Some(code);
+        let mut off = 0usize;
+        while let Some(idx) = lower[off..].find(pat) {
+            let start = off + idx + pat.len();
+            if let Some(code) = parse_leading_i64(&lower[start..]) {
+                if code != 0 {
+                    return Some(code);
+                }
+                found_zero = true;
             }
+            off = start;
         }
     }
-    None
+    let mut off = 0usize;
+    while let Some(idx) = lower[off..].find("\"exit_code\"") {
+        let start = off + idx + "\"exit_code\"".len();
+        if let Some(after_colon) = lower[start..].trim_start().strip_prefix(':')
+            && let Some(code) = parse_leading_i64(after_colon)
+        {
+            if code != 0 {
+                return Some(code);
+            }
+            found_zero = true;
+        }
+        off = start;
+    }
+    found_zero.then_some(0)
+}
+
+pub(crate) fn extract_codex_exit_code(val: Option<&JsonValue>) -> Option<i64> {
+    let v = val?;
+    if let Some(obj) = v.as_object() {
+        return obj.get("exit_code").and_then(JsonValue::as_i64);
+    }
+    if let Some(s) = v.as_str() {
+        return scan_chunk_exit_code(s);
+    }
+    let mut found_zero = false;
+    for item in v.as_array()? {
+        let Some(text) = item.as_object().and_then(|o| o.get("text")).and_then(JsonValue::as_str) else {
+            continue;
+        };
+        if let Some(code) = scan_chunk_exit_code(text) {
+            if code != 0 {
+                return Some(code);
+            }
+            found_zero = true;
+        }
+    }
+    found_zero.then_some(0)
 }
 
 pub(crate) fn extract_codex_output_error(val: Option<&JsonValue>) -> Option<String> {

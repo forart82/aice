@@ -192,8 +192,7 @@ pub(crate) fn clamp_seen_reads_for_cursors(
                     let cur = i;
                     i += 1;
                     if cur == idx { return !drop_matched; }
-                    !(e.0 == matched_turn && e.1 == matched_inv && !e.2
-                        && (cur > idx || e.4.is_some_and(|(s, _)| s >= next_start)))
+                    !(e.0 == matched_turn && e.1 == matched_inv && !e.2 && cur > idx)
                 });
             } else if drop_matched {
                 list.remove(idx);
