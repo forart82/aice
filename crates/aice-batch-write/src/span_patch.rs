@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use aice_ast_engine::DefaultSyntaxFirewall;
+use aice_governance::OutputSurface;
 use aice_idioms::IdiomSet;
 use aice_lang_registry::{LanguageId, detect_language};
 
@@ -48,6 +49,7 @@ pub(crate) fn apply_item_to_vfs_with_idioms(
     vf: &mut VirtualFile,
     item: &BatchSpliceItem,
     idioms: Option<&IdiomSet>,
+    surface: OutputSurface,
 ) -> Result<EditSummary, String> {
     let lang = detect_language(&vf.canonical, if vf.current.is_empty() { &item.payload } else { &vf.current });
     let fw = DefaultSyntaxFirewall;
@@ -96,7 +98,7 @@ pub(crate) fn apply_item_to_vfs_with_idioms(
     }
     if item.delete {
         let eof = item.symbol.as_deref().is_some_and(is_eof_sel);
-        return apply_delete_item(vf, item, lang, eof);
+        return apply_delete_item(vf, item, lang, eof, surface);
     }
 
     let sym_str = item.symbol.as_deref().unwrap_or("");

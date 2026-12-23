@@ -9,7 +9,9 @@ use crate::context_frame::{
 };
 use crate::enrich_ctx::WorkspaceEnrichCtx;
 use crate::search::SearchParams;
-use crate::search_enrich::{EnrichedSearchHit, find_hit_enclosing_symbol, query_search_git};
+use crate::search_enrich::{
+    EnrichedSearchHit, find_hit_enclosing_symbol, query_search_git, trim_tiny_search_rels,
+};
 use crate::search_json::SearchBundleOutcome;
 use crate::search_large::SearchSource;
 use crate::search_rank::{SearchHit, is_identifier_query};
@@ -74,7 +76,8 @@ fn format_compact_hit(rank: usize, score: usize, hit: &SearchHit, frame: &Contex
 }
 
 pub(crate) fn render_compact_hits(
-    hits: &[SearchHit], sources: &[SearchSource], registry: &EngineRegistry, pattern: &str, enrich: &mut WorkspaceEnrichCtx,
+    hits: &[SearchHit], sources: &[SearchSource], registry: &EngineRegistry, pattern: &str,
+    keep_explicit: bool, enrich: &mut WorkspaceEnrichCtx,
 ) -> Vec<EnrichedSearchHit> {
     let query_ident = is_identifier_query(pattern).then_some(pattern);
     hits.iter().zip(sources.iter()).enumerate().map(|(idx, (hit, src))| {
@@ -86,7 +89,8 @@ pub(crate) fn render_compact_hits(
             let primary = hit.matched_lines.first().copied().unwrap_or(1);
             let sym = find_hit_enclosing_symbol(hit, src, registry, enrich, primary);
             let git = query_search_git(enrich, hit, idx, primary, None);
-            let rels = enrich.query_relations_and_siblings(&hit.rel_path, hit.lang, sym.as_ref(), query_ident, &[], line_range);
+            let mut rels = enrich.query_relations_and_siblings(&hit.rel_path, hit.lang, sym.as_ref(), query_ident, &[], line_range);
+            trim_tiny_search_rels(&mut rels, idx, &code, query_ident.is_some(), keep_explicit, true);
             ContextFrameData {
                 path: hit.rel_path.clone(), line_range, lang: lang_frame_name(hit.lang),
                 symbol: sym.as_ref().map(format_symbol_label), git, expand_git_history: false,

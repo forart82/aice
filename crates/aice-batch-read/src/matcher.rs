@@ -6,7 +6,8 @@ use aice_find_engine::{
 };
 use aice_governance::path_guard::{is_path_contained, resolve_contained_path};
 use aice_governance::{
-    AuthorizedPath, BinaryProbeResult, Governed, probe_file, split_target_selector_in_dir,
+    AuthorizedPath, BinaryProbeResult, Governed, OutputSurface, probe_file,
+    split_target_selector_in_dir,
 };
 use aice_lang_registry::{AdapterLookup, LanguageId};
 
@@ -186,6 +187,43 @@ pub(crate) fn resolve_symbol_fuzzy(
     sym_name: &str,
 ) -> SymbolResolution {
     resolve_symbol_via_lookup(lookup, lang, src, sym_name)
+}
+
+pub(crate) fn validate_dir_selectors(
+    targets: &[ResolvedTarget],
+    surface: OutputSurface,
+) -> Vec<String> {
+    let mut errs = Vec::new();
+    for t in targets.iter().filter(|t| t.is_dir) {
+        let bad = t
+            .spec
+            .selectors
+            .iter()
+            .find(|s| !matches!(s, TargetSelector::Full | TargetSelector::Outline));
+        if let Some(sel) = bad {
+            let lbl = match sel {
+                TargetSelector::Imports => ":imports".to_string(),
+                TargetSelector::Symbol(s) => format!(":{}", s.name),
+                TargetSelector::IntraBlock(b) => format!(":{}@{}", b.symbol, b.pattern),
+                TargetSelector::LineRange { start, end }
+                | TargetSelector::InvertedLineRange { start, end } => format!(":L{start}-L{end}"),
+                TargetSelector::Regex(r) => format!(":{r}"),
+                TargetSelector::Full | TargetSelector::Outline => continue,
+            };
+            let dir = t.rel_path.trim_end_matches('/');
+            let msg = if surface == OutputSurface::Mcp {
+                format!(
+                    "Cannot apply selector '{lbl}' to directory '{dir}/'; use path:\"{dir}/\" to list files or search:\"<pattern>\" with path:\"{dir}/\"."
+                )
+            } else {
+                format!(
+                    "Cannot apply selector '{lbl}' to directory '{dir}/'; use 'aice read {dir}/' to list files or 'aice search <pattern> {dir}/' to search."
+                )
+            };
+            errs.push(msg);
+        }
+    }
+    errs
 }
 
 pub(crate) fn apply_cli_symbol_flag(specs: &mut [ParsedTargetSpec], sym_flag: Option<&str>) {

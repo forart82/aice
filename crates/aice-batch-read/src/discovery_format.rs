@@ -89,7 +89,11 @@ pub fn format_discovery_text_with_opts(
 ) -> String {
     let (depth, dirs_only) = (opts.depth, opts.dirs_only);
     if entries.is_empty() && boundary_dirs.is_empty() {
-        return String::new();
+        return if !opts.is_mcp || opts.max_tokens == 0 || opts.max_bytes == Some(0) {
+            String::new()
+        } else {
+            "// No files found\n".to_string()
+        };
     }
 
     let mut groups: Vec<OutputGroup> = Vec::new();
@@ -239,6 +243,21 @@ pub fn format_discovery_json(project_root: &Path, entries: &[DiscoveryEntry]) ->
     }
     out.push_str("\n  ]\n}\n");
     out
+}
+
+pub(crate) fn format_empty_discovery_notice(
+    query: Option<&str>,
+    targets: &[String],
+    opts: DiscoveryFmtOpts,
+) -> String {
+    if opts.max_tokens == 0 || opts.max_bytes == Some(0) {
+        return String::new();
+    }
+    let scope = if targets.is_empty() { ".".to_string() } else { targets.join(", ") };
+    match query.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(q) => format!("// No files matched \"{q}\" in {scope}\n"),
+        None => format!("// No files found in {scope} (empty directory)\n"),
+    }
 }
 
 pub fn build_fd_baseline(entries: &[DiscoveryEntry], boundary_dirs: &[String]) -> String {

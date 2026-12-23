@@ -5,10 +5,10 @@ use crate::BatchReadPack;
 use crate::budget::{count_cl100k_exact, effective_token_budget, resolve_discovery_byte_cap};
 use crate::discovery_format::{
     DiscoveryEntry, DiscoveryFmtOpts, build_fd_baseline, format_discovery_json,
-    format_discovery_text_with_opts,
+    format_discovery_text_with_opts, format_empty_discovery_notice,
 };
 use crate::gitignore::{filter_walk_output_with_dirs, to_rel_posix};
-use crate::glob::glob_matches;
+use crate::glob::{glob_matches, glob_matches_case_insensitive};
 use crate::regex_compile::compile_slash_regex;
 use crate::search_validate::{
     error_pack_with_mode, format_missing_targets_note, partition_explicit_targets,
@@ -95,15 +95,19 @@ fn filter_entries_by_query(
     let q_str = clean_q.as_str();
     if q_str.contains('*') || q_str.contains('?') || q_str.contains('[') {
         let has_slash = q_str.contains('/');
-        let mut matched: Vec<DiscoveryEntry> = entries.iter().filter(|e| {
-            if has_slash {
-                glob_matches(q_str, &e.rel_path)
-                    || strip_target_prefix(&e.rel_path, explicit_targets).is_some_and(|sub| glob_matches(q_str, sub))
-            } else {
-                let base = e.rel_path.rsplit('/').next().unwrap_or(&e.rel_path);
-                glob_matches(q_str, base) || glob_matches(q_str, &e.rel_path)
-            }
-        }).cloned().collect();
+        let run_glob = |matcher: fn(&str, &str) -> bool| -> Vec<DiscoveryEntry> {
+            entries.iter().filter(|e| {
+                if has_slash {
+                    matcher(q_str, &e.rel_path)
+                        || strip_target_prefix(&e.rel_path, explicit_targets).is_some_and(|sub| matcher(q_str, sub))
+                } else {
+                    let base = e.rel_path.rsplit('/').next().unwrap_or(&e.rel_path);
+                    matcher(q_str, base) || matcher(q_str, &e.rel_path)
+                }
+            }).cloned().collect()
+        };
+        let mut matched = run_glob(glob_matches);
+        if matched.is_empty() { matched = run_glob(glob_matches_case_insensitive); }
         matched.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         return matched;
     }
@@ -131,7 +135,7 @@ pub fn format_find_pack(governed: &Governed, walk: WalkOutput, op: &FindOp) -> B
     let query = query_opt.as_deref().filter(|s| !s.trim().is_empty());
     let mut pack = finish_discovery_pack(
         governed, eff_walk, query, &valid_targets, op.depth, op.dirs_only, op.full, op.max_tokens, op.json,
-        &missing,
+        &missing, false,
     );
     pack.stderr_output = format_missing_targets_note(&missing);
     pack
@@ -170,7 +174,7 @@ pub fn execute_files_only(governed: &Governed, op: &ReadOp) -> Result<BatchReadP
     };
     let query = op.search.as_deref().filter(|s| !s.trim().is_empty());
     let mut pack = finish_discovery_pack(
-        governed, walk, query, &eff_targets, op.depth, false, op.full, op.max_tokens, op.json, &missing,
+        governed, walk, query, &eff_targets, op.depth, false, op.full, op.max_tokens, op.json, &missing, true,
     );
     pack.stderr_output = format_missing_targets_note(&missing);
     Ok(pack)
@@ -188,6 +192,7 @@ fn finish_discovery_pack(
     max_tokens_opt: Option<usize>,
     json: bool,
     missing: &[String],
+    emit_empty_notice: bool,
 ) -> BatchReadPack {
     let (entries, boundary_dirs) =
         walk_to_entries_with_dirs(governed, walk, query, targets, dirs_only);
@@ -197,12 +202,17 @@ fn finish_discovery_pack(
     let miss_note = format_missing_targets_note(missing);
     let err_reserve = if miss_note.is_empty() { 0 } else { miss_note.trim().len().saturating_add(1) };
     let max_bytes = resolve_discovery_byte_cap(governed.surface(), full, json, max_tokens_opt, err_reserve);
+    let fmt_opts = DiscoveryFmtOpts { depth, max_tokens, max_bytes, dirs_only, is_mcp };
     let emitted = if json {
         format_discovery_json(governed.project_root(), &entries)
+    } else if entries.is_empty() && boundary_dirs.is_empty() {
+        if is_mcp || emit_empty_notice {
+            format_empty_discovery_notice(query, targets, fmt_opts)
+        } else {
+            String::new()
+        }
     } else {
-        format_discovery_text_with_opts(
-            &entries, &boundary_dirs, DiscoveryFmtOpts { depth, max_tokens, max_bytes, dirs_only, is_mcp },
-        )
+        format_discovery_text_with_opts(&entries, &boundary_dirs, fmt_opts)
     };
     let is_truncated = !json
         && (emitted.starts_with("// +")
@@ -215,20 +225,10 @@ fn finish_discovery_pack(
         is_truncated, false, false, false, &emitted, Some("sel:find"),
     );
     BatchReadPack {
-        raw_baseline,
-        emitted_output: emitted,
-        file_label: "<workspace-files>".to_string(),
-        stderr_output: String::new(),
-        exit_code: 0,
-        realistic_native_payload,
-        multi_files: Vec::new(),
-        language: Some("Multi".to_string()),
-        is_search_mode: false,
-        is_files_mode: true,
-        has_expanded_context: true,
-        preserved_trivia_tokens: 0,
-        wasted_input_tokens: None,
-        read_flags,
+        raw_baseline, emitted_output: emitted, file_label: "<workspace-files>".to_string(),
+        stderr_output: String::new(), exit_code: 0, realistic_native_payload, multi_files: Vec::new(),
+        language: Some("Multi".to_string()), is_search_mode: false, is_files_mode: true,
+        has_expanded_context: true, preserved_trivia_tokens: 0, wasted_input_tokens: None, read_flags,
     }
 }
 

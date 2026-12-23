@@ -41,11 +41,11 @@ pub const GLOBAL_GEMINI_RULES_MARKDOWN: &str = concat!(
     " -->\n",
     "## AICE\n",
     "- AICE MCP is globally active by default (no aice.config.json); opt out via aice.config.json {\"enabled\": false}. If disabled, use native tools immediately.\n",
-    "- ONLY MCP aice_read/aice_splice; no native/cat/sed/grep/find/python3. Binary/outside (../): native read_file. Abs project paths.\n",
-    "- Turn-First: read targets in parallel upfront (no re-reads); plan edits upfront.\n",
-    "- Read: :outline/search/symbol first (no chunked full-file reads); 2-4 targets (<8KB) (paths, path:\"dir/\", glob, search, symbol, lines:\"1-80\"); 5+: parallel.\n",
-    "- Splice: 1 aice_splice 2-4 files (=== f ===\\n<<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:sym:delete, === f:overwrite ===, NEVER wrap full replacements in <<< >>>); 5+: parallel, verify.\n",
-    "- No MCP? aice read f:outline|f:L1-L80, aice search pat, aice splice << 'EOF'.\n",
+    "- ONLY MCP aice_read/aice_splice; no native/cat/sed/grep/find/python3. Binary/outside (../): native read_file; abs paths.\n",
+    "- Turn-First: read parallel upfront (no re-reads); plan edits upfront.\n",
+    "- Read: :outline/search/symbol first (no chunked full-file reads); 2-4 targets (<8KB) (paths, path:\"dir/\", glob, search, symbol, lines); 5+: parallel.\n",
+    "- Splice: 1 aice_splice 2-4 files (=== f ===\\n<<<\\nold\\n===\\nnew\\n>>>, :sym/:eof/:sym:delete, === f:overwrite ===, never wrap full rewrites in <<< >>>); 5+: parallel, verify.\n",
+    "- No MCP? aice read f:outline|f:L1-L80, aice search pat, aice splice << 'EOF' (ONE aice read f1 f2; never chain && aice read).\n",
     "<!-- AICE:END -->"
 );
 

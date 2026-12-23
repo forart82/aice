@@ -3,9 +3,11 @@ use aice_governance::{OutputSurface, ReadOp};
 
 use crate::budget::{is_coding_agent_env, is_interactive_tty, resolve_cli_agent_cap_for_test};
 use crate::budget_fill::{BudgetCandidate, BudgetFillOutcome, water_fill_quotas};
+use crate::budget_fill_cand::{has_usable_outline, is_short_file_candidate};
 use crate::inline_cap_meta::{
     SHED_STAGES, is_aice_metadata_line, parse_range_tag, parse_single_line_tag, parse_slice_header, shed_header_lines,
 };
+use crate::render_single::AUTO_OUTLINE_MIN_LINES;
 
 pub(crate) fn resolve_inline_cap(
     surface: OutputSurface, op: &ReadOp, cand_count: usize, has_explicit_selectors: bool,
@@ -68,19 +70,11 @@ impl ByteSlot {
 }
 
 fn usable_outline_body(cand: &BudgetCandidate) -> Option<String> {
-    if cand.outline_text.trim().is_empty() || cand.outline_text.contains("// (no AST symbols") {
+    if !has_usable_outline(cand) {
         return None;
     }
     let body = format!("// [compacted to :outline to fit token budget]\n{}", cand.outline_text);
     (cand.header.len() + body.len() < cand.emitted.len()).then_some(body)
-}
-
-const SHORT_FILE_MAX_LINES: usize = 45;
-const SHORT_FILE_MAX_BYTES: usize = 1_800;
-
-fn is_short_slot(slot: &ByteSlot) -> bool {
-    let body = slot.current.strip_prefix(&slot.header).unwrap_or(&slot.current);
-    body.lines().count() <= SHORT_FILE_MAX_LINES || slot.current.len() <= SHORT_FILE_MAX_BYTES
 }
 
 fn joined_len(slots: &[ByteSlot]) -> usize {
@@ -133,35 +127,29 @@ fn build_line_states(header: &str, lines: &[&str]) -> LineStates {
     LineStates { states, file_end, min_keep: min_keep.min(lines.len()) }
 }
 
-fn trim_slot_to_bytes(rel_path: &str, header: &str, text: &str, quota: usize) -> String {
-    if text.len() <= quota {
-        return text.to_string();
-    }
+fn trim_slot_to_bytes(rel_path: &str, header: &str, text: &str, quota: usize, cli_full_hint: bool) -> String {
+    if text.len() <= quota { return text.to_string(); }
     let lines: Vec<&str> = text.lines().collect();
     let LineStates { states, file_end, min_keep } = build_line_states(header, &lines);
+    let full_opt = if cli_full_hint { ", or pass --full" } else { "" };
 
     let make_footer = |kept_total: usize| -> String {
         let idx = kept_total.min(lines.len());
         let (next_ln, end_line) = states[idx];
         match end_line {
             Some(end) if next_ln <= end => {
-                format!("// ... [capped at inline limit; next: {}:L{next_ln}-L{end}]\n", rel_path)
+                format!("// ... [capped at inline limit; next: {rel_path}:L{next_ln}-L{end}{full_opt}]\n")
             }
             Some(_) => {
                 if let Some((s, e)) = lines.get(idx).and_then(|h| parse_slice_header(h)) {
-                    return format!("// ... [capped at inline limit; next: {}:L{s}-L{e}]\n", rel_path);
+                    return format!("// ... [capped at inline limit; next: {rel_path}:L{s}-L{e}{full_opt}]\n");
                 }
                 match file_end {
-                    Some(fe) if next_ln <= fe => {
-                        format!("// ... [capped at inline limit; next: {}:L{next_ln}-L{fe}]\n", rel_path)
-                    }
-                    _ => "// ... [capped at inline limit]\n".to_string(),
+                    Some(fe) if next_ln <= fe => format!("// ... [capped at inline limit; next: {rel_path}:L{next_ln}-L{fe}{full_opt}]\n"),
+                    _ => format!("// ... [capped at inline limit{full_opt}]\n"),
                 }
             }
-            None => format!(
-                "// ... [capped at inline limit; next: {}:L{next_ln}-L{}]\n",
-                rel_path, next_ln.saturating_add(150)
-            ),
+            None => format!("// ... [capped at inline limit; next: {rel_path}:L{next_ln}-L{}{full_opt}]\n", next_ln.saturating_add(150)),
         }
     };
 
@@ -205,6 +193,7 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
     mut outcome: BudgetFillOutcome,
     max_bytes: usize,
     topo_prio: bool,
+    surface: OutputSurface,
 ) -> BudgetFillOutcome {
     if outcome.bundle.len() <= max_bytes || outcome.included_indices.is_empty() {
         return outcome;
@@ -232,7 +221,7 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
         let demands: Vec<usize> = slots.iter().map(|s| s.current.len()).collect();
         let quotas = water_fill_quotas(&demands, avail);
         let pick = (0..slots.len())
-            .filter(|&i| !slots[i].compacted && !is_short_slot(&slots[i]) && slots[i].outline.is_some() && slots[i].current.len() > quotas[i])
+            .filter(|&i| !slots[i].compacted && !is_short_file_candidate(&items[slots[i].orig_idx]) && slots[i].outline.is_some() && slots[i].current.len() > quotas[i])
             .max_by_key(|&i| {
                 let out_len = slots[i].outline.as_ref().map_or(slots[i].current.len(), String::len);
                 let savings = slots[i].current.len().saturating_sub(out_len);
@@ -260,6 +249,10 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
     }
 
     // Phase 2: Exact water-fill byte line-trimming with continuation line-range hints.
+    let cli_single_full_hint = surface == OutputSurface::Cli
+        && items.len() == 1
+        && items[0].raw_lines > 0
+        && items[0].raw_lines <= AUTO_OUTLINE_MIN_LINES;
     if joined_len(&slots) > max_bytes {
         let sep_bytes = slots.len().saturating_sub(1);
         let avail = max_bytes.saturating_sub(sep_bytes);
@@ -271,9 +264,9 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
                 slot.current = match cand.native_alt.as_deref().filter(|_| !slot.compacted) {
                     Some(native) => {
                         let hdr = shed_header_lines(&slot.header.replacen(IR_READ_ONLY_TAG, "", 1), |l| l.starts_with("// idioms:"));
-                        trim_slot_to_bytes(&cand.rel_path, &hdr, &format!("{hdr}{native}"), quota)
+                        trim_slot_to_bytes(&cand.rel_path, &hdr, &format!("{hdr}{native}"), quota, cli_single_full_hint)
                     }
-                    None => trim_slot_to_bytes(&cand.rel_path, &slot.header, &slot.current, quota),
+                    None => trim_slot_to_bytes(&cand.rel_path, &slot.header, &slot.current, quota, cli_single_full_hint),
                 };
                 outcome.any_truncated = true;
             }

@@ -383,7 +383,7 @@ fn d4_search_glob_ext_build_targets_and_mini_regex_warnings() {
     // 2. Adversarial: nonexistent prefixed glob yields 0 hits (never scans whole repo)
     let miss_glob = ws.search(base_search("target_token", vec!["no_such_dir/*.rs"]));
     assert_eq!(miss_glob.exit_code, 0);
-    assert!(miss_glob.emitted_output.is_empty(), "{}", miss_glob.emitted_output);
+    assert!(miss_glob.multi_files.is_empty() && miss_glob.emitted_output.starts_with("// No matches found"), "{}", miss_glob.emitted_output);
 
     // 3. Explicit build/ target works despite DEFAULT_IGNORED_DIRS and .gitignore; untargeted still skips build/
     let untargeted = ws.search(base_search("build_hook", vec![]));
@@ -609,11 +609,11 @@ fn d4_search_streams_over_2mib_utf8_logs_with_exact_line_numbers_and_skips_binar
     // 3. Binary files (early NUL and late NUL) must NOT match
     let bin_res = ws.search(base_search("AAAA", vec!["data/binary.dat"]));
     assert_eq!(bin_res.exit_code, 0);
-    assert!(bin_res.emitted_output.is_empty(), "{}", bin_res.emitted_output);
+    assert!(bin_res.multi_files.is_empty() && bin_res.emitted_output.starts_with("// No matches found"), "{}", bin_res.emitted_output);
 
     let late_res = ws.search(base_search("BBBB", vec!["data/late_nul.log"]));
     assert_eq!(late_res.exit_code, 0);
-    assert!(late_res.emitted_output.is_empty(), "{}", late_res.emitted_output);
+    assert!(late_res.multi_files.is_empty() && late_res.emitted_output.starts_with("// No matches found"), "{}", late_res.emitted_output);
 }
 
 #[test]

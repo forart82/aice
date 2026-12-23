@@ -5,14 +5,16 @@ use aice_ast_engine::EngineRegistry;
 use aice_governance::{Governed, OutputSurface, ReadOp};
 use aice_lang_registry::LanguageId;
 
-use crate::budget::{count_cl100k_exact, effective_read_token_budget};
+use crate::budget::{count_cl100k_exact, count_lines_exact, effective_read_token_budget};
 use crate::budget_fill::{BudgetCandidate, apply_water_fill_budget};
 use crate::enrich_ctx::{READ_ENRICH_WALL_BUDGET_MS, WorkspaceEnrichCtx};
 use crate::inline_cap::{
     delivered_body_for_truncated_read, greedy_cap_bundle_to_bytes, resolve_inline_cap,
 };
 use crate::inline_cap_meta::collect_output_flags;
-use crate::matcher::{ResolvedTarget, apply_cli_symbol_flag, resolve_targets_with_governance};
+use crate::matcher::{
+    ResolvedTarget, apply_cli_symbol_flag, resolve_targets_with_governance, validate_dir_selectors,
+};
 use crate::read_enrich::{
     TIGHT_BUDGET_MIN_HEADER_TOKENS, expand_directory_targets, is_line_range_only,
 };
@@ -39,8 +41,20 @@ pub(crate) fn render_pack_with_session(
     if resolved.is_empty() && !resolve_errors.is_empty() {
         return error_pack(file_label, resolve_errors.join("\n"), None);
     }
+    let dir_sel_errors = validate_dir_selectors(&resolved, governed.surface());
+    if !dir_sel_errors.is_empty() {
+        return error_pack(file_label, dir_sel_errors.join("\n"), None);
+    }
 
     let expanded = expand_directory_targets(governed, resolved);
+    if expanded.is_empty() && resolve_errors.is_empty() && !op.json && op.max_tokens != Some(0) {
+        return BatchReadPack {
+            raw_baseline: String::new(), emitted_output: format!("// No files found in {file_label}\n"),
+            file_label, stderr_output: String::new(), exit_code: 0, realistic_native_payload: None,
+            multi_files: Vec::new(), language: None, is_search_mode: false, is_files_mode: false,
+            has_expanded_context: false, preserved_trivia_tokens: 0, wasted_input_tokens: None, read_flags: Vec::new(),
+        };
+    }
     let registry = EngineRegistry::new();
     let transpiler = DefaultAiceTranspiler;
     let topo = build_topo_pack(governed, expanded, &registry, op);
@@ -114,6 +128,9 @@ pub(crate) fn render_pack_with_session(
             synthetic_module_line: (s.lang != LanguageId::PlainText && s.lang != LanguageId::Aice)
                 .then(|| format!("module {}", s.lang.canonical_name())),
             native_alt: s.native_alt.clone(),
+            raw_lines: count_lines_exact(&s.raw_baseline),
+            raw_bytes: s.raw_baseline.len(),
+            is_markdown: s.lang == LanguageId::Markdown,
         })
         .collect();
     let caller_paths: Vec<String> = topo.caller_hits.iter().map(|h| h.caller_path.clone()).collect();
@@ -143,7 +160,9 @@ pub(crate) fn render_pack_with_session(
         } else {
             0
         };
-        outcome = greedy_cap_bundle_to_bytes(&candidates, outcome, cap_bytes.saturating_sub(err_reserve), topo_prio);
+        outcome = greedy_cap_bundle_to_bytes(
+            &candidates, outcome, cap_bytes.saturating_sub(err_reserve), topo_prio, governed.surface(),
+        );
     }
     let bundle = outcome.bundle;
 
@@ -155,6 +174,7 @@ pub(crate) fn render_pack_with_session(
     let mut target_outline = String::new();
     let mut target_chars = 0usize;
 
+    let any_realistic = outcome.included_indices.iter().any(|&i| rendered[i].1.realistic_native.is_some());
     let (mut any_auto_outline, mut any_ir) = (false, false);
     for idx in outcome.included_indices {
         let (t, s) = &rendered[idx];
@@ -176,8 +196,11 @@ pub(crate) fn render_pack_with_session(
         if !s.raw_baseline.is_empty() {
             raw_parts.push(s.raw_baseline.as_str());
         }
-        if let Some(rn) = &s.realistic_native {
-            realistic_parts.push(rn.as_str());
+        if any_realistic {
+            let part = s.realistic_native.as_deref().unwrap_or(s.raw_baseline.as_str());
+            if !part.is_empty() {
+                realistic_parts.push(part);
+            }
         }
     }
 
@@ -256,41 +279,18 @@ pub(crate) fn render_pack_with_session(
     );
 
     BatchReadPack {
-        raw_baseline,
-        emitted_output,
-        file_label,
-        stderr_output,
-        exit_code: 0,
-        realistic_native_payload,
-        multi_files,
-        language,
-        is_search_mode: false,
-        is_files_mode: false,
-        has_expanded_context: has_expanded,
-        preserved_trivia_tokens,
-        wasted_input_tokens: None,
-        read_flags,
+        raw_baseline, emitted_output, file_label, stderr_output, exit_code: 0,
+        realistic_native_payload, multi_files, language, is_search_mode: false, is_files_mode: false,
+        has_expanded_context: has_expanded, preserved_trivia_tokens, wasted_input_tokens: None, read_flags,
     }
 }
 
 fn error_pack(file_label: String, mut stderr: String, wasted: Option<usize>) -> BatchReadPack {
-    if !stderr.is_empty() && !stderr.ends_with('\n') {
-        stderr.push('\n');
-    }
+    if !stderr.is_empty() && !stderr.ends_with('\n') { stderr.push('\n'); }
     BatchReadPack {
-        raw_baseline: String::new(),
-        emitted_output: String::new(),
-        file_label,
-        stderr_output: stderr,
-        exit_code: 1,
-        realistic_native_payload: None,
-        multi_files: Vec::new(),
-        language: None,
-        is_search_mode: false,
-        is_files_mode: false,
-        has_expanded_context: false,
-        preserved_trivia_tokens: 0,
-        wasted_input_tokens: wasted,
-        read_flags: Vec::new(),
+        raw_baseline: String::new(), emitted_output: String::new(), file_label, stderr_output: stderr,
+        exit_code: 1, realistic_native_payload: None, multi_files: Vec::new(), language: None,
+        is_search_mode: false, is_files_mode: false, has_expanded_context: false,
+        preserved_trivia_tokens: 0, wasted_input_tokens: wasted, read_flags: Vec::new(),
     }
 }

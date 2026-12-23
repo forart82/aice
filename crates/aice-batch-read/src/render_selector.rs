@@ -222,6 +222,9 @@ fn render_symbol_selector(
     use_ir: bool,
     out: &mut SelectorOut<'_>,
 ) -> Result<(), String> {
+    if let Some(msg) = aice_governance::detect_chained_selector_error(&ctx.target.rel_path, &sym_sel.name) {
+        return Err(msg);
+    }
     let Some((slicer, t)) = ctx.registry.slicer(ctx.lang).zip(ctx.tree) else {
         return Err(format!("Symbol '{}' not supported for PlainText file {}", sym_sel.name, ctx.target.rel_path));
     };

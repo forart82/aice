@@ -103,6 +103,21 @@ pub(crate) fn stage_flag_payload(
     Ok(())
 }
 
+pub(crate) fn stage_from_flag(
+    val: String,
+    op: &mut WriteOp,
+    stdin_consumed: &mut bool,
+) -> Result<(), CliParseError> {
+    if val == "-" || val == "/dev/stdin" {
+        consume_stdin_flag(stdin_consumed)?;
+        op.from_stdin = true;
+        op.from_file = None;
+    } else {
+        op.from_file = Some(std::path::PathBuf::from(val));
+    }
+    Ok(())
+}
+
 fn is_regex_selector_expr(tok: &str) -> bool {
     let bytes = tok.as_bytes();
     let (mut start, mut i) = (0, 0);

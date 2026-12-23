@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use crate::hook_rt::{HookDecision, HookOutcome, make_routing};
 use crate::hook_rt_cfg::{
-    SEARCH_LIST_TOOLS, find_aice_config, is_exempt_path, is_multimodal_or_binary,
-    is_read_search_tool,
+    SEARCH_LIST_TOOLS, find_aice_config, is_exempt_path, is_expected_external_read,
+    is_multimodal_or_binary, is_read_search_tool,
 };
 use crate::hook_rt_paths::{
     EnvFn, expand_path_str, first_str, inside_root, norm_join, norm_key, unwrap_json_str,
@@ -114,7 +114,8 @@ pub(crate) fn handle_file_or_search_tool(
             continue;
         }
         if is_read && let Some(cr) = cwd_root && cwd_enabled == Some(true) && !inside_root(cr, &t) {
-            fb_reason = Some(if t_cfg.as_ref().is_some_and(|c| c.1) { "cross_repo_read" } else { "external_path" });
+            let cross = t_cfg.as_ref().is_some_and(|c| c.1) && !is_expected_external_read(cr, &t, env);
+            fb_reason = Some(if cross { "cross_repo_read" } else { "external_path" });
             fb_target = t;
             continue;
         }

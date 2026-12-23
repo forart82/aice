@@ -686,12 +686,32 @@ fn adversarial_data_bridges_low_churn_git_non_ascii_and_ir_guard_fallback() {
         "missing [graphql] bridge tag:\n{}",
         r_repo.emitted_output
     );
-    // Step 22_01 (Rule 6 parity): 1-commit clean `read` omits `// git:` noise (while `search` keeps
-    // 1-line `// git:`, and dirty or >= 2-commit `read` emits `// git:`).
+    // Step 31 F05: 1-commit clean `read` AND `search` omit stale `// git:` noise;
+    // >= 2-commit (or dirty) files emit 1-line `// git:` with UTF-8 subject truncation.
     assert!(!r_repo.emitted_output.contains("// git"), "1-commit clean read must omit // git:\n{}", r_repo.emitted_output);
     assert!(!r_repo.emitted_output.contains("//   1. "), "low-churn wrongly expanded:\n{}", r_repo.emitted_output);
+    let s_repo_quiet = ws.run_search(base_search("findMany", vec!["src/repo.ts"]));
+    assert!(!s_repo_quiet.emitted_output.contains("// git"), "1-commit clean search must omit stale // git:\n{}", s_repo_quiet.emitted_output);
+    ws.write(
+        "src/repo.ts",
+        concat!(
+            "export async function loadInvoice(prisma: any, db: any) {\n",
+            "  const inv = await prisma.invoice.findMany({ where: { total: 200 } });\n",
+            "  const logs = await db.query(\"SELECT id FROM audit_events WHERE id = 1\");\n",
+            "  const q = gql`fragment F on OrderSummary { id total }`;\n",
+            "  return { inv, logs, q };\n",
+            "}\n",
+        ),
+    );
+    ws.git(&["add", "."]);
+    ws.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "résumé café naïve — deuxième révision très longue dépassant cinquante deux caractères 🚀",
+    ]);
     let s_repo = ws.run_search(base_search("findMany", vec!["src/repo.ts"]));
-    assert!(s_repo.emitted_output.contains("// git: "), "search must keep 1-line // git: with UTF-8 subject:\n{}", s_repo.emitted_output);
+    assert!(s_repo.emitted_output.contains("// git: "), "2-commit search must keep 1-line // git: with UTF-8 subject:\n{}", s_repo.emitted_output);
 
     // Search with `--raw` via `read --search --raw` suppresses git & relation headers
     let mut raw_search = base_read(vec!["src/repo.ts"]);

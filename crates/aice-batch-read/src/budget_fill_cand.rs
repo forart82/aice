@@ -1,5 +1,8 @@
 use crate::budget::{count_cl100k_exact, truncate_to_token_budget};
 
+pub(crate) const SHORT_FILE_MAX_LINES: usize = 80;
+pub(crate) const SHORT_FILE_MAX_BYTES: usize = 3_600;
+
 pub struct BudgetCandidate {
     pub rel_path: String,
     pub header: String,
@@ -9,6 +12,9 @@ pub struct BudgetCandidate {
     pub synthetic_module_line: Option<String>,
     /// Native body with disk-line anchors when `emitted` is IR/idiom-compressed (honest cap cursors).
     pub native_alt: Option<String>,
+    pub raw_lines: usize,
+    pub raw_bytes: usize,
+    pub is_markdown: bool,
 }
 
 pub(crate) struct ActiveSlot {
@@ -39,8 +45,34 @@ impl ActiveSlot {
     }
 }
 
-fn has_usable_outline(cand: &BudgetCandidate) -> bool {
-    !cand.outline_text.trim().is_empty() && !cand.outline_text.contains("// (no AST symbols")
+pub(crate) fn is_short_file_candidate(cand: &BudgetCandidate) -> bool {
+    let body = cand.emitted.strip_prefix(&cand.header).unwrap_or(&cand.emitted);
+    let effective_lines = if cand.raw_lines > 0 { cand.raw_lines } else { body.lines().count() };
+    let effective_bytes = if cand.raw_bytes > 0 { cand.raw_bytes } else { body.len() };
+    effective_lines <= SHORT_FILE_MAX_LINES && (cand.is_markdown || effective_bytes <= SHORT_FILE_MAX_BYTES)
+}
+
+pub(crate) fn has_usable_outline(cand: &BudgetCandidate) -> bool {
+    if cand.outline_text.trim().is_empty()
+        || cand.outline_text.contains("// (no AST symbols")
+        || is_short_file_candidate(cand)
+    {
+        return false;
+    }
+    if cand.is_markdown {
+        let headings = cand
+            .outline_text
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                !t.is_empty() && !t.starts_with("//")
+            })
+            .count();
+        if headings < 3 {
+            return false;
+        }
+    }
+    true
 }
 
 fn first_outline_line(cand: &BudgetCandidate) -> Option<&str> {

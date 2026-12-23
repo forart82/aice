@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use aice_ast_engine::DefaultSyntaxFirewall;
+use aice_governance::OutputSurface;
 use aice_idioms::IdiomSet;
 use aice_lang_registry::{FirewallVerdict, LanguageId, SyntaxFirewall, detect_language};
 
@@ -27,12 +28,14 @@ pub(crate) struct FileEvalPlan {
     pub total_files: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_files(
     mut vfs: BTreeMap<PathBuf, VirtualFile>,
     file_order: &[PathBuf],
     file_items: &BTreeMap<PathBuf, Vec<usize>>,
     items: &[BatchSpliceItem],
     idioms: Option<&IdiomSet>,
+    surface: OutputSurface,
     mut failed_files: Vec<FileSpliceFailure>,
 ) -> FileEvalPlan {
     let total_files = file_order.len() + failed_files.len();
@@ -57,7 +60,7 @@ pub(crate) fn evaluate_files(
         let mut apply_err: Option<String> = None;
         for orig_idx in ordered {
             let item = &items[orig_idx];
-            match apply_item_to_vfs_with_idioms(&mut vf, item, idioms) {
+            match apply_item_to_vfs_with_idioms(&mut vf, item, idioms, surface) {
                 Ok(s) => {
                     record_item_wire(&mut vf, item, &s);
                     summaries.push(s);

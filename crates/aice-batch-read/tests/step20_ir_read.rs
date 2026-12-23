@@ -427,6 +427,10 @@ fn rule6_compact_search_enriches_top5_sheds_gracefully_and_handles_non_git_and_f
     }
     ws12.git(&["add", "."]);
     ws12.git(&["commit", "-q", "-m", "feat: add 12 ledger services"]);
+    // Step 31 F05: 2nd commit on core/tax.ts satisfies >= 2 churn gate so top hit emits // git:
+    ws12.write("src/core/tax.ts", "export function computeLedgerFee(cents: number): number {\n  return Math.round(cents * 0.025);\n}\n");
+    ws12.git(&["add", "."]);
+    ws12.git(&["commit", "-q", "-m", "chore: refine ledger fee rate"]);
 
     for surface in [OutputSurface::Cli, OutputSurface::Mcp] {
         let res = ws12.search(search_op("computeLedgerFee", vec![]), surface);

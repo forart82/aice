@@ -279,7 +279,7 @@ pub(crate) fn expand_directory_targets(
                     out.push(ResolvedTarget {
                         spec: ParsedTargetSpec {
                             file_path: rel.clone(),
-                            selectors: vec![TargetSelector::Full],
+                            selectors: t.spec.selectors.clone(),
                         },
                         canonical: f.path,
                         rel_path: rel,

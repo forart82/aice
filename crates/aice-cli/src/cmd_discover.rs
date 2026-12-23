@@ -64,7 +64,9 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
                     search_pat = Some(take_opt_val(args, &mut i, "--search")?);
                 }
                 _ if arg.starts_with("--file=") || arg.starts_with("--files=") || arg.starts_with("--path=") => explicit_targets.push(take_opt_val(args, &mut i, "--file")?),
-                _ => return Err(CliParseError::Message(format!("unknown option '{arg}' for 'search'"))),
+                _ => return Err(CliParseError::Message(format!(
+                    "unknown option '{arg}' for 'search' (Use '--' before patterns starting with '-', e.g. `aice search -- '{arg}'` or `-e '{arg}'`)"
+                ))),
             }
         } else {
             positionals.push(arg.to_string());

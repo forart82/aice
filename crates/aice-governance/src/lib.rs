@@ -84,3 +84,4 @@ pub use typestate::{
     AdminGoverned, GovernanceError, Governed, PipelineRequest, Raw, authorize, authorize_admin,
     resolve_aice_home,
 };
+pub use typestate_targets::detect_chained_selector_error;
