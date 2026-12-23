@@ -266,7 +266,7 @@ class TestTier4Step28(unittest.TestCase):
                 self.assertLessEqual(len(r_slice.stdout_bytes), CLI_AGENT_CAP, f"slice spilled: {len(r_slice.stdout_bytes)}B")
                 self.assertRegex(r_slice.stdout, r"next: docs/spec\.md:L\d+-L55")
 
-            # Explicit --full and --raw preserve full uncapped output
+            # Explicit --full and --raw --full preserve full uncapped output; bare --raw still caps <= 8,800 B (Step 33_02)
             r_full = self.adapter.run_raw(sb, ["read", "--full", "docs/spec.md:L1-L55"], env_overrides={"ANTIGRAVITY_AGENT": "1"})
             assert_exit_code(r_full, 0, "CLI --full")
             self.assertGreater(len(r_full.stdout_bytes), CLI_AGENT_CAP)
@@ -274,8 +274,13 @@ class TestTier4Step28(unittest.TestCase):
 
             r_raw = self.adapter.run_raw(sb, ["read", "--raw", "docs/spec.md:L1-L55"], env_overrides={"ANTIGRAVITY_AGENT": "1"})
             assert_exit_code(r_raw, 0, "CLI --raw")
-            self.assertGreater(len(r_raw.stdout_bytes), CLI_AGENT_CAP)
-            self.assertNotIn("capped at inline limit", r_raw.stdout)
+            self.assertLessEqual(len(r_raw.stdout_bytes), CLI_AGENT_CAP, f"CLI --raw spilled: {len(r_raw.stdout_bytes)}B")
+            self.assertRegex(r_raw.stdout, r"next: docs/spec\.md:L\d+-L55")
+
+            r_raw_full = self.adapter.run_raw(sb, ["read", "--raw", "--full", "docs/spec.md:L1-L55"], env_overrides={"ANTIGRAVITY_AGENT": "1"})
+            assert_exit_code(r_raw_full, 0, "CLI --raw --full")
+            self.assertGreater(len(r_raw_full.stdout_bytes), CLI_AGENT_CAP)
+            self.assertNotIn("capped at inline limit", r_raw_full.stdout)
 
             # Large tree CLI discovery caps <= 9,600 B by default, uncapped with --full
             for d in range(16):

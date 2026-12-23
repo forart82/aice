@@ -711,9 +711,12 @@ fn s31_12_cli_selector_cap_and_stdin_ux_fixes() {
     let e21 = String::from_utf8_lossy(&r21.stderr);
     assert!(e21.contains("unknown option") && e21.contains("Use '--' before patterns starting with '-'"), "e21={e21}");
 
-    // #24 & #60: chained selectors emit clear syntax hint instead of `Symbol ... not found (ambiguous)`
+    // #24 & #60 + Step 33_01/02: invalid chained / malformed ranged-outline selectors emit clear
+    // syntax hints (never `Symbol ... not found (ambiguous)`), while valid `:L1-L5:outline` succeeds!
     for bad in [
-        "src/lib.rs:L1-L5:outline",
+        "src/lib.rs:L10-L5:outline",
+        "src/lib.rs:L10:outline",
+        "src/lib.rs:L1-L5:outline:raw",
         "src/lib.rs:parse_args:L1-L5",
         "src/lib.rs:search:parse_args",
     ] {
@@ -721,9 +724,17 @@ fn s31_12_cli_selector_cap_and_stdin_ux_fixes() {
         assert_eq!(r.status.code(), Some(1), "expected rc=1 for `{bad}`");
         let err = String::from_utf8_lossy(&r.stderr);
         assert!(!err.contains("(ambiguous)"), "bad ambiguous error for `{bad}`: {err}");
-        assert!(err.contains("Invalid") && (err.contains("chained") || err.contains("aice search")), "missing hint for `{bad}`: {err}");
+        assert!(
+            err.contains("Invalid")
+                && (err.contains("chained") || err.contains("ranged outline") || err.contains("aice search")),
+            "missing hint for `{bad}`: {err}"
+        );
     }
-    // Positive controls: `::` qualified symbol and comma multi-range still work!
+    // Positive controls: valid ranged outline, `::` qualified symbol, and comma multi-range work!
+    let r_rol = ws.run_cli(&["read", "src/lib.rs:L1-L5:outline"], &[]);
+    assert_eq!(r_rol.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&r_rol.stderr));
+    let out_rol = String::from_utf8_lossy(&r_rol.stdout);
+    assert!(out_rol.contains("Foo") && out_rol.contains("bar"), "ranged outline missing symbols:\n{out_rol}");
     let r_qual = ws.run_cli(&["read", "src/lib.rs:Foo::bar"], &[]);
     assert_eq!(r_qual.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&r_qual.stderr));
     let r_comma = ws.run_cli(&["read", "src/lib.rs:L1-L2,L4-L5"], &[]);

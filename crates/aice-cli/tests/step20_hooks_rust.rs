@@ -158,9 +158,9 @@ fn pure_rust_hook_zero_python_latency_routing_and_closed_write_guards() {
     );
 
     // 2. --hook=off always allows even governed write, and --agent=agy|claude works on malformed stdin
-    let off_agy = hook_json_no_python(&["agents", "hook", "--hook=off"], &repo, &envs, &agy_shell("rm src/lib.rs"));
+    let off_agy = hook_json_no_python(&["agents", "hook", "--hook=off"], &repo, &envs, &agy_shell("sed -i 's/42/0/' src/lib.rs"));
     assert_eq!(agy_decision(&off_agy), Some("allow"));
-    let off_cl = hook_json_no_python(&["agents", "hook", "--hook=off"], &repo, &envs, &claude_shell("rm src/lib.rs", &repo));
+    let off_cl = hook_json_no_python(&["agents", "hook", "--hook=off"], &repo, &envs, &claude_shell("sed -i 's/42/0/' src/lib.rs", &repo));
     assert!(off_cl.as_object().unwrap().is_empty());
     let mal_agy = hook_json_no_python(&["agents", "hook", "--hook=active", "--agent=agy"], &repo, &envs, "{bad json");
     assert_eq!(agy_decision(&mal_agy), Some("allow"));
@@ -192,7 +192,9 @@ fn pure_rust_hook_zero_python_latency_routing_and_closed_write_guards() {
         assert!(agy_overwrite_cmd(&a_res).is_none(), "must not rewrite {tricky}");
     }
 
-    // 4. Closed governed shell-write guards (Rule 10 / Pillar 4 / Locked Decision #4) -> ALL hard-deny
+    // 4. Closed governed shell-write guards (Rule 10 / Pillar 4 / Locked Decision #4; Step 33_01:
+    // pure `rm` unlinks pass through so agents can delete whole files as guided by `aice_splice`,
+    // while `rm > file`, `rm | tee`, `rm && sed -i`, and all content-mutating shell writes MUST deny)
     for bad_write in [
         "sed -i 's/42/0/' src/lib.rs",
         "echo x > src/lib.rs",
@@ -205,20 +207,16 @@ fn pure_rust_hook_zero_python_latency_routing_and_closed_write_guards() {
         "mv tmp.rs src/lib.rs",
         "mv src/lib.rs /tmp/aice_escaped.rs",
         "mv -t /tmp src/lib.rs",
-        "rm src/lib.rs",
-        "rm -rf src/",
-        "rm -rf .",
+        "rm src/lib.rs > src/out.rs",
+        "rm src/lib.rs | tee src/lib.rs",
+        "rm -f src/lib.rs && sed -i 's/42/0/' src/lib.rs",
         "dd if=a.rs of=src/lib.rs",
         "truncate -s 0 src/lib.rs",
         "install a.rs src/lib.rs",
         "install -m 644 a.rs src/lib.rs",
         "install -t src a.rs",
-        "cat data.json | jq . && rm src/lib.rs",
         "sh -c \"mv tmp.rs src/lib.rs\"",
-        "echo $(rm src/lib.rs)",
-        "rm -rf target/ src/lib.rs",
         "cp a.rs target/../src/lib.rs",
-        "rm -f $TMPDIR/../repo/src/lib.rs",
     ] {
         let a_res = hook_json_no_python(&hook_args, &repo, &envs, &agy_shell(bad_write));
         assert_eq!(
@@ -234,8 +232,10 @@ fn pure_rust_hook_zero_python_latency_routing_and_closed_write_guards() {
         );
     }
 
-    // 5. Build/cache/temp exemptions -> ALL allowed cleanly without overwrite
+    // 5. Build/cache/temp exemptions & Step 33_01 pure `rm` unlink passthrough -> ALL allowed cleanly
     for safe_cmd in [
+        "rm src/lib.rs",
+        "rm -f src/lib.rs",
         "rm -rf target/",
         "rm -rf build/ dist/",
         "rm -rf node_modules/ __pycache__/ .pytest_cache/",
@@ -254,12 +254,17 @@ fn pure_rust_hook_zero_python_latency_routing_and_closed_write_guards() {
         assert_eq!(
             agy_decision(&a_res),
             Some("allow"),
-            "build/cache/temp write MUST pass untouched: `{safe_cmd}`, got {a_res:?}"
+            "safe/rm command MUST pass untouched (agy): `{safe_cmd}`, got {a_res:?}"
         );
         assert!(agy_overwrite_cmd(&a_res).is_none(), "must not rewrite `{safe_cmd}`");
+        let c_res = hook_json_no_python(&hook_args, &repo, &envs, &claude_shell(safe_cmd, &repo));
+        assert!(
+            c_res.as_object().unwrap().is_empty(),
+            "safe/rm command MUST pass untouched (claude): `{safe_cmd}`, got {c_res:?}"
+        );
     }
 
-    // 6. mode="mcp" (Locked Decision #3): block translatable cat/grep, pass through tricky reads, deny writes
+    // 6. mode="mcp" (Locked Decision #3): block translatable cat/grep, pass through tricky reads & pure rm, deny writes
     let mcp_repo = root.join("mcp_repo");
     fs::create_dir_all(mcp_repo.join("src")).unwrap();
     fs::write(mcp_repo.join("aice.config.json"), "{\"enabled\":true,\"mode\":\"mcp\"}\n").unwrap();
@@ -270,11 +275,23 @@ fn pure_rust_hook_zero_python_latency_routing_and_closed_write_guards() {
         "{\"mcpServers\":{\"aice\":{\"command\":\"aice\",\"args\":[\"mcp\"]}}}\n",
     )
     .unwrap();
-    for blocked in ["cat src/lib.rs", "grep m src/lib.rs", "rm src/lib.rs", "cp src/lib.rs src/dup.rs"] {
+    for blocked in [
+        "cat src/lib.rs",
+        "grep m src/lib.rs",
+        "rm src/lib.rs && sed -i 's/m/n/' src/lib.rs",
+        "rm src/lib.rs > src/out.rs",
+        "cp src/lib.rs src/dup.rs",
+    ] {
         let res = hook_json_no_python(&hook_args, &mcp_repo, &envs, &agy_shell(blocked));
         assert_eq!(agy_decision(&res), Some("deny"), "mode=mcp must deny `{blocked}`");
     }
-    for ok_mcp in ["cat data.json | jq .", "awk '{print $1}' src/lib.rs", "cargo test | grep FAILED", "rm -rf target/"] {
+    for ok_mcp in [
+        "cat data.json | jq .",
+        "awk '{print $1}' src/lib.rs",
+        "cargo test | grep FAILED",
+        "rm src/lib.rs",
+        "rm -rf target/",
+    ] {
         let res = hook_json_no_python(&hook_args, &mcp_repo, &envs, &agy_shell(ok_mcp));
         assert_eq!(agy_decision(&res), Some("allow"), "mode=mcp must allow `{ok_mcp}`");
     }

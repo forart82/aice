@@ -131,12 +131,21 @@ fn trim_combined_relations_to_single_side(header: &str) -> Option<(String, usize
     changed.then_some((out, kept_rel_tok))
 }
 
+fn has_bridge_relation_line(header: &str) -> bool {
+    header.lines().any(|l| {
+        (l.starts_with("// uses:") || l.starts_with("// used-by:"))
+            && l.contains('[')
+            && l.contains(']')
+    })
+}
+
 /// Enforces the whole-file enrichment overhead ceiling while ALWAYS preserving `// git:` (Step 32 C1):
-/// - Barrel/entry files (`lib.rs`, `mod.rs`, `index.ts`, etc.) and tiny `< 900 B` files: keep
-///   overhead `<= 40` BPE tokens by shedding `// also-in:` and `// uses:`/`// used-by:`.
-/// - Non-barrel files: keep overhead `<= max(50, native_tok / 20)` by shedding `// also-in:`,
-///   then shrinking combined `// uses: ... | used-by: ...` to 1 concise side (<= 14t), then
-///   shedding relations completely if overhead still exceeds ceiling.
+/// - Barrel/entry files (`lib.rs`, `mod.rs`, `index.ts`, etc.) and tiny `< 900 B` non-bridge files:
+///   keep overhead `<= 40` BPE tokens by shedding `// also-in:` and `// uses:`/`// used-by:`.
+/// - Non-barrel files: keep overhead `<= max(50, native_tok / 20)` (or `<= max(65, native_tok / 20)`
+///   when carrying cross-language framework/data bridges like `[symfony-render]`/`[twig-extends]`)
+///   by shedding `// also-in:`, then shrinking combined `// uses: ... | used-by: ...` to 1 concise
+///   side (<= 14t), then shedding relations completely if overhead still exceeds ceiling.
 pub(crate) fn enforce_whole_file_header_ceiling(
     mut header: String,
     rel_path: &str,
@@ -152,14 +161,18 @@ pub(crate) fn enforce_whole_file_header_ceiling(
     let overhead =
         |hdr: &str| count_cl100k_exact(hdr).saturating_add(body_tok).saturating_sub(native_tok);
 
-    let strict_small = is_barrel_entry_file(rel_path) || raw_src.len() < 900;
+    let is_barrel = is_barrel_entry_file(rel_path);
+    let has_bridge = !is_barrel && has_bridge_relation_line(&header);
+    let strict_small = is_barrel || (raw_src.len() < 900 && !has_bridge);
     let ceiling = if strict_small {
         WHOLE_FILE_MAX_OVERHEAD_TOKENS
+    } else if has_bridge {
+        65usize.max(native_tok / 20)
     } else {
         NON_BARREL_MAX_OVERHEAD_TOKENS.max(native_tok / 20)
     };
     let small_barrel =
-        strict_small && raw_src.len() < SMALL_FILE_ENRICH_BYTES && body_tok >= native_tok;
+        is_barrel && raw_src.len() < SMALL_FILE_ENRICH_BYTES && body_tok >= native_tok;
     if overhead(&header) <= ceiling && !small_barrel {
         return header;
     }

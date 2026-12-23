@@ -1283,23 +1283,26 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
             self.assertEqual(r_pipe.get("decision"), "allow", r_pipe)
             self.assertNotIn("overwrite", r_pipe, r_pipe)
 
-            # 3. Deny closed governed shell-write commands + traversal escape
+            # 3. Deny closed governed shell-write commands + traversal escape (Step 33_01: pure `rm` passes through,
+            #    while `rm > file`, `rm && sed -i`, `cp`, `mv`, `dd`, `truncate`, `install`, and traversal writes deny)
             for bad_cmd in [
                 "cp src/other.rs src/app.rs",
                 "mv src/app.rs src/moved.rs",
-                "rm src/app.rs",
+                "rm src/app.rs > src/out.rs",
+                "rm src/app.rs && sed -i 's/1/2/' src/app.rs",
                 "dd if=/dev/zero of=src/app.rs count=1",
                 "truncate -s 0 src/app.rs",
                 "install -m 644 src/other.rs src/app.rs",
-                "rm -rf target/../src/app.rs",
+                "cp src/other.rs target/../src/app.rs",
             ]:
                 r_bad = eval_hook(bad_cmd)
                 self.assertEqual(r_bad.get("decision"), "deny", f"Expected deny for {bad_cmd!r}: {r_bad}")
 
-            # 4. Allow build-artifact cleanup `rm -rf target/`
-            r_clean = eval_hook("rm -rf target/")
-            self.assertEqual(r_clean.get("decision"), "allow", r_clean)
-            self.assertNotIn("overwrite", r_clean, r_clean)
+            # 4. Allow build-artifact cleanup `rm -rf target/` AND pure file unlink `rm src/app.rs`
+            for ok_rm in ("rm -rf target/", "rm src/app.rs"):
+                r_clean = eval_hook(ok_rm)
+                self.assertEqual(r_clean.get("decision"), "allow", f"Expected allow for {ok_rm!r}: {r_clean}")
+                self.assertNotIn("overwrite", r_clean, r_clean)
 
     @e2e_case(
         case_id="T4-S20-06",

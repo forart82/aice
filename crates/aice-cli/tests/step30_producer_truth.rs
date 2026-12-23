@@ -196,6 +196,14 @@ fn s30_truncated_reads_discovery_and_search_never_book_omitted_bytes_as_savings(
     let tel = TempDir::new("trunc_honest_tel");
     ws.write("aice.config.json", "{\"enabled\":true}\n");
     ws.write("docs/SPEC.md", &large_markdown_doc(85));
+    // Verbatim <=300L >13KB Markdown doc (does NOT auto-outline; exercises pure verbatim truncation + continuation)
+    let mut dense_md = String::from("# Dense Verbatim Specification\n");
+    for i in 2..=180 {
+        dense_md.push_str(&format!(
+            "ROW-{i:03} — Verbatim protocol invariant payload line {i} sized to trigger 8800B cap cleanly.\n"
+        ));
+    }
+    ws.write("docs/DENSE.md", &dense_md);
 
     // Realistic 14KB+ Rust file for explicit-slice truncation
     let mut ledger = String::new();
@@ -206,7 +214,8 @@ fn s30_truncated_reads_discovery_and_search_never_book_omitted_bytes_as_savings(
     }
     ws.write("src/ledger.rs", &ledger);
 
-    // 1a. Truncated full read via CLI (default 8,800 B agent cap) + follow-up continuation & MCP
+    // 1a. Truncated >300L auto-outline read via CLI -> emits `next: docs/SPEC.md:L...-L...:outline`
+    //     + follow-up ranged-outline continuation (compresses tail prose honestly with slice `rn`)
     let cli_md = run_cli(&["read", "docs/SPEC.md"], ws.path(), tel.path(), None);
     assert!(cli_md.status.success());
     let cli_md_out = String::from_utf8_lossy(&cli_md.stdout);
@@ -216,8 +225,30 @@ fn s30_truncated_reads_discovery_and_search_never_book_omitted_bytes_as_savings(
         .find_map(|l| l.split("next: ").nth(1))
         .map(|s| s.trim_end_matches(']').trim().to_string())
         .expect("missing next: cursor on truncated read");
+    assert!(
+        next_target.ends_with(":outline"),
+        "capped auto-outline must emit ranged :outline cursor, got {next_target:?}"
+    );
     let cli_md_part2 = run_cli(&["read", &next_target], ws.path(), tel.path(), None);
-    assert!(cli_md_part2.status.success());
+    assert!(
+        cli_md_part2.status.success(),
+        "ranged outline continuation `{next_target}` failed: {}",
+        String::from_utf8_lossy(&cli_md_part2.stderr)
+    );
+
+    // 1a-ii. Verbatim capped <=300L doc + verbatim slice continuation (zero fake savings across both turns!)
+    let cli_dense = run_cli(&["read", "docs/DENSE.md"], ws.path(), tel.path(), None);
+    assert!(cli_dense.status.success());
+    let cli_dense_out = String::from_utf8_lossy(&cli_dense.stdout);
+    assert!(cli_dense_out.contains("capped at inline limit"), "expected CLI cap on DENSE.md:\n{cli_dense_out}");
+    let dense_next = cli_dense_out
+        .lines()
+        .find_map(|l| l.split("next: ").nth(1))
+        .map(|s| s.trim_end_matches(']').trim().to_string())
+        .expect("missing next: cursor on truncated verbatim read");
+    assert!(!dense_next.ends_with(":outline"), "verbatim capped doc must not emit :outline cursor: {dense_next:?}");
+    let cli_dense_part2 = run_cli(&["read", &dense_next], ws.path(), tel.path(), None);
+    assert!(cli_dense_part2.status.success());
 
     let mcp_md = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"docs/SPEC.md"}}}"#.to_string();
     let mcp_slice = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"src/ledger.rs","lines":"1-240"}}}"#.to_string();
@@ -279,21 +310,39 @@ fn s30_truncated_reads_discovery_and_search_never_book_omitted_bytes_as_savings(
     let (_out, _frames) = run_mcp(&[mcp_sr], search_cap_ws.path(), tel.path());
 
     let gains = read_jsonl(&tel.path().join("gains.jsonl"));
-    assert_eq!(gains.len(), 10, "expected 10 telemetry rows (9 truncated + 1 continuation), got {}", gains.len());
-    // Continuation part 2 (idx=1) is a non-truncated explicit slice; combined part1 + part2 rs <= 0!
-    assert!(
-        i64_field(&gains[0], "rs") + i64_field(&gains[1], "rs") <= 0,
-        "2-turn truncated read + continuation must not net positive fake savings"
+    assert_eq!(
+        gains.len(),
+        12,
+        "expected 12 telemetry rows (10 truncated + 1 ranged-outline cont + 1 verbatim cont), got {}",
+        gains.len()
     );
-    // Tiny --max-tokens 15 find (idx=6) delivers 0 entries -> rn must be 0
-    assert_eq!(i64_field(&gains[6], "rn"), 0, "footer-only find must have rn=0: {:?}", gains[6]);
+    // Ranged-outline continuation (idx=1) compresses only the requested tail slice L358-L427 honestly:
+    // rn MUST reflect the tail slice (strictly < full-file n1) and compress prose to headings (rs > 0).
+    let g1_n1 = i64_field(&gains[1], "n1");
+    let g1_rn = i64_field(&gains[1], "rn");
+    let g1_rs = i64_field(&gains[1], "rs");
+    assert!(
+        g1_rn > 0 && g1_rn < g1_n1 && g1_rs > 0 && !flags_of(&gains[1]).iter().any(|f| f == "truncated"),
+        "ranged-outline continuation must bill honest tail slice rn < n1 with real compression: {:?}",
+        gains[1]
+    );
+    // Verbatim capped doc (idx=2) + verbatim continuation (idx=3): combined part1 + part2 rs <= 0!
+    assert!(
+        i64_field(&gains[2], "rs") + i64_field(&gains[3], "rs") <= 0,
+        "2-turn truncated verbatim read + continuation must not net positive fake savings"
+    );
+    // Tiny --max-tokens 15 find (idx=8) delivers 0 entries -> rn must be 0
+    assert_eq!(i64_field(&gains[8], "rn"), 0, "footer-only find must have rn=0: {:?}", gains[8]);
     for (idx, row) in gains.iter().enumerate() {
+        if idx == 1 {
+            continue;
+        }
         let fl = flags_of(row);
         let n1 = i64_field(row, "n1");
         let rn = i64_field(row, "rn");
         let a1 = i64_field(row, "a1");
         let rs = i64_field(row, "rs");
-        if idx != 1 {
+        if idx != 3 {
             assert!(
                 fl.iter().any(|f| f == "truncated"),
                 "row #{idx} missing 'truncated' flag: fl={fl:?} row={row:?}"

@@ -76,7 +76,7 @@ def parse_semver(ver: str) -> tuple[int, int, int]:
     return (nums[0], nums[1], nums[2])
 
 
-def next_patch_version(versions: list[str], fallback: str = "0.9.65") -> tuple[str, str]:
+def next_patch_version(versions: list[str], fallback: str = "0.9.66") -> tuple[str, str]:
     best = parse_semver(fallback)
     for v in versions:
         cand = parse_semver(v)
@@ -413,7 +413,7 @@ def main() -> int:
         if not target_id or target_item is None or target_raw_error is None:
             raise AssertionError(f"could not find open error problem with matching raw row in {project_root}")
 
-        seen_vers = [str(health.get("version") or "0.9.65")] + [
+        seen_vers = [str(health.get("version") or "0.9.66")] + [
             str(v) for v in target_item.get("versionsSeen", [])
         ]
         fixed_ver, regressed_ver = next_patch_version(seen_vers)

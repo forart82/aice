@@ -157,12 +157,12 @@ fn step29_03_detector_false_positive_precision_guards() {
     // 1) MCP write (splice) ac=15000 -> MUST NOT trigger mcp_output_spill
     // 2) CLI write (create) ac=18000 -> MUST NOT trigger cli_output_spill
     // 3) CLI read ac=9595 (<= 9600) -> MUST NOT trigger cli_output_spill
-    // 4) CLI read ac=9601 (> 9600) -> MUST trigger cli_output_spill
+    // 4) CLI read ac=8801 (> 8800, aligned with Step 32 C3 & Step 33_04) -> MUST trigger cli_output_spill
     let gains = [
         format!(r#"{{"t":{ts},"r":"/home/u/proj","p":"proj","f":"src/w1.rs","o":"splice","s":"mcp","a":"antigravity","nc":15000,"ac":15000,"n1":3500,"a1":3500,"n2":3500,"a2":3500,"w":true,"v":"0.9.61"}}"#),
         format!(r#"{{"t":{},"r":"/home/u/proj","p":"proj","f":"src/w2.rs","o":"create","s":"cli","a":"antigravity","nc":18000,"ac":18000,"n1":4200,"a1":4200,"n2":4200,"a2":4200,"w":true,"v":"0.9.61"}}"#, ts + 1000),
-        format!(r#"{{"t":{},"r":"/home/u/proj","p":"proj","f":"src/ok_cap.rs","o":"read","s":"cli","a":"antigravity","nc":20000,"ac":9595,"n1":5000,"a1":2300,"n2":5000,"a2":2300,"v":"0.9.61"}}"#, ts + 2000),
-        format!(r#"{{"t":{},"r":"/home/u/proj","p":"proj","f":"src/true_spill.rs","o":"read","s":"cli","a":"antigravity","nc":20000,"ac":9601,"n1":5000,"a1":2400,"n2":5000,"a2":2400,"v":"0.9.61"}}"#, ts + 3000),
+        format!(r#"{{"t":{},"r":"/home/u/proj","p":"proj","f":"src/ok_cap.rs","o":"read","s":"cli","a":"antigravity","nc":20000,"ac":8795,"n1":5000,"a1":2300,"n2":5000,"a2":2300,"v":"0.9.61"}}"#, ts + 2000),
+        format!(r#"{{"t":{},"r":"/home/u/proj","p":"proj","f":"src/true_spill.rs","o":"read","s":"cli","a":"antigravity","nc":20000,"ac":8801,"n1":5000,"a1":2400,"n2":5000,"a2":2400,"v":"0.9.61"}}"#, ts + 3000),
     ];
     fs::write(dir.join("gains.jsonl"), format!("{}\n", gains.join("\n"))).unwrap();
     fs::write(dir.join("errors.jsonl"), "").unwrap();
@@ -205,8 +205,8 @@ fn step29_03_detector_false_positive_precision_guards() {
     let list = query_problems(&snap, &ProblemFilter { hide_ephemeral: false, ..Default::default() });
     let cats: Vec<&str> = list.problems.iter().map(|p| p.category.as_str()).collect();
 
-    assert_eq!(cats, vec!["cli_output_spill"], "ONLY the true >9600B CLI read spill must fire; got {cats:?}");
-    assert_eq!(list.problems[0].occurrences, 1, "only ac=9601 should fire, not ac=9595 or writes");
+    assert_eq!(cats, vec!["cli_output_spill"], "ONLY the true >8800B CLI read spill must fire; got {cats:?}");
+    assert_eq!(list.problems[0].occurrences, 1, "only ac=8801 should fire, not ac=8795 or writes");
 
     let _ = fs::remove_dir_all(&dir);
 }

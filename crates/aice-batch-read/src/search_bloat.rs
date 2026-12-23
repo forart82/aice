@@ -175,14 +175,27 @@ pub(crate) fn should_downgrade_rich_to_compact(
     let total_matched_lines: usize = hits.iter().map(|h| h.matched_lines.len()).sum();
 
     // Downgrade ONLY when Rich actually bloats > 2x over the matched `rg` window (preserving
-    // non-bloating Rich snippet matches like Step 32 C3 while catching enrichment/symbol bloat).
+    // non-bloating Rich snippet matches like Step 32 C3 and small cross-language 4Q identifier
+    // frames like Symfony/Twig while catching dense or multi-kilotoken enrichment/symbol bloat).
     let all_non_code = hits.iter().all(|h| is_non_code_search_lang(h.lang));
     let is_ident = is_identifier_query(params.pattern);
     if rich_tok > rg_tok.saturating_mul(2) {
         if all_non_code || !is_ident {
             return rich_tok.saturating_sub(rg_tok) > 60;
         }
-        return rich_tok.saturating_sub(rg_tok) > 180 || total_matched_lines > 20;
+        if total_matched_lines > 20 {
+            return true;
+        }
+        let has_cross_lang_bridge = enriched.iter().any(|e| {
+            e.frame
+                .uses
+                .iter()
+                .chain(e.frame.used_by.iter())
+                .any(|r| r.tag.is_some())
+        });
+        let per_hit_budget = if has_cross_lang_bridge { 100 } else { 70 };
+        let headroom = hits.len().saturating_mul(per_hit_budget).max(180);
+        return rich_tok.saturating_sub(rg_tok) > headroom;
     }
     false
 }
