@@ -153,8 +153,17 @@
     activeOccurrences: [],
     activeTotalOccurrences: 0,
     activeOccOffset: 0,
+    activeOccPageStart: 0,
+    activeOccLimit: DETAIL_PAGE_SIZE,
+    activeOccSort: "newest",
+    activeOccQuery: "",
+    activeOccSearchDebounce: null,
     activeOccLoadingMore: false,
     activeDetailIgnoreFilters: false,
+    activeAffectedFiles: [],
+    activeTotalAffectedFiles: 0,
+    activeShowAllFiles: false,
+    lastCounts: null,
     problemsReqSeq: 0,
     detailReqSeq: 0,
     statsReqSeq: 0,
@@ -166,11 +175,15 @@
 
   const els = {
     tabProblems: $("tab-problems"),
+    tabLogs: $("tab-logs"),
     tabStats: $("tab-stats"),
     tabOpenCount: $("tab-open-count"),
     tabRegressedCount: $("tab-regressed-count"),
+    tabLogsCount: $("tab-logs-count"),
     panelProblems: $("panel-problems"),
+    panelLogs: $("panel-logs"),
     panelStats: $("panel-stats"),
+    problemsGroupingBanner: $("problems-grouping-banner"),
 
     healthPill: $("health-pill"),
     healthLabel: $("health-label"),
@@ -210,6 +223,7 @@
     toggleRegressed: $("toggle-regressed"),
     toggleRepeating: $("toggle-repeating"),
     toggleHideEphemeral: $("toggle-hide-ephemeral"),
+    toggleHideEphemeralLabel: $("toggle-hide-ephemeral-label"),
     resultsSummary: $("results-summary"),
     problemsOccPill: $("problems-occ-pill"),
     btnBulkSolve: $("btn-bulk-solve"),
@@ -222,6 +236,7 @@
     statsFilterVersion: $("stats-filter-version"),
     statsFilterWindow: $("stats-filter-window"),
     statsToggleHideEphemeral: $("stats-toggle-hide-ephemeral"),
+    statsToggleHideEphemeralLabel: $("stats-toggle-hide-ephemeral-label"),
     statsScopeNote: $("stats-scope-note"),
     statsLegacyMixBanner: $("stats-legacy-mix-banner"),
     statsKpiStrip: $("stats-kpi-strip"),
@@ -246,6 +261,7 @@
     statsRoutingMeta: $("stats-routing-meta"),
     statsRoutingBody: $("stats-routing-body"),
     statsRoutingReasons: $("stats-routing-reasons"),
+    statsCategoriesMeta: $("stats-categories-meta"),
     statsCategoriesBody: $("stats-categories-body"),
     statsAnomaliesMeta: $("stats-anomalies-meta"),
     statsAnomaliesBody: $("stats-anomalies-body"),
@@ -262,6 +278,7 @@
     drawerEmptyScopeBanner: $("drawer-empty-scope-banner"),
     btnCopyBrief: $("btn-copy-brief"),
     btnPreviewBrief: $("btn-preview-brief"),
+    btnDrawerViewLogs: $("btn-drawer-view-logs"),
     btnDrawerQuickToggle: $("btn-drawer-quick-toggle"),
     briefPreviewWrap: $("brief-preview-wrap"),
     briefPreviewStatus: $("brief-preview-status"),
@@ -278,10 +295,17 @@
     drawerReplaySection: $("drawer-replay-section"),
     drawerReplayList: $("drawer-replay-list"),
     drawerFilesCount: $("drawer-files-count"),
+    btnDrawerToggleFiles: $("btn-drawer-toggle-files"),
     drawerFilesTbody: $("drawer-files-tbody"),
     drawerOccCount: $("drawer-occ-count"),
+    drawerOccSearch: $("drawer-occ-search"),
+    drawerOccSort: $("drawer-occ-sort"),
+    drawerOccLimit: $("drawer-occ-limit"),
     drawerOccurrencesList: $("drawer-occurrences-list"),
     drawerOccFooter: $("drawer-occ-footer"),
+    btnDrawerOccPrev: $("btn-drawer-occ-prev"),
+    drawerOccPageInfo: $("drawer-occ-page-info"),
+    btnDrawerOccNext: $("btn-drawer-occ-next"),
     btnLoadMoreOcc: $("btn-load-more-occ"),
     drawerOccFooterMeta: $("drawer-occ-footer-meta"),
 
@@ -577,7 +601,8 @@
     }
     const params = new URLSearchParams(raw);
     const f = { ...DEFAULT_FILTERS };
-    if (params.get("tab") === "stats") f.tab = "stats";
+    const tabParam = params.get("tab");
+    if (tabParam === "stats" || tabParam === "logs") f.tab = tabParam;
     if (params.has("project")) f.project = params.get("project") || "";
     const status = params.get("status");
     if (status === "open" || status === "solved" || status === "all") f.status = status;
@@ -605,6 +630,9 @@
     const sort = params.get("sort");
     if (sort === "open_first" || sort === "recurrence" || sort === "wasted" || sort === "recent") f.sort = sort;
     state.filters = f;
+    if (window.AiceMonitorLogs) {
+      window.AiceMonitorLogs.readFromUrl(params);
+    }
   }
 
   function syncUrlFromFilters() {
@@ -625,6 +653,9 @@
     if (f.q) p.set("q", f.q);
     if (!f.hide_ephemeral) p.set("hide_ephemeral", "0");
     if (f.sort !== DEFAULT_FILTERS.sort) p.set("sort", f.sort);
+    if (window.AiceMonitorLogs) {
+      window.AiceMonitorLogs.writeToUrl(p, f.tab === "logs");
+    }
     const qs = p.toString();
     const nextUrl = `${window.location.pathname}${qs ? "?" + qs : ""}`;
     window.history.replaceState(null, "", nextUrl);
@@ -704,13 +735,21 @@
 
     els.btnResetFilters.classList.toggle("is-hidden", !hasNonDefaultProblemFilters());
 
+    const isProblems = f.tab === "problems";
+    const isLogs = f.tab === "logs";
     const isStats = f.tab === "stats";
-    els.tabProblems.classList.toggle("is-active", !isStats);
-    els.tabProblems.setAttribute("aria-selected", String(!isStats));
+    els.tabProblems.classList.toggle("is-active", isProblems);
+    els.tabProblems.setAttribute("aria-selected", String(isProblems));
+    if (els.tabLogs) {
+      els.tabLogs.classList.toggle("is-active", isLogs);
+      els.tabLogs.setAttribute("aria-selected", String(isLogs));
+    }
     els.tabStats.classList.toggle("is-active", isStats);
     els.tabStats.setAttribute("aria-selected", String(isStats));
-    els.panelProblems.classList.toggle("is-hidden", isStats);
+    els.panelProblems.classList.toggle("is-hidden", !isProblems);
+    if (els.panelLogs) els.panelLogs.classList.toggle("is-hidden", !isLogs);
     els.panelStats.classList.toggle("is-hidden", !isStats);
+    if (window.AiceMonitorLogs) window.AiceMonitorLogs.applyControls();
   }
 
   /* ---------------- Fetch helpers ---------------- */
@@ -771,7 +810,73 @@
 
   /* ---------------- History Coverage & System Health Banners ---------------- */
 
-  function renderHistoryCoverage(cov, targetEl) {
+  function openLogsView(opts = {}) {
+    state.filters.tab = "logs";
+    syncUrlFromFilters();
+    applyFiltersToControls();
+    if (window.AiceMonitorLogs) {
+      window.AiceMonitorLogs.openWith(opts);
+    }
+  }
+
+  function updateEphemeralToggleLabel(labelEl, eph) {
+    if (!labelEl) return;
+    const total = asNumber(eph && eph.total, 0);
+    const projs = asNumber(eph && eph.projects, 0);
+    if (state.filters.hide_ephemeral && total > 0) {
+      const projPart = projs > 0 ? ` · ${fmtInt(projs)} temp projects` : "";
+      labelEl.textContent = `Hide temp/ephemeral (${fmtInt(total)} excluded${projPart})`;
+    } else if (!state.filters.hide_ephemeral) {
+      labelEl.textContent = "Hide temp/ephemeral (showing 100% incl. ephemeral)";
+    } else {
+      labelEl.textContent = "Hide temp/ephemeral";
+    }
+  }
+
+  function renderGroupingBanner(counts, cov) {
+    if (!els.problemsGroupingBanner) return;
+    const open = asNumber(counts && counts.open, 0);
+    const solved = asNumber(counts && counts.solved, 0);
+    const totalClusters = open + solved;
+    const errClusters = asNumber(counts && counts.errors, 0);
+    const silClusters = asNumber(counts && counts.silentPatterns, 0);
+    const manClusters = asNumber(counts && counts.manual, 0);
+    const errOccs = asNumber(counts && counts.errorOccurrences, 0);
+    const silOccs = asNumber(counts && counts.silentOccurrences, 0);
+    const manOccs = asNumber(counts && counts.manualOccurrences, 0);
+    const benign = asNumber(counts && counts.benignErrors, asNumber(cov && cov.benignErrorsExcluded, 0));
+    const rawErrors = asNumber(cov && (cov.totalErrorRows ?? cov.total_error_rows), errOccs + benign);
+
+    clear(els.problemsGroupingBanner);
+    const textWrap = el("div", "grouping-banner-text");
+    textWrap.appendChild(el("strong", "", `Grouped view: ${fmtInt(totalClusters)} patterns`));
+    const parts = [
+      `${fmtInt(errOccs)} error hits (${fmtInt(errClusters)} clusters)`,
+      `${fmtInt(silOccs)} silent hits (${fmtInt(silClusters)} clusters)`,
+    ];
+    if (manClusters > 0 || manOccs > 0) {
+      parts.push(`${fmtInt(manOccs)} manual hits (${fmtInt(manClusters)} clusters)`);
+    }
+    const benignNote = benign > 0 ? ` · +${fmtInt(benign)} benign probes disclosed in Complete Log` : "";
+    textWrap.appendChild(el("span", "", ` = ${parts.join(" + ")}${benignNote}`));
+    els.problemsGroupingBanner.appendChild(textWrap);
+
+    const actions = el("div", "grouping-banner-actions");
+    const errBtn = el("button", "btn btn-secondary btn-sm", `Inspect ${fmtInt(rawErrors)} raw errors →`);
+    errBtn.type = "button";
+    errBtn.addEventListener("click", () => openLogsView({ stream: "errors", clearFingerprint: true }));
+    actions.appendChild(errBtn);
+
+    const allBtn = el("button", "btn btn-secondary btn-sm", "Open Complete Log →");
+    allBtn.type = "button";
+    allBtn.addEventListener("click", () => openLogsView({ stream: "all", clearFingerprint: true }));
+    actions.appendChild(allBtn);
+
+    els.problemsGroupingBanner.appendChild(actions);
+    els.problemsGroupingBanner.classList.remove("is-hidden");
+  }
+
+  function renderHistoryCoverage(cov, targetEl, countsOverride, ephExcluded) {
     if (!targetEl) return;
     if (!cov || typeof cov !== "object") {
       targetEl.classList.add("is-hidden");
@@ -781,17 +886,37 @@
     const firstMs = parseTimestampMs(cov.firstSeenMs ?? cov.first_seen_ms);
     const lastMs = parseTimestampMs(cov.lastSeenMs ?? cov.last_seen_ms);
     const errors = asNumber(cov.totalErrorRows ?? cov.total_error_rows, 0);
+    const benign = asNumber(cov.benignErrorsExcluded ?? cov.benign_errors_excluded, 0);
     const ops = asNumber(cov.totalGainRows ?? cov.total_gain_rows, 0);
     const routingRows = asNumber(cov.totalRoutingRows ?? cov.total_routing_rows, 0);
-    const realSessions = asNumber(cov.realTranscriptsScanned ?? cov.real_transcripts_scanned, 0);
-    const totalRealFound = Math.max(
-      realSessions,
-      asNumber(cov.totalRealTranscriptsFound ?? cov.total_real_transcripts_found, realSessions)
+    const indexed = asNumber(
+      cov.transcriptsIndexed ?? cov.realTranscriptsScanned ?? cov.real_transcripts_scanned,
+      0
     );
+    const totalRealFound = Math.max(
+      indexed,
+      asNumber(
+        cov.transcriptsTotalReal ?? cov.totalRealTranscriptsFound ?? cov.total_real_transcripts_found,
+        indexed
+      )
+    );
+    const pending = asNumber(cov.transcriptsPending, Math.max(0, totalRealFound - indexed));
+    const backfillComplete = cov.backfillComplete === true || (pending === 0 && indexed >= totalRealFound);
     const ephSkipped = asNumber(cov.ephemeralTranscriptsSkipped ?? cov.ephemeral_transcripts_skipped, 0);
     const dbEntries = asNumber(cov.dbWorkspaceEntriesLoaded ?? cov.db_workspace_entries_loaded, 0);
     const oldestTrMs = parseTimestampMs(cov.oldestScannedTranscriptMs ?? cov.oldest_scanned_transcript_ms);
-    const isCapped = totalRealFound > realSessions;
+
+    const cRef = countsOverride || state.lastCounts;
+    const probHits = cRef ? asNumber(cRef.totalOccurrences, 0) : 0;
+    const clusterCount = cRef ? asNumber(cRef.open, 0) + asNumber(cRef.solved, 0) : 0;
+
+    if (window.AiceMonitorLogs) {
+      const ephDrop = state.filters.hide_ephemeral && ephExcluded
+        ? asNumber(ephExcluded.errors, 0) + asNumber(ephExcluded.gains, 0) + asNumber(ephExcluded.routing, 0)
+        : 0;
+      const silMan = cRef ? asNumber(cRef.silentOccurrences, 0) + asNumber(cRef.manualOccurrences, 0) : 0;
+      window.AiceMonitorLogs.updateTabBadge(Math.max(0, errors + ops + routingRows - ephDrop) + silMan);
+    }
 
     clear(targetEl);
     targetEl.appendChild(el("span", "history-banner-label", "History:"));
@@ -800,27 +925,57 @@
       : "No ledger events recorded";
     targetEl.appendChild(el("span", "history-banner-span", dateRange));
     targetEl.appendChild(el("span", "history-banner-sep", "·"));
-    targetEl.appendChild(el("span", "history-banner-stat", `${fmtInt(errors)} errors`));
+
+    const makeJump = (stream, label, title) => {
+      const btn = el("button", "history-link", label);
+      btn.type = "button";
+      btn.dataset.covJump = stream;
+      btn.title = title;
+      btn.addEventListener("click", () => openLogsView({ stream, clearFingerprint: true }));
+      return btn;
+    };
+
+    const errTitle = benign > 0
+      ? `Open Complete Log → Raw Errors (${fmtInt(errors)} raw rows incl. ${fmtInt(benign)} benign probes)`
+      : `Open Complete Log → Raw Errors (${fmtInt(errors)} raw rows)`;
+    targetEl.appendChild(makeJump("errors", `${fmtInt(errors)} raw errors ↗`, errTitle));
     targetEl.appendChild(el("span", "history-banner-sep", "·"));
-    targetEl.appendChild(el("span", "history-banner-stat", `${fmtInt(ops)} ops`));
+
+    if (probHits > 0) {
+      targetEl.appendChild(
+        makeJump(
+          "problems",
+          `${fmtInt(probHits)} problem hits (${fmtInt(clusterCount)} patterns) ↗`,
+          "Open Complete Log → All Problem Hits (errors + silent + manual)"
+        )
+      );
+      targetEl.appendChild(el("span", "history-banner-sep", "·"));
+    }
+
+    targetEl.appendChild(makeJump("gains", `${fmtInt(ops)} ops ↗`, "Open Complete Log → Operations / Gains"));
     targetEl.appendChild(el("span", "history-banner-sep", "·"));
+    targetEl.appendChild(makeJump("routing", `${fmtInt(routingRows)} routing ↗`, "Open Complete Log → Hook Routing"));
+    targetEl.appendChild(el("span", "history-banner-sep", "·"));
+
     const trHorizon = oldestTrMs > 0 ? ` since ${fmtDateUtc(oldestTrMs)}` : "";
     targetEl.appendChild(
       el(
         "span",
         "history-banner-stat",
-        `Transcripts: ${fmtInt(realSessions)} / ${fmtInt(totalRealFound)} real sessions${trHorizon} (${fmtInt(ephSkipped)} ephemeral excluded)`
+        `Transcripts: ${fmtInt(indexed)} / ${fmtInt(totalRealFound)} real sessions${trHorizon} (${fmtInt(ephSkipped)} ephemeral excluded)`
       )
     );
-    if (isCapped) {
+    if (pending > 0) {
       targetEl.appendChild(
-        el("span", "history-banner-chip is-capped", `scan cap: newest ${fmtInt(realSessions)} of ${fmtInt(totalRealFound)}`)
+        el("span", "history-banner-chip is-capped", `indexing ${fmtInt(pending)} remaining…`)
       );
+    } else if (totalRealFound > 0 && backfillComplete) {
+      targetEl.appendChild(el("span", "history-banner-chip is-indexed", "100% indexed"));
     }
     if (dbEntries > 0) {
       targetEl.appendChild(el("span", "history-banner-chip", `DB: ${fmtInt(dbEntries)} workspaces`));
     }
-    targetEl.title = `Global archive coverage (independent of active view filter) · Ledger: ${fmtDateUtc(firstMs)} → ${fmtDateUtc(lastMs)} · Scanned ${fmtInt(realSessions)} of ${fmtInt(totalRealFound)} real sessions${trHorizon} · Routing rows: ${fmtInt(routingRows)} · DB workspaces: ${fmtInt(dbEntries)}`;
+    targetEl.title = `Global archive coverage · Ledger: ${fmtDateUtc(firstMs)} → ${fmtDateUtc(lastMs)} · Transcripts: ${fmtInt(indexed)}/${fmtInt(totalRealFound)} real sessions · Routing rows: ${fmtInt(routingRows)} · DB workspaces: ${fmtInt(dbEntries)}`;
     targetEl.classList.remove("is-hidden");
   }
 
@@ -991,8 +1146,12 @@
       if (seq !== state.problemsReqSeq) return;
       showGlobalError("");
       state.lastProblemsData = data;
+      state.lastCounts = data.counts || {};
       state.problemsDirty = false;
-      renderHistoryCoverage(data.historyCoverage || data.history_coverage, els.historyCoverageBanner);
+      const cov = data.historyCoverage || data.history_coverage;
+      renderHistoryCoverage(cov, els.historyCoverageBanner, data.counts || {}, data.ephemeralExcluded);
+      renderGroupingBanner(data.counts || {}, cov);
+      updateEphemeralToggleLabel(els.toggleHideEphemeralLabel, data.ephemeralExcluded);
       if (data.systemHealth !== undefined || data.system_health !== undefined) {
         renderSystemHealth(data.systemHealth ?? data.system_health);
       }
@@ -1038,8 +1197,12 @@
 
     updateTopbarBadges(counts);
 
+    const errHits = asNumber(counts.errorOccurrences, 0);
+    const silHits = asNumber(counts.silentOccurrences, 0);
     els.kpiOpenValue.textContent = fmtInt(open);
-    els.kpiOpenSub.textContent = `${fmtInt(errors)} err · ${fmtInt(silent)} silent · ${fmtInt(manual)} manual`;
+    els.kpiOpenSub.textContent = errHits > 0 || silHits > 0
+      ? `${fmtInt(errors)} err (${fmtInt(errHits)} hits) · ${fmtInt(silent)} silent (${fmtInt(silHits)} hits) · ${fmtInt(manual)} manual`
+      : `${fmtInt(errors)} err · ${fmtInt(silent)} silent · ${fmtInt(manual)} manual`;
     els.kpiRegressedValue.textContent = fmtInt(regressed);
     els.kpiRepeatingValue.textContent = fmtInt(repeating);
     els.kpiSolvedValue.textContent = fmtInt(solved);
@@ -1080,6 +1243,7 @@
     });
     populateSelectPreserve(els.filterProject, projOptions, "All project folders");
     populateSelectPreserve(els.statsFilterProject, projOptions, "All project folders");
+    if (window.AiceMonitorLogs) window.AiceMonitorLogs.syncProjects(projOptions);
     els.filterProject.value = state.filters.project;
     els.statsFilterProject.value = state.filters.project;
     els.btnInspectProject.disabled = !state.filters.project;
@@ -1162,6 +1326,7 @@
     }
     populateSelectPreserve(els.filterVersion, items, "All versions");
     populateSelectPreserve(els.statsFilterVersion, items, "All versions");
+    if (window.AiceMonitorLogs) window.AiceMonitorLogs.syncVersions(items);
     els.filterVersion.value = state.filters.version;
     els.statsFilterVersion.value = state.filters.version;
   }
@@ -1356,7 +1521,12 @@
       metaLine.appendChild(el("span", "", p.surfaces.join(", ")));
     }
     if (Array.isArray(p.operations) && p.operations.length) {
-      metaLine.appendChild(el("span", "", p.operations.slice(0, 3).join(", ")));
+      const opText = p.operations.length > 3
+        ? `${p.operations.slice(0, 3).join(", ")} +${p.operations.length - 3} more`
+        : p.operations.join(", ");
+      const opSpan = el("span", "", opText);
+      if (p.operations.length > 3) opSpan.title = `All operations: ${p.operations.join(", ")}`;
+      metaLine.appendChild(opSpan);
     }
     if (solved && p.fixedInVersion) {
       metaLine.appendChild(el("span", "", `fixed v${p.fixedInVersion}`));
@@ -1401,7 +1571,7 @@
     if (projects.length === 0) {
       projCol.appendChild(el("span", "muted-text", "—"));
     } else {
-      projects.slice(0, 3).forEach((root, idx) => {
+      const appendProjectChip = (root, idx) => {
         const pairedLabel = hasLockstepNames ? projNames[idx] : "";
         const chip = el("button", "project-chip", projectShortName(root, pairedLabel));
         chip.type = "button";
@@ -1411,18 +1581,42 @@
           ev.stopPropagation();
           state.filters.project = root;
           state.statsLoaded = false;
+          if (window.AiceMonitorLogs) window.AiceMonitorLogs.markDirty();
           loadProblems();
         });
         projCol.appendChild(chip);
-      });
+      };
+      projects.slice(0, 3).forEach(appendProjectChip);
       if (projects.length > 3) {
-        projCol.appendChild(el("span", "muted-text", `+${projects.length - 3}`));
+        const moreBtn = el("button", "project-chip project-chip-more", `+${projects.length - 3}`);
+        moreBtn.type = "button";
+        moreBtn.title = `Show all ${projects.length} projects`;
+        moreBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          moreBtn.remove();
+          projects.slice(3).forEach((root, remIdx) => appendProjectChip(root, remIdx + 3));
+        });
+        projCol.appendChild(moreBtn);
       }
     }
     row.appendChild(projCol);
 
-    // Action col (1-click Solve / Reopen)
+    // Action col (1-click View Logs + Solve / Reopen)
     const actionCol = el("div", "action-col");
+    const viewLogsBtn = el("button", "btn btn-sm btn-ghost btn-view-logs", `View ${fmtInt(occ)} logs →`);
+    viewLogsBtn.type = "button";
+    viewLogsBtn.title = `Open all ${fmtInt(occ)} raw log events for this pattern in Complete Log`;
+    viewLogsBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openLogsView({
+        stream: "all",
+        fingerprint: p.fingerprint || "",
+        problemId: p.id || "",
+        problemLabel: p.title || p.category || p.id || "",
+      });
+    });
+    actionCol.appendChild(viewLogsBtn);
+
     const toggleBtn = el(
       "button",
       `btn btn-sm ${solved ? "btn-reopen" : "btn-solve"}`,
@@ -1515,8 +1709,15 @@
 
   function buildDetailQueryParams(offset, ignoreFilters) {
     const p = buildActiveScopeParams(ignoreFilters);
+    const lim = Math.max(1, Math.min(500, asNumber(state.activeOccLimit, DETAIL_PAGE_SIZE)));
+    p.set("occ_offset", String(offset));
+    p.set("occ_limit", String(lim));
     p.set("offset", String(offset));
-    p.set("limit", String(DETAIL_PAGE_SIZE));
+    p.set("limit", String(lim));
+    p.set("occ_sort", state.activeOccSort || "newest");
+    if (state.activeOccQuery && state.activeOccQuery.trim()) {
+      p.set("occ_q", state.activeOccQuery.trim());
+    }
     return p.toString();
   }
 
@@ -1528,8 +1729,18 @@
     state.activeOccurrences = [];
     state.activeTotalOccurrences = 0;
     state.activeOccOffset = 0;
+    state.activeOccPageStart = 0;
+    state.activeOccLimit = DETAIL_PAGE_SIZE;
+    state.activeOccSort = "newest";
+    state.activeOccQuery = "";
+    state.activeAffectedFiles = [];
+    state.activeTotalAffectedFiles = 0;
+    state.activeShowAllFiles = false;
     state.activeOccLoadingMore = false;
     state.activeDetailIgnoreFilters = Boolean(options.ignoreFilters);
+    if (els.drawerOccSearch) els.drawerOccSearch.value = "";
+    if (els.drawerOccSort) els.drawerOccSort.value = "newest";
+    if (els.drawerOccLimit) els.drawerOccLimit.value = String(DETAIL_PAGE_SIZE);
 
     els.drawer.classList.remove("is-hidden");
     els.drawerBackdrop.classList.remove("is-hidden");
@@ -1593,6 +1804,10 @@
 
     els.btnDrawerQuickToggle.textContent = solved ? "Reopen Problem" : "Mark Solved";
     els.btnDrawerQuickToggle.className = `btn btn-sm ${solved ? "btn-reopen" : "btn-solve"}`;
+    if (els.btnDrawerViewLogs) {
+      const occBtnCount = asNumber(detail.totalOccurrences ?? s.occurrences, 0);
+      els.btnDrawerViewLogs.textContent = `View all ${fmtInt(occBtnCount)} logs →`;
+    }
 
     // Empty-scope guard: never show a silent empty 0 drawer when active filters hid all occurrences
     const totalOcc = asNumber(detail.totalOccurrences ?? s.occurrences, 0);
@@ -1644,13 +1859,13 @@
     els.triageCommit.value = s.fixedCommit || "";
     els.triageNote.value = s.resolutionNote || "";
 
-    // Mini Turn Replay (from occurrences that carry turnReplay steps)
+    // Mini Turn Replay (ALL occurrences with turnReplay on loaded page — zero 5-item cap!)
     const occs = Array.isArray(detail.recentOccurrences) ? detail.recentOccurrences : [];
     const replayOccs = occs.filter((o) => Array.isArray(o.turnReplay) && o.turnReplay.length > 0);
     clear(els.drawerReplayList);
     if (replayOccs.length > 0) {
       els.drawerReplaySection.classList.remove("is-hidden");
-      replayOccs.slice(0, 5).forEach((occ) => {
+      replayOccs.forEach((occ) => {
         const group = el("div", "replay-group");
         const head = `${fmtTimeExact(occ.timestampMs)} · ${projectShortName(occ.projectRoot, occ.projectName)} · ${occ.filePath || ""}`;
         group.appendChild(el("div", "replay-group-head", head));
@@ -1678,37 +1893,64 @@
       els.drawerReplaySection.classList.add("is-hidden");
     }
 
-    // Affected files
+    // Affected files (100% uncapped from backend + expandable toggle when > 25)
     const files = Array.isArray(detail.affectedFiles) ? detail.affectedFiles : [];
-    els.drawerFilesCount.textContent = `${fmtInt(files.length)} files`;
-    clear(els.drawerFilesTbody);
-    if (files.length === 0) {
-      const tr = document.createElement("tr");
-      const td = el("td", "muted-text", "No file paths recorded.");
-      td.colSpan = 2;
-      tr.appendChild(td);
-      els.drawerFilesTbody.appendChild(tr);
-    } else {
-      files.forEach((f) => {
-        const tr = document.createElement("tr");
-        tr.appendChild(el("td", "mono", f.file || "—"));
-        tr.appendChild(el("td", "num", fmtInt(f.count)));
-        els.drawerFilesTbody.appendChild(tr);
-      });
-    }
+    state.activeAffectedFiles = files;
+    state.activeTotalAffectedFiles = Math.max(files.length, asNumber(detail.totalAffectedFiles, files.length));
+    renderDrawerAffectedFiles();
 
-    // Occurrences (with incremental Load More pagination beyond 50)
+    // Occurrences (searchable, sortable, paginated + incremental Load More)
+    state.activeOccPageStart = asNumber(detail.offset, 0);
     state.activeOccurrences = [...occs];
     state.activeTotalOccurrences = asNumber(detail.totalOccurrences, occs.length);
-    state.activeOccOffset = occs.length;
+    state.activeOccOffset = state.activeOccPageStart + occs.length;
     clear(els.drawerOccurrencesList);
     if (occs.length === 0) {
-      els.drawerOccurrencesList.appendChild(el("div", "muted-text", "No raw occurrences recorded."));
+      els.drawerOccurrencesList.appendChild(
+        el("div", "muted-text", state.activeOccQuery ? "No occurrences match your search." : "No raw occurrences recorded.")
+      );
     } else {
       appendOccurrenceCards(occs, 0);
     }
     const explicitHasMore = typeof detail.hasMore === "boolean" ? detail.hasMore : undefined;
     updateOccurrencesFooter(explicitHasMore);
+  }
+
+  function renderDrawerAffectedFiles() {
+    const files = state.activeAffectedFiles || [];
+    const totalFiles = Math.max(files.length, state.activeTotalAffectedFiles);
+    const INITIAL_FILES = 25;
+    const shownFiles = (state.activeShowAllFiles || files.length <= INITIAL_FILES)
+      ? files
+      : files.slice(0, INITIAL_FILES);
+    els.drawerFilesCount.textContent = files.length > INITIAL_FILES && !state.activeShowAllFiles
+      ? `${fmtInt(shownFiles.length)} shown of ${fmtInt(totalFiles)} files`
+      : `${fmtInt(totalFiles)} files`;
+    if (els.btnDrawerToggleFiles) {
+      if (files.length > INITIAL_FILES) {
+        els.btnDrawerToggleFiles.classList.remove("is-hidden");
+        els.btnDrawerToggleFiles.textContent = state.activeShowAllFiles
+          ? `Collapse to top ${INITIAL_FILES}`
+          : `Show all ${fmtInt(totalFiles)} files`;
+      } else {
+        els.btnDrawerToggleFiles.classList.add("is-hidden");
+      }
+    }
+    clear(els.drawerFilesTbody);
+    if (shownFiles.length === 0) {
+      const tr = document.createElement("tr");
+      const td = el("td", "muted-text", "No file paths recorded.");
+      td.colSpan = 2;
+      tr.appendChild(td);
+      els.drawerFilesTbody.appendChild(tr);
+      return;
+    }
+    shownFiles.forEach((f) => {
+      const tr = document.createElement("tr");
+      tr.appendChild(el("td", "mono", f.file || "—"));
+      tr.appendChild(el("td", "num", fmtInt(f.count)));
+      els.drawerFilesTbody.appendChild(tr);
+    });
   }
 
   function appendOccurrenceCards(occs, startIdx) {
@@ -1733,6 +1975,7 @@
           closeDrawer();
           state.filters.project = o.projectRoot;
           state.statsLoaded = false;
+          if (window.AiceMonitorLogs) window.AiceMonitorLogs.markDirty();
           loadProblems();
         });
         tags.appendChild(pChip);
@@ -1742,15 +1985,38 @@
       if (o.surface) tags.appendChild(el("span", "occ-tag", `surface:${o.surface}`));
       if (o.agent) tags.appendChild(el("span", "occ-tag", `agent:${o.agent}`));
       if (o.aiceVersion) tags.appendChild(el("span", "occ-tag", `v${o.aiceVersion}`));
+      if (o.legacyTruncated) {
+        const lTag = el("span", "log-flag-badge is-legacy", "Legacy 1,000-char write cap");
+        lTag.title = "Historical pre-v0.9.64 error logger clipped this row at 1,000 characters at write time";
+        tags.appendChild(lTag);
+      }
       card.appendChild(tags);
 
       if (o.message) {
         const details = document.createElement("details");
         details.className = "occ-details";
         if (idx === 0) details.open = true;
-        details.appendChild(el("summary", "", "Raw message / payload"));
+        details.appendChild(el("summary", "", `Raw message / payload (${fmtInt(o.message.length)} chars)`));
         details.appendChild(el("pre", "code-block", o.message));
         card.appendChild(details);
+      }
+      if (Array.isArray(o.turnReplay) && o.turnReplay.length > 0) {
+        const rDet = document.createElement("details");
+        rDet.className = "occ-details";
+        rDet.appendChild(el("summary", "", `Turn replay (${fmtInt(o.turnReplay.length)} steps)`));
+        const rWrap = el("div", "replay-steps");
+        o.turnReplay.forEach((step) => {
+          const rCard = el("div", "replay-step");
+          const sh = el("div", "replay-step-head");
+          sh.appendChild(el("span", "replay-turn-num", `Turn ${step.turn ?? "?"}`));
+          if (step.role) sh.appendChild(el("span", "category-tag", step.role));
+          if (step.tool) sh.appendChild(el("span", "occ-tag", step.tool));
+          rCard.appendChild(sh);
+          if (step.summary) rCard.appendChild(el("div", "replay-summary", step.summary));
+          rWrap.appendChild(rCard);
+        });
+        rDet.appendChild(rWrap);
+        card.appendChild(rDet);
       }
       frag.appendChild(card);
     });
@@ -1758,19 +2024,65 @@
   }
 
   function updateOccurrencesFooter(explicitHasMore) {
+    const start = state.activeOccPageStart;
     const shown = state.activeOccurrences.length;
-    const total = Math.max(shown, state.activeTotalOccurrences);
-    els.drawerOccCount.textContent = `${fmtInt(shown)} shown of ${fmtInt(total)}`;
-    const remaining = Math.max(0, total - shown);
+    const end = start + shown;
+    const total = Math.max(end, state.activeTotalOccurrences);
+    const rangeStr = total === 0
+      ? "0 of 0"
+      : `${fmtInt(start + 1)}–${fmtInt(end)} of ${fmtInt(total)}`;
+    els.drawerOccCount.textContent = `Showing ${rangeStr}`;
+    if (els.drawerOccPageInfo) els.drawerOccPageInfo.textContent = `Showing ${rangeStr}`;
+
+    const remaining = Math.max(0, total - end);
     const hasMore = explicitHasMore !== undefined ? (explicitHasMore && remaining > 0) : remaining > 0;
+    const hasPrev = start > 0;
+
+    if (els.btnDrawerOccPrev) els.btnDrawerOccPrev.disabled = !hasPrev;
+    if (els.btnDrawerOccNext) els.btnDrawerOccNext.disabled = !hasMore;
+
     if (hasMore) {
-      const nextBatch = Math.min(DETAIL_PAGE_SIZE, remaining);
+      const nextBatch = Math.min(state.activeOccLimit, remaining);
       els.btnLoadMoreOcc.disabled = false;
+      els.btnLoadMoreOcc.classList.remove("is-hidden");
       els.btnLoadMoreOcc.textContent = `Load more (+${fmtInt(nextBatch)})`;
       els.drawerOccFooterMeta.textContent = `${fmtInt(remaining)} more in history`;
-      els.drawerOccFooter.classList.remove("is-hidden");
     } else {
-      els.drawerOccFooter.classList.add("is-hidden");
+      els.btnLoadMoreOcc.classList.add("is-hidden");
+      els.drawerOccFooterMeta.textContent = total > 0 ? "All matching occurrences visible" : "";
+    }
+    els.drawerOccFooter.classList.toggle("is-hidden", !hasMore && !hasPrev);
+  }
+
+  async function reloadDrawerOccurrencesPage(newOffset) {
+    if (!state.activeProblemId || state.activeOccLoadingMore) return;
+    const problemId = state.activeProblemId;
+    const seq = ++state.detailReqSeq;
+    const targetOffset = Math.max(0, newOffset);
+    state.activeOccLoadingMore = true;
+    try {
+      const qs = buildDetailQueryParams(targetOffset, state.activeDetailIgnoreFilters);
+      const data = await apiFetchJson(`/api/problems/${encodeURIComponent(problemId)}?${qs}`);
+      if (seq !== state.detailReqSeq || state.activeProblemId !== problemId) return;
+      const occs = Array.isArray(data.recentOccurrences) ? data.recentOccurrences : [];
+      state.activeOccPageStart = targetOffset;
+      state.activeOccurrences = [...occs];
+      state.activeTotalOccurrences = asNumber(data.totalOccurrences, occs.length);
+      state.activeOccOffset = targetOffset + occs.length;
+      clear(els.drawerOccurrencesList);
+      if (occs.length === 0) {
+        els.drawerOccurrencesList.appendChild(
+          el("div", "muted-text", state.activeOccQuery ? "No occurrences match your search." : "No occurrences on this page.")
+        );
+      } else {
+        appendOccurrenceCards(occs, 0);
+      }
+      const explicitHasMore = typeof data.hasMore === "boolean" ? data.hasMore : undefined;
+      updateOccurrencesFooter(explicitHasMore);
+    } catch (err) {
+      toast(`Failed to load occurrences: ${err.message || err}`, "error");
+    } finally {
+      state.activeOccLoadingMore = false;
     }
   }
 
@@ -1941,6 +2253,17 @@
 
     els.projectModalTitle.textContent = projectShortName(root, ov.projectName || ov.name);
 
+    const modalActions = el("div", "project-modal-actions");
+    const viewProjLogsBtn = el("button", "btn btn-secondary btn-sm", "View all raw logs for this project →");
+    viewProjLogsBtn.type = "button";
+    viewProjLogsBtn.addEventListener("click", () => {
+      closeProjectModal();
+      state.filters.project = root;
+      openLogsView({ stream: "all", clearFingerprint: true });
+    });
+    modalActions.appendChild(viewProjLogsBtn);
+    els.projectModalBody.appendChild(modalActions);
+
     const ovGrid = el("div", "kv-grid");
     ovGrid.appendChild(makeKvItem("Open Problems", fmtInt(ov.openProblems)));
     ovGrid.appendChild(makeKvItem("Regressed", fmtInt(ov.regressedProblems)));
@@ -1970,14 +2293,14 @@
     );
     els.projectModalBody.appendChild(ovGrid);
 
-    // Top causes
+    // All recurring causes (zero hidden cap!)
     const causeSec = el("section", "drawer-section");
-    causeSec.appendChild(el("h3", "", "Top Recurring Causes"));
+    causeSec.appendChild(el("h3", "", `All Recurring Causes (${fmtInt(topCauses.length)})`));
     const causeList = el("div", "mini-list");
     if (topCauses.length === 0) {
       causeList.appendChild(el("div", "muted-text", "No recurring causes recorded for this project."));
     } else {
-      topCauses.slice(0, 8).forEach((c) => {
+      topCauses.forEach((c) => {
         const label = c.category || c.cause || c.title || "unknown";
         const count = c.count ?? c.occurrences ?? 0;
         const row = el("div", "mini-row");
@@ -1989,14 +2312,14 @@
     causeSec.appendChild(causeList);
     els.projectModalBody.appendChild(causeSec);
 
-    // Problems
+    // All problems (zero hidden cap!)
     const probSec = el("section", "drawer-section");
-    probSec.appendChild(el("h3", "", `Problems (${fmtInt(problems.length)})`));
+    probSec.appendChild(el("h3", "", `All Problems (${fmtInt(problems.length)})`));
     const probList = el("div", "mini-list");
     if (problems.length === 0) {
       probList.appendChild(el("div", "muted-text", "No problems recorded for this project."));
     } else {
-      problems.slice(0, 20).forEach((p) => {
+      problems.forEach((p) => {
         const row = el("div", "mini-row is-clickable");
         const left = el("div", "title-line");
         left.appendChild(makeBadgeStatus(p));
@@ -2573,8 +2896,10 @@
     const anomalies = Array.isArray(data.anomalies) ? data.anomalies : [];
     const projects = Array.isArray(data.projects) ? data.projects : [];
 
+    state.lastCounts = pCounts;
     updateTopbarBadges(pCounts);
-    renderHistoryCoverage(data.historyCoverage || data.history_coverage, els.statsHistoryBanner);
+    renderHistoryCoverage(data.historyCoverage || data.history_coverage, els.statsHistoryBanner, pCounts, data.ephemeralExcluded);
+    updateEphemeralToggleLabel(els.statsToggleHideEphemeralLabel, data.ephemeralExcluded);
     renderLegacyMixBanner(data);
     if (data.systemHealth !== undefined || data.system_health !== undefined) {
       renderSystemHealth(data.systemHealth ?? data.system_health);
@@ -2709,13 +3034,17 @@
     renderByCommandTable(gain.byCommand, totalOps);
     renderRoutingCard(routing);
 
-    // Categories
+    // All Categories (zero hidden 10-item cap!)
+    const totalCats = Math.max(topCats.length, asNumber(data.totalCategories, topCats.length));
+    if (els.statsCategoriesMeta) {
+      els.statsCategoriesMeta.textContent = `Showing ${fmtInt(topCats.length)} of ${fmtInt(totalCats)} categories · Click to filter`;
+    }
     clear(els.statsCategoriesBody);
     if (topCats.length === 0) {
       els.statsCategoriesBody.appendChild(el("div", "muted-text", "No recurring categories recorded."));
     } else {
       const maxCat = Math.max(1, ...topCats.map((c) => asNumber(c.count ?? c.occurrences, 0)));
-      topCats.slice(0, 10).forEach((c) => {
+      topCats.forEach((c) => {
         const name = c.category || c.name || "unknown";
         const count = asNumber(c.count ?? c.occurrences, 0);
         const btn = el("button", "bar-item");
@@ -2747,13 +3076,14 @@
       });
     }
 
-    // Anomalies
-    els.statsAnomaliesMeta.textContent = `${fmtInt(anomalies.length)} queued`;
+    // All Anomalies (zero hidden 12-item cap!)
+    const totalAnom = Math.max(anomalies.length, asNumber(data.totalAnomalies, anomalies.length));
+    els.statsAnomaliesMeta.textContent = `Showing ${fmtInt(anomalies.length)} of ${fmtInt(totalAnom)} anomalies`;
     clear(els.statsAnomaliesBody);
     if (anomalies.length === 0) {
       els.statsAnomaliesBody.appendChild(el("div", "muted-text", "No unclassified session anomalies detected."));
     } else {
-      anomalies.slice(0, 12).forEach((a) => {
+      anomalies.forEach((a) => {
         const item = el("div", "anomaly-item");
         const title = typeof a === "string"
           ? a
@@ -2779,38 +3109,38 @@
       });
     }
 
-    // Per-project table (capped initially to top 25 to avoid giant 500+ row DOMs)
-    const PROJECT_CAP = 25;
-    let showAllProjects = false;
-    function renderStatsProjectsRows() {
-      clear(els.statsProjectsTbody);
-      if (projects.length === 0) {
-        els.statsProjectsMeta.textContent = "No projects recorded.";
-        els.btnStatsShowAllProjects.classList.add("is-hidden");
-        const tr = document.createElement("tr");
-        const td = el("td", "muted-text", "No projects recorded.");
-        td.colSpan = 7;
-        tr.appendChild(td);
-        els.statsProjectsTbody.appendChild(tr);
-        return;
-      }
-      const slice = showAllProjects ? projects : projects.slice(0, PROJECT_CAP);
-      els.statsProjectsMeta.textContent = `Showing ${fmtInt(slice.length)} of ${fmtInt(projects.length)} projects · Click any row to filter Problems`;
-      if (projects.length > PROJECT_CAP) {
-        els.btnStatsShowAllProjects.classList.remove("is-hidden");
-        els.btnStatsShowAllProjects.textContent = showAllProjects
-          ? `Show top ${PROJECT_CAP}`
-          : `Show all ${fmtInt(projects.length)} projects`;
-      } else {
-        els.btnStatsShowAllProjects.classList.add("is-hidden");
-      }
-      slice.forEach((p) => {
+    // Per-project table (ZERO hidden PROJECT_CAP — ALL projects rendered!)
+    clear(els.statsProjectsTbody);
+    els.btnStatsShowAllProjects.classList.add("is-hidden");
+    if (projects.length === 0) {
+      els.statsProjectsMeta.textContent = "No projects recorded.";
+      const tr = document.createElement("tr");
+      const td = el("td", "muted-text", "No projects recorded.");
+      td.colSpan = 7;
+      tr.appendChild(td);
+      els.statsProjectsTbody.appendChild(tr);
+    } else {
+      els.statsProjectsMeta.textContent = `Showing ${fmtInt(projects.length)} of ${fmtInt(projects.length)} projects · Click any row to filter Problems`;
+      const frag = document.createDocumentFragment();
+      projects.forEach((p) => {
         const root = p.projectRoot || p.root || "";
         const tr = document.createElement("tr");
         tr.className = "is-clickable";
         tr.title = `Jump to problems for ${root}`;
         const nameTd = document.createElement("td");
-        nameTd.appendChild(el("div", "", projectShortName(root, p.projectName || p.name)));
+        const nameRow = el("div", "stats-proj-name-row");
+        nameRow.appendChild(el("span", "", projectShortName(root, p.projectName || p.name)));
+        const logsJump = el("button", "btn btn-link btn-xs", "Logs →");
+        logsJump.type = "button";
+        logsJump.title = `Open Complete Log filtered to ${root}`;
+        logsJump.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          state.filters.project = root;
+          state.problemsDirty = true;
+          openLogsView({ stream: "all", clearFingerprint: true });
+        });
+        nameRow.appendChild(logsJump);
+        nameTd.appendChild(nameRow);
         nameTd.appendChild(el("div", "muted-text mono", root));
         tr.appendChild(nameTd);
         tr.appendChild(el("td", "num", fmtInt(p.openProblems)));
@@ -2823,16 +3153,13 @@
           state.filters.tab = "problems";
           state.filters.project = root;
           state.statsLoaded = false;
+          if (window.AiceMonitorLogs) window.AiceMonitorLogs.markDirty();
           loadProblems();
         });
-        els.statsProjectsTbody.appendChild(tr);
+        frag.appendChild(tr);
       });
+      els.statsProjectsTbody.appendChild(frag);
     }
-    els.btnStatsShowAllProjects.onclick = () => {
-      showAllProjects = !showAllProjects;
-      renderStatsProjectsRows();
-    };
-    renderStatsProjectsRows();
   }
 
   /* ---------------- Filter Actions & Events ---------------- */
@@ -2845,11 +3172,13 @@
   }
 
   function switchTab(tab) {
-    state.filters.tab = tab === "stats" ? "stats" : "problems";
+    state.filters.tab = tab === "stats" ? "stats" : (tab === "logs" ? "logs" : "problems");
     syncUrlFromFilters();
     applyFiltersToControls();
     if (state.filters.tab === "stats" && !state.statsLoaded) {
       loadStats();
+    } else if (state.filters.tab === "logs" && window.AiceMonitorLogs) {
+      window.AiceMonitorLogs.refreshIfNeeded();
     } else if (state.filters.tab === "problems" && state.problemsDirty) {
       loadProblems();
     }
@@ -2857,10 +3186,12 @@
 
   function bindEvents() {
     els.tabProblems.addEventListener("click", () => switchTab("problems"));
+    if (els.tabLogs) els.tabLogs.addEventListener("click", () => switchTab("logs"));
     els.tabStats.addEventListener("click", () => switchTab("stats"));
     els.statsFilterProject.addEventListener("change", () => {
       state.filters.project = els.statsFilterProject.value;
       state.problemsDirty = true;
+      if (window.AiceMonitorLogs) window.AiceMonitorLogs.markDirty();
       syncUrlFromFilters();
       applyFiltersToControls();
       loadStats();
@@ -2868,6 +3199,7 @@
     els.statsToggleHideEphemeral.addEventListener("change", () => {
       state.filters.hide_ephemeral = els.statsToggleHideEphemeral.checked;
       state.problemsDirty = true;
+      if (window.AiceMonitorLogs) window.AiceMonitorLogs.markDirty();
       syncUrlFromFilters();
       applyFiltersToControls();
       loadStats();
@@ -2875,6 +3207,7 @@
     els.statsFilterVersion.addEventListener("change", () => {
       state.filters.version = els.statsFilterVersion.value;
       state.problemsDirty = true;
+      if (window.AiceMonitorLogs) window.AiceMonitorLogs.markDirty();
       syncUrlFromFilters();
       applyFiltersToControls();
       loadStats();
@@ -2882,6 +3215,7 @@
     els.statsFilterWindow.addEventListener("change", () => {
       state.filters.window = els.statsFilterWindow.value;
       state.problemsDirty = true;
+      if (window.AiceMonitorLogs) window.AiceMonitorLogs.markDirty();
       syncUrlFromFilters();
       applyFiltersToControls();
       loadStats();
@@ -2891,14 +3225,18 @@
       loadHealth();
       if (state.filters.tab === "stats") {
         loadStats();
+      } else if (state.filters.tab === "logs" && window.AiceMonitorLogs) {
+        window.AiceMonitorLogs.load();
       } else {
         state.statsLoaded = false;
+        if (window.AiceMonitorLogs) window.AiceMonitorLogs.markDirty();
         loadProblems();
       }
     });
     els.btnRetry.addEventListener("click", () => {
       loadHealth();
       if (state.filters.tab === "stats") loadStats();
+      else if (state.filters.tab === "logs" && window.AiceMonitorLogs) window.AiceMonitorLogs.load();
       else loadProblems();
     });
 
@@ -2944,6 +3282,7 @@
     els.filterProject.addEventListener("change", () => {
       state.filters.project = els.filterProject.value;
       state.statsLoaded = false;
+      if (window.AiceMonitorLogs) window.AiceMonitorLogs.markDirty();
       loadProblems();
     });
     els.filterCategory.addEventListener("change", () => {
@@ -2983,11 +3322,13 @@
     els.filterVersion.addEventListener("change", () => {
       state.filters.version = els.filterVersion.value;
       state.statsLoaded = false;
+      if (window.AiceMonitorLogs) window.AiceMonitorLogs.markDirty();
       loadProblems();
     });
     els.filterWindow.addEventListener("change", () => {
       state.filters.window = els.filterWindow.value;
       state.statsLoaded = false;
+      if (window.AiceMonitorLogs) window.AiceMonitorLogs.markDirty();
       loadProblems();
     });
     els.filterSort.addEventListener("change", () => {
@@ -3005,6 +3346,7 @@
     els.toggleHideEphemeral.addEventListener("change", () => {
       state.filters.hide_ephemeral = els.toggleHideEphemeral.checked;
       state.statsLoaded = false;
+      if (window.AiceMonitorLogs) window.AiceMonitorLogs.markDirty();
       loadProblems();
     });
     els.filterQ.addEventListener("input", () => {
@@ -3030,6 +3372,59 @@
     els.drawerBackdrop.addEventListener("click", closeDrawer);
     els.btnCopyBrief.addEventListener("click", handleCopyBrief);
     els.btnPreviewBrief.addEventListener("click", handlePreviewBrief);
+    if (els.btnDrawerViewLogs) {
+      els.btnDrawerViewLogs.addEventListener("click", () => {
+        const s = state.activeProblemSummary;
+        if (!s) return;
+        closeDrawer();
+        openLogsView({
+          stream: "all",
+          fingerprint: s.fingerprint || "",
+          problemId: s.id || "",
+          problemLabel: s.title || s.category || s.id || "",
+        });
+      });
+    }
+    if (els.btnDrawerToggleFiles) {
+      els.btnDrawerToggleFiles.addEventListener("click", () => {
+        state.activeShowAllFiles = !state.activeShowAllFiles;
+        renderDrawerAffectedFiles();
+      });
+    }
+    if (els.drawerOccSearch) {
+      els.drawerOccSearch.addEventListener("input", () => {
+        state.activeOccQuery = els.drawerOccSearch.value;
+        window.clearTimeout(state.activeOccSearchDebounce);
+        state.activeOccSearchDebounce = window.setTimeout(() => {
+          reloadDrawerOccurrencesPage(0);
+        }, 200);
+      });
+    }
+    if (els.drawerOccSort) {
+      els.drawerOccSort.addEventListener("change", () => {
+        state.activeOccSort = els.drawerOccSort.value || "newest";
+        reloadDrawerOccurrencesPage(0);
+      });
+    }
+    if (els.drawerOccLimit) {
+      els.drawerOccLimit.addEventListener("change", () => {
+        const parsed = Number.parseInt(els.drawerOccLimit.value, 10);
+        state.activeOccLimit = Number.isFinite(parsed) && parsed >= 1 ? Math.min(500, parsed) : DETAIL_PAGE_SIZE;
+        reloadDrawerOccurrencesPage(0);
+      });
+    }
+    if (els.btnDrawerOccPrev) {
+      els.btnDrawerOccPrev.addEventListener("click", () => {
+        if (state.activeOccPageStart <= 0) return;
+        reloadDrawerOccurrencesPage(Math.max(0, state.activeOccPageStart - state.activeOccLimit));
+      });
+    }
+    if (els.btnDrawerOccNext) {
+      els.btnDrawerOccNext.addEventListener("click", () => {
+        if (state.activeOccOffset >= state.activeTotalOccurrences) return;
+        reloadDrawerOccurrencesPage(state.activeOccOffset);
+      });
+    }
     els.btnDrawerQuickToggle.addEventListener("click", () => {
       if (!state.activeProblemSummary) return;
       const solved = normStatus(state.activeProblemSummary.status) === "solved";
@@ -3051,14 +3446,59 @@
         const tag = (document.activeElement && document.activeElement.tagName || "").toLowerCase();
         if (tag !== "input" && tag !== "textarea" && tag !== "select") {
           ev.preventDefault();
-          if (state.filters.tab !== "problems") switchTab("problems");
-          els.filterQ.focus();
+          if (state.filters.tab === "logs" && window.AiceMonitorLogs) {
+            window.AiceMonitorLogs.focusSearch();
+          } else {
+            if (state.filters.tab !== "problems") switchTab("problems");
+            els.filterQ.focus();
+          }
         }
       }
     });
   }
 
   function init() {
+    if (window.AiceMonitorLogs) {
+      window.AiceMonitorLogs.init({
+        el,
+        clear,
+        asNumber,
+        fmtInt,
+        fmtTokens,
+        fmtSignedTokens,
+        fmtTimeExact,
+        fmtTimeRel,
+        projectShortName,
+        makeKvItem,
+        populateSelectPreserve,
+        syncVersionSelectors,
+        apiFetchJson,
+        copyTextSafe,
+        toast,
+        showGlobalError,
+        renderHistoryCoverage,
+        openProblemDrawer,
+        syncUrlFromFilters,
+        getSharedFilters: () => state.filters,
+        setSharedFilter: (key, val) => {
+          state.filters[key] = val;
+          state.problemsDirty = true;
+          state.statsLoaded = false;
+          syncUrlFromFilters();
+          applyFiltersToControls();
+        },
+        resetSharedFiltersFromLogs: () => {
+          state.filters.project = "";
+          state.filters.version = "";
+          state.filters.window = "all";
+          state.filters.hide_ephemeral = true;
+          state.problemsDirty = true;
+          state.statsLoaded = false;
+          syncUrlFromFilters();
+          applyFiltersToControls();
+        },
+      });
+    }
     readFiltersFromUrl();
     bindEvents();
     applyFiltersToControls();
@@ -3066,6 +3506,8 @@
     loadProblems();
     if (state.filters.tab === "stats") {
       loadStats();
+    } else if (state.filters.tab === "logs" && window.AiceMonitorLogs) {
+      window.AiceMonitorLogs.load();
     }
   }
 

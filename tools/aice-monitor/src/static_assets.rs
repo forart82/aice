@@ -20,6 +20,14 @@ pub fn serve_static(path: &str) -> Option<HttpResponse> {
             )
             .with_cache("no-cache"),
         ),
+        "/logs.js" => Some(
+            HttpResponse::new(
+                200,
+                "application/javascript; charset=utf-8",
+                LOGS_JS.as_bytes().to_vec(),
+            )
+            .with_cache("no-cache"),
+        ),
         "/favicon.svg" => Some(
             HttpResponse::new(
                 200,

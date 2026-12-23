@@ -33,19 +33,23 @@ XSS_DESC = (
 def run_static_checks(web_dir: Path) -> None:
     html = (web_dir / "index.html").read_text(encoding="utf-8")
     css = (web_dir / "styles.css").read_text(encoding="utf-8")
-    js = (web_dir / "app.js").read_text(encoding="utf-8")
+    app_js = (web_dir / "app.js").read_text(encoding="utf-8")
+    logs_js = (web_dir / "logs.js").read_text(encoding="utf-8")
 
-    # Zero raw innerHTML / outerHTML / insertAdjacentHTML / document.write
-    for label, pat in [
-        ("innerHTML", r"\binnerHTML\b"),
-        ("outerHTML", r"\bouterHTML\b"),
-        ("insertAdjacentHTML", r"\binsertAdjacentHTML\b"),
-        ("document.write", r"\bdocument\.write\s*\("),
-        ("eval(", r"\beval\s*\("),
-        ("new Function", r"\bnew\s+Function\b"),
-    ]:
-        if re.search(pat, js):
-            raise AssertionError(f"Forbidden unsafe DOM/JS API '{label}' found in app.js")
+    # Zero raw innerHTML / outerHTML / insertAdjacentHTML / document.write in BOTH app.js and logs.js
+    for js_name, js_src in [("app.js", app_js), ("logs.js", logs_js)]:
+        for label, pat in [
+            ("innerHTML", r"\binnerHTML\b"),
+            ("outerHTML", r"\bouterHTML\b"),
+            ("insertAdjacentHTML", r"\binsertAdjacentHTML\b"),
+            ("document.write", r"\bdocument\.write\s*\("),
+            ("eval(", r"\beval\s*\("),
+            ("new Function", r"\bnew\s+Function\b"),
+        ]:
+            if re.search(pat, js_src):
+                raise AssertionError(f"Forbidden unsafe DOM/JS API '{label}' found in {js_name}")
+        if re.search(r'\.style\.', js_src):
+            raise AssertionError(f"Direct .style.* mutation found in {js_name} (prefer CSS classes/data-attrs)")
 
     # Strict CSP checks: no inline style= or on*= handlers in HTML
     if re.search(r'\sstyle\s*=', html, re.IGNORECASE):
@@ -54,30 +58,29 @@ def run_static_checks(web_dir: Path) -> None:
         raise AssertionError("Inline event handler on*= found in index.html (breaks strict CSP)")
     if re.search(r'<script(?![^>]*\bsrc=)', html, re.IGNORECASE):
         raise AssertionError("Inline <script> found in index.html (breaks strict CSP)")
-    if re.search(r'\.style\.', js):
-        raise AssertionError("Direct .style.* mutation found in app.js (prefer CSS classes/data-attrs)")
 
     # Strict offline CSP: zero external URLs in web assets
-    for fname, content in [("index.html", html), ("styles.css", css), ("app.js", js)]:
+    for fname, content in [("index.html", html), ("styles.css", css), ("app.js", app_js), ("logs.js", logs_js)]:
         if re.search(r'https?://', content, re.IGNORECASE):
             raise AssertionError(f"External URL found in {fname} (strict offline CSP requires zero external URLs)")
 
-    # Basic balanced delimiters / syntax check via node --check when available
+    # Basic balanced delimiters / syntax check via node --check on BOTH app.js & logs.js
     if len(css.strip()) == 0:
         raise AssertionError("styles.css is empty")
     try:
-        res = subprocess.run(
-            ["node", "--check", str(web_dir / "app.js")],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode != 0:
-            raise AssertionError(f"node --check failed on app.js:\n{res.stderr}")
+        for js_file in ("app.js", "logs.js"):
+            res = subprocess.run(
+                ["node", "--check", str(web_dir / js_file)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode != 0:
+                raise AssertionError(f"node --check failed on {js_file}:\n{res.stderr}")
     except FileNotFoundError:
         pass
 
-    print("PASS static checks (no innerHTML, no inline scripts/styles/handlers, node --check OK)")
+    print("PASS static checks (app.js + logs.js: 0 innerHTML, 0 .style., 0 external URLs, node --check OK)")
 
 
 def check_health(base_url: str) -> dict:
@@ -92,8 +95,11 @@ def check_favicons(base_url: str) -> None:
         ctype = resp.headers.get("Content-Type", "")
         assert "image/svg+xml" in ctype, f"Wrong Content-Type for /favicon.svg: {ctype!r}"
         svg = resp.read().decode("utf-8")
-        assert "<svg" in svg and "#0b0f17" in svg and "#38bdf8" in svg and "#10b981" in svg, (
-            "favicon.svg missing expected AICE monitor SVG geometry"
+        assert "<svg" in svg and "#6D28D9" in svg and "#A855F7" in svg and "#FFFFFF" in svg and "#34D399" in svg and "<path" in svg, (
+            f"favicon.svg missing vivid violet ECG pulse geometry: {svg}"
+        )
+        assert "#38bdf8" not in svg and "M28.5 14" not in svg, (
+            "favicon.svg must not contain legacy cyan A icon"
         )
     with urllib.request.urlopen(f"{base_url}/favicon.ico", timeout=5) as resp:
         assert resp.status == 200, f"Expected 200 from /favicon.ico, got {resp.status}"
@@ -104,7 +110,11 @@ def check_favicons(base_url: str) -> None:
             f"favicon.ico invalid ICO header/length: len={len(ico)}, head={ico[:4]!r}"
         )
         assert b"\x89PNG\r\n\x1a\n" in ico, "favicon.ico must wrap a valid 32x32 PNG image"
-    print("PASS favicon checks (/favicon.svg + binary 32x32 /favicon.ico)")
+    with urllib.request.urlopen(f"{base_url}/logs.js", timeout=5) as resp:
+        assert resp.status == 200, f"Expected 200 from /logs.js, got {resp.status}"
+        ctype = resp.headers.get("Content-Type", "")
+        assert "application/javascript" in ctype, f"Wrong Content-Type for /logs.js: {ctype!r}"
+    print("PASS favicon & /logs.js checks (vivid violet ECG pulse /favicon.svg + 32x32 /favicon.ico)")
 
 
 def run_browser_suite(
@@ -168,12 +178,20 @@ def run_browser_suite(
                 f"History banner must show honest scanned / total real sessions ratio: {hist_text}"
             )
 
-        # Verify <head> links both CSP-safe favicons
+        # Verify <head> links both CSP-safe favicons + topbar brand logo uses /favicon.svg
         assert page.locator('head link[rel="icon"][href="/favicon.svg"]').count() == 1, (
             "Missing <link rel='icon' href='/favicon.svg'> in <head>"
         )
         assert page.locator('head link[rel="icon"][href="/favicon.ico"]').count() == 1, (
             "Missing <link rel='icon' href='/favicon.ico'> in <head>"
+        )
+        brand_logo_ok = page.evaluate(
+            "() => { const i = document.querySelector('img.brand-logo[src=\"/favicon.svg\"]'); return Boolean(i && i.complete && i.naturalWidth > 0); }"
+        )
+        assert brand_logo_ok, "Topbar brand-logo <img src='/favicon.svg'> missing or failed to load"
+        assert page.locator("#tab-logs").count() == 1, "Missing #tab-logs (Complete Log tab)"
+        assert "is-hidden" not in (page.locator("#problems-grouping-banner").get_attribute("class") or ""), (
+            "Problems grouping clarifier banner must be visible"
         )
 
         # Solved card must NOT embed hardcoded Occurrences (7d); dynamic pill lives in filter bar
@@ -329,7 +347,19 @@ def run_browser_suite(
                 assert drawer_occ_val == list_occ_text, (
                     f"List vs Drawer occurrence mismatch: list={list_occ_text} drawer={drawer_occ_val}"
                 )
-            # Test Load more button when problem has >50 occurrences
+            # Test Affected Files expand toggle when >25 files exist (zero 25-file backend cap!)
+            toggle_files_btn = page.locator("#btn-drawer-toggle-files")
+            if "is-hidden" not in (toggle_files_btn.get_attribute("class") or ""):
+                before_files = page.locator("#drawer-files-tbody tr").count()
+                toggle_files_btn.scroll_into_view_if_needed()
+                toggle_files_btn.click()
+                page.wait_for_function(
+                    f"() => document.querySelectorAll('#drawer-files-tbody tr').length > {before_files}",
+                    timeout=5000,
+                )
+                assert page.locator("#drawer-files-tbody tr").count() > 25, "Show all files toggle did not expand >25 files"
+
+            # Test Load more button & sort toggle when problem has >50 occurrences
             load_more_footer = page.locator("#drawer-occ-footer")
             if "is-hidden" not in (load_more_footer.get_attribute("class") or ""):
                 before_occ = page.locator("#drawer-occurrences-list .occ-card").count()
@@ -341,6 +371,10 @@ def run_browser_suite(
                 )
                 after_occ = page.locator("#drawer-occurrences-list .occ-card").count()
                 assert after_occ > before_occ, f"Load more did not append occurrences ({before_occ} -> {after_occ})"
+                page.locator("#drawer-occ-sort").select_option("oldest")
+                page.wait_for_timeout(250)
+                page.locator("#drawer-occ-sort").select_option("newest")
+                page.wait_for_timeout(250)
                 page.locator("#drawer-body").evaluate("el => { el.scrollTop = 0; }")
 
             # Preview brief.md (verify zero /tmp/ project leak when hide_ephemeral=1)
@@ -492,6 +526,23 @@ def run_browser_suite(
         page.screenshot(path=str(shot3_full), full_page=True)
         saved.append(shot3_full)
 
+        # Step 31 Zero-Hiding Stats checks: ALL categories, ALL anomalies, ALL projects rendered (0 silent caps!)
+        rendered_cats = page.locator("#stats-categories-body .bar-item").count()
+        expected_cats = len(api_stats_all.get("topCategories", []))
+        assert rendered_cats == expected_cats, (
+            f"Stats categories silently capped: rendered={rendered_cats} vs api={expected_cats}"
+        )
+        rendered_anoms = page.locator("#stats-anomalies-body .anomaly-item").count()
+        expected_anoms = len(api_stats_all.get("anomalies", []))
+        assert rendered_anoms == expected_anoms, (
+            f"Stats anomalies silently capped: rendered={rendered_anoms} vs api={expected_anoms}"
+        )
+        rendered_projs = page.locator("#stats-projects-tbody tr.is-clickable").count()
+        expected_projs = len(api_stats_all.get("projects", []))
+        assert rendered_projs == expected_projs, (
+            f"Stats projects silently capped: rendered={rendered_projs} vs api={expected_projs}"
+        )
+
         # Return to Problems tab via project row click if available
         proj_rows = page.locator("#stats-projects-tbody tr.is-clickable")
         if proj_rows.count() > 0:
@@ -503,6 +554,81 @@ def run_browser_suite(
         else:
             page.locator("#tab-problems").click()
             page.wait_for_selector("#panel-problems:not(.is-hidden)", timeout=5000)
+
+        # 5a. Step 31 Complete Log Tab E2E: clickable header -> Raw Errors, stream switching, row expand, 1-click View Logs
+        err_jump = page.locator('#history-coverage-banner [data-cov-jump="errors"]')
+        assert err_jump.count() == 1, "Missing clickable raw errors jump in header breakdown bar"
+        err_jump.click()
+        page.wait_for_selector("#panel-logs:not(.is-hidden)", timeout=8000)
+        page.wait_for_function(
+            "() => !document.getElementById('logs-results-summary').textContent.includes('Loading')",
+            timeout=10000,
+        )
+        assert "tab=logs" in page.url and "stream=errors" in page.url, (
+            f"Clicking raw errors header must open tab=logs&stream=errors, got: {page.url}"
+        )
+        assert "is-active" in (page.locator('#logs-stream-pills [data-log-stream="errors"]').get_attribute("class") or "")
+        with urllib.request.urlopen(f"{base_url}/api/logs?stream=errors&hide_ephemeral=1", timeout=10) as lr:
+            api_err_logs = json.loads(lr.read().decode("utf-8"))
+        err_total_api = int(api_err_logs.get("totalMatched", 0))
+        logs_sum_txt = page.locator("#logs-results-summary").text_content() or ""
+        assert f"of {err_total_api:,}" in logs_sum_txt, (
+            f"Complete Log Raw Errors count mismatch: expected {err_total_api:,} in {logs_sum_txt!r}"
+        )
+        # Expand first log row and confirm full untruncated detail inspector renders
+        log_rows = page.locator("#logs-list .log-row")
+        if log_rows.count() > 0:
+            log_rows.first.click()
+            page.wait_for_selector("#logs-list .log-row-detail .log-full-message", timeout=5000)
+            assert page.locator("#logs-list .log-row-detail script, #logs-list .log-row-detail img").count() == 0
+            shot_logs_exp = screenshots_dir / "monitor_logs_expanded_1440x900.png"
+            page.screenshot(path=str(shot_logs_exp), full_page=False)
+            saved.append(shot_logs_exp)
+
+        # Switch streams (All Events, Operations / Gains, Hook Routing) + test unchecking Hide temp/ephemeral
+        page.locator('#logs-stream-pills [data-log-stream="all"]').click()
+        page.wait_for_function(
+            "() => (document.querySelector('#logs-stream-pills [data-log-stream=\"all\"]').className || '').includes('is-active')",
+            timeout=8000,
+        )
+        page.wait_for_timeout(200)
+        if int(api_err_logs.get("ephemeralExcluded", {}).get("total", 0)) > 0:
+            before_eph = (page.locator('#logs-stream-pills [data-log-stream="all"] .stream-pill-count').text_content() or "0").replace(",", "").strip()
+            page.locator("#logs-toggle-hide-ephemeral").uncheck()
+            page.wait_for_function(
+                f"() => Number(((document.querySelector('#logs-stream-pills [data-log-stream=\"all\"] .stream-pill-count') || {{}}).textContent || '0').replace(/,/g, '')) > {int(before_eph or '0')}",
+                timeout=8000,
+            )
+            assert "hide_ephemeral=0" in page.url, f"Expected hide_ephemeral=0 in URL: {page.url}"
+            page.locator("#logs-toggle-hide-ephemeral").check()
+            page.wait_for_timeout(250)
+        overflow_logs_1440 = page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        assert overflow_logs_1440 <= 2, f"Horizontal overflow at 1440x900 (Complete Log): {overflow_logs_1440}px"
+        shot_logs = screenshots_dir / "monitor_logs_1440x900.png"
+        page.screenshot(path=str(shot_logs), full_page=False)
+        saved.append(shot_logs)
+
+        page.locator('#logs-stream-pills [data-log-stream="gains"]').click()
+        page.wait_for_timeout(250)
+        page.locator('#logs-stream-pills [data-log-stream="routing"]').click()
+        page.wait_for_timeout(250)
+        page.locator('#logs-stream-pills [data-log-stream="all"]').click()
+        page.wait_for_timeout(250)
+
+        # Return to Problems and test 1-click "View N logs ->" from first problem row
+        page.locator("#tab-problems").click()
+        page.wait_for_selector("#panel-problems:not(.is-hidden)", timeout=5000)
+        page.wait_for_timeout(200)
+        view_logs_btn = page.locator(".problem-row .btn-view-logs").first
+        if view_logs_btn.count() > 0:
+            view_logs_btn.click()
+            page.wait_for_selector("#panel-logs:not(.is-hidden)", timeout=8000)
+            page.wait_for_selector("#logs-fp-chip:not(.is-hidden)", timeout=8000)
+            page.locator("#btn-logs-clear-fp").click()
+            page.wait_for_selector("#logs-fp-chip.is-hidden", state="attached", timeout=5000)
+            page.locator("#tab-problems").click()
+            page.wait_for_selector("#panel-problems:not(.is-hidden)", timeout=5000)
+            page.wait_for_timeout(200)
 
         # 5b. If any silent turn-tax problem exists, prefer spill_recovery_turn to prove Mini Turn Replay visually
         page.locator('[data-kind="silent_pattern"]').click()
@@ -607,7 +733,7 @@ def run_browser_suite(
                 page.wait_for_selector("#bulk-solve-modal.is-hidden", state="attached", timeout=10000)
                 page.wait_for_timeout(350)
 
-        # 7. Narrow viewport 900x900 check (BOTH Problems & Stats tabs)
+        # 7. Narrow viewport 900x900 check (ALL 3 TABS: Problems, Complete Log & Stats!)
         page.set_viewport_size({"width": 900, "height": 900})
         page.wait_for_timeout(300)
         overflow_900 = page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
@@ -615,6 +741,15 @@ def run_browser_suite(
         shot4 = screenshots_dir / "monitor_problems_900x900.png"
         page.screenshot(path=str(shot4), full_page=False)
         saved.append(shot4)
+
+        page.locator("#tab-logs").click()
+        page.wait_for_selector("#panel-logs:not(.is-hidden)", timeout=5000)
+        page.wait_for_timeout(250)
+        overflow_logs_900 = page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        assert overflow_logs_900 <= 2, f"Horizontal overflow at 900x900 (Complete Log): {overflow_logs_900}px"
+        shot_logs_900 = screenshots_dir / "monitor_logs_900x900.png"
+        page.screenshot(path=str(shot_logs_900), full_page=False)
+        saved.append(shot_logs_900)
 
         page.locator("#tab-stats").click()
         page.wait_for_selector("#stats-content:not(.is-hidden)", timeout=15000)

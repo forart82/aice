@@ -3,9 +3,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use aice_governance::escape_json_str;
 use aice_telemetry::{
     SharedTelemetryCache, build_central_stats_json_filtered_ext, central_project_detail_to_json,
-    get_problem_detail_with_options, get_project_detail_filtered, list_projects_filtered,
-    problem_detail_to_json, problem_summary_to_json, problems_list_to_json, projects_list_to_json,
-    query_problems_with_options, render_problem_brief_md,
+    get_problem_detail_with_options, get_problem_detail_with_search, get_project_detail_filtered,
+    list_projects_filtered, problem_detail_to_json, problem_summary_to_json, problems_list_to_json,
+    projects_list_to_json, query_problems_with_options, render_problem_brief_md,
+    run_background_transcript_backfill,
 };
 
 use crate::api_bulk::{
@@ -55,7 +56,16 @@ impl MonitorContext {
         self.cache_warmed.load(Ordering::Acquire)
     }
 
-    fn snapshot(&self) -> Result<aice_telemetry::CentralTelemetrySnapshot, HttpResponse> {
+    pub fn run_transcript_backfill(&self, shutdown: &AtomicBool) {
+        let _ = run_background_transcript_backfill(
+            &self.cache,
+            Some(&self.config.telemetry_dir),
+            self.config.transcripts_dir.as_deref(),
+            shutdown,
+        );
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<aice_telemetry::CentralTelemetrySnapshot, HttpResponse> {
         let snap = self
             .cache
             .snapshot_prefer_cached(
@@ -110,11 +120,12 @@ pub fn handle_get_problem(id: &str, req: &HttpRequest, ctx: &MonitorContext) -> 
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    match get_problem_detail_with_options(
+    match get_problem_detail_with_search(
         &snap,
         id,
         Some(&dq.filter),
         Some(&dq.opts),
+        &dq.search,
         dq.offset,
         dq.limit,
     ) {

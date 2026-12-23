@@ -1,6 +1,7 @@
 pub mod api;
 pub mod api_bulk;
 pub mod api_format;
+pub mod api_logs;
 pub mod api_preview;
 pub mod config;
 pub mod http;
