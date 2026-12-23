@@ -17,7 +17,7 @@ use crate::cmd_write_quotes::{
 use crate::mcp_args::{RpcErr, format_unknown_keys, opt_bool, opt_str, with_valid_keys};
 use crate::{record_batch_error_only, record_write_failure};
 
-const KNOWN_WRITE_KEYS: &[&str] = &["code", "delete", "diff", "dryRun", "filePath", "symbol"];
+const KNOWN_WRITE_KEYS: &[&str] = &["code", "delete", "diff", "dryRun", "filePath", "patch", "symbol"];
 const SPLICE_VALID_KEYS: &str = "code, filePath, symbol, delete, dryRun, diff";
 
 fn suggest_splice_key_hint(k: &str) -> Option<&'static str> {
@@ -60,9 +60,15 @@ fn parse_write_op(
             suggest_splice_key_hint,
         ));
     }
+    if args.contains_key("code") && args.contains_key("patch") {
+        return Err((
+            -32602,
+            "Conflicting arguments for aice_splice: cannot combine 'code' and 'patch' — use 'code'".into(),
+        ));
+    }
     let raw_target = opt_str(args, &["filePath"])?;
     let explicit_sym = opt_str(args, &["symbol"])?;
-    let code = opt_str(args, &["code"])?.map(|c| normalize_quoted_heredoc_headers(&c));
+    let code = opt_str(args, &["code", "patch"])?.map(|c| normalize_quoted_heredoc_headers(&c));
     let dry_run = opt_bool(args, &["dryRun"])?.unwrap_or(false);
     let diff = opt_bool(args, &["diff"])?.unwrap_or(dry_run);
 

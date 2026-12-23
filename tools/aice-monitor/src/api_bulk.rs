@@ -111,21 +111,21 @@ pub fn validate_same_origin(req: &HttpRequest, bind_display: &str) -> Result<(),
     }
     if let Some(origin) = req.header("origin") {
         let Some(auth) = extract_url_authority(origin) else {
-            return Err("cross-origin bulk-solve rejected");
+            return Err("cross-origin mutation rejected");
         };
         if !is_loopback_host(strip_authority_port(auth))
             || !auth.eq_ignore_ascii_case(expected_authority)
         {
-            return Err("cross-origin bulk-solve rejected");
+            return Err("cross-origin mutation rejected");
         }
     } else if let Some(referer) = req.header("referer") {
         let Some(auth) = extract_url_authority(referer) else {
-            return Err("cross-origin bulk-solve rejected");
+            return Err("cross-origin mutation rejected");
         };
         if !is_loopback_host(strip_authority_port(auth))
             || !auth.eq_ignore_ascii_case(expected_authority)
         {
-            return Err("cross-origin bulk-solve rejected");
+            return Err("cross-origin mutation rejected");
         }
     }
     Ok(())

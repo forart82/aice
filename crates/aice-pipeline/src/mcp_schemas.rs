@@ -62,11 +62,11 @@ AICE exposes strictly 2 stdio tools: `aice_read` (read/outline/search/find) and 
 - Keep each `aice_read` call to `2-4` targets (`< 8 KB`) so host caps never spill to `output.txt`.
 - For `5+` targets, issue `2-4` **parallel** `aice_read` calls in the **SAME turn** (100% inline, zero paging turns).
 - AICE owns output shape: `dir/` or `glob` lists files; `file` emits full AICE IR (`<=300L`) or outline+imports (`>300L`); `file:L1-L80`, `file:Symbol`, `file:outline` obey your selector; `search` adapts by hit density (`1-5` / `6-20` / `>20` files) with smart-case.
-- Keys (exact): `path`, `paths` (array batch), `search`, `glob`, `lines`, `symbol` (never `f`/`file`). Binary/outside (`../`): native read_file.
+- Keys (exact): `path`, `paths` (array batch), `search` (regex), `glob` (file filter), `lines` (`\"1-80\"`), `symbol` (never `f`/`file`). Binary/outside (`../`): native read_file.
 
 ## Partial-Commit Edits (`aice_splice`)
 - Batch `2-4` files in `code`: `=== file ===` + `<<<\\nold\\n===\\nnew\\n>>>` hunks, or `=== file:sym ===` / `:eof` / `:overwrite` / `:sym:delete` (`:delete --force` to truncate file).
-- Keys (exact): `code`, `filePath` (single file), `symbol`, `delete`, `dryRun`, `diff` (never `f`/`file`/`path`).
+- Keys (exact): `code` (hunks/content), `filePath` (single file), `symbol`, `delete`, `dryRun`, `diff` (never `f`/`file`/`path`).
 - Write native code (active `$idiom(...)` auto-expands before the syntax firewall). Valid files commit atomically; broken files stay untouched with `ERR file:line:col` (exit `0` ok, `1` partial, `2` none).
 
 ## Gate

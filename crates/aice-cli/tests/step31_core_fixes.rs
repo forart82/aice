@@ -705,8 +705,8 @@ fn s31_12_cli_selector_cap_and_stdin_ux_fixes() {
         "pub struct Foo;\nimpl Foo {\n    pub fn bar() -> i32 { 1 }\n}\npub fn parse_args() -> i32 { 2 }\n",
     );
 
-    // #21: `aice search` unknown option starting with `-` gives `--` hint
-    let r21 = ws.run_cli(&["search", "--chain|foo", "src/"], &[]);
+    // #21: `aice search` unknown single-token option starting with `-` gives `--` hint
+    let r21 = ws.run_cli(&["search", "--chain-flag", "src/"], &[]);
     assert_eq!(r21.status.code(), Some(1));
     let e21 = String::from_utf8_lossy(&r21.stderr);
     assert!(e21.contains("unknown option") && e21.contains("Use '--' before patterns starting with '-'"), "e21={e21}");

@@ -11,6 +11,12 @@ use aice_telemetry::TelemetryOpKind;
 use crate::cli::CliParseError;
 use crate::cli_flags::{parse_usize_opt, take_opt_val};
 
+fn looks_like_leading_dash_pattern(arg: &str) -> bool {
+    let is_flag_kv = !arg.chars().any(char::is_whitespace) && !arg.contains('|')
+        && arg.strip_prefix("--").and_then(|s| s.split_once('=')).is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')));
+    !is_flag_kv && arg.chars().any(|c| c.is_whitespace() || matches!(c, '|' | '(' | ')' | '[' | ']' | '{' | '}' | '*' | '+' | '?' | '^' | '$' | '\\'))
+}
+
 fn escape_regex_literal(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     for ch in s.chars() {
@@ -64,6 +70,7 @@ pub fn parse_search_args(args: &[String]) -> Result<SearchOp, CliParseError> {
                     search_pat = Some(take_opt_val(args, &mut i, "--search")?);
                 }
                 _ if arg.starts_with("--file=") || arg.starts_with("--files=") || arg.starts_with("--path=") => explicit_targets.push(take_opt_val(args, &mut i, "--file")?),
+                _ if search_pat.is_none() && positionals.is_empty() && looks_like_leading_dash_pattern(arg) => positionals.push(arg.to_string()),
                 _ => return Err(CliParseError::Message(format!(
                     "unknown option '{arg}' for 'search' (Use '--' before patterns starting with '-', e.g. `aice search -- '{arg}'` or `-e '{arg}'`)"
                 ))),

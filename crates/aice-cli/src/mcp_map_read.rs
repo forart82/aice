@@ -19,7 +19,7 @@ use crate::mcp_read_targets::{
     normalize_dir_files_targets,
 };
 
-const KNOWN_READ_KEYS: &[&str] = &["glob", "lines", "path", "paths", "search", "symbol"];
+const KNOWN_READ_KEYS: &[&str] = &["glob", "lines", "path", "paths", "pattern", "search", "symbol"];
 pub(crate) const READ_VALID_KEYS: &str = "path, paths, search, glob, lines, symbol";
 
 pub(crate) fn suggest_read_key_hint(k: &str) -> Option<&'static str> {
@@ -68,11 +68,19 @@ fn parse_read_op(args: &BTreeMap<String, JsonValue>, cwd: &Path) -> Result<ReadO
         ));
     }
 
+    if args.contains_key("search") && args.contains_key("pattern") {
+        return Err((
+            -32602,
+            "Conflicting arguments for aice_read: cannot combine 'search' and 'pattern' — use 'search'"
+                .to_string(),
+        ));
+    }
+
     let mut targets = collect_read_targets(args, cwd)?;
     let mut symbol = opt_str(args, &["symbol"])?.filter(|s| !s.trim().is_empty());
     let has_lines = args.get("lines").is_some_and(|v| !matches!(v, JsonValue::Null));
     let sels = opt_line_range_selectors(args)?;
-    let mut search = opt_str(args, &["search"])?.filter(|s| !s.is_empty());
+    let mut search = opt_str(args, &["search", "pattern"])?.filter(|s| !s.is_empty());
     let glob = opt_str(args, &["glob"])?.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
     if symbol.is_some() && !sels.is_empty() {
         return Err((

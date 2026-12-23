@@ -12,7 +12,7 @@ fn jstr(s: &str) -> JsonValue { JsonValue::String(s.to_string()) }
 
 const SUPPORTED_MCP_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const LATEST_MCP_VERSION: &str = "2025-11-25";
-const MCP_INIT_INSTRUCTIONS: &str = "Use aice_read (2-4 targets/call or parallel) and aice_splice (2-4 files/call via === file ===; minimal <<< === >>> hunks) for workspace I/O.";
+const MCP_INIT_INSTRUCTIONS: &str = "Use aice_read (keys: path, paths, search, glob, lines, symbol; 2-4 targets/call or parallel) and aice_splice (keys: code, filePath, symbol, delete, dryRun, diff; 2-4 files/call via === file === + <<< === >>> hunks) for workspace I/O.";
 
 pub fn build_initialize_result() -> JsonValue { build_initialize_result_for(None) }
 pub(crate) fn build_initialize_result_for(params: Option<&JsonValue>) -> JsonValue {
