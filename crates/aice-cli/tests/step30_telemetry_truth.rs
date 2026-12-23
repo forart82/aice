@@ -911,8 +911,8 @@ fn step30_03_scoped_bulk_solve_global_guard_and_zero_cross_project_wipeout() {
     fs::write(dir.join("errors.jsonl"), format!("{}\n", errs.join("\n"))).unwrap();
     fs::write(dir.join("routing.jsonl"), "").unwrap();
 
-    // Proof #2: Live v0.9.62 transcript problems (cli_command_timeout_bg, spill_recovery_turn, consecutive_read_streak)
-    // exist BOTH at v0.9.61 in ada AND at v0.9.62 in aice!
+    // Proof #2: Live v0.9.62 write-bearing transcript problems (cli_command_timeout_bg, spill_recovery_turn, consecutive_read_streak)
+    // exist BOTH at v0.9.61 in ada AND at v0.9.62 in aice! (Step 32 D4: write-bearing emits consecutive_read_streak; 0-write records SessionAnomaly only.)
     let mk_tr = |proj: &str, base_ts: u64| {
         format!(
             concat!(
@@ -926,7 +926,8 @@ fn step30_03_scoped_bulk_solve_global_guard_and_zero_cross_project_wipeout() {
                 r#"{{"step_index":7,"type":"PLANNER_RESPONSE","timestamp":{t7},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"{proj}/src/c2.rs\"}}"}}}}]}}"#, "\n",
                 r#"{{"step_index":8,"type":"PLANNER_RESPONSE","timestamp":{t8},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"{proj}/src/c3.rs\"}}"}}}}]}}"#, "\n",
                 r#"{{"step_index":9,"type":"PLANNER_RESPONSE","timestamp":{t9},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"{proj}/src/c4.rs\"}}"}}}}]}}"#, "\n",
-                r#"{{"step_index":10,"type":"PLANNER_RESPONSE","timestamp":{t10},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"{proj}/src/c5.rs\"}}"}}}}]}}"#, "\n"
+                r#"{{"step_index":10,"type":"PLANNER_RESPONSE","timestamp":{t10},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"{proj}/src/c5.rs\"}}"}}}}]}}"#, "\n",
+                r#"{{"step_index":11,"type":"PLANNER_RESPONSE","timestamp":{t11},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_splice","Arguments":"{{\"code\":\"=== {proj}/src/c5.rs ===\\n<<<\\nold\\n===\\nnew\\n>>>\"}}"}}}}]}}"#, "\n"
             ),
             proj = proj,
             t0 = base_ts,
@@ -940,13 +941,41 @@ fn step30_03_scoped_bulk_solve_global_guard_and_zero_cross_project_wipeout() {
             t8 = base_ts + 8_000,
             t9 = base_ts + 9_000,
             t10 = base_ts + 10_000,
+            t11 = base_ts + 11_000,
         )
     };
     fs::write(tr.join("ada_v61.jsonl"), mk_tr("/home/u/dev/ada", t_v61 + 5_000)).unwrap();
     fs::write(tr.join("aice_v62.jsonl"), mk_tr("/home/u/dev/aice", t_v62 + 5_000)).unwrap();
+    // D4 companion: 0-write read-only audit session (9 disjoint slices on 1 file -> turns_per_file=9.0 > 8.0)
+    // records SessionAnomaly without emitting consecutive_read_streak.
+    let mut ro_tr = format!(
+        r#"{{"step_index":0,"type":"USER_INPUT","timestamp":{},"content":"Active Workspaces:\n- /home/u/dev/aice"}}"#,
+        t_v62 + 50_000
+    );
+    ro_tr.push('\n');
+    for i in 1..=9 {
+        let lo = (i - 1) * 20 + 1;
+        let hi = i * 20;
+        ro_tr.push_str(&format!(
+            r#"{{"step_index":{i},"type":"PLANNER_RESPONSE","timestamp":{},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"/home/u/dev/aice/src/ro.rs\",\"lines\":\"L{lo}-L{hi}\"}}"}}}}]}}"#,
+            t_v62 + 50_000 + (i as u64) * 1_000
+        ));
+        ro_tr.push('\n');
+    }
+    fs::write(tr.join("ro_audit_zero_write.jsonl"), ro_tr).unwrap();
 
     let mut cache = CentralTelemetryCache::default();
     let snap0 = load_central_problems_snapshot(&mut cache, Some(&dir), Some(&tr));
+    assert!(
+        snap0.anomalies.iter().any(|a| a.session_id == "ro_audit_zero_write" && a.max_consecutive_read_streak == 9 && a.extra_read_turns == 0),
+        "D4: 0-write session must still record SessionAnomaly"
+    );
+    let streak_all = query_problems(&snap0, &ProblemFilter { hide_ephemeral: true, ..Default::default() })
+        .problems
+        .into_iter()
+        .find(|p| p.category == "consecutive_read_streak")
+        .expect("write-bearing sessions must emit consecutive_read_streak");
+    assert_eq!(streak_all.occurrences, 2, "D4: only write-bearing ada_v61 & aice_v62 emit consecutive_read_streak (not 0-write ro_audit)");
     let count_open = |snap: &aice_telemetry::CentralTelemetrySnapshot, proj: Option<&str>, ver: Option<&str>| {
         query_problems_with_options(
             snap,

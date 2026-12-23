@@ -65,6 +65,28 @@ HISTORY_COVERAGE_FIELDS = (
 )
 
 
+def parse_semver(ver: str) -> tuple[int, int, int]:
+    parts = str(ver).strip().lstrip("vV").split(".")
+    nums = []
+    for p in parts[:3]:
+        digits = "".join(ch for ch in p if ch.isdigit())
+        nums.append(int(digits) if digits else 0)
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+
+def next_patch_version(versions: list[str], fallback: str = "0.9.65") -> tuple[str, str]:
+    best = parse_semver(fallback)
+    for v in versions:
+        cand = parse_semver(v)
+        if cand > best:
+            best = cand
+    fixed_ver = f"{best[0]}.{best[1]}.{best[2]}"
+    regressed_ver = f"{best[0]}.{best[1]}.{best[2] + 1}"
+    return fixed_ver, regressed_ver
+
+
 def pick_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -378,16 +400,23 @@ def main() -> int:
             f"{base_url}/api/problems?project={encoded_root}&hide_ephemeral=0&window=all&status=open&kind=error"
         )
         target_id = None
+        target_item: dict[str, Any] | None = None
         target_raw_error: dict[str, Any] | None = None
         for item in proj_list.get("problems", []):
             det = http_json(f"{base_url}/api/problems/{item['id']}")
             raw = find_raw_error_for_problem(tmp_tel / "errors.jsonl", project_root, det)
             if raw is not None:
                 target_id = item["id"]
+                target_item = item
                 target_raw_error = raw
                 break
-        if not target_id or target_raw_error is None:
+        if not target_id or target_item is None or target_raw_error is None:
             raise AssertionError(f"could not find open error problem with matching raw row in {project_root}")
+
+        seen_vers = [str(health.get("version") or "0.9.65")] + [
+            str(v) for v in target_item.get("versionsSeen", [])
+        ]
+        fixed_ver, regressed_ver = next_patch_version(seen_vers)
 
         # Phase B1: PATCH -> solved
         patched = http_json(
@@ -396,7 +425,7 @@ def main() -> int:
             payload={
                 "status": "solved",
                 "resolutionNote": "parity harness verification",
-                "fixedInVersion": "0.9.60",
+                "fixedInVersion": fixed_ver,
             },
         )
         assert patched.get("summary", {}).get("status") == "solved", f"PATCH did not mark solved: {patched}"
@@ -408,12 +437,12 @@ def main() -> int:
             raise AssertionError(f"Phase B1 delta mismatch: before={global_a} after={global_b}")
         if proj_b["solved"] != proj_a["solved"] + 1 or proj_b["open"] != proj_a["open"] - 1:
             raise AssertionError(f"Phase B1 project delta mismatch: before={proj_a} after={proj_b}")
-        print(f"[parity] Phase B1 PASS (PATCH solved {target_id}): global={global_b}, project={proj_b}")
+        print(f"[parity] Phase B1 PASS (PATCH solved {target_id} at v{fixed_ver}): global={global_b}, project={proj_b}")
 
         # Phase B2: regression -> auto-reopen
         regressed_row = dict(target_raw_error)
         regressed_row["timestamp"] = int(time.time() * 1000) + 60_000
-        regressed_row["aiceVersion"] = "0.9.61"
+        regressed_row["aiceVersion"] = regressed_ver
         with (tmp_tel / "errors.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(regressed_row) + "\n")
 
@@ -429,7 +458,7 @@ def main() -> int:
             raise AssertionError(f"Phase B2 global regression mismatch: base={global_a} regressed={global_r}")
         if proj_r["regressed"] != proj_a["regressed"] + 1 or proj_r["open"] != proj_a["open"]:
             raise AssertionError(f"Phase B2 project regression mismatch: base={proj_a} regressed={proj_r}")
-        print(f"[parity] Phase B2 PASS (auto-reopen {target_id}): global={global_r}, project={proj_r}")
+        print(f"[parity] Phase B2 PASS (auto-reopen {target_id} on v{regressed_ver}): global={global_r}, project={proj_r}")
 
         # Phase C: mark a problem solved and prove `aice gain --reset --yes` preserves problems_state.json byte-for-byte
         reset_target_id = None
@@ -445,7 +474,7 @@ def main() -> int:
         http_json(
             f"{base_url}/api/problems/{reset_target_id}",
             method="PATCH",
-            payload={"status": "solved", "resolutionNote": "reset survival check", "fixedInVersion": "0.9.60"},
+            payload={"status": "solved", "resolutionNote": "reset survival check", "fixedInVersion": fixed_ver},
         )
 
         state_path = tmp_tel / "problems_state.json"

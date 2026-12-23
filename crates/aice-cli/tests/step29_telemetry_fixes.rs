@@ -241,7 +241,8 @@ fn step29_03_fork_dedup_new_detectors_error_clustering_and_project_alignment() {
     );
 
     // Forked transcript dedup (3 forked workers sharing identical timestamped backgrounded standalone aice CLI) +
-    // client_mcp_error + [compacted to :outline pagination chain + misaligned duplicate basename projects!
+    // client_mcp_error + D5 ([compacted to :outline does NOT trigger pagination chain; [capped at inline limit DOES)
+    // + misaligned duplicate basename projects!
     let forked_event = concat!(
         r#"{"step_index":0,"type":"SYSTEM_MESSAGE","created_at":"2026-12-21T14:55:00Z","content":"Active Workspaces:\n- /home/u/dev/hollow-meridian"}"#, "\n",
         r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-21T14:55:01Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"aice read /home/u/dev/hollow-meridian/src/lib.rs\""}}]}"#, "\n",
@@ -251,6 +252,15 @@ fn step29_03_fork_dedup_new_detectors_error_clustering_and_project_alignment() {
     for i in 0..3 {
         fs::write(tr.join(format!("fork_{i}.jsonl")), forked_event).unwrap();
     }
+
+    // D5: Genuine inline body cap (`[capped at inline limit`) followed by continuation slice triggers truncation_pagination_chain.
+    let capped_chain = concat!(
+        r#"{"step_index":0,"type":"SYSTEM_MESSAGE","created_at":"2026-12-21T14:55:20Z","content":"Active Workspaces:\n- /home/u/dev/hollow-meridian"}"#, "\n",
+        r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-21T14:55:21Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"aice read /home/u/dev/hollow-meridian/src/big.rs\""}}]}"#, "\n",
+        r#"{"step_index":2,"type":"GENERIC","status":"DONE","exit_code":0,"created_at":"2026-12-21T14:55:22Z","content":"// file: src/big.rs\nfn big() {}\n// [capped at inline limit: 8800B — next: src/big.rs:L41-L80]"}"#, "\n",
+        r#"{"step_index":3,"type":"PLANNER_RESPONSE","created_at":"2026-12-21T14:55:23Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"aice read /home/u/dev/hollow-meridian/src/big.rs:L41-L80\""}}]}"#, "\n"
+    );
+    fs::write(tr.join("capped_chain.jsonl"), capped_chain).unwrap();
 
     // Client-side MCP failure (unlogged in errors.jsonl)
     let mcp_err_sess = concat!(
@@ -276,9 +286,18 @@ fn step29_03_fork_dedup_new_detectors_error_clustering_and_project_alignment() {
     let slow = list.problems.iter().find(|p| p.category == "cli_command_timeout_bg").expect("slow aice read");
     assert_eq!(slow.occurrences, 1, "3 identical forked transcripts must dedup to 1 occurrence");
 
+    let pag = list
+        .problems
+        .iter()
+        .find(|p| p.category == "truncation_pagination_chain")
+        .expect("genuine [capped at inline limit re-read must trigger truncation_pagination_chain");
+    assert_eq!(pag.occurrences, 1, "D5: only genuine inline cap triggers pagination chain, not [compacted to :outline");
+    let pag_det = get_problem_detail_filtered(&snap, &pag.id, None, None, 0, 50).expect("pag detail");
     assert!(
-        list.problems.iter().any(|p| p.category == "truncation_pagination_chain"),
-        "compacted to :outline re-read loop must trigger truncation_pagination_chain"
+        pag_det.affected_files.iter().any(|f| f.file.ends_with("src/big.rs"))
+            && pag_det.affected_files.iter().all(|f| !f.file.ends_with("src/lib.rs")),
+        "D5: src/big.rs must trigger pagination chain while [compacted to :outline src/lib.rs must NOT: {:?}",
+        pag_det.affected_files
     );
     assert!(
         list.problems.iter().any(|p| p.category == "client_mcp_error"),

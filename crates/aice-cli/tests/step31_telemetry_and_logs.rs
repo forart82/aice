@@ -250,26 +250,53 @@ fn step31_02_transcript_detector_precision_and_new_detectors() {
     );
     fs::write(tr.join("clean_fp.jsonl"), clean_fp).unwrap();
 
-    // Session 2 (#18 read-only 0-write audit session + actual streak timestamp, NOT final_ts!)
+    // Session 2 (Step 32 D4: 0-write read-only audit session — 9 disjoint slices on 1 file -> turns_per_file=10.0 > 8.0 —
+    // records SessionAnomaly ONLY, never consecutive_read_streak)
     let mut ro_streak = format!(
         r#"{{"step_index":0,"type":"USER_INPUT","timestamp":{},"content":"Active Workspaces:\n- /home/u/app"}}"#,
         t_v60 + 1_000
     );
     ro_streak.push('\n');
-    for i in 1..=5 {
+    for i in 1..=9 {
+        let lo = (i - 1) * 20 + 1;
+        let hi = i * 20;
         ro_streak.push_str(&format!(
-            r#"{{"step_index":{i},"type":"PLANNER_RESPONSE","timestamp":{},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"/home/u/app/src/ro_{i}.rs\"}}"}}}}]}}"#,
+            r#"{{"step_index":{i},"type":"PLANNER_RESPONSE","timestamp":{},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"/home/u/app/src/ro.rs\",\"lines\":\"L{lo}-L{hi}\"}}"}}}}]}}"#,
             t_v60 + 1_000 + (i as u64) * 1_000
         ));
         ro_streak.push('\n');
     }
-    // Resumed much later in v0.9.63 with a non-read turn -> streak MUST still stamp v0.9.60 & extra_turns == 0!
     ro_streak.push_str(&format!(
-        r#"{{"step_index":6,"type":"PLANNER_RESPONSE","timestamp":{},"tool_calls":[{{"name":"read_board","args":{{"limit":"5"}}}}]}}"#,
+        r#"{{"step_index":10,"type":"PLANNER_RESPONSE","timestamp":{},"tool_calls":[{{"name":"read_board","args":{{"limit":"5"}}}}]}}"#,
         t_v63 + 90_000
     ));
     ro_streak.push('\n');
     fs::write(tr.join("ro_streak_resumed.jsonl"), ro_streak).unwrap();
+
+    // Session 2b (#18 + Step 32 D4: write-bearing streak resumed later in v0.9.63 MUST emit consecutive_read_streak stamped at v0.9.60!)
+    let mut rw_streak = format!(
+        r#"{{"step_index":0,"type":"USER_INPUT","timestamp":{},"content":"Active Workspaces:\n- /home/u/app"}}"#,
+        t_v60 + 1_000
+    );
+    rw_streak.push('\n');
+    for i in 1..=5 {
+        rw_streak.push_str(&format!(
+            r#"{{"step_index":{i},"type":"PLANNER_RESPONSE","timestamp":{},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_read","Arguments":"{{\"path\":\"/home/u/app/src/rw_{i}.rs\"}}"}}}}]}}"#,
+            t_v60 + 1_000 + (i as u64) * 1_000
+        ));
+        rw_streak.push('\n');
+    }
+    rw_streak.push_str(&format!(
+        r#"{{"step_index":6,"type":"PLANNER_RESPONSE","timestamp":{},"tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"aice","ToolName":"aice_splice","Arguments":"{{\"code\":\"=== /home/u/app/src/rw_5.rs ===\\n<<<\\nold\\n===\\nnew\\n>>>\"}}"}}}}]}}"#,
+        t_v60 + 7_000
+    ));
+    rw_streak.push('\n');
+    rw_streak.push_str(&format!(
+        r#"{{"step_index":7,"type":"PLANNER_RESPONSE","timestamp":{},"tool_calls":[{{"name":"read_board","args":{{"limit":"5"}}}}]}}"#,
+        t_v63 + 90_000
+    ));
+    rw_streak.push('\n');
+    fs::write(tr.join("rw_streak_resumed.jsonl"), rw_streak).unwrap();
 
     // Session 3 (F07): Swarm coordinator with 1 Dec-20 hook denial, 0 AICE ops, 15 read_board/swarm_wait turns
     let mut coord = format!(
@@ -346,9 +373,19 @@ fn step31_02_transcript_detector_precision_and_new_detectors() {
         assert!(!cats.contains(&forbidden), "false positive '{forbidden}' must NOT fire; got {cats:?}");
     }
 
-    // #18: 0-write read-only session MUST have extra_turns_est == 0 AND stamped at v0.9.60 streak ts (not v0.9.63)!
-    let streak = list.problems.iter().find(|p| p.category == "consecutive_read_streak").expect("ro streak");
-    assert_eq!(streak.extra_turns_est, 0, "#18: 0-write read-only audit session must not incur extra_turns penalty");
+    // Step 32 D4 + #18: 0-write read-only session records SessionAnomaly ONLY (no problem event);
+    // write-bearing rw_streak_resumed emits consecutive_read_streak stamped at v0.9.60 streak ts (not v0.9.63)!
+    let ro_anom = snap
+        .anomalies
+        .iter()
+        .find(|a| a.session_id == "ro_streak_resumed")
+        .expect("D4: 0-write session must record SessionAnomaly");
+    assert_eq!(ro_anom.max_consecutive_read_streak, 9);
+    assert_eq!(ro_anom.extra_read_turns, 0, "D4: 0-write audit session has 0 extra_read_turns");
+
+    let streak = list.problems.iter().find(|p| p.category == "consecutive_read_streak").expect("rw streak");
+    assert_eq!(streak.occurrences, 1, "D4: only write-bearing rw_streak_resumed emits consecutive_read_streak (not 0-write ro_streak_resumed)");
+    assert_eq!(streak.extra_turns_est, 4, "write-bearing 5-read streak incurs 4 extra_turns");
     assert_eq!(streak.versions_seen, vec!["0.9.60".to_string()], "#18: streak must stamp streak timestamp, not final_ts");
 
     // F07: zero-AICE swarm coordinator MUST NOT appear in anomalies!
