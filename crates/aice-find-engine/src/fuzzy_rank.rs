@@ -1,6 +1,6 @@
 use crate::fuzzy_score::{
-    extract_basename_and_stem, levenshtein_fallback, normalize_sep, score_pair,
-    score_trailing_segments,
+    extract_basename_and_stem, levenshtein_fallback, normalize_sep, score_dir_subsequence,
+    score_pair, score_qualified_basename,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,12 +61,16 @@ pub fn score_candidate(query: &str, candidate: &str) -> f64 {
         return if combined < 0.25 { 0.0 } else { combined.min(0.97) };
     }
 
+    let base_score = score_qualified_basename(&q_norm, &c_norm);
+    if base_score == 0.0 {
+        return 0.0;
+    }
+    let dir_score = score_dir_subsequence(&q_norm, &c_norm);
     let full_score = score_pair(&q_norm, &c_norm);
-    let (seg_score, same_or_deeper) = score_trailing_segments(&q_norm, &c_norm);
-    let combined = if same_or_deeper {
-        (0.45 * full_score + 0.55 * seg_score).max(full_score * 0.90)
+    let combined = if base_score < 0.45 {
+        (base_score * (0.55 + 0.35 * dir_score)).min(0.40)
     } else {
-        0.45 * full_score + 0.55 * seg_score
+        0.55 * base_score + 0.35 * dir_score + 0.10 * full_score
     };
     if combined < 0.25 { 0.0 } else { combined.min(0.97) }
 }

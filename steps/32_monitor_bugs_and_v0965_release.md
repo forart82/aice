@@ -1,0 +1,21 @@
+# Step 32: Live Monitor Bug Audit Fixes, Core Read/Fuzzy/Rules Precision, Telemetry Index v3 & `v0.9.65` Release
+
+- **Type:** Mother
+- **SSOT Target:** `SPEC.md` §§1, 2, 4 Step 32 (PlainText framing parity, qualified-path exact-basename fuzzy ranking, zero agent `--full` spill bait & `8,800 B` small-batch cap, parallel continuation chunks on inline caps, `;`/`\n` CLI chaining rule closure, telemetry detector precision & transcript index v3, monitor UI subset clarity & stable badges, `v0.9.65`)
+- **Children:**
+  - `32_01_core_read_fuzzy_and_rules_fixes` — Core AICE fixes C1–C5: PlainText `// git:` fast-path (`read_enrich.rs`), qualified-path exact-basename & ordered segment-subsequence fuzzy ranking (`fuzzy_rank.rs`, `fuzzy_score.rs`), suppress coding-agent `--full` spill bait (`transpile.rs`, `inline_cap.rs`, `search_validate.rs`) + `DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET` `9_600 -> 8_800` (`budget.rs`), parallel `<= quota` continuation chunks on inline caps (`inline_cap.rs`, `inline_cap_meta.rs`), and `;`/`\n` CLI chaining + multi-hunk splice rule updates (`rules_markdown.rs`, all 5 cards `<= 300` exact `cl100k_base` BPE).
+  - `32_02_telemetry_detector_precision_and_index_v3` — Telemetry detector precision (D1–D5), `disabled_project` Complete Log HTTP 404 fix (M1), scoped `counts.benign_errors` (M4), and `TRANSCRIPT_INDEX_SCHEMA_VER` `2 -> 3` rebuild trigger.
+  - `32_03_monitor_ui_subset_clarity_and_badges` — Monitor UI `Open` / `Regressed` subset clarity (resolving `10 + 8 = 18` ambiguity, M2), open-only `kpiOpenSub` breakdown (M2b), filter-stable `#tab-logs-count` badge (M3), and Chromium Playwright verification.
+  - `32_04_v0965_gates_and_redteam_audit` — Version bump `v0.9.65`, full workspace + monitor quality gates, and independent hostile Red-Team audit.
+  - `32_05_live_rollout_and_docs_sync` — Live host CLI + systemd `aice-monitor` rollout (`v0.9.65`), `~/.gemini/GEMINI.md` sync, SSOT (`SPEC.md`) & docs update, and live verification.
+- **TDD (No Mocking Data):**
+  - `crates/aice-cli/tests/step32_core_fixes.rs` (C1–C5 real-data + adversarial negative gates)
+  - `crates/aice-telemetry/tests/step32_telemetry_fixes.rs` (D1–D5, M1, M4, schema v3)
+  - Full workspace & `tools/aice-monitor` `--release` suites, `check_line_limits.py` (`<= 300L`), zero Clippy warnings.
+- **BDD / HEBAR (No Mocking Data):**
+  - End-to-end CLI & MCP verification on authentic project layouts (Kotlin Android package tree, 747L TSX, 32KB–65KB dense Markdown, 2-commit git `.srt`/`.properties`/`.rs`/`.ts`), plus isolated live `aice-monitor` Playwright E2E and Step 32_04 Red-Team audit.
+- **Visual Proof (No Mocking Data):**
+  - Child `32_03` & `32_05`: Real rendered `aice-monitor` Chromium Playwright screenshots (`1440x900`) proving M2/M2b/M3 (`0` console/HTTP/overflow errors). (`32_01` and `32_02` are non-visual / CLI / headless.)
+- **Adversarial Honesty / Disproof & Limitations:**
+  - Pending completion of Children `32_01`–`32_05` and independent Red-Team pass `32_04`.
+- **Verified Result:** *Child `32_01` ✅ Verified (`471/471` release tests green across `aice-batch-read`, `aice-find-engine`, `aice-governance`, `aice-cli`; `0` Clippy warnings; `675/675 <= 300L`); awaiting integration of Children `32_02`–`32_05`.*

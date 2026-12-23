@@ -6,7 +6,7 @@ use aice_telemetry::{count_cl100k, count_lines};
 pub const DEFAULT_MCP_MULTI_BYTE_BUDGET: usize = 8_800;
 pub const DEFAULT_CLI_AGENT_BYTE_BUDGET: usize = 8_800;
 pub(crate) const DEFAULT_CLI_MULTI_BYTE_BUDGET: usize = 8_800;
-pub(crate) const DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET: usize = 9_600;
+pub(crate) const DEFAULT_CLI_SMALL_BATCH_BYTE_BUDGET: usize = 8_800;
 pub(crate) const DEFAULT_CLI_TOKEN_BUDGET: usize = 5_000;
 pub(crate) const DEFAULT_EXPLICIT_SLICE_TOKEN_BUDGET: usize = 24_000;
 

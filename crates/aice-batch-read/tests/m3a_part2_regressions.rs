@@ -301,8 +301,9 @@ fn d3_inline_cap_next_offsets_are_exact_across_slices_symbols_and_headers() {
         .unwrap();
     let expected_next = last_num + 1;
     assert!(
-        footer_line.contains(&format!("next: src/engine_long_module.rs:L{expected_next}-L300")),
-        "expected next L{expected_next}-L300 after `{last_kept}`, got: {footer_line}"
+        footer_line.contains(&format!("next: src/engine_long_module.rs:L{expected_next}-L"))
+            && footer_line.contains("-L300]"),
+        "expected next L{expected_next}..L300 after `{last_kept}`, got: {footer_line}"
     );
 
     // 2. Multi-file batch with fuzzy symbol + fuzzy file resolution accounts for all metadata headers
@@ -319,7 +320,8 @@ fn d3_inline_cap_next_offsets_are_exact_across_slices_symbols_and_headers() {
     let stmt_num: usize = sym_body_last.split("// stmt_").nth(1).unwrap().trim().parse().unwrap();
     let expected_sym_next = 322 + 1 + stmt_num; // run_all opens at 321, acc=x at 322, stmt_1 at 323
     assert!(
-        f2.contains(&format!("next: src/engine_long_module.rs:L{expected_sym_next}-L584")),
+        f2.contains(&format!("next: src/engine_long_module.rs:L{expected_sym_next}-L"))
+            && f2.contains("-L584]"),
         "symbol next offset mismatch after `{sym_body_last}`, got: {f2}"
     );
 
@@ -346,7 +348,8 @@ fn d3_inline_cap_next_offsets_are_exact_across_slices_symbols_and_headers() {
         .unwrap();
     assert!(num3 >= 50, "expected truncation in 2nd slice, got {last3}");
     assert!(
-        f3.contains(&format!("next: src/engine_long_module.rs:L{}-L300", num3 + 1)),
+        f3.contains(&format!("next: src/engine_long_module.rs:L{}-L", num3 + 1))
+            && f3.contains("-L300]"),
         "coalesced multi-slice next offset wrong after `{last3}`, got: {f3}"
     );
 }

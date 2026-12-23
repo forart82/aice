@@ -5,7 +5,8 @@ use crate::budget::{is_coding_agent_env, is_interactive_tty, resolve_cli_agent_c
 use crate::budget_fill::{BudgetCandidate, BudgetFillOutcome, water_fill_quotas};
 use crate::budget_fill_cand::{has_usable_outline, is_short_file_candidate};
 use crate::inline_cap_meta::{
-    SHED_STAGES, is_aice_metadata_line, parse_range_tag, parse_single_line_tag, parse_slice_header, shed_header_lines,
+    CapFooterCtx, SHED_STAGES, format_cap_footer, is_aice_metadata_line, parse_range_tag,
+    parse_single_line_tag, parse_slice_header, shed_header_lines,
 };
 use crate::render_single::AUTO_OUTLINE_MIN_LINES;
 
@@ -82,7 +83,13 @@ fn joined_len(slots: &[ByteSlot]) -> usize {
     sum.saturating_add(slots.len().saturating_sub(1))
 }
 
-struct LineStates { states: Vec<(usize, Option<usize>)>, file_end: Option<usize>, min_keep: usize }
+struct LineStates {
+    states: Vec<(usize, Option<usize>)>,
+    file_end: Option<usize>,
+    min_keep: usize,
+    is_outline: bool,
+    ir_body: bool,
+}
 
 fn build_line_states(header: &str, lines: &[&str]) -> LineStates {
     let header_range = parse_range_tag(header, " [L").or_else(|| parse_range_tag(header, "[L"));
@@ -124,34 +131,17 @@ fn build_line_states(header: &str, lines: &[&str]) -> LineStates {
         }
         states.push((cur_line, cur_end));
     }
-    LineStates { states, file_end, min_keep: min_keep.min(lines.len()) }
+    LineStates { states, file_end, min_keep: min_keep.min(lines.len()), is_outline, ir_body }
 }
 
 fn trim_slot_to_bytes(rel_path: &str, header: &str, text: &str, quota: usize, cli_full_hint: bool) -> String {
     if text.len() <= quota { return text.to_string(); }
     let lines: Vec<&str> = text.lines().collect();
-    let LineStates { states, file_end, min_keep } = build_line_states(header, &lines);
-    let full_opt = if cli_full_hint { ", or pass --full" } else { "" };
-
-    let make_footer = |kept_total: usize| -> String {
-        let idx = kept_total.min(lines.len());
-        let (next_ln, end_line) = states[idx];
-        match end_line {
-            Some(end) if next_ln <= end => {
-                format!("// ... [capped at inline limit; next: {rel_path}:L{next_ln}-L{end}{full_opt}]\n")
-            }
-            Some(_) => {
-                if let Some((s, e)) = lines.get(idx).and_then(|h| parse_slice_header(h)) {
-                    return format!("// ... [capped at inline limit; next: {rel_path}:L{s}-L{e}{full_opt}]\n");
-                }
-                match file_end {
-                    Some(fe) if next_ln <= fe => format!("// ... [capped at inline limit; next: {rel_path}:L{next_ln}-L{fe}{full_opt}]\n"),
-                    _ => format!("// ... [capped at inline limit{full_opt}]\n"),
-                }
-            }
-            None => format!("// ... [capped at inline limit; next: {rel_path}:L{next_ln}-L{}{full_opt}]\n", next_ln.saturating_add(150)),
-        }
+    let LineStates { states, file_end, min_keep, is_outline, ir_body } = build_line_states(header, &lines);
+    let footer_ctx = CapFooterCtx {
+        rel_path, lines: &lines, states: &states, file_end, quota, is_outline, ir_body, cli_full_hint,
     };
+    let make_footer = |kept_total: usize| format_cap_footer(&footer_ctx, kept_total);
 
     let build = |k: usize, footer: &str| -> String {
         let mut s = lines[..k].join("\n");
@@ -172,6 +162,9 @@ fn trim_slot_to_bytes(rel_path: &str, header: &str, text: &str, quota: usize, cl
         } else {
             hi = mid - 1;
         }
+    }
+    while lo > min_keep && build(lo, &make_footer(lo)).len() > quota {
+        lo -= 1;
     }
     let primary = build(lo, &make_footer(lo));
     if primary.len() <= quota {
@@ -250,6 +243,7 @@ pub(crate) fn greedy_cap_bundle_to_bytes(
 
     // Phase 2: Exact water-fill byte line-trimming with continuation line-range hints.
     let cli_single_full_hint = surface == OutputSurface::Cli
+        && !is_coding_agent_env()
         && items.len() == 1
         && items[0].raw_lines > 0
         && items[0].raw_lines <= AUTO_OUTLINE_MIN_LINES;

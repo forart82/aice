@@ -169,7 +169,7 @@ pub(crate) fn render_outline_aice_for_surface(
             ));
         } else {
             out.push_str(&format!(
-                "// Auto-outlined {rel_path} ({}L) — batch symbols: aice read {rel_path}:<Sym1>,<Sym2> or --full / aice search <pat> {rel_path}\n",
+                "// Auto-outlined {rel_path} ({}L) — batch symbols: aice read {rel_path}:<Sym1>,<Sym2> or :L1-L150 / aice search <pat> {rel_path}\n",
                 outline.total_lines
             ));
         }

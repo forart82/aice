@@ -96,11 +96,11 @@ pub(crate) fn build_read_header(
         return with_fuzzy_note(render_minimal_slice_header(&frame), target);
     }
 
-    let has_git = enrich.as_deref().is_some_and(|e| e.has_git);
-    if lang == LanguageId::PlainText
+    if !op.outline
+        && !op.outline_target
+        && lang == LanguageId::PlainText
         && meta.focused_symbol.is_none()
         && meta.idioms_legend.is_none()
-        && !has_git
     {
         return with_fuzzy_note(format!("// file: {}\n", target.rel_path), target);
     }
