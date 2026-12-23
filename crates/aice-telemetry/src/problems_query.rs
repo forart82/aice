@@ -8,8 +8,8 @@ use crate::patterns::RawProblemEvent;
 use crate::problems::{CentralTelemetrySnapshot, GroupedProblem};
 pub(crate) use crate::problems_filter_ext::compute_session_anomalies;
 use crate::problems_filter_ext::{
-    ProblemQueryExtra, disambiguate_project_labels, matches_occ_filter, sort_problem_summaries,
-    sort_versions_desc,
+    ProblemQueryExtra, count_scoped_benign_errors, disambiguate_project_labels, matches_occ_filter,
+    sort_problem_summaries, sort_versions_desc,
 };
 use crate::problems_projects::list_projects_filtered;
 use crate::problems_scope::ProblemQueryOptions;
@@ -216,7 +216,9 @@ fn query_problems_inner(
     } else {
         Vec::new()
     };
-    counts.benign_errors = snapshot.history_coverage.benign_errors_excluded;
+    counts.benign_errors = count_scoped_benign_errors(
+        snapshot, filter, opts, proj_filter, explicit_matcher.as_ref(), disambig.as_deref(), &mut canon_memo,
+    );
     ProblemsListResponse {
         counts,
         projects,

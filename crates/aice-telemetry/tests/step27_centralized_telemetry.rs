@@ -275,6 +275,7 @@ fn silent_detectors_false_positive_guards_and_transcript_turn_replay() {
         r#"{"type":"PLANNER_RESPONSE","step_index":5,"input_tokens":500,"cache_read_tokens":18000,"output_tokens":80,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"paths\":[\"src/s1.rs\"]}"}}]}"#,
         r#"{"type":"PLANNER_RESPONSE","step_index":6,"input_tokens":500,"cache_read_tokens":18000,"output_tokens":80,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"paths\":[\"src/s2.rs\"]}"}}]}"#,
         r#"{"type":"PLANNER_RESPONSE","step_index":7,"input_tokens":500,"cache_read_tokens":18000,"output_tokens":80,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_read","Arguments":"{\"paths\":[\"src/s3.rs\"]}"}}]}"#,
+        r#"{"type":"PLANNER_RESPONSE","step_index":8,"input_tokens":500,"cache_read_tokens":18000,"output_tokens":80,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"aice","ToolName":"aice_splice","Arguments":"{\"filePath\":\"src/s3.rs\"}"}}]}"#,
     ];
     fs::write(tr.join("session.jsonl"), format!("{}\n", tr_lines.join("\n"))).unwrap();
 
@@ -391,6 +392,9 @@ fn claude_codex_transcripts_anomalies_and_cache_refresh() {
 "#
         ));
     }
+    outlier.push_str(
+        "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":13,\"tool_calls\":[{\"name\":\"call_mcp_tool\",\"args\":{\"ServerName\":\"aice\",\"ToolName\":\"aice_splice\",\"Arguments\":\"{\\\"filePath\\\":\\\"/home/u/an/hot.rs\\\"}\"}}]}\n",
+    );
     fs::write(tr.join("outlier.jsonl"), outlier).unwrap();
     let mut zero_aice_outlier = String::from("{\"type\":\"USER_INPUT\",\"content\":\"Active Workspaces:\\n- /home/u/no_aice\"}\n");
     for s in 1..=12 {

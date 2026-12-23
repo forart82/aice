@@ -10,6 +10,7 @@ use crate::analyze_transcript_shell::{
 };
 use crate::analyze_transcript_shell_lex::split_segments;
 use crate::patterns::is_sentinel_path;
+use crate::patterns_transcript_res::{extract_cli_lines_flag, extract_splice_heredoc_targets};
 use crate::patterns_transcript_rules::is_standalone_aice_cli_cmd;
 pub(crate) use crate::patterns_transcript_args::{
     extract_active_ws_into, extract_content_str, extract_line_range, is_test_command,
@@ -19,70 +20,74 @@ pub(crate) use crate::patterns_transcript_args::{
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PendingInvocation {
-    pub tool_name: String,
-    pub raw_cmd: String,
-    pub is_aice: bool,
-    pub is_aice_mcp: bool,
-    pub is_aice_cli: bool,
-    pub targets: Vec<String>,
-    pub summary: String,
-    pub input_tokens: usize,
-    pub expected_step_index: Option<u64>,
+    pub tool_name: String, pub raw_cmd: String,
+    pub is_aice: bool, pub is_aice_mcp: bool, pub is_aice_cli: bool, pub is_outline: bool,
+    pub targets: Vec<String>, pub target_outlines: Vec<bool>,
+    pub summary: String, pub input_tokens: usize, pub expected_step_index: Option<u64>,
+}
+
+impl PendingInvocation {
+    pub(crate) fn target_is_outline(&self, idx: usize) -> bool {
+        self.is_outline || self.target_outlines.get(idx).copied().unwrap_or(false)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TurnToolCall {
     pub tool_name: String,
-    pub is_aice: bool,
-    pub is_aice_mcp: bool,
-    pub is_aice_cli: bool,
-    pub is_read: bool,
-    pub is_write: bool,
-    pub is_outline: bool,
-    pub is_search_or_find: bool,
-    pub is_test_cmd: bool,
-    pub is_native_read: bool,
+    pub is_aice: bool, pub is_aice_mcp: bool, pub is_aice_cli: bool,
+    pub is_read: bool, pub is_write: bool, pub is_outline: bool,
+    pub is_search_or_find: bool, pub is_test_cmd: bool, pub is_native_read: bool,
     pub targets: Vec<String>,
+    pub target_ranges: Vec<Option<(usize, usize)>>,
+    pub target_outlines: Vec<bool>,
     pub line_range: Option<(usize, usize)>,
     pub symbol: Option<String>,
-    pub raw_summary: String,
-    pub raw_cmd: String,
+    pub raw_summary: String, pub raw_cmd: String,
+}
+
+impl TurnToolCall {
+    pub(crate) fn target_range(&self, idx: usize) -> Option<(usize, usize)> {
+        self.target_ranges
+            .get(idx)
+            .copied()
+            .flatten()
+            .or_else(|| self.target_ranges.is_empty().then_some(self.line_range).flatten())
+    }
+
+    pub(crate) fn target_is_outline(&self, idx: usize) -> bool {
+        self.target_outlines.get(idx).copied().unwrap_or(self.is_outline)
+    }
 }
 
 pub(crate) fn invocation_from_call(call: &TurnToolCall, input_tokens: usize) -> PendingInvocation {
     PendingInvocation {
-        tool_name: call.tool_name.clone(),
-        raw_cmd: call.raw_cmd.clone(),
-        is_aice: call.is_aice,
-        is_aice_mcp: call.is_aice_mcp,
-        is_aice_cli: call.is_aice_cli,
-        targets: call.targets.clone(),
-        summary: call.raw_summary.clone(),
-        input_tokens,
-        expected_step_index: None,
+        tool_name: call.tool_name.clone(), raw_cmd: call.raw_cmd.clone(),
+        is_aice: call.is_aice, is_aice_mcp: call.is_aice_mcp, is_aice_cli: call.is_aice_cli,
+        is_outline: call.is_outline, targets: call.targets.clone(),
+        target_outlines: call.target_outlines.clone(), summary: call.raw_summary.clone(),
+        input_tokens, expected_step_index: None,
     }
 }
 
 pub(crate) fn invocation_from_shell(
-    cmd: &str,
-    fallback: &str,
-    pushed: &[TurnToolCall],
-    input_tokens: usize,
+    cmd: &str, fallback: &str, pushed: &[TurnToolCall], input_tokens: usize,
 ) -> PendingInvocation {
     let has_core_aice = pushed.iter().any(|c| c.is_aice && (c.is_read || c.is_write));
     let is_aice = has_core_aice && is_standalone_aice_cli_cmd(cmd);
     let is_aice_cli = is_aice || pushed.iter().any(|c| c.is_aice_cli);
-    let targets: Vec<String> = pushed.iter().flat_map(|c| c.targets.iter().cloned()).take(6).collect();
+    let pairs: Vec<(String, bool)> = pushed
+        .iter()
+        .flat_map(|c| c.targets.iter().enumerate().map(|(i, t)| (t.clone(), c.target_is_outline(i))))
+        .take(6)
+        .collect();
+    let targets: Vec<String> = pairs.iter().map(|(t, _)| t.clone()).collect();
+    let target_outlines: Vec<bool> = pairs.iter().map(|(_, o)| *o).collect();
+    let is_outline = !target_outlines.is_empty() && target_outlines.iter().all(|&o| o);
     PendingInvocation {
-        tool_name: fallback.to_string(),
-        raw_cmd: cmd.chars().take(2_048).collect(),
-        is_aice,
-        is_aice_mcp: false,
-        is_aice_cli,
-        targets,
-        summary: cmd.chars().take(1_024).collect(),
-        input_tokens,
-        expected_step_index: None,
+        tool_name: fallback.to_string(), raw_cmd: cmd.chars().take(2_048).collect(),
+        is_aice, is_aice_mcp: false, is_aice_cli, is_outline, targets, target_outlines,
+        summary: cmd.chars().take(1_024).collect(), input_tokens, expected_step_index: None,
     }
 }
 
@@ -169,8 +174,9 @@ pub(crate) fn selectors_disjoint(
 /// Binds extracted shell paths strictly per command segment so compound commands like
 /// `bash -n foo.sh && awk '{...}' /proc/swaps` never smear `foo.sh` onto `awk`.
 pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnToolCall>) {
+    let heredoc_targets = extract_splice_heredoc_targets(cmd);
     let stripped = strip_heredoc_bodies(cmd);
-    let is_test = is_test_command(cmd);
+    let is_test = is_test_command(&stripped);
     let raw_cmd: String = cmd.chars().take(2_048).collect();
     let mut emitted_any = false;
 
@@ -180,10 +186,18 @@ pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnTool
         let found = classify_bash_commands_detailed(seg_txt);
         if found.is_empty() { continue; }
         let seg_paths = extract_paths_from_shell_cmd(seg_txt);
-        let seg_has_outline = seg_txt.contains("--outline")
-            || seg_paths.iter().any(|p| path_has_outline_suffix(p));
-        let seg_range = extract_line_range(seg_txt);
-        let targets: Vec<String> = seg_paths.iter().take(4).map(|p| strip_selector_suffix(p)).collect();
+        let seg_flag_outline = seg_txt.split_whitespace().any(|t| t == "--outline");
+        let seg_flag_range = extract_cli_lines_flag(seg_txt);
+        let (mut targets, mut t_ranges, mut t_outlines) = (Vec::new(), Vec::new(), Vec::new());
+        for p in seg_paths.iter().take(6) {
+            let o = seg_flag_outline || path_has_outline_suffix(p);
+            let r = extract_line_range(p).or(if o { None } else { seg_flag_range });
+            targets.push(strip_selector_suffix(p));
+            t_ranges.push(r);
+            t_outlines.push(o);
+        }
+        let seg_range = t_ranges.iter().copied().flatten().next().or(seg_flag_range);
+        let seg_outline = if t_outlines.is_empty() { seg_flag_outline } else { t_outlines.iter().all(|&o| o) };
 
         for (tool, _) in found {
             let is_aice = tool.starts_with("aice_") || tool.starts_with("aice ");
@@ -191,13 +205,25 @@ pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnTool
             let is_search_or_find = matches!(tool.as_str(), "aice search" | "aice find" | "find" | "grep" | "rg");
             let is_read = is_native_read || (is_aice && (tool.contains("read") || tool.contains("search") || tool.contains("find") || tool.contains("outline") || tool.contains("context")));
             let is_write = is_aice && (tool.contains("splice") || tool.contains("write"));
+            let (mut call_targets, mut call_ranges, mut call_outlines) = if is_search_or_find {
+                (Vec::new(), Vec::new(), Vec::new())
+            } else {
+                (targets.clone(), t_ranges.clone(), t_outlines.clone())
+            };
+            if is_aice && is_write {
+                for ht in &heredoc_targets {
+                    if !call_targets.iter().any(|t| targets_match(t, ht)) {
+                        call_targets.push(ht.clone());
+                        call_ranges.push(None);
+                        call_outlines.push(false);
+                    }
+                }
+            }
             out.push(TurnToolCall {
                 tool_name: tool, is_aice: is_aice && (is_read || is_write), is_aice_mcp: false, is_aice_cli: is_aice,
-                is_read, is_write, is_outline: seg_has_outline, is_search_or_find,
-                is_test_cmd: is_test, is_native_read,
-                targets: if is_search_or_find { Vec::new() } else { targets.clone() },
-                line_range: seg_range, symbol: None,
-                raw_summary: seg_txt.chars().take(1_024).collect(),
+                is_read, is_write, is_outline: seg_outline, is_search_or_find, is_test_cmd: is_test, is_native_read,
+                targets: call_targets, target_ranges: call_ranges, target_outlines: call_outlines,
+                line_range: seg_range, symbol: None, raw_summary: seg_txt.chars().take(1_024).collect(),
                 raw_cmd: if !emitted_any { raw_cmd.clone() } else { String::new() },
             });
             emitted_any = true;
@@ -215,44 +241,42 @@ pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnTool
 }
 
 pub(crate) fn build_tool_call(name: &str, args: Option<&BTreeMap<String, JsonValue>>) -> TurnToolCall {
-    let (mut targets, mut is_outline, mut line_range, mut symbol, mut is_search_or_find) =
+    let (mut raw_items, mut call_outline, mut call_range, mut symbol, mut is_search_or_find) =
         (Vec::new(), false, None, None, false);
     if let Some(a) = args {
         for key in ["Path", "path", "file_path", "TargetFile", "AbsolutePath", "filePath"] {
-            if let Some(raw) = a.get(key).and_then(JsonValue::as_str) {
-                let u = unwrap_json_str(raw);
-                if path_has_outline_suffix(&u) { is_outline = true; }
-                line_range = line_range.or_else(|| extract_line_range(&u));
-                targets.push(strip_selector_suffix(&u));
-            }
+            if let Some(raw) = a.get(key).and_then(JsonValue::as_str) { raw_items.push(unwrap_json_str(raw)); }
         }
         if let Some(arr) = a.get("paths").and_then(JsonValue::as_array) {
             for item in arr.iter().take(6) {
-                if let Some(raw) = item.as_str() {
-                    let u = unwrap_json_str(raw);
-                    if path_has_outline_suffix(&u) { is_outline = true; }
-                    line_range = line_range.or_else(|| extract_line_range(&u));
-                    targets.push(strip_selector_suffix(&u));
-                }
+                if let Some(raw) = item.as_str() { raw_items.push(unwrap_json_str(raw)); }
             }
         }
-        if let Some(lines_s) = arg_str(a, &["lines", "Lines"]) {
-            line_range = line_range.or_else(|| parse_lines_param(&lines_s));
-        }
-        if line_range.is_none()
+        if let Some(lines_s) = arg_str(a, &["lines", "Lines"]) { call_range = call_range.or_else(|| parse_lines_param(&lines_s)); }
+        if call_range.is_none()
             && let (Some(sl), Some(el)) = (
                 parse_usize_arg(a, &["StartLine", "start_line", "startLine"]),
                 parse_usize_arg(a, &["EndLine", "end_line", "endLine"]),
             )
         {
-            line_range = Some((sl, el));
+            call_range = Some((sl, el));
         }
         if let Some(sym) = arg_str(a, &["symbol", "Symbol"]) && !sym.trim().is_empty() {
-            if sym.trim().eq_ignore_ascii_case("outline") { is_outline = true; } else { symbol = Some(sym.trim().to_string()); }
+            if sym.trim().eq_ignore_ascii_case("outline") { call_outline = true; } else { symbol = Some(sym.trim().to_string()); }
         }
-        if a.get("outline").and_then(JsonValue::as_bool) == Some(true) { is_outline = true; }
+        if a.get("outline").and_then(JsonValue::as_bool) == Some(true) { call_outline = true; }
         if arg_str(a, &["search", "glob"]).is_some_and(|s| !s.trim().is_empty()) { is_search_or_find = true; }
     }
+    let (mut targets, mut target_ranges, mut target_outlines) = (Vec::new(), Vec::new(), Vec::new());
+    for u in &raw_items {
+        let o = call_outline || path_has_outline_suffix(u);
+        let r = extract_line_range(u).or(if o { None } else { call_range });
+        targets.push(strip_selector_suffix(u));
+        target_ranges.push(r);
+        target_outlines.push(o);
+    }
+    let is_outline = call_outline || (!target_outlines.is_empty() && target_outlines.iter().all(|&o| o));
+    let line_range = target_ranges.iter().copied().flatten().next().or(call_range);
     let is_aice = name.starts_with("aice_") || name.starts_with("aice ");
     let is_aice_mcp = name.starts_with("aice_");
     let is_native_read = matches!(name, "read_file" | "view_file" | "Read" | "Grep" | "grep_search" | "search_file_content");
@@ -262,7 +286,7 @@ pub(crate) fn build_tool_call(name: &str, args: Option<&BTreeMap<String, JsonVal
     let summary = targets.first().map_or_else(|| name.to_string(), |f| format!("{name}({f})"));
     TurnToolCall {
         tool_name: name.to_string(), is_aice, is_aice_mcp, is_aice_cli: false, is_read, is_write,
-        is_outline, is_search_or_find, is_test_cmd: false, is_native_read, targets, line_range,
-        symbol, raw_summary: summary, raw_cmd: String::new(),
+        is_outline, is_search_or_find, is_test_cmd: false, is_native_read, targets, target_ranges,
+        target_outlines, line_range, symbol, raw_summary: summary, raw_cmd: String::new(),
     }
 }

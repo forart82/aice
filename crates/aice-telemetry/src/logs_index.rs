@@ -75,7 +75,19 @@ pub(crate) fn build_log_index(
         if benign {
             benign_error_rows += 1;
         }
-        let (fp, cat, title) = fingerprint_error(&err.operation, &err.error_message);
+        let (fp, cat, title) = if err
+            .error_message
+            .to_ascii_lowercase()
+            .contains("aice is disabled for this project")
+        {
+            (
+                "pat:disabled_project_turn1_trap".to_string(),
+                "disabled_project_turn1_trap".to_string(),
+                "Turn-1 aice_read/aice_splice rejected on disabled project".to_string(),
+            )
+        } else {
+            fingerprint_error(&err.operation, &err.error_message)
+        };
         let pid = problem_id_from_fingerprint(&fp);
         error_meta.push(ErrorLogMeta {
             problem_id: pid,

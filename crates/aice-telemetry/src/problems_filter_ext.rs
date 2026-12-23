@@ -259,3 +259,35 @@ pub(crate) fn matches_occ_filter<'a>(
     if let Some(ref ag) = f.agent && !ag.is_empty() && !o.agent.eq_ignore_ascii_case(ag) { return false; }
     true
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn count_scoped_benign_errors<'a>(
+    snap: &'a crate::problems::CentralTelemetrySnapshot, f: &crate::problems_types::ProblemFilter,
+    opts: &crate::problems_scope::ProblemQueryOptions, proj_filter: Option<&str>,
+    explicit_matcher: Option<&crate::project_filter::ExplicitPathMatcher>, disambig: Option<&str>,
+    canon_memo: &mut std::collections::HashMap<&'a str, String>,
+) -> usize {
+    use crate::project_filter::{canonical_root_matches, matches_bare_name};
+    let (mut repo_memo, mut count) = (std::collections::HashMap::new(), 0usize);
+    for (err, meta) in snap.errors_events.iter().zip(snap.error_meta.iter()) {
+        if !meta.benign { continue; }
+        let canon = (!err.project_root.is_empty() && !err.project_root.starts_with('<'))
+            .then(|| crate::project_rollup::canonical_repo_root(&err.project_root, None, &mut repo_memo));
+        if f.hide_ephemeral && canon.as_deref().is_some_and(|c| crate::env::is_raw_or_canon_ephemeral(&err.project_root, c)) { continue; }
+        if let Some(pf) = proj_filter {
+            let cr = canon.as_deref().unwrap_or(&err.project_root);
+            let hit = if let Some(em) = explicit_matcher { em.matches(&err.project_root, canon_memo) }
+                else if let Some(dc) = disambig { cr == dc || canonical_root_matches(&err.project_root, dc, canon_memo) }
+                else { matches_bare_name(cr, &err.project_name, pf) || matches_bare_name(&err.project_root, &err.project_name, pf) };
+            if !hit { continue; }
+        }
+        if let Some(win) = f.window_ms && (err.timestamp_ms == 0 || snap.now_ms.saturating_sub(err.timestamp_ms) > win) { continue; }
+        if let Some(since) = opts.since_ms && err.timestamp_ms < since { continue; }
+        if let Some(ref v) = opts.version && !version_matches(err.aice_version.as_deref(), v) { continue; }
+        if let Some(ref s) = f.surface && !s.is_empty() && !err.surface.eq_ignore_ascii_case(s) { continue; }
+        if let Some(ref op) = f.operation && !op.is_empty() && !err.operation.eq_ignore_ascii_case(op) { continue; }
+        if let Some(ref ag) = f.agent && !ag.is_empty() && !err.agent.eq_ignore_ascii_case(ag) { continue; }
+        count += 1;
+    }
+    count
+}

@@ -143,30 +143,26 @@ pub(crate) fn is_help_or_probe_cmd(cmd: &str) -> bool {
 }
 
 pub(crate) fn has_hallucinated_aice_flag(cmd: &str) -> bool {
-    for seg in split_cmd_segments(cmd) {
-        let Some((base, _sub, rest)) = seg_first_cmd_and_sub(&seg) else { continue };
-        if base != "aice" {
-            continue;
-        }
-        if rest.iter().any(|tok| {
-            let t = tok.trim_matches(|c: char| matches!(c, '"' | '\'' | ';' | ')' | '('));
-            matches!(t, "--search" | "--start" | "--end" | "--max-lines" | "--no-outline" | "--manifest" | "--range" | "--limit")
-                || t.starts_with("--search=") || t.starts_with("--start=")
-                || t.starts_with("--end=") || t.starts_with("--max-lines=")
-        }) {
-            return true;
-        }
-    }
-    false
+    split_cmd_segments(cmd).iter().any(|seg| {
+        seg_first_cmd_and_sub(seg).is_some_and(|(base, _, rest)| {
+            base == "aice" && rest.iter().any(|tok| {
+                let t = tok.trim_matches(|c: char| matches!(c, '"' | '\'' | ';' | ')' | '('));
+                matches!(t, "--search" | "--start" | "--end" | "--max-lines" | "--no-outline" | "--manifest" | "--range" | "--limit")
+                    || t.starts_with("--search=") || t.starts_with("--start=") || t.starts_with("--end=") || t.starts_with("--max-lines=")
+            })
+        })
+    })
+}
+
+pub(crate) fn aice_cmd_has_flag(cmd: &str) -> bool {
+    split_cmd_segments(cmd).iter().any(|seg| {
+        seg_first_cmd_and_sub(seg).is_some_and(|(b, _, r)| b == "aice" && r.iter().any(|t| t.starts_with('-') && t.len() >= 2))
+    })
 }
 
 pub(crate) fn is_unknown_flag_error_text(lower_out: &str, lower_err: &str) -> bool {
-    let check = |s: &str| {
-        s.contains("unknown option")
-            || s.contains("unknown subcommand")
-            || s.contains("unknown command")
-            || s.contains("unrecognized option")
-    };
+    let check = |s: &str| s.contains("unknown option") || s.contains("unknown subcommand")
+        || s.contains("unknown command") || s.contains("unrecognized option") || s.contains("unexpected argument");
     check(lower_out) || check(lower_err)
 }
 

@@ -77,14 +77,6 @@ pub(crate) fn classify_friction_cause_ext(error_text: &str) -> &'static str {
         || (lower.contains("malformed") && lower.contains("header"))
     {
         "Malformed splice stream header / block"
-    } else if lower.contains("symbol") && lower.contains("not found") {
-        "Symbol not found (or header hijack)"
-    } else if lower.contains("unsupported target") || lower.contains("unsupported language") {
-        "Unsupported file extension"
-    } else if lower.contains("unknown option") || lower.contains("unknown command") {
-        "CLI unknown option / subcommand"
-    } else if lower.contains("already exists") && lower.contains("lines") {
-        "Pre-existing file overwrite guard"
     } else if lower.contains("file not found")
         || lower.contains("path not found")
         || lower.contains("target path does not exist")
@@ -93,6 +85,20 @@ pub(crate) fn classify_friction_cause_ext(error_text: &str) -> &'static str {
         || lower.contains("failed to stat")
     {
         "File read / path not found"
+    } else if lower.contains("symbol not found")
+        || ((lower.contains("symbol '")
+            || lower.contains("symbol \"")
+            || lower.contains("symbol `")
+            || lower.contains("symbol:"))
+            && lower.contains("not found"))
+    {
+        "Symbol not found (or header hijack)"
+    } else if lower.contains("unsupported target") || lower.contains("unsupported language") {
+        "Unsupported file extension"
+    } else if lower.contains("unknown option") || lower.contains("unknown command") {
+        "CLI unknown option / subcommand"
+    } else if lower.contains("already exists") && lower.contains("lines") {
+        "Pre-existing file overwrite guard"
     } else if lower.contains("verify command exited") || lower.contains("exited non-zero") {
         "Verify command failure"
     } else if lower.contains("json parse")
