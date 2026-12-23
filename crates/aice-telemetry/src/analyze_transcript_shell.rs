@@ -11,20 +11,19 @@ pub(crate) fn strip_heredoc_bodies(cmd: &str) -> String {
         let line_no_nl = raw_line.trim_end_matches(['\r', '\n']);
         if let Some((ref delim, strip_tabs)) = active_delim {
             let check = if strip_tabs { line_no_nl.trim_start_matches('\t') } else { line_no_nl };
-            if check == delim {
-                active_delim = None;
-            }
+            if check == delim { active_delim = None; }
             continue;
         }
-        out.push_str(raw_line);
-        if let Some(found) = find_heredoc_operator(line_no_nl) {
-            active_delim = Some(found);
-        }
+        if let Some((delim, strip_tabs, op_start, op_end)) = find_heredoc_operator(line_no_nl) {
+            out.push_str(&raw_line[..op_start]);
+            out.push_str(&raw_line[op_end..]);
+            active_delim = Some((delim, strip_tabs));
+        } else { out.push_str(raw_line); }
     }
     out
 }
 
-fn find_heredoc_operator(line: &str) -> Option<(String, bool)> {
+fn find_heredoc_operator(line: &str) -> Option<(String, bool, usize, usize)> {
     let bytes = line.as_bytes();
     let (mut i, mut quote) = (0usize, None::<u8>);
     while i < bytes.len() {
@@ -44,16 +43,15 @@ fn find_heredoc_operator(line: &str) -> Option<(String, bool)> {
             if j < bytes.len() {
                 let delim_q = (bytes[j] == b'\'' || bytes[j] == b'"').then(|| { let q = bytes[j]; j += 1; q });
                 let start = j;
-                while j < bytes.len() {
-                    let c = bytes[j];
-                    if delim_q.is_some_and(|q| c == q)
-                        || (delim_q.is_none() && !(c.is_ascii_alphanumeric() || c == b'_' || c == b'-'))
-                    {
-                        break;
-                    }
+                while j < bytes.len() && !delim_q.is_some_and(|q| bytes[j] == q)
+                    && (delim_q.is_some() || bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-')
+                {
                     j += 1;
                 }
-                if j > start { return Some((line[start..j].to_string(), strip_tabs)); }
+                if j > start {
+                    let op_end = if delim_q.is_some() && j < bytes.len() { j + 1 } else { j };
+                    return Some((line[start..j].to_string(), strip_tabs, i, op_end));
+                }
             }
             i += 2;
             continue;
@@ -291,7 +289,7 @@ pub(crate) fn extract_paths_from_shell_cmd(cmd: &str) -> Vec<String> {
         c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '&' | '|' | '(' | ')' | '=')
     }) {
         let clean = unwrap_json_str(tok);
-        if clean.starts_with('/') && clean.len() > 1 && !clean.starts_with("//") {
+        if clean.starts_with('/') && clean.len() > 1 && !clean.starts_with("//") && !is_aice_bin_token(&clean) {
             out.push(clean);
         }
     }

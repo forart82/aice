@@ -460,7 +460,7 @@ fn step32_m1_m4_and_schema_v3_complete_log_benign_scope_and_index_invalidation()
         backfill_transcripts_from_sources(&mut cache_v3, &idx_path, &sources, 10).expect("backfill v3");
     assert_eq!((idx_n, tot_n, pend_n), (1, 1, 0));
     let rebuilt = fs::read_to_string(&idx_path).unwrap();
-    assert!(rebuilt.contains("\"v\":3"), "rebuilt index must emit v:3 schema; got {rebuilt}");
+    assert!(rebuilt.contains("\"v\":4"), "rebuilt index must emit v:4 schema; got {rebuilt}");
     assert!(!rebuilt.contains("\"v\":2"), "stale v:2 line must be gone; got {rebuilt}");
     assert!(!rebuilt.contains("stale v2"), "stale v:2 false-positive event must not survive re-index; got {rebuilt}");
 

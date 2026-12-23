@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use aice_governance::parse_json;
+use aice_governance::{JsonValue, parse_json};
 
 use crate::analyze_transcript_db::{
     agy_db_roots, claude_encoded_dir_matches, extract_agy_uuid_from_path, load_agy_db_workspaces,
@@ -13,6 +13,7 @@ pub use crate::analyze_transcript_scan::{
     discover_transcript_files_in_dirs,
 };
 use crate::analyze_transcript_scan::read_bounded_line;
+use crate::patterns_transcript_hydrate::{LazyFullLineHydrator, should_hydrate_compact_obj};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscriptErrorSample {
@@ -144,8 +145,12 @@ pub fn parse_transcript_sessions(
         let mut matched_candidate = false;
         let (mut cur_read_streak, mut seen_msg_ids, mut last_read_msg_id) =
             (0usize, BTreeSet::new(), None::<String>);
+        let mut hydrator = LazyFullLineHydrator::new(path);
+        let mut line_idx = 0usize;
 
         while let Ok(true) = read_bounded_line(&mut reader, &mut line_buf) {
+            let cur_idx = line_idx;
+            line_idx += 1;
             if line_buf.is_empty() {
                 continue;
             }
@@ -162,8 +167,16 @@ pub fn parse_transcript_sessions(
             let Some(obj) = val.as_object() else {
                 continue;
             };
+            let hydrated = if trimmed.contains("\"truncated_fields\"")
+                && hydrator.has_sibling()
+                && should_hydrate_compact_obj(obj)
+            {
+                hydrator.hydrate_line(cur_idx, obj.get("step_index").and_then(JsonValue::as_u64))
+            } else {
+                None
+            };
             s.total_steps += 1;
-            let ev = extract_record_events(obj);
+            let ev = extract_record_events(hydrated.as_ref().unwrap_or(obj));
             if agy_uuid.is_none()
                 && let Some(ref sid) = ev.session_id
                 && s.conversation_id == stem

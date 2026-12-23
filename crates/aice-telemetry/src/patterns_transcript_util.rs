@@ -22,6 +22,7 @@ pub(crate) use crate::patterns_transcript_args::{
 pub(crate) struct PendingInvocation {
     pub tool_name: String, pub raw_cmd: String,
     pub is_aice: bool, pub is_aice_mcp: bool, pub is_aice_cli: bool, pub is_outline: bool,
+    pub is_standalone_aice: bool, pub is_write: bool, pub inv_idx: usize,
     pub targets: Vec<String>, pub target_outlines: Vec<bool>,
     pub summary: String, pub input_tokens: usize, pub expected_step_index: Option<u64>,
 }
@@ -34,7 +35,7 @@ impl PendingInvocation {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TurnToolCall {
-    pub tool_name: String,
+    pub tool_name: String, pub inv_idx: usize,
     pub is_aice: bool, pub is_aice_mcp: bool, pub is_aice_cli: bool,
     pub is_read: bool, pub is_write: bool, pub is_outline: bool,
     pub is_search_or_find: bool, pub is_test_cmd: bool, pub is_native_read: bool,
@@ -64,7 +65,8 @@ pub(crate) fn invocation_from_call(call: &TurnToolCall, input_tokens: usize) -> 
     PendingInvocation {
         tool_name: call.tool_name.clone(), raw_cmd: call.raw_cmd.clone(),
         is_aice: call.is_aice, is_aice_mcp: call.is_aice_mcp, is_aice_cli: call.is_aice_cli,
-        is_outline: call.is_outline, targets: call.targets.clone(),
+        is_outline: call.is_outline, is_standalone_aice: false, is_write: call.is_write,
+        inv_idx: call.inv_idx, targets: call.targets.clone(),
         target_outlines: call.target_outlines.clone(), summary: call.raw_summary.clone(),
         input_tokens, expected_step_index: None,
     }
@@ -73,9 +75,12 @@ pub(crate) fn invocation_from_call(call: &TurnToolCall, input_tokens: usize) -> 
 pub(crate) fn invocation_from_shell(
     cmd: &str, fallback: &str, pushed: &[TurnToolCall], input_tokens: usize,
 ) -> PendingInvocation {
+    let stripped = strip_heredoc_bodies(cmd);
+    let is_standalone_aice = is_standalone_aice_cli_cmd(&stripped);
     let has_core_aice = pushed.iter().any(|c| c.is_aice && (c.is_read || c.is_write));
-    let is_aice = has_core_aice && is_standalone_aice_cli_cmd(cmd);
+    let is_aice = has_core_aice && is_standalone_aice;
     let is_aice_cli = is_aice || pushed.iter().any(|c| c.is_aice_cli);
+    let is_write = pushed.iter().any(|c| c.is_write);
     let pairs: Vec<(String, bool)> = pushed
         .iter()
         .flat_map(|c| c.targets.iter().enumerate().map(|(i, t)| (t.clone(), c.target_is_outline(i))))
@@ -85,9 +90,10 @@ pub(crate) fn invocation_from_shell(
     let target_outlines: Vec<bool> = pairs.iter().map(|(_, o)| *o).collect();
     let is_outline = !target_outlines.is_empty() && target_outlines.iter().all(|&o| o);
     PendingInvocation {
-        tool_name: fallback.to_string(), raw_cmd: cmd.chars().take(2_048).collect(),
-        is_aice, is_aice_mcp: false, is_aice_cli, is_outline, targets, target_outlines,
-        summary: cmd.chars().take(1_024).collect(), input_tokens, expected_step_index: None,
+        tool_name: fallback.to_string(), raw_cmd: stripped.chars().take(2_048).collect(),
+        is_aice, is_aice_mcp: false, is_aice_cli, is_outline, is_standalone_aice, is_write,
+        inv_idx: 0, targets, target_outlines,
+        summary: stripped.chars().take(1_024).collect(), input_tokens, expected_step_index: None,
     }
 }
 
@@ -144,14 +150,12 @@ pub(crate) fn targets_match(a: &str, b: &str) -> bool {
 }
 
 pub(crate) fn ranges_disjoint(r1: Option<(usize, usize)>, r2: Option<(usize, usize)>) -> bool {
-    match (r1, r2) {
-        (Some((a1, b1)), Some((a2, b2))) => {
-            b1 < a2
-                || b2 < a1
-                || ((a1, b1) != (a2, b2) && ((b1 == a2 && a1 < b2) || (b2 == a1 && a2 < b1)))
-        }
-        _ => false,
-    }
+    let (Some((a1, b1)), Some((a2, b2))) = (r1, r2) else { return false };
+    if b1 < a2 || b2 < a1 { return true; }
+    if (a2 >= a1 && b2 <= b1) || (a1 >= a2 && b1 <= b2) { return false; }
+    let ov = b1.min(b2).saturating_sub(a1.max(a2)) + 1;
+    let (len1, len2) = (b1.saturating_sub(a1) + 1, b2.saturating_sub(a2) + 1);
+    ov == 1 || (ov <= 10 && ov.saturating_mul(2) < len1 && ov.saturating_mul(2) < len2)
 }
 
 pub(crate) fn selectors_disjoint(
@@ -177,7 +181,7 @@ pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnTool
     let heredoc_targets = extract_splice_heredoc_targets(cmd);
     let stripped = strip_heredoc_bodies(cmd);
     let is_test = is_test_command(&stripped);
-    let raw_cmd: String = cmd.chars().take(2_048).collect();
+    let raw_cmd: String = stripped.chars().take(2_048).collect();
     let mut emitted_any = false;
 
     for seg in split_segments(&stripped) {
@@ -220,7 +224,7 @@ pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnTool
                 }
             }
             out.push(TurnToolCall {
-                tool_name: tool, is_aice: is_aice && (is_read || is_write), is_aice_mcp: false, is_aice_cli: is_aice,
+                tool_name: tool, inv_idx: 0, is_aice: is_aice && (is_read || is_write), is_aice_mcp: false, is_aice_cli: is_aice,
                 is_read, is_write, is_outline: seg_outline, is_search_or_find, is_test_cmd: is_test, is_native_read,
                 targets: call_targets, target_ranges: call_ranges, target_outlines: call_outlines,
                 line_range: seg_range, symbol: None, raw_summary: seg_txt.chars().take(1_024).collect(),
@@ -285,7 +289,7 @@ pub(crate) fn build_tool_call(name: &str, args: Option<&BTreeMap<String, JsonVal
     let is_write = matches!(name, "aice_splice" | "edit_file" | "write_file" | "replace_file_content" | "Edit" | "Write");
     let summary = targets.first().map_or_else(|| name.to_string(), |f| format!("{name}({f})"));
     TurnToolCall {
-        tool_name: name.to_string(), is_aice, is_aice_mcp, is_aice_cli: false, is_read, is_write,
+        tool_name: name.to_string(), inv_idx: 0, is_aice, is_aice_mcp, is_aice_cli: false, is_read, is_write,
         is_outline, is_search_or_find, is_test_cmd: false, is_native_read, targets, target_ranges,
         target_outlines, line_range, symbol, raw_summary: summary, raw_cmd: String::new(),
     }

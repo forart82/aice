@@ -55,32 +55,39 @@ pub(crate) fn count_session_turns(records: &[TranscriptRecordLite]) -> usize {
 }
 
 pub(crate) fn is_test_command(cmd: &str) -> bool {
-    let l = cmd.to_ascii_lowercase();
-    l.contains("cargo test")
-        || l.contains("pytest")
-        || l.contains("npm test")
-        || l.contains("vitest")
-        || l.contains("aice verify")
-        || l.contains("go test")
+    crate::patterns_transcript_hydrate::is_test_command_impl(cmd)
+}
+
+fn is_selector_tail(tail: &str) -> bool {
+    tail.starts_with('L')
+        || tail.eq_ignore_ascii_case("outline")
+        || tail.eq_ignore_ascii_case("imports")
+        || tail.chars().next().is_some_and(|c| c.is_ascii_digit())
 }
 
 pub(crate) fn path_has_outline_suffix(s: &str) -> bool {
-    s.trim()
-        .rsplit_once(':')
-        .is_some_and(|(_, tail)| tail.eq_ignore_ascii_case("outline"))
+    let mut cur = s.trim();
+    while let Some((base, tail)) = cur.rsplit_once(':')
+        && !base.is_empty()
+        && is_selector_tail(tail)
+    {
+        if tail.eq_ignore_ascii_case("outline") {
+            return true;
+        }
+        cur = base;
+    }
+    false
 }
 
 pub(crate) fn strip_selector_suffix(s: &str) -> String {
-    if let Some((base, tail)) = s.rsplit_once(':')
+    let mut cur = s;
+    while let Some((base, tail)) = cur.rsplit_once(':')
         && !base.is_empty()
-        && (tail.starts_with('L')
-            || tail.eq_ignore_ascii_case("outline")
-            || tail.eq_ignore_ascii_case("imports")
-            || tail.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        && is_selector_tail(tail)
     {
-        return base.to_string();
+        cur = base;
     }
-    s.to_string()
+    cur.to_string()
 }
 
 pub(crate) fn parse_lines_param(raw: &str) -> Option<(usize, usize)> {
@@ -199,7 +206,7 @@ pub(crate) fn extract_next_cursors(output: &str) -> Vec<(String, usize)> {
             .split(|c: char| c.is_whitespace() || matches!(c, ']' | ',' | ';' | ')' | '\'' | '"'))
             .find(|s| !s.is_empty())
             .unwrap_or("");
-        if let Some((s_line, _)) = extract_line_range(tok) && s_line > 1 {
+        if let Some((s_line, _)) = extract_line_range(tok) && s_line >= 1 {
             let file_only = strip_selector_suffix(tok);
             if !file_only.is_empty() {
                 out.push((file_only, s_line));
@@ -276,19 +283,3 @@ pub(crate) fn is_core_aice_call(call: &crate::patterns_transcript_util::TurnTool
     call.is_aice && (call.is_aice_mcp || call.is_read || call.is_write)
 }
 
-pub(crate) fn mega_line_has_signal(raw: &str) -> bool {
-    raw.contains("\"tool_calls\"")
-        || raw.contains("\"tool_use\"")
-        || raw.contains("\"tool_result\"")
-        || raw.contains("\"function_call\"")
-        || raw.contains("\"PLANNER_RESPONSE\"")
-        || raw.contains("\"GENERIC\"")
-        || raw.contains("\"USER_INPUT\"")
-        || raw.contains("\"SYSTEM_MESSAGE\"")
-        || raw.contains("\"session_meta\"")
-        || raw.contains("\"event_msg\"")
-        || raw.contains("\"usage\"")
-        || raw.contains("\"error\"")
-        || raw.contains("aice")
-        || raw.contains("AICE")
-}

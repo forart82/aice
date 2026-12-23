@@ -44,7 +44,8 @@ pub(crate) struct SnapshotKey {
 pub(crate) struct TranscriptCacheEntry {
     pub checked_at: Instant, pub explicit_mode: bool, pub dir: Option<PathBuf>,
     pub explicit_stamps: Vec<FileStamp>, pub raw_events: Arc<Vec<RawProblemEvent>>,
-    pub anomalies: Arc<Vec<SessionAnomaly>>, pub observed_roots: Vec<String>,
+    pub anomalies: Arc<Vec<SessionAnomaly>>, pub cleared_splices: Arc<Vec<(u64, String, String)>>,
+    pub observed_roots: Vec<String>,
     pub real_scanned: usize, pub total_real_found: usize, pub pending_backfill: usize,
     pub ephemeral_skipped: usize, pub oldest_scanned_transcript_ms: u64, pub index_mode: String,
 }
@@ -236,7 +237,8 @@ pub(crate) fn load_transcripts_cached(
     if !explicit_mode && !include_default_transcripts {
         return TranscriptCacheEntry {
             checked_at: Instant::now(), explicit_mode: false, dir: None, explicit_stamps: Vec::new(),
-            raw_events: Arc::new(Vec::new()), anomalies: Arc::new(Vec::new()), observed_roots: Vec::new(),
+            raw_events: Arc::new(Vec::new()), anomalies: Arc::new(Vec::new()),
+            cleared_splices: Arc::new(Vec::new()), observed_roots: Vec::new(),
             real_scanned: 0, total_real_found: 0, pending_backfill: 0, ephemeral_skipped: 0,
             oldest_scanned_transcript_ms: 0, index_mode: "disabled".into(),
         };
@@ -275,6 +277,7 @@ pub(crate) fn load_transcripts_cached(
         checked_at: Instant::now(), explicit_mode, dir: dir_buf,
         explicit_stamps: explicit_stamps.to_vec(),
         raw_events: Arc::new(loaded.raw_events), anomalies: Arc::new(loaded.anomalies),
+        cleared_splices: Arc::new(loaded.cleared_splices),
         observed_roots: loaded.observed_roots, real_scanned: loaded.real_scanned,
         total_real_found: loaded.total_real_found, pending_backfill: loaded.pending_backfill,
         ephemeral_skipped: loaded.ephemeral_skipped,

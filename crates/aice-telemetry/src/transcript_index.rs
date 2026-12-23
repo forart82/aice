@@ -105,6 +105,7 @@ pub(crate) fn parse_transcript_with_prefilter(
             project_root,
             events: Vec::new(),
             anomaly_candidate: None,
+            cleared_splices: Vec::new(),
         });
     }
     parse_transcript_patterns(path, mtime_ns, byte_len, db_workspaces)

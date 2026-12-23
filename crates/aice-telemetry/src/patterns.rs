@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::economics_dist::is_ranged_sliced_read;
 use crate::economics_rollup::sanitize_error_wasted_tokens;
 use crate::error_log::{TelemetryErrorEvent, is_benign_non_error_message};
 use crate::error_norm::{category_slug, fingerprint_error};
@@ -9,7 +10,7 @@ use crate::record::TelemetryEvent;
 use crate::routing::RoutingEvent;
 
 pub(crate) const MCP_SPILL_BYTE_LIMIT: usize = 8_800;
-pub(crate) const CLI_SPILL_BYTE_LIMIT: usize = 9_600;
+pub(crate) const CLI_SPILL_BYTE_LIMIT: usize = 8_800;
 const CHUNK_SPLIT_WINDOW_MS: u64 = 12_000;
 const CHUNK_SPLIT_MIN_GAP_MS: u64 = 1_500;
 const CHUNK_SPLIT_MIN_WASTED: usize = 50;
@@ -204,6 +205,7 @@ pub(crate) fn detect_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawProblemE
                 && next.timestamp_ms.saturating_sub(prev.timestamp_ms) <= POST_SPLICE_WINDOW_MS
                 && next.language != "Verify"
                 && next.operation != "verify"
+                && (next.is_write || !is_ranged_sliced_read(next))
             {
                 let action = if next.is_write { "re-splice" } else { "re-read" };
                 out.push(RawProblemEvent {

@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
-use aice_governance::{JsonValue, parse_json};
+use aice_governance::JsonValue;
 
 use crate::analyze_transcript_formats::{arg_str, collect_arg_paths};
 use crate::analyze_transcript_shell::extract_paths_from_shell_cmd;
+use crate::patterns_transcript_codex::extract_codex_lite;
 pub(crate) use crate::patterns_transcript_util::{PendingInvocation, TurnToolCall};
 use crate::patterns_transcript_res::clip_output_preserving_signals;
 use crate::patterns_transcript_util::{
@@ -32,6 +33,7 @@ pub(crate) struct TranscriptRecordLite {
     pub output_text: String,
     pub error_text: String,
     pub is_swarm_marker: bool,
+    pub has_multimodal_media: bool,
     pub duration_secs: Option<u64>,
     pub explicit_workspaces: Vec<String>,
     pub workspace_candidates: Vec<String>,
@@ -54,7 +56,10 @@ pub(crate) fn extract_turn_record(obj: &BTreeMap<String, JsonValue>) -> Transcri
         }
     }
     if let Some(rtype) = obj.get("type").and_then(JsonValue::as_str) {
-        if matches!(rtype, "PLANNER_RESPONSE" | "GENERIC" | "USER_INPUT" | "SYSTEM_MESSAGE") {
+        if matches!(
+            rtype,
+            "PLANNER_RESPONSE" | "GENERIC" | "USER_INPUT" | "SYSTEM_MESSAGE" | "CHECKPOINT" | "CONTEXT_COMPACTION"
+        ) {
             rec.agent = "antigravity";
             extract_agy_lite(rtype, obj, &mut rec);
             return rec;
@@ -141,9 +146,17 @@ fn extract_agy_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut Tr
     }
     if rtype == "GENERIC" {
         rec.is_tool_result = true;
+        if obj.get("media").and_then(JsonValue::as_array).is_some_and(|a| !a.is_empty()) {
+            rec.has_multimodal_media = true;
+        }
+    } else if matches!(rtype, "CHECKPOINT" | "CONTEXT_COMPACTION") {
+        rec.is_user_or_system_reset = true;
     }
     if let Some(content) = obj.get("content").and_then(JsonValue::as_str) {
         if rtype == "GENERIC" {
+            if content.to_ascii_lowercase().contains("showing binary file of type") {
+                rec.has_multimodal_media = true;
+            }
             rec.output_bytes = content.len();
             rec.output_text = clip_output_preserving_signals(content);
             let (cr, comp, dur) = parse_step_timestamps(content);
@@ -176,6 +189,7 @@ fn extract_agy_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut Tr
         }
         let args = cobj.get("args").and_then(JsonValue::as_object);
         if let Some(a) = args { collect_arg_paths(a, &mut rec.workspace_candidates); }
+        let inv_idx = rec.invocations.len();
         if name == "call_mcp_tool" {
             let server = args.and_then(|a| arg_str(a, &["ServerName", "serverName"])).unwrap_or_default();
             let tool = args.and_then(|a| arg_str(a, &["ToolName", "toolName"])).unwrap_or_default();
@@ -184,7 +198,8 @@ fn extract_agy_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut Tr
                 .and_then(parse_maybe_json_obj);
             if let Some(ref po) = parsed_obj { collect_arg_paths(po, &mut rec.workspace_candidates); }
             let eff = if server.eq_ignore_ascii_case("aice") { tool } else { format!("mcp__{server}__{tool}") };
-            let tc = build_tool_call(&eff, parsed_obj.as_ref().or(args));
+            let mut tc = build_tool_call(&eff, parsed_obj.as_ref().or(args));
+            tc.inv_idx = inv_idx;
             let mut inv = invocation_from_call(&tc, rec.input_tokens);
             inv.expected_step_index = exp_step;
             rec.invocations.push(inv);
@@ -194,11 +209,14 @@ fn extract_agy_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut Tr
             rec.workspace_candidates.extend(extract_paths_from_shell_cmd(&cmd));
             let before = rec.calls.len();
             push_shell_calls(&cmd, name, &mut rec.calls);
+            for tc in &mut rec.calls[before..] { tc.inv_idx = inv_idx; }
             let mut inv = invocation_from_shell(&cmd, name, &rec.calls[before..], rec.input_tokens);
+            inv.inv_idx = inv_idx;
             inv.expected_step_index = exp_step;
             rec.invocations.push(inv);
         } else {
-            let tc = build_tool_call(name, args);
+            let mut tc = build_tool_call(name, args);
+            tc.inv_idx = inv_idx;
             let mut inv = invocation_from_call(&tc, rec.input_tokens);
             inv.expected_step_index = exp_step;
             rec.invocations.push(inv);
@@ -226,13 +244,18 @@ fn extract_claude_lite(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRe
                     let Some(name) = b.get("name").and_then(JsonValue::as_str) else { continue };
                     let inp = b.get("input").and_then(JsonValue::as_object);
                     if let Some(i) = inp { collect_arg_paths(i, &mut rec.workspace_candidates); }
+                    let inv_idx = rec.invocations.len();
                     if matches!(name, "Bash" | "bash") {
                         let cmd = inp.and_then(|i| arg_str(i, &["command", "cmd"])).unwrap_or_default();
                         let before = rec.calls.len();
                         push_shell_calls(&cmd, name, &mut rec.calls);
-                        rec.invocations.push(invocation_from_shell(&cmd, name, &rec.calls[before..], rec.input_tokens));
+                        for tc in &mut rec.calls[before..] { tc.inv_idx = inv_idx; }
+                        let mut inv = invocation_from_shell(&cmd, name, &rec.calls[before..], rec.input_tokens);
+                        inv.inv_idx = inv_idx;
+                        rec.invocations.push(inv);
                     } else {
-                        let tc = build_tool_call(name.strip_prefix("mcp__aice__").unwrap_or(name), inp);
+                        let mut tc = build_tool_call(name.strip_prefix("mcp__aice__").unwrap_or(name), inp);
+                        tc.inv_idx = inv_idx;
                         rec.invocations.push(invocation_from_call(&tc, rec.input_tokens));
                         rec.calls.push(tc);
                     }
@@ -240,6 +263,16 @@ fn extract_claude_lite(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRe
                 Some("tool_result") => {
                     has_tool_result = true;
                     rec.is_tool_result = true;
+                    if b.get("content").and_then(JsonValue::as_array).is_some_and(|arr| {
+                        arr.iter().any(|x| {
+                            x.as_object()
+                                .and_then(|o| o.get("type"))
+                                .and_then(JsonValue::as_str)
+                                .is_some_and(|t| matches!(t, "image" | "document" | "video" | "audio"))
+                        })
+                    }) {
+                        rec.has_multimodal_media = true;
+                    }
                     let txt = extract_content_str(b.get("content"));
                     if b.get("is_error").and_then(JsonValue::as_bool) == Some(true) && rec.error_text.is_empty() {
                         rec.status = "ERROR".to_string();
@@ -259,42 +292,3 @@ fn extract_claude_lite(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRe
     }
 }
 
-fn extract_codex_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRecordLite) {
-    let Some(p) = obj.get("payload").and_then(JsonValue::as_object) else { return };
-    if rtype == "session_meta" {
-        if let Some(cwd) = p.get("cwd").and_then(JsonValue::as_str) { rec.explicit_workspaces.push(cwd.to_string()); }
-        if let Some(id) = p.get("id").and_then(JsonValue::as_str) { rec.session_id = Some(id.to_string()); }
-        return;
-    }
-    if rtype == "event_msg" {
-        if let Some(last) = p.get("info").and_then(JsonValue::as_object).and_then(|i| i.get("last_token_usage")).and_then(JsonValue::as_object) {
-            read_usage(last, rec);
-        }
-        return;
-    }
-    match p.get("type").and_then(JsonValue::as_str).unwrap_or("") {
-        "function_call" => {
-            rec.is_assistant_turn = true;
-            let name = p.get("name").and_then(JsonValue::as_str).unwrap_or("");
-            let args_val = p.get("arguments").and_then(JsonValue::as_str).and_then(|s| parse_json(s).ok());
-            let aobj = args_val.as_ref().and_then(JsonValue::as_object);
-            if matches!(name, "exec_command" | "shell_command" | "shell") {
-                let cmd = aobj.and_then(|m| arg_str(m, &["cmd", "command"])).unwrap_or_default();
-                let before = rec.calls.len();
-                push_shell_calls(&cmd, name, &mut rec.calls);
-                rec.invocations.push(invocation_from_shell(&cmd, name, &rec.calls[before..], rec.input_tokens));
-            } else if !name.is_empty() {
-                let tc = build_tool_call(name, aobj);
-                rec.invocations.push(invocation_from_call(&tc, rec.input_tokens));
-                rec.calls.push(tc);
-            }
-        }
-        "function_call_output" | "custom_tool_call_output" => {
-            rec.is_tool_result = true;
-            let txt = extract_content_str(p.get("output"));
-            rec.output_bytes = txt.len();
-            rec.output_text = clip_output_preserving_signals(&txt);
-        }
-        _ => {}
-    }
-}

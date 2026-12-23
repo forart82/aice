@@ -192,12 +192,10 @@ pub(crate) fn analyze_v2_transcript_patterns(
                 && !exited_ok && !is_src_out
                 && is_timeout_error_text(&lower_out, &lower_err);
             let task_desc = extract_task_desc(&rec.output_text);
-            let inv_standalone = matched.as_ref().is_some_and(|(_, inv)| is_standalone_aice_cli_cmd(&inv.raw_cmd));
-            let bg_is_aice = if let Some(td) = task_desc {
-                is_standalone_aice_cli_cmd(td)
-                    && matched.as_ref().is_none_or(|(_, inv)| inv.raw_cmd.is_empty() || is_standalone_aice_cli_cmd(&inv.raw_cmd))
-            } else {
-                inv_standalone
+            let inv_standalone = matched.as_ref().is_some_and(|(_, inv)| inv.is_standalone_aice);
+            let bg_is_aice = match &matched {
+                Some((_, inv)) if !inv.raw_cmd.is_empty() => inv.is_standalone_aice,
+                _ => task_desc.is_some_and(is_standalone_aice_cli_cmd),
             };
             if (is_bg && bg_is_aice) || (is_nonzero_timeout && inv_standalone) {
                 let (cmd_turn, cmd_sum) = match (task_desc, &matched) {
