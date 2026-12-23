@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::heredoc_targets::{has_binary_write_payload, has_non_drive_colon_slash_str};
 use crate::ops::{OperationKind, OperationTargets};
 use crate::path_guard::{AuthorizedPath, is_blocked_system_path, is_path_contained};
+use crate::selector_chain::detect_chained_selector_error;
 use crate::target_spec::{has_regex_selector_part, split_target_selector_in_dir};
 use crate::typestate::GovernanceError;
 
@@ -132,78 +133,6 @@ fn regex_sel_targets_blocked_system_path(sel: &str) -> bool {
     parts
         .into_iter()
         .any(|p| p.starts_with('/') && is_blocked_system_path(Path::new(p)))
-}
-
-fn is_line_range_token(tok: &str) -> bool {
-    let s = tok.trim();
-    if s.is_empty() {
-        return false;
-    }
-    let is_num = |p: &str| {
-        let d = p.trim().strip_prefix(['L', 'l']).unwrap_or(p.trim());
-        !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
-    };
-    if let Some((a, b)) = s.split_once("..").or_else(|| s.split_once('-')) {
-        return is_num(a) && is_num(b);
-    }
-    s.strip_prefix(['L', 'l'])
-        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-}
-
-fn is_reserved_sel_kw(tok: &str) -> bool {
-    matches!(
-        tok.trim().to_ascii_lowercase().as_str(),
-        "outline" | "imports" | "files" | "full" | "raw"
-    )
-}
-
-pub fn detect_chained_selector_error(file_part: &str, sel_part: &str) -> Option<String> {
-    for part in sel_part.split(',') {
-        let p = part.trim();
-        if p.is_empty() || p.starts_with('/') {
-            continue;
-        }
-        let bytes = p.as_bytes();
-        for (idx, &b) in bytes.iter().enumerate() {
-            if b != b':' {
-                continue;
-            }
-            let prev_colon = idx > 0 && bytes[idx - 1] == b':';
-            let next_colon = idx + 1 < bytes.len() && bytes[idx + 1] == b':';
-            if prev_colon || next_colon {
-                continue;
-            }
-            let lhs = p[..idx].trim();
-            let rhs = p[idx + 1..].trim();
-            if lhs.is_empty() || rhs.is_empty() {
-                continue;
-            }
-            if lhs.eq_ignore_ascii_case("search") {
-                return Some(format!(
-                    "Invalid selector '{p}' on '{file_part}' — do not chain ':search:'; use `aice search \"{rhs}\" {file_part}` instead."
-                ));
-            }
-            if (is_line_range_token(lhs) && is_reserved_sel_kw(rhs))
-                || (is_reserved_sel_kw(lhs) && is_line_range_token(rhs))
-            {
-                let (kw, rng) = if is_reserved_sel_kw(rhs) { (rhs, lhs) } else { (lhs, rhs) };
-                return Some(format!(
-                    "Invalid chained selector '{p}' on '{file_part}' — do not combine line range and ':{kw}'; use '{file_part}:{kw}' or '{file_part}:{rng}'."
-                ));
-            }
-            if is_line_range_token(lhs) || is_line_range_token(rhs) {
-                return Some(format!(
-                    "Invalid chained selector '{p}' on '{file_part}' — do not chain symbol and line range; use '{file_part}:{lhs}' or '{file_part}:{rhs}'."
-                ));
-            }
-            if is_reserved_sel_kw(lhs) || is_reserved_sel_kw(rhs) {
-                return Some(format!(
-                    "Invalid chained selector '{p}' on '{file_part}' — use '{file_part}:{lhs}' or '{file_part}:{rhs}'."
-                ));
-            }
-        }
-    }
-    None
 }
 
 fn detect_malformed_regex_selector(

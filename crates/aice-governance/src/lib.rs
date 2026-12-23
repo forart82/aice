@@ -6,6 +6,8 @@ mod agents_inspect;
 mod agents_render;
 pub mod agents_yaml;
 pub mod binary_probe;
+mod code_lex;
+mod code_lex_js;
 mod config;
 mod config_discovery;
 mod config_idioms;
@@ -35,6 +37,7 @@ pub mod path_guard;
 mod rules_idioms;
 pub mod rules_markdown;
 pub mod rules_sync;
+mod selector_chain;
 mod target_spec;
 mod typestate;
 mod typestate_targets;
@@ -84,4 +87,4 @@ pub use typestate::{
     AdminGoverned, GovernanceError, Governed, PipelineRequest, Raw, authorize, authorize_admin,
     resolve_aice_home,
 };
-pub use typestate_targets::detect_chained_selector_error;
+pub use selector_chain::detect_chained_selector_error;
