@@ -205,10 +205,12 @@
     kpiOpenSub: $("kpi-open-sub"),
     kpiRegressed: $("kpi-regressed"),
     kpiRegressedValue: $("kpi-regressed-value"),
+    kpiRegressedSub: $("kpi-regressed-sub"),
     kpiRepeating: $("kpi-repeating"),
     kpiRepeatingValue: $("kpi-repeating-value"),
     kpiSolved: $("kpi-solved"),
     kpiSolvedValue: $("kpi-solved-value"),
+    kpiSolvedSub: $("kpi-solved-sub"),
 
     filterProject: $("filter-project"),
     btnInspectProject: $("btn-inspect-project"),
@@ -911,11 +913,24 @@
     const clusterCount = cRef ? asNumber(cRef.open, 0) + asNumber(cRef.solved, 0) : 0;
 
     if (window.AiceMonitorLogs) {
-      const ephDrop = state.filters.hide_ephemeral && ephExcluded
-        ? asNumber(ephExcluded.errors, 0) + asNumber(ephExcluded.gains, 0) + asNumber(ephExcluded.routing, 0)
-        : 0;
-      const silMan = cRef ? asNumber(cRef.silentOccurrences, 0) + asNumber(cRef.manualOccurrences, 0) : 0;
-      window.AiceMonitorLogs.updateTabBadge(Math.max(0, errors + ops + routingRows - ephDrop) + silMan);
+      const f = state.filters;
+      const isUnfilteredForLogsBadge =
+        !f.project &&
+        !f.version &&
+        f.window === "all" &&
+        f.kind === "all" &&
+        !f.category &&
+        !f.surface &&
+        !f.operation &&
+        !f.agent &&
+        !f.q.trim();
+      if (isUnfilteredForLogsBadge) {
+        const ephDrop = f.hide_ephemeral && ephExcluded
+          ? asNumber(ephExcluded.errors, 0) + asNumber(ephExcluded.gains, 0) + asNumber(ephExcluded.routing, 0)
+          : 0;
+        const silMan = cRef ? asNumber(cRef.silentOccurrences, 0) + asNumber(cRef.manualOccurrences, 0) : 0;
+        window.AiceMonitorLogs.updateTabBadge(Math.max(0, errors + ops + routingRows - ephDrop) + silMan);
+      }
     }
 
     clear(targetEl);
@@ -1155,7 +1170,7 @@
       if (data.systemHealth !== undefined || data.system_health !== undefined) {
         renderSystemHealth(data.systemHealth ?? data.system_health);
       }
-      renderProblemsCounts(data.counts || {});
+      renderProblemsCounts(data.counts || {}, data.problems || []);
       syncVersionSelectors(data.availableVersions || (data.facets && data.facets.versions) || []);
       syncFacetsAndProjects(data.projects || [], data.facets || {}, data.problems || []);
       renderProblemsList(data.problems || [], data.counts || {});
@@ -1175,18 +1190,65 @@
   function updateTopbarBadges(counts) {
     const open = asNumber(counts && counts.open, 0);
     const regressed = asNumber(counts && counts.regressed, 0);
+    const openLabel = regressed > 0
+      ? `${fmtInt(open)} open patterns (includes ${fmtInt(regressed)} regressed)`
+      : `${fmtInt(open)} open patterns`;
     els.tabOpenCount.textContent = fmtInt(open);
     els.tabOpenCount.classList.remove("is-loading");
-    els.tabOpenCount.removeAttribute("aria-label");
+    els.tabOpenCount.title = openLabel;
+    els.tabOpenCount.setAttribute("aria-label", openLabel);
+    const regLabel = `${fmtInt(regressed)} of ${fmtInt(open)} open patterns regressed after solve`;
+    els.tabRegressedCount.title = regLabel;
+    els.tabRegressedCount.setAttribute("aria-label", regLabel);
     if (regressed > 0) {
-      els.tabRegressedCount.textContent = `${fmtInt(regressed)}!`;
+      els.tabRegressedCount.textContent = `incl. ${fmtInt(regressed)}!`;
       els.tabRegressedCount.classList.remove("is-hidden");
     } else {
+      els.tabRegressedCount.textContent = "0";
       els.tabRegressedCount.classList.add("is-hidden");
     }
   }
 
-  function renderProblemsCounts(counts) {
+  function formatOpenBreakdown(openProblems) {
+    let openErr = 0;
+    let openErrHits = 0;
+    let openSilent = 0;
+    let openSilentHits = 0;
+    let openManual = 0;
+    let openManualHits = 0;
+    for (const p of openProblems) {
+      const k = normKind(p && p.kind);
+      const hits = asNumber(p && p.occurrences, 0);
+      if (k === "silent_pattern") {
+        openSilent += 1;
+        openSilentHits += hits;
+      } else if (k === "manual") {
+        openManual += 1;
+        openManualHits += hits;
+      } else {
+        openErr += 1;
+        openErrHits += hits;
+      }
+    }
+    const parts = [
+      openErrHits > 0
+        ? `${fmtInt(openErr)} err (${fmtInt(openErrHits)} hits)`
+        : `${fmtInt(openErr)} err`,
+      openSilentHits > 0
+        ? `${fmtInt(openSilent)} silent (${fmtInt(openSilentHits)} hits)`
+        : `${fmtInt(openSilent)} silent`,
+    ];
+    if (openManual > 0) {
+      parts.push(
+        openManualHits > 0
+          ? `${fmtInt(openManual)} manual (${fmtInt(openManualHits)} hits)`
+          : `${fmtInt(openManual)} manual`
+      );
+    }
+    return parts.join(" · ");
+  }
+
+  function renderProblemsCounts(counts, problems = []) {
     const open = asNumber(counts.open, 0);
     const regressed = asNumber(counts.regressed, 0);
     const repeating = asNumber(counts.repeating, 0);
@@ -1194,18 +1256,46 @@
     const errors = asNumber(counts.errors, 0);
     const silent = asNumber(counts.silentPatterns, 0);
     const manual = asNumber(counts.manual, 0);
+    const totalClusters = open + solved;
 
     updateTopbarBadges(counts);
 
-    const errHits = asNumber(counts.errorOccurrences, 0);
-    const silHits = asNumber(counts.silentOccurrences, 0);
+    const f = state.filters;
+    const hasRowNarrowerExcludingOpen =
+      f.status === "solved" ||
+      f.kind !== "all" ||
+      Boolean(f.category) ||
+      f.regressed ||
+      f.repeating ||
+      Boolean(f.q.trim());
+    const openProblems = Array.isArray(problems)
+      ? problems.filter((p) => normStatus(p && p.status) !== "solved")
+      : [];
+    const hasFullOpenBreakdown =
+      !hasRowNarrowerExcludingOpen && openProblems.length === open;
+
     els.kpiOpenValue.textContent = fmtInt(open);
-    els.kpiOpenSub.textContent = errHits > 0 || silHits > 0
-      ? `${fmtInt(errors)} err (${fmtInt(errHits)} hits) · ${fmtInt(silent)} silent (${fmtInt(silHits)} hits) · ${fmtInt(manual)} manual`
-      : `${fmtInt(errors)} err · ${fmtInt(silent)} silent · ${fmtInt(manual)} manual`;
+    if (hasFullOpenBreakdown) {
+      els.kpiOpenSub.textContent = formatOpenBreakdown(openProblems);
+    } else {
+      els.kpiOpenSub.textContent = `${fmtInt(Math.max(0, open - regressed))} active · ${fmtInt(regressed)} regressed`;
+    }
     els.kpiRegressedValue.textContent = fmtInt(regressed);
+    if (els.kpiRegressedSub) {
+      els.kpiRegressedSub.textContent = `${fmtInt(regressed)} of ${fmtInt(open)} open · reopened after solve`;
+    }
+    els.kpiRegressed.title = `Filter to regressed patterns (${fmtInt(regressed)} of ${fmtInt(open)} open reopened after solve)`;
     els.kpiRepeatingValue.textContent = fmtInt(repeating);
     els.kpiSolvedValue.textContent = fmtInt(solved);
+    if (els.kpiSolvedSub) {
+      els.kpiSolvedSub.textContent = totalClusters > 0
+        ? `of ${fmtInt(totalClusters)} total · auto-reopens on recurrence`
+        : "Archived · auto-reopens on recurrence";
+    }
+    const allStatusNote = manual > 0
+      ? `${fmtInt(errors)} err, ${fmtInt(silent)} silent, ${fmtInt(manual)} manual`
+      : `${fmtInt(errors)} err, ${fmtInt(silent)} silent`;
+    els.kpiSolved.title = `Filter to solved problems (${fmtInt(solved)} of ${fmtInt(totalClusters)} total; all-status: ${allStatusNote})`;
   }
 
   function populateSelectPreserve(selectEl, items, defaultLabel) {

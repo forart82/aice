@@ -32,7 +32,7 @@
           >
             <span>Problems &amp; Patterns</span>
             <span class="tab-badge badge-open is-loading" id="tab-open-count" aria-label="Loading open problem count">…</span>
-            <span class="tab-badge badge-regressed is-hidden" id="tab-regressed-count" title="Regressed problems">0</span>
+            <span class="tab-badge badge-regressed is-hidden" id="tab-regressed-count" title="0 of 0 open patterns regressed after solve" aria-label="0 of 0 open patterns regressed after solve">0</span>
           </button>
           <button
             type="button"
@@ -102,10 +102,10 @@
             <span class="kpi-value" id="kpi-open-value">—</span>
             <span class="kpi-sub" id="kpi-open-sub">Errors · Silent · Manual</span>
           </button>
-          <button type="button" class="kpi-card kpi-regressed" id="kpi-regressed" title="Filter to regressed problems">
-            <span class="kpi-label">Regressed</span>
+          <button type="button" class="kpi-card kpi-regressed" id="kpi-regressed" title="Filter to regressed patterns (subset of Open)">
+            <span class="kpi-label">Regressed (Subset of Open)</span>
             <span class="kpi-value" id="kpi-regressed-value">—</span>
-            <span class="kpi-sub">Reopened after being solved</span>
+            <span class="kpi-sub" id="kpi-regressed-sub">Reopened after solve (subset of Open)</span>
           </button>
           <button type="button" class="kpi-card kpi-repeating" id="kpi-repeating" title="Filter to repeating problems (2× or more)">
             <span class="kpi-label">Repeating (≥ 2×)</span>
@@ -115,7 +115,7 @@
           <button type="button" class="kpi-card kpi-solved" id="kpi-solved" title="Filter to solved problems">
             <span class="kpi-label">Solved</span>
             <span class="kpi-value" id="kpi-solved-value">—</span>
-            <span class="kpi-sub">Archived · auto-reopens on recurrence</span>
+            <span class="kpi-sub" id="kpi-solved-sub">Archived · auto-reopens on recurrence</span>
           </button>
         </div>
 
