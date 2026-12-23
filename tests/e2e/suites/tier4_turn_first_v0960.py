@@ -1117,6 +1117,13 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
                 )
             _git(sb.ws, "add", ".")
             _git(sb.ws, "commit", "-q", "-m", "feat: add compact invoice handlers")
+            # Step 31 F05: 2nd commit on src/core.ts satisfies >= 2 churn gate so top hit emits // git:
+            sb.seed_file(
+                "src/core.ts",
+                "export function processInvoice(id: string): string {\n  return `inv:${id.trim()}`;\n}\n",
+            )
+            _git(sb.ws, "add", "src/core.ts")
+            _git(sb.ws, "commit", "-q", "-m", "chore: trim invoice id")
 
             sr = self.adapter.run_raw(sb, ["search", "processInvoice", "src"])
             assert_exit_code(sr, 0, "compact search 10 files in git repo")

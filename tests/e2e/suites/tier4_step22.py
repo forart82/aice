@@ -266,7 +266,7 @@ class TestTier4Step22(unittest.TestCase):
         case_id="T4-S22-03",
         tier=4,
         feature="F07",
-        title="Hybrid Git (Rule 6): // git: absent on 1-commit clean read, present on search, dirty read, and >=2-commit read",
+        title="Hybrid Git (Rule 6 + F05): // git: absent on 1-commit clean read & search, present on dirty and >=2-commit read & search",
         tags=("step22", "git", "hybrid-git"),
     )
     def test_s22_03_hybrid_git_parity(self) -> None:
@@ -286,24 +286,32 @@ class TestTier4Step22(unittest.TestCase):
             _git(sb.ws, "commit", "-q", "-m", "update hot rate")
             sb.seed_file("src/dirty.rs", "pub fn dirty_rate(sub: i64) -> i64 {\n    sub * 80\n}\n")
 
-            # 1. 1-commit clean read omits `// git:`, while `search` on the exact same file keeps `// git:`.
+            # 1. 1-commit clean read AND search omit stale `// git:` (Step 31 F05 parity).
             rq = self.adapter.read_file(sb, "src/quiet.rs")
             assert_exit_code(rq, 0, "1-commit clean read")
             self.assertNotIn("// git", rq.stdout)
 
             sq = self.adapter.search(sb, "quiet_rate", ["src/quiet.rs"])
             assert_exit_code(sq, 0, "1-commit clean search")
-            self.assertIn("// git:", sq.stdout)
+            self.assertNotIn("// git:", sq.stdout)
 
-            # 2. 1-commit dirty working-tree read emits `// git: dirty`.
+            # 2. 1-commit dirty working-tree read emits `// git: dirty` and search emits `// git:`.
             rd = self.adapter.read_file(sb, "src/dirty.rs")
             assert_exit_code(rd, 0, "dirty read")
             self.assertIn("// git: dirty", rd.stdout)
 
-            # 3. 2-commit high-churn read emits `// git:`.
+            sd = self.adapter.search(sb, "dirty_rate", ["src/dirty.rs"])
+            assert_exit_code(sd, 0, "dirty search")
+            self.assertIn("// git:", sd.stdout)
+
+            # 3. 2-commit high-churn read AND search emit `// git:`.
             rh = self.adapter.read_file(sb, "src/hot.rs")
             assert_exit_code(rh, 0, "2-commit hot read")
             self.assertIn("// git:", rh.stdout)
+
+            sh = self.adapter.search(sb, "hot_rate", ["src/hot.rs"])
+            assert_exit_code(sh, 0, "2-commit hot search")
+            self.assertIn("// git:", sh.stdout)
 
             # 3b. Untracked file & staged-new file emit `// git: dirty`; clean `[id]` route is never glob-poisoned.
             sb.seed_file("routes/[id]/page.ts", "export function loadPage(id: string) { return id; }\n")
