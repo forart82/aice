@@ -64,6 +64,11 @@ def run_static_checks(web_dir: Path) -> None:
         if re.search(r'https?://', content, re.IGNORECASE):
             raise AssertionError(f"External URL found in {fname} (strict offline CSP requires zero external URLs)")
 
+    # Step 32_03 required subset-clarity & badge DOM hooks
+    for required_id in ("kpi-open-sub", "kpi-regressed-sub", "kpi-solved-sub", "tab-regressed-count", "tab-logs-count"):
+        if f'id="{required_id}"' not in html:
+            raise AssertionError(f"Missing required DOM id='{required_id}' in index.html")
+
     # Basic balanced delimiters / syntax check via node --check on BOTH app.js & logs.js
     if len(css.strip()) == 0:
         raise AssertionError("styles.css is empty")
@@ -87,6 +92,208 @@ def check_health(base_url: str) -> dict:
     with urllib.request.urlopen(f"{base_url}/api/health", timeout=5) as resp:
         assert resp.status == 200, f"Expected 200 from /api/health, got {resp.status}"
         return json.loads(resp.read().decode("utf-8"))
+
+
+def check_step32_subset_clarity_and_badges(page) -> None:
+    """Step 32_03 assertions for M2 (Regressed subset), M2b (open-only kpiOpenSub), and M3 (tab-logs-count)."""
+    with page.expect_response(lambda r: "/api/problems?" in r.url and r.status == 200) as refresh_resp:
+        page.locator("#btn-refresh").click()
+    api_data = refresh_resp.value.json()
+    page.wait_for_timeout(120)
+
+    counts = api_data.get("counts", {})
+    probs = api_data.get("problems", [])
+    api_open = int(counts.get("open", 0))
+    api_reg = int(counts.get("regressed", 0))
+    api_solved = int(counts.get("solved", 0))
+    all_status_total = (
+        int(counts.get("errors", 0))
+        + int(counts.get("silentPatterns", 0))
+        + int(counts.get("manual", 0))
+    )
+
+    # M2: Regressed KPI card & topbar badge explicitly communicate subset-of-Open
+    reg_label = (page.locator("#kpi-regressed .kpi-label").text_content() or "").strip()
+    assert "subset of open" in reg_label.lower(), (
+        f"M2 BUG: #kpi-regressed label must explicitly indicate subset of Open, got {reg_label!r}"
+    )
+    reg_sub = (page.locator("#kpi-regressed-sub").text_content() or "").strip()
+    expected_reg_prefix = f"{api_reg:,} of {api_open:,} open"
+    assert expected_reg_prefix in reg_sub and "reopened after solve" in reg_sub.lower(), (
+        f"M2 BUG: #kpi-regressed-sub must state '{expected_reg_prefix} · reopened after solve', got {reg_sub!r}"
+    )
+
+    tab_reg = page.locator("#tab-regressed-count")
+    expected_reg_label = f"{api_reg:,} of {api_open:,} open patterns regressed after solve"
+    assert (tab_reg.get_attribute("title") or "") == expected_reg_label, (
+        f"M2 BUG: #tab-regressed-count title mismatch: expected {expected_reg_label!r}, got {tab_reg.get_attribute('title')!r}"
+    )
+    assert (tab_reg.get_attribute("aria-label") or "") == expected_reg_label, (
+        f"M2 BUG: #tab-regressed-count aria-label mismatch: expected {expected_reg_label!r}, got {tab_reg.get_attribute('aria-label')!r}"
+    )
+    tab_reg_cls = tab_reg.get_attribute("class") or ""
+    if api_reg > 0:
+        assert "is-hidden" not in tab_reg_cls, "#tab-regressed-count must be visible when regressed > 0"
+        tab_reg_txt = (tab_reg.text_content() or "").strip()
+        assert f"{api_reg:,}" in tab_reg_txt and "incl." in tab_reg_txt.lower(), (
+            f"M2 BUG: #tab-regressed-count must concisely indicate regressed subset (e.g. 'incl. {api_reg:,}!'), got {tab_reg_txt!r}"
+        )
+        tab_open_title = page.locator("#tab-open-count").get_attribute("title") or ""
+        assert f"includes {api_reg:,} regressed" in tab_open_title, (
+            f"M2 BUG: #tab-open-count title should note included regressed count, got {tab_open_title!r}"
+        )
+    else:
+        assert "is-hidden" in tab_reg_cls, "#tab-regressed-count must be hidden when regressed == 0"
+
+    # M2b: kpiOpenSub strictly reflects OPEN patterns only (never all-status totals!)
+    open_err = open_err_hits = open_sil = open_sil_hits = open_man = open_man_hits = 0
+    for pr in probs:
+        if str(pr.get("status", "open")).lower() == "solved":
+            continue
+        kind_s = str(pr.get("kind", "error")).lower()
+        hits = int(pr.get("occurrences", 0))
+        if "silent" in kind_s:
+            open_sil += 1
+            open_sil_hits += hits
+        elif "manual" in kind_s:
+            open_man += 1
+            open_man_hits += hits
+        else:
+            open_err += 1
+            open_err_hits += hits
+
+    open_sub = (page.locator("#kpi-open-sub").text_content() or "").strip()
+    m_err = re.search(r"(\d[\d,]*)\s+err", open_sub)
+    m_sil = re.search(r"(\d[\d,]*)\s+silent", open_sub)
+    m_man = re.search(r"(\d[\d,]*)\s+manual", open_sub)
+    assert m_err and m_sil, f"M2b BUG: #kpi-open-sub missing err/silent open breakdown: {open_sub!r}"
+    ui_err = int(m_err.group(1).replace(",", ""))
+    ui_sil = int(m_sil.group(1).replace(",", ""))
+    ui_man = int(m_man.group(1).replace(",", "")) if m_man else 0
+    assert ui_err == open_err and ui_sil == open_sil and ui_man == open_man, (
+        f"M2b BUG: #kpi-open-sub ({open_sub!r}) != open-only counts ({open_err} err, {open_sil} silent, {open_man} manual)"
+    )
+    assert ui_err + ui_sil + ui_man == api_open, (
+        f"M2b BUG: #kpi-open-sub cluster sum ({ui_err + ui_sil + ui_man}) != open ({api_open}): {open_sub!r}"
+    )
+    if api_solved > 0:
+        assert ui_err + ui_sil + ui_man != all_status_total, (
+            f"M2b NEGATIVE GATE: #kpi-open-sub leaked all-status total ({all_status_total}): {open_sub!r}"
+        )
+    if open_err_hits > 0:
+        assert f"{open_err:,} err ({open_err_hits:,} hits)" in open_sub, (
+            f"M2b BUG: #kpi-open-sub missing exact open error hits: {open_sub!r}"
+        )
+    if open_sil_hits > 0:
+        assert f"{open_sil:,} silent ({open_sil_hits:,} hits)" in open_sub, (
+            f"M2b BUG: #kpi-open-sub missing exact open silent hits: {open_sub!r}"
+        )
+    if open_man > 0 and open_man_hits > 0:
+        assert f"{open_man:,} manual ({open_man_hits:,} hits)" in open_sub, (
+            f"M2b BUG: #kpi-open-sub missing exact open manual hits: {open_sub!r}"
+        )
+    if api_open + api_solved > 0:
+        solved_sub = (page.locator("#kpi-solved-sub").text_content() or "").strip()
+        assert f"of {api_open + api_solved:,} total" in solved_sub, (
+            f"M2b BUG: #kpi-solved-sub should disclose total cluster denominator, got {solved_sub!r}"
+        )
+
+    # M2b under status=solved AND under row-narrowing kind=silent_pattern (never leaks all-status or partial sums!)
+    with page.expect_response(lambda r: "/api/problems?" in r.url and "status=solved" in r.url and r.status == 200) as solved_resp:
+        page.locator('[data-status="solved"]').click()
+    solved_counts = solved_resp.value.json().get("counts", {})
+    s_open = int(solved_counts.get("open", 0))
+    s_reg = int(solved_counts.get("regressed", 0))
+    expected_solved_sub = f"{max(0, s_open - s_reg):,} active · {s_reg:,} regressed"
+    page.wait_for_timeout(120)
+    solved_open_sub = (page.locator("#kpi-open-sub").text_content() or "").strip()
+    assert solved_open_sub == expected_solved_sub, (
+        f"M2b BUG (status=solved): expected {expected_solved_sub!r}, got {solved_open_sub!r}"
+    )
+    with page.expect_response(lambda r: "/api/problems?" in r.url and "status=all" in r.url and r.status == 200):
+        page.locator('[data-status="all"]').click()
+    page.wait_for_timeout(120)
+
+    with page.expect_response(lambda r: "/api/problems?" in r.url and "kind=silent_pattern" in r.url and r.status == 200) as kind_resp:
+        page.locator('[data-kind="silent_pattern"]').click()
+    kind_counts = kind_resp.value.json().get("counts", {})
+    k_open = int(kind_counts.get("open", 0))
+    k_reg = int(kind_counts.get("regressed", 0))
+    expected_kind_sub = f"{max(0, k_open - k_reg):,} active · {k_reg:,} regressed"
+    page.wait_for_timeout(120)
+    kind_open_sub = (page.locator("#kpi-open-sub").text_content() or "").strip()
+    assert kind_open_sub == expected_kind_sub, (
+        f"M2b BUG (kind=silent_pattern): expected {expected_kind_sub!r}, got {kind_open_sub!r}"
+    )
+    with page.expect_response(lambda r: "/api/problems?" in r.url and "kind=all" in r.url and r.status == 200):
+        page.locator('[data-kind="all"]').click()
+    page.wait_for_timeout(120)
+
+    # M3: #tab-logs-count must NEVER mutate to a hybrid global+filtered count under Tab 1 filters (before Tab 2 loads!)
+    def read_logs_badge() -> str:
+        val = (page.locator("#tab-logs-count").text_content() or "").strip()
+        assert val not in {"", "…"} and val.replace(",", "").isdigit(), (
+            f"M3 BUG: unfiltered #tab-logs-count not populated cleanly: {val!r}"
+        )
+        return val
+
+    ver_opts = page.locator("#filter-version option")
+    first_ver = ver_opts.nth(1).get_attribute("value") or "" if ver_opts.count() >= 2 else ""
+    if first_ver:
+        before_ver = read_logs_badge()
+        with page.expect_response(lambda r: "/api/problems?" in r.url and "version=" in r.url and r.status == 200):
+            page.locator("#filter-version").select_option(first_ver)
+        page.wait_for_timeout(120)
+        after_ver_badge = read_logs_badge()
+        assert after_ver_badge == before_ver, (
+            f"M3 BUG: #tab-logs-count mutated under version={first_ver}: {before_ver!r} -> {after_ver_badge!r}"
+        )
+        with page.expect_response(lambda r: "/api/problems?" in r.url and "version=" not in r.url and r.status == 200):
+            page.locator("#filter-version").select_option("")
+        page.wait_for_timeout(120)
+
+    before_win = read_logs_badge()
+    with page.expect_response(lambda r: "/api/problems?" in r.url and "window=24h" in r.url and r.status == 200):
+        page.locator("#filter-window").select_option("24h")
+    page.wait_for_timeout(120)
+    after_win_badge = read_logs_badge()
+    assert after_win_badge == before_win, (
+        f"M3 BUG: #tab-logs-count mutated under window=24h: {before_win!r} -> {after_win_badge!r}"
+    )
+    with page.expect_response(lambda r: "/api/problems?" in r.url and "window=all" in r.url and r.status == 200):
+        page.locator("#filter-window").select_option("all")
+    page.wait_for_timeout(120)
+
+    before_kind = read_logs_badge()
+    with page.expect_response(lambda r: "/api/problems?" in r.url and "kind=silent_pattern" in r.url and r.status == 200):
+        page.locator('[data-kind="silent_pattern"]').click()
+    page.wait_for_timeout(120)
+    after_kind_badge = read_logs_badge()
+    assert after_kind_badge == before_kind, (
+        f"M3 BUG: #tab-logs-count mutated under kind=silent_pattern: {before_kind!r} -> {after_kind_badge!r}"
+    )
+    with page.expect_response(lambda r: "/api/problems?" in r.url and "kind=all" in r.url and r.status == 200):
+        page.locator('[data-kind="all"]').click()
+    page.wait_for_timeout(120)
+
+    before_cat = read_logs_badge()
+    with page.expect_response(lambda r: "/api/problems?" in r.url and "category=cli_output_spill" in r.url and r.status == 200):
+        page.locator("#filter-category").select_option("cli_output_spill")
+    page.wait_for_timeout(120)
+    after_cat_badge = read_logs_badge()
+    assert after_cat_badge == before_cat, (
+        f"M3 BUG: #tab-logs-count mutated under category=cli_output_spill: {before_cat!r} -> {after_cat_badge!r}"
+    )
+    with page.expect_response(lambda r: "/api/problems?" in r.url and "category=" not in r.url and r.status == 200):
+        page.locator("#filter-category").select_option("")
+    page.wait_for_timeout(120)
+
+    final_logs_badge = read_logs_badge()
+    print(
+        f"PASS Step 32_03 subset-clarity & badge checks "
+        f"(open={api_open} [{open_err} err/{open_sil} silent/{open_man} manual], "
+        f"regressed={api_reg} of {api_open} open, tab-logs-count stable at {final_logs_badge})"
+    )
 
 
 def check_favicons(base_url: str) -> None:
@@ -220,6 +427,9 @@ def run_browser_suite(
         shot1 = screenshots_dir / "monitor_problems_1440x900.png"
         page.screenshot(path=str(shot1), full_page=False)
         saved.append(shot1)
+
+        # 1b. Step 32_03 M2, M2b, M3 subset-clarity & badge stability checks (before Tab 2 loads!)
+        check_step32_subset_clarity_and_badges(page)
 
         # 2. Filter sync & bookmarkable reload
         page.locator('[data-status="open"]').click()
