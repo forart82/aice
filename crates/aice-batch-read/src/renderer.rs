@@ -46,7 +46,7 @@ pub(crate) fn render_pack_with_session(
         return error_pack(file_label, dir_sel_errors.join("\n"), None);
     }
 
-    let expanded = expand_directory_targets(governed, resolved);
+    let expanded = expand_directory_targets(governed, resolved, op);
     if expanded.is_empty() && resolve_errors.is_empty() && !op.json && op.max_tokens != Some(0) {
         return BatchReadPack {
             raw_baseline: String::new(), emitted_output: format!("// No files found in {file_label}\n"),
@@ -64,7 +64,7 @@ pub(crate) fn render_pack_with_session(
         && !op.include_deps
         && !op.include_callers
         && !topo.ordered_targets.is_empty()
-        && topo.ordered_targets.iter().all(is_line_range_only);
+        && topo.ordered_targets.iter().filter(|t| !t.is_dir).all(is_line_range_only);
     let mut enrich = if skip_enrich {
         WorkspaceEnrichCtx::empty(governed.project_root().to_path_buf())
     } else if all_line_ranges {
@@ -81,16 +81,14 @@ pub(crate) fn render_pack_with_session(
     let mut has_wasted = false;
 
     for t in topo.ordered_targets {
-        let single = render_resolved_target_enriched(
-            &t,
-            &registry,
-            &transpiler,
-            op,
-            governed.surface(),
-            is_single_target,
-            Some(&mut enrich),
-            seen_idioms.as_deref_mut(),
-        );
+        let single = if t.is_dir {
+            crate::dir_listing::render_dir_listing_target(governed, &t, op)
+        } else {
+            render_resolved_target_enriched(
+                &t, &registry, &transpiler, op, governed.surface(),
+                is_single_target, Some(&mut enrich), seen_idioms.as_deref_mut(),
+            )
+        };
         if let Some(err) = single.error {
             errors.push(err);
             if let Some(w) = single.wasted_payload {
@@ -117,13 +115,18 @@ pub(crate) fn render_pack_with_session(
     };
     let has_explicit_selectors = rendered.iter().any(|(t, _)| has_sel(t));
     let single_mcp_full = governed.surface() == OutputSurface::Mcp && rendered.len() == 1 && op.full;
+    let no_compact = |t: &ResolvedTarget| {
+        t.is_dir || has_sel(t) || op.outline || op.outline_target || t.spec.selectors.iter().any(|s| {
+            matches!(s, TargetSelector::Outline | TargetSelector::OutlineRange { .. } | TargetSelector::Imports)
+        })
+    };
     let candidates: Vec<BudgetCandidate> = rendered
         .iter()
         .map(|(t, s)| BudgetCandidate {
             rel_path: t.rel_path.clone(),
             header: s.header.clone(),
             emitted: s.emitted.clone(),
-            outline_text: if has_sel(t) || single_mcp_full { String::new() } else { s.outline_text.clone() },
+            outline_text: if no_compact(t) || single_mcp_full { String::new() } else { s.outline_text.clone() },
             is_expanded: t.is_expanded,
             synthetic_module_line: (s.lang != LanguageId::PlainText && s.lang != LanguageId::Aice)
                 .then(|| format!("module {}", s.lang.canonical_name())),
@@ -131,6 +134,7 @@ pub(crate) fn render_pack_with_session(
             raw_lines: count_lines_exact(&s.raw_baseline),
             raw_bytes: s.raw_baseline.len(),
             is_markdown: s.lang == LanguageId::Markdown,
+            is_outline: s.is_outline,
         })
         .collect();
     let caller_paths: Vec<String> = topo.caller_hits.iter().map(|h| h.caller_path.clone()).collect();
@@ -269,7 +273,7 @@ pub(crate) fn render_pack_with_session(
         Some("sel:intra")
     } else if has_sel_kind(|s| matches!(s, TargetSelector::Imports)) {
         Some("sel:imports")
-    } else if has_sel_kind(|s| matches!(s, TargetSelector::Outline)) {
+    } else if has_sel_kind(|s| matches!(s, TargetSelector::Outline | TargetSelector::OutlineRange { .. })) {
         Some("sel:outline")
     } else {
         Some("sel:full")

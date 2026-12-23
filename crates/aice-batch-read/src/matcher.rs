@@ -129,7 +129,13 @@ pub(crate) fn resolve_targets_with_governance(
                 ));
             }
             FuzzyResolution::NotFound => {
-                errors.push(format!("File not found: {}", spec.file_path));
+                let mut msg = format!("File not found: {}", spec.file_path);
+                if crate::target_suggest::looks_like_dir_target(&spec.file_path)
+                    && let Some(sug) = crate::target_suggest::suggest_missing_target_siblings(governed, &spec.file_path)
+                {
+                    msg.push_str(&format!(". {sug}"));
+                }
+                errors.push(msg);
             }
         }
     }
@@ -207,6 +213,7 @@ pub(crate) fn validate_dir_selectors(
                 TargetSelector::IntraBlock(b) => format!(":{}@{}", b.symbol, b.pattern),
                 TargetSelector::LineRange { start, end }
                 | TargetSelector::InvertedLineRange { start, end } => format!(":L{start}-L{end}"),
+                TargetSelector::OutlineRange { start, end } => format!(":L{start}-L{end}:outline"),
                 TargetSelector::Regex(r) => format!(":{r}"),
                 TargetSelector::Full | TargetSelector::Outline => continue,
             };

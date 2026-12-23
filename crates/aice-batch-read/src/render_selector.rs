@@ -146,15 +146,19 @@ pub(crate) fn render_selector_part_enriched(
                 out.emitted.push_str(&render_outline_aice_with_src(&ov, ctx.lang, ctx.src, &ctx.target.rel_path, false));
             } else { out.emitted.push_str(ctx.src); }
         }
+        TargetSelector::OutlineRange { start, end } => {
+            let (s, e) = ((*start).max(1).min(ctx.total_lines.max(1)), (*end).max(*start).min(ctx.total_lines.max(1)));
+            out.meta.line_range = Some((s, e));
+            let ov = ctx.registry.slicer(ctx.lang).zip(ctx.tree).map(|(sl, t)| sl.outline(t, ctx.src, ctx.op.depth.unwrap_or(0), ctx.op.include_types));
+            out.emitted.push_str(&crate::outline_range::render_outline_range(ov.as_ref(), ctx.lang, ctx.src, &ctx.target.rel_path, ctx.total_lines, *start, *end));
+        }
         TargetSelector::Imports => {
             let (body, raw_imports, used_ir) = render_imports_aice_with_raw(ctx.transpiler, ctx.tree, ctx.lang, ctx.src, ctx.opts);
             out.meta.emitted_ir |= use_ir && used_ir;
             out.emitted.push_str(if use_ir { &body } else { raw_imports.as_deref().unwrap_or(&body) });
             if let Some(raw) = raw_imports { out.realistic_parts.push(raw); }
         }
-        TargetSelector::InvertedLineRange { start, end } => {
-            return Err(format!("Invalid line range L{start}-L{end} for {}", ctx.target.rel_path));
-        }
+        TargetSelector::InvertedLineRange { start, end } => return Err(format!("Invalid line range L{start}-L{end} for {}", ctx.target.rel_path)),
         TargetSelector::LineRange { start, end } => {
             let slice = slice_lines(ctx.src, *start, *end);
             out.meta.line_range = Some((slice.start_line, slice.end_line));
@@ -282,18 +286,14 @@ fn format_symbol_not_found(name: &str, rel_path: &str) -> String {
         _ => format!("Symbol '{name}' not found in {rel_path}"),
     }
 }
-
 fn find_symbol_for_slice(syms: &[SymbolNode], name: &str, start_line: usize) -> Option<SymbolNode> {
     syms.iter().find(|s| (s.qualified_name == name || s.name == name) && s.start_line == start_line)
         .or_else(|| syms.iter().find(|s| s.qualified_name == name || s.name == name))
         .or_else(|| find_enclosing_symbol(syms, start_line)).cloned()
 }
-
 fn slice_lines(src: &str, start: usize, end: usize) -> AstSlice {
     let lines: Vec<&str> = src.lines().collect();
-    if lines.is_empty() {
-        return AstSlice { start_line: 1, end_line: 1, content: String::new() };
-    }
+    if lines.is_empty() { return AstSlice { start_line: 1, end_line: 1, content: String::new() }; }
     let s = start.clamp(1, lines.len());
     let e = end.clamp(s, lines.len());
     AstSlice { start_line: s, end_line: e, content: format!("{}\n", lines[(s - 1)..e].join("\n")) }

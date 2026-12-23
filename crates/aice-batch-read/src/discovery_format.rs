@@ -201,7 +201,7 @@ fn discovery_footer(rem: usize, opts: DiscoveryFmtOpts) -> String {
     let long = if opts.is_mcp {
         format!("// +{rem} more entries (narrow with path:\"<subdir>/\" or glob:\"*.ext\")\n")
     } else {
-        format!("// +{rem} more entries (use aice find <subdir> or --search <pat>)\n")
+        format!("// +{rem} more entries (use aice find <subdir> or aice search <pat> <dir>)\n")
     };
     let med = format!("// +{rem} more entries\n");
     let short = format!("// +{rem} more\n");

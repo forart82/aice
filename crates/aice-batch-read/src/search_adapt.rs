@@ -9,6 +9,9 @@ use crate::context_frame::{
 };
 use crate::enrich_ctx::WorkspaceEnrichCtx;
 use crate::search::SearchParams;
+use crate::search_bloat::{
+    COMPACT_ENRICH_TOP_HITS, apply_search_enrichment_budget, is_non_code_search_lang,
+};
 use crate::search_enrich::{
     EnrichedSearchHit, find_hit_enclosing_symbol, query_search_git, trim_tiny_search_rels,
 };
@@ -18,7 +21,6 @@ use crate::search_rank::{SearchHit, is_identifier_query};
 
 const MAX_COMPACT_LINES_PER_FILE: usize = 4;
 const MAX_COMPACT_LINE_CHARS: usize = 160;
-const TOP_COMPACT_ENRICH_HITS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SearchDensityTier {
@@ -85,12 +87,17 @@ pub(crate) fn render_compact_hits(
         let score = hit.score.round().max(0.0) as usize;
         let line_range = hit.windows.first().zip(hit.windows.last()).map(|(&(s, _), &(_, e))| (s, e));
         let code = render_compact_lines(hit, src, MAX_COMPACT_LINES_PER_FILE, MAX_COMPACT_LINE_CHARS);
-        let frame = if idx < TOP_COMPACT_ENRICH_HITS {
+        let frame = if idx < COMPACT_ENRICH_TOP_HITS && (!is_non_code_search_lang(hit.lang) || keep_explicit) {
             let primary = hit.matched_lines.first().copied().unwrap_or(1);
             let sym = find_hit_enclosing_symbol(hit, src, registry, enrich, primary);
-            let git = query_search_git(enrich, hit, idx, primary, None);
+            let mut git = if is_non_code_search_lang(hit.lang) { None } else { query_search_git(enrich, hit, idx, primary, None) };
+            let mut expand_git = false;
             let mut rels = enrich.query_relations_and_siblings(&hit.rel_path, hit.lang, sym.as_ref(), query_ident, &[], line_range);
             trim_tiny_search_rels(&mut rels, idx, &code, query_ident.is_some(), keep_explicit, true);
+            apply_search_enrichment_budget(
+                hit, src, idx, pattern, &code, keep_explicit, false, false, true,
+                &mut git, &mut expand_git, &mut rels,
+            );
             ContextFrameData {
                 path: hit.rel_path.clone(), line_range, lang: lang_frame_name(hit.lang),
                 symbol: sym.as_ref().map(format_symbol_label), git, expand_git_history: false,
@@ -144,31 +151,18 @@ pub(crate) fn budget_compact_hits(
     }
     let max_bytes = if explicit_max_tokens.is_some() { usize::MAX } else { DEFAULT_MCP_MULTI_BYTE_BUDGET };
     let all_idx: Vec<usize> = enriched.iter().map(|e| e.hit_idx).collect();
-
     let cur = assemble_chunks(enriched);
-    if fits_caps(&cur, max_bytes, max_tokens) {
-        return SearchBundleOutcome { bundle: cur, included_indices: all_idx };
-    }
-
-    // Stage 1-3: Shed optional top-5 metadata BEFORE losing any match path or snippet.
-    let top_n = enriched.len().min(TOP_COMPACT_ENRICH_HITS);
+    if fits_caps(&cur, max_bytes, max_tokens) { return SearchBundleOutcome { bundle: cur, included_indices: all_idx }; }
+    let top_n = enriched.len().min(COMPACT_ENRICH_TOP_HITS);
     for stage in 0..3 {
         for idx in (0..top_n).rev() {
             let eh = &mut enriched[idx];
             let changed = match stage {
                 0 => eh.frame.git.take().is_some(),
-                1 => {
-                    let had = !eh.frame.also_in.is_empty();
-                    eh.frame.also_in.clear();
-                    eh.frame.also_in_overflow = 0;
-                    had
-                }
+                1 => { let had = !eh.frame.also_in.is_empty(); eh.frame.also_in.clear(); eh.frame.also_in_overflow = 0; had }
                 _ => {
                     let had = !eh.frame.uses.is_empty() || !eh.frame.used_by.is_empty();
-                    eh.frame.uses.clear();
-                    eh.frame.uses_overflow = 0;
-                    eh.frame.used_by.clear();
-                    eh.frame.used_by_overflow = 0;
+                    eh.frame.uses.clear(); eh.frame.uses_overflow = 0; eh.frame.used_by.clear(); eh.frame.used_by_overflow = 0;
                     had
                 }
             };

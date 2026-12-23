@@ -14,7 +14,7 @@ use crate::search_validate::{
     error_pack_with_mode, format_missing_targets_note, partition_explicit_targets,
 };
 
-fn walk_to_entries_with_dirs(
+pub(crate) fn walk_to_entries_with_dirs(
     governed: &Governed,
     mut walk: WalkOutput,
     query: Option<&str>,

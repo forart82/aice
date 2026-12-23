@@ -37,7 +37,7 @@ pub(crate) fn is_cli_agent_or_non_tty() -> bool {
 pub fn resolve_cli_agent_cap_for_test(
     surface: OutputSurface,
     full: bool,
-    raw: bool,
+    _raw: bool,
     json: bool,
     has_max_tokens: bool,
     cand_count: usize,
@@ -45,7 +45,7 @@ pub fn resolve_cli_agent_cap_for_test(
     agent_env: bool,
     stdout_is_tty: bool,
 ) -> Option<usize> {
-    if raw || json || has_max_tokens {
+    if json || has_max_tokens {
         return None;
     }
     if surface == OutputSurface::Mcp {

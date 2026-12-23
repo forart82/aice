@@ -73,6 +73,7 @@ pub(crate) fn render_oversized_target(
             matches!(
                 s,
                 TargetSelector::Outline
+                    | TargetSelector::OutlineRange { .. }
                     | TargetSelector::Regex(_)
                     | TargetSelector::Symbol(_)
                     | TargetSelector::Imports
@@ -200,7 +201,7 @@ pub(crate) fn render_oversized_target(
         outline_text: String::new(),
         lang,
         error: None,
-        wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir,
+        wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir, is_outline: false,
     }
 }
 

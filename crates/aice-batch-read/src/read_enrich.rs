@@ -133,8 +133,14 @@ pub(crate) fn build_read_header(
     };
 
     if let Some(ctx) = enrich && !ctx.is_expired() {
-        let (git, expand_hist) =
+        let (mut git, expand_hist) =
             query_read_git(ctx, &target.rel_path, line_range, focused_single_symbol, total_lines);
+        if !focused_single_symbol && total_lines <= 80 && let Some(g) = git.as_mut() {
+            g.latest.subject = crate::context_frame::truncate_subject(
+                &g.latest.subject,
+                crate::read_header_cap::SMALL_FILE_GIT_SUBJECT_CHARS,
+            );
+        }
         frame.git = git;
         frame.expand_git_history = expand_hist;
 
@@ -237,12 +243,8 @@ fn primary_file_symbol<'a>(rel_path: &str, syms: &'a [SymbolNode]) -> Option<&'a
         s.name.eq_ignore_ascii_case(stem)
             && matches!(
                 s.kind,
-                SymbolKind::Class
-                    | SymbolKind::Struct
-                    | SymbolKind::Interface
-                    | SymbolKind::Trait
-                    | SymbolKind::Enum
-                    | SymbolKind::Function
+                SymbolKind::Class | SymbolKind::Struct | SymbolKind::Interface
+                    | SymbolKind::Trait | SymbolKind::Enum | SymbolKind::Function
             )
     })
 }
@@ -250,6 +252,7 @@ fn primary_file_symbol<'a>(rel_path: &str, syms: &'a [SymbolNode]) -> Option<&'a
 pub(crate) fn expand_directory_targets(
     governed: &Governed,
     targets: Vec<ResolvedTarget>,
+    op: &ReadOp,
 ) -> Vec<ResolvedTarget> {
     let mut out = Vec::new();
     let mut seen_dirs: HashSet<String> = HashSet::new();
@@ -262,6 +265,10 @@ pub(crate) fn expand_directory_targets(
             continue;
         }
         if !seen_dirs.insert(t.rel_path.clone()) {
+            continue;
+        }
+        if crate::dir_listing::should_keep_dir_as_listing(&t, op) {
+            out.push(t);
             continue;
         }
         let opts = FindWalkOpts {
@@ -277,16 +284,9 @@ pub(crate) fn expand_directory_targets(
                 let rel = to_rel_posix(root, &f.path);
                 if dir_files.insert(rel.clone()) {
                     out.push(ResolvedTarget {
-                        spec: ParsedTargetSpec {
-                            file_path: rel.clone(),
-                            selectors: t.spec.selectors.clone(),
-                        },
-                        canonical: f.path,
-                        rel_path: rel,
-                        is_dir: false,
-                        is_binary: f.is_binary,
-                        fuzzy_note: None,
-                        is_expanded: false,
+                        spec: ParsedTargetSpec { file_path: rel.clone(), selectors: t.spec.selectors.clone() },
+                        canonical: f.path, rel_path: rel, is_dir: false, is_binary: f.is_binary,
+                        fuzzy_note: None, is_expanded: false,
                     });
                 }
             }

@@ -175,32 +175,9 @@ fn render_git_lines(
     out.push_str(&format!("// git: {core}{suffix}\n"));
 }
 
-fn format_capped_relations(items: &[RelationItem], cap: usize, extra_overflow: usize) -> String {
-    let shown: Vec<String> = items.iter().take(cap).map(format_relation_item).collect();
-    let overflow = items.len().saturating_sub(cap) + extra_overflow;
-    if overflow > 0 {
-        format!("{}, (+{overflow} more)", shown.join(", "))
-    } else {
-        shown.join(", ")
-    }
-}
-
 fn render_relations_line(out: &mut String, data: &ContextFrameData) {
-    match (!data.uses.is_empty(), !data.used_by.is_empty()) {
-        (true, true) => out.push_str(&format!(
-            "// uses: {} | used-by: {}\n",
-            format_capped_relations(&data.uses, MAX_USES, data.uses_overflow),
-            format_capped_relations(&data.used_by, MAX_USED_BY, data.used_by_overflow),
-        )),
-        (true, false) => out.push_str(&format!(
-            "// uses: {}\n",
-            format_capped_relations(&data.uses, MAX_USES, data.uses_overflow),
-        )),
-        (false, true) => out.push_str(&format!(
-            "// used-by: {}\n",
-            format_capped_relations(&data.used_by, MAX_USED_BY, data.used_by_overflow),
-        )),
-        (false, false) => {}
+    if let Some(line) = crate::read_header_cap::format_bounded_relations_line(data) {
+        out.push_str(&line);
     }
 }
 
