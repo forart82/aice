@@ -597,7 +597,7 @@ fn s31_08_read_glob_flag_takes_value_and_legacy_flags_give_hints() {
 #[test]
 fn s31_09_f06_global_rule_card_prevents_chained_cli_spills_within_300_bpe() {
     assert!(
-        GLOBAL_GEMINI_RULES_MARKDOWN.contains("ONE aice read f1 f2; never chain && aice read"),
+        GLOBAL_GEMINI_RULES_MARKDOWN.contains("1 aice/shell; never chain && ; newlines"),
         "missing chained CLI spill prevention rule:\n{GLOBAL_GEMINI_RULES_MARKDOWN}"
     );
     let bpe = count_cl100k(GLOBAL_GEMINI_RULES_MARKDOWN);
@@ -729,7 +729,8 @@ fn s31_12_cli_selector_cap_and_stdin_ux_fixes() {
     let r_comma = ws.run_cli(&["read", "src/lib.rs:L1-L2,L4-L5"], &[]);
     assert_eq!(r_comma.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&r_comma.stderr));
 
-    // #26: Single <= 300L file exceeding 8,800 B on CLI includes `, or pass --full`, NOT on MCP!
+    // #26 + Step 32 C3: Single <= 300L file exceeding 8,800 B on non-agent CLI includes `, or pass --full]`,
+    // while coding-agent CLI (`ANTIGRAVITY_AGENT=1`) and MCP suppress `--full` spill bait!
     let mut dense_240 = String::from("# Dense 240-line doc\n");
     for i in 2..=240 {
         dense_240.push_str(&format!(
@@ -737,11 +738,32 @@ fn s31_12_cli_selector_cap_and_stdin_ux_fixes() {
         ));
     }
     ws.write("docs/dense240.md", &dense_240);
-    let r26_cli = ws.run_cli(&["read", "docs/dense240.md"], &[("ANTIGRAVITY_AGENT", "1")]);
+    let r26_agent = ws.run_cli(&["read", "docs/dense240.md"], &[("ANTIGRAVITY_AGENT", "1")]);
+    assert_eq!(r26_agent.status.code(), Some(0));
+    let out26_agent = String::from_utf8_lossy(&r26_agent.stdout);
+    assert!(out26_agent.len() <= 8_800, "len={}", out26_agent.len());
+    assert!(!out26_agent.contains("--full"), "agent CLI cap must suppress --full bait:\n{out26_agent}");
+
+    let mut non_agent_cmd = Command::new(env!("CARGO_BIN_EXE_aice"));
+    for (k, _) in std::env::vars() {
+        if k.starts_with("ANTIGRAVITY_") || k.starts_with("CLAUDE") || k.starts_with("CODEX")
+            || matches!(k.as_str(), "AICE_CALLER_AGENT" | "AICE_HOOK_ROUTED")
+        {
+            non_agent_cmd.env_remove(&k);
+        }
+    }
+    let r26_cli = non_agent_cmd
+        .args(["read", "docs/dense240.md"])
+        .current_dir(&ws.repo)
+        .env("HOME", &ws.home)
+        .env("AICE_HOME", ws.home.join(".aice"))
+        .env("AICE_TELEMETRY_DIR", &ws.tel)
+        .output()
+        .expect("run non-agent cli");
     assert_eq!(r26_cli.status.code(), Some(0));
     let out26_cli = String::from_utf8_lossy(&r26_cli.stdout);
     assert!(out26_cli.len() <= 8_800, "len={}", out26_cli.len());
-    assert!(out26_cli.contains(", or pass --full]"), "CLI single <=300L cap missing --full hint:\n{out26_cli}");
+    assert!(out26_cli.contains(", or pass --full]"), "non-agent CLI single <=300L cap missing --full hint:\n{out26_cli}");
 
     let [m26] = ws
         .run_mcp(&[r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aice_read","arguments":{"path":"docs/dense240.md"}}}"#])

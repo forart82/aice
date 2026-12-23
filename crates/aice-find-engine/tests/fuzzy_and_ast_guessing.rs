@@ -292,3 +292,78 @@ fn exact_case_precedence_unicode_case_folding_and_symbol_trimming() {
         other => panic!("expected Exact(parse) over 0.98 Parse, got {other:?}"),
     }
 }
+#[test]
+fn qualified_path_exact_basename_beats_same_package_siblings_and_guards_ties_and_missing() {
+    let opts = FuzzyResolveOpts::default();
+    let pkg = "app/src/test/java/com/forart/headitup";
+    let candidates: Vec<String> = [
+        format!("{pkg}/ScaffoldContractTest.kt"),
+        format!("{pkg}/BuildConfigContractTest.kt"),
+        format!("{pkg}/remote/QrCodeEncoderTest.kt"),
+        format!("{pkg}/feature/remote/DeepTargetTest.kt"),
+    ]
+    .into_iter()
+    .collect();
+
+    // (a1) Unique exact basename 1 subdir deeper auto-resolves ahead of same-package siblings
+    let res_1 = resolve_target(&format!("{pkg}/QrCodeEncoderTest.kt"), &candidates, &opts);
+    assert!(
+        matches!(res_1, FuzzyResolution::AutoResolved { ref target, .. } if target == &format!("{pkg}/remote/QrCodeEncoderTest.kt")),
+        "expected AutoResolved to remote/QrCodeEncoderTest.kt, got {res_1:?}"
+    );
+
+    // (a2) Unique exact basename 2 subdirs deeper also auto-resolves
+    let res_2 = resolve_target(&format!("{pkg}/DeepTargetTest.kt"), &candidates, &opts);
+    assert!(
+        matches!(res_2, FuzzyResolution::AutoResolved { ref target, .. } if target == &format!("{pkg}/feature/remote/DeepTargetTest.kt")),
+        "expected AutoResolved to feature/remote/DeepTargetTest.kt, got {res_2:?}"
+    );
+
+    // (a3) 1 omitted intermediate subdir also auto-resolves
+    let res_omit = resolve_target(&format!("{pkg}/wrongdir/ScaffoldContractTest.kt"), &candidates, &opts);
+    assert!(
+        matches!(res_omit, FuzzyResolution::AutoResolved { ref target, .. } if target == &format!("{pkg}/ScaffoldContractTest.kt")),
+        "expected AutoResolved with 1 omitted subdir, got {res_omit:?}"
+    );
+
+    // (b) Genuine tie: both exact basenames ranked #1 and #2 strictly ahead of siblings
+    let tie_candidates: Vec<String> = [
+        format!("{pkg}/ScaffoldContractTest.kt"),
+        format!("{pkg}/BuildConfigContractTest.kt"),
+        format!("{pkg}/a/QrCodeEncoderTest.kt"),
+        format!("{pkg}/b/QrCodeEncoderTest.kt"),
+    ]
+    .into_iter()
+    .collect();
+    let res_tie = resolve_target(&format!("{pkg}/QrCodeEncoderTest.kt"), &tie_candidates, &opts);
+    match res_tie {
+        FuzzyResolution::Ambiguous(list) => {
+            assert!(list.len() >= 2, "tie must list both matches: {list:?}");
+            let top2: Vec<&str> = list.iter().take(2).map(|m| m.target.as_str()).collect();
+            assert!(top2.contains(&format!("{pkg}/a/QrCodeEncoderTest.kt").as_str()), "top2={top2:?}");
+            assert!(top2.contains(&format!("{pkg}/b/QrCodeEncoderTest.kt").as_str()), "top2={top2:?}");
+        }
+        other => panic!("expected Ambiguous on genuine tie, got {other:?}"),
+    }
+    let sib_score = score_candidate(
+        &format!("{pkg}/QrCodeEncoderTest.kt"),
+        &format!("{pkg}/ScaffoldContractTest.kt"),
+    );
+    assert!(sib_score < 0.45, "low-base_score sibling must be penalized/capped < 0.45, got {sib_score}");
+
+    // (c) Nonexistent basename MUST return NotFound and NEVER auto-resolve a same-package sibling
+    assert_eq!(
+        resolve_target(&format!("{pkg}/DoesNotExist.kt"), &candidates, &opts),
+        FuzzyResolution::NotFound,
+        "nonexistent basename must return NotFound"
+    );
+    assert_eq!(
+        resolve_target(
+            &format!("{pkg}/DoesNotExist.kt"),
+            &[format!("{pkg}/ScaffoldContractTest.kt")],
+            &opts,
+        ),
+        FuzzyResolution::NotFound,
+        "single same-package sibling must NEVER be auto-resolved or suggested for nonexistent basename"
+    );
+}

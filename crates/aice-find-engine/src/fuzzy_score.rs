@@ -60,22 +60,87 @@ pub(crate) fn extract_basename_and_stem(norm: &str) -> (&str, &str) {
     (base, stem)
 }
 
-pub(crate) fn score_trailing_segments(q_norm: &str, c_norm: &str) -> (f64, bool) {
-    let q_segs: Vec<&str> = q_norm.split(['/', '.']).filter(|s| !s.is_empty()).collect();
-    let c_segs: Vec<&str> = c_norm.split(['/', '.']).filter(|s| !s.is_empty()).collect();
-    if q_segs.is_empty() || c_segs.is_empty() {
-        return (0.0, false);
+fn ext_of<'a>(base: &'a str, stem: &str) -> Option<&'a str> {
+    base.strip_prefix(stem).and_then(|s| s.strip_prefix('.'))
+}
+
+pub(crate) fn score_qualified_basename(q_norm: &str, c_norm: &str) -> f64 {
+    let (q_base, q_stem) = extract_basename_and_stem(q_norm);
+    let (c_base, c_stem) = extract_basename_and_stem(c_norm);
+    if q_base.is_empty() || c_base.is_empty() {
+        return 0.0;
     }
-    let k = q_segs.len().min(c_segs.len());
-    let sum: f64 = q_segs[q_segs.len() - k..]
-        .iter()
-        .zip(&c_segs[c_segs.len() - k..])
-        .map(|(qs, cs)| score_pair(qs, cs))
-        .sum();
-    (
-        (sum / k as f64) * (k as f64 / q_segs.len() as f64),
-        c_segs.len() >= q_segs.len(),
-    )
+    if c_base == q_base {
+        return 1.0;
+    }
+    if c_base.to_lowercase() == q_base.to_lowercase() {
+        return 0.98;
+    }
+    match (ext_of(q_base, q_stem), ext_of(c_base, c_stem)) {
+        (Some(qe), Some(ce)) if qe.eq_ignore_ascii_case(ce) => score_pair(q_stem, c_stem),
+        (None, Some(_)) => score_pair(q_base, c_base).max(score_pair(q_base, c_stem) * 0.95),
+        _ => score_pair(q_base, c_base),
+    }
+}
+
+fn dir_segments(norm: &str) -> Vec<&str> {
+    match norm.rsplit_once('/') {
+        Some((dir, _)) => dir.split('/').filter(|s| !s.is_empty()).collect(),
+        None => Vec::new(),
+    }
+}
+
+fn seg_sim(a: &str, b: &str) -> f64 {
+    if a == b {
+        1.0
+    } else if a.to_lowercase() == b.to_lowercase() {
+        0.98
+    } else {
+        score_pair(a, b)
+    }
+}
+
+/// Ordered segment-subsequence alignment for qualified directory paths,
+/// tolerant of inserted/omitted intermediate subdirectories (e.g. `remote/`).
+pub(crate) fn score_dir_subsequence(q_norm: &str, c_norm: &str) -> f64 {
+    let q_dirs = dir_segments(q_norm);
+    let c_dirs = dir_segments(c_norm);
+    if q_dirs.is_empty() || c_dirs.is_empty() {
+        return 0.0;
+    }
+    let (m, n) = (q_dirs.len(), c_dirs.len());
+    let mut dp = vec![vec![0.0f64; n + 1]; m + 1];
+    for i in 1..=m {
+        for j in 1..=n {
+            let skip = dp[i - 1][j].max(dp[i][j - 1]);
+            let sim = seg_sim(q_dirs[i - 1], c_dirs[j - 1]);
+            let take = if sim >= 0.45 { dp[i - 1][j - 1] + sim } else { 0.0 };
+            dp[i][j] = skip.max(take);
+        }
+    }
+    let aligned_sum = dp[m][n];
+    if aligned_sum <= 0.0 {
+        return 0.0;
+    }
+    let (mut i, mut j) = (m, n);
+    let (mut first_c, mut matched) = (n, 0usize);
+    while i > 0 && j > 0 {
+        let sim = seg_sim(q_dirs[i - 1], c_dirs[j - 1]);
+        if sim >= 0.45 && (dp[i][j] - (dp[i - 1][j - 1] + sim)).abs() < 1e-9 {
+            first_c = j - 1;
+            matched += 1;
+            i -= 1;
+            j -= 1;
+        } else if dp[i - 1][j] >= dp[i][j - 1] {
+            i -= 1;
+        } else {
+            j -= 1;
+        }
+    }
+    let q_cov = aligned_sum / m as f64;
+    let internal_or_tail_extra = n.saturating_sub(first_c).saturating_sub(matched);
+    let gap_factor = 1.0 / (1.0 + 0.04 * internal_or_tail_extra as f64 + 0.01 * first_c as f64);
+    (q_cov * gap_factor).clamp(0.0, 1.0)
 }
 
 pub(crate) fn levenshtein_fallback(
@@ -83,7 +148,12 @@ pub(crate) fn levenshtein_fallback(
     candidates: &[String],
     opts: &FuzzyResolveOpts,
 ) -> Vec<FuzzyMatch> {
-    let q_low = query.to_lowercase();
+    let q_norm = normalize_sep(query);
+    let is_qualified = q_norm.contains('/');
+    let (q_base, q_stem) = extract_basename_and_stem(&q_norm);
+    let q_ext = ext_of(q_base, q_stem);
+    let q_low = if is_qualified { q_base.to_lowercase() } else { query.to_lowercase() };
+    let q_stem_low = q_stem.to_lowercase();
     let q_len = q_low.chars().count();
     let max_dist = match q_len {
         0 | 1 => 0,
@@ -98,19 +168,27 @@ pub(crate) fn levenshtein_fallback(
         .iter()
         .filter_map(|c| {
             let norm = normalize_sep(c);
-            let (base, _) = extract_basename_and_stem(&norm);
-            let norm_low = norm.to_lowercase();
+            let (base, stem) = extract_basename_and_stem(&norm);
             let base_low = base.to_lowercase();
-            let d_full = edit_distance_with_substring_bonus(&q_low, &norm_low);
-            let full_len = q_len.max(norm_low.chars().count());
-            let d_base = edit_distance_with_substring_bonus(&q_low, &base_low);
-            let base_len = q_len.max(base_low.chars().count());
-            let (d, max_len) = if d_base <= d_full {
-                (d_base, base_len)
+            let (d, max_len, limit) = if is_qualified {
+                let same_ext = matches!((q_ext, ext_of(base, stem)), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b));
+                let (lhs, rhs) = if same_ext {
+                    (&q_stem_low, stem.to_lowercase())
+                } else {
+                    (&q_low, base_low)
+                };
+                let lhs_len = lhs.chars().count();
+                let lim = if lhs_len <= 3 { 1 } else { (lhs_len / 2).max(2) };
+                (edit_distance_with_substring_bonus(lhs, &rhs), lhs_len.max(rhs.chars().count()), lim)
             } else {
-                (d_full, full_len)
+                let norm_low = norm.to_lowercase();
+                let d_full = edit_distance_with_substring_bonus(&q_low, &norm_low);
+                let full_len = q_len.max(norm_low.chars().count());
+                let d_base = edit_distance_with_substring_bonus(&q_low, &base_low);
+                let base_len = q_len.max(base_low.chars().count());
+                if d_base <= d_full { (d_base, base_len, max_dist) } else { (d_full, full_len, max_dist) }
             };
-            if d > max_dist || d >= max_len {
+            if d > limit || d >= max_len {
                 return None;
             }
             let score = (1.0 - (d as f64 / denom)).clamp(0.0, 0.90);

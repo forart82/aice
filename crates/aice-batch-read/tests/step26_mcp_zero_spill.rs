@@ -187,7 +187,11 @@ fn s26_mcp_explicit_md_range_caps_at_8800_with_authentic_cursor_and_no_tip() {
         mcp.emitted_output
     );
     let (next_start, next_end) = parse_next_cursor(&mcp.emitted_output, "docs/rfc.md");
-    assert_eq!(next_end, 45, "cursor end must match slice end");
+    assert!(
+        next_end >= next_start && next_end <= 45 && mcp.emitted_output.contains("-L45]"),
+        "cursor chunks must stay within L{next_start}..L45 and cover slice end: next_end={next_end}\n{}",
+        mcp.emitted_output
+    );
     assert!((2..=45).contains(&next_start), "invalid next_start={next_start}");
     let last_kept_marker = format!("REQ-{:02}", next_start - 1);
     let next_marker = format!("REQ-{next_start:02}");

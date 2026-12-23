@@ -5,7 +5,7 @@ use aice_governance::{Governed, OutputSurface, split_target_selector_in_dir};
 use aice_lang_registry::{AdapterLookup, LanguageId};
 
 use crate::BatchReadPack;
-use crate::budget::{DEFAULT_CLI_AGENT_BYTE_BUDGET, DEFAULT_MCP_MULTI_BYTE_BUDGET, is_cli_agent_or_non_tty};
+use crate::budget::{DEFAULT_CLI_AGENT_BYTE_BUDGET, DEFAULT_MCP_MULTI_BYTE_BUDGET, is_cli_agent_or_non_tty, is_coding_agent_env};
 use crate::glob_expand::is_glob_pattern;
 use crate::regex_compile::{
     CompiledPattern, compile_search_pattern_with_warning, compile_slash_regex,
@@ -171,10 +171,12 @@ pub(crate) fn cap_surface_search_output(
             "\n// ... [search capped at 8.8KB for MCP inline safety; narrow pattern or pass paths]\n",
         )
     } else if !full && !raw && is_cli_agent_or_non_tty() {
-        (
-            DEFAULT_CLI_AGENT_BYTE_BUDGET.saturating_sub(err_res),
-            "\n// ... [search capped at 8.8KB for CLI inline safety; narrow pattern or pass --full]\n",
-        )
+        let footer = if is_coding_agent_env() {
+            "\n// ... [search capped at 8.8KB for CLI inline safety; narrow pattern or pass paths]\n"
+        } else {
+            "\n// ... [search capped at 8.8KB for CLI inline safety; narrow pattern or pass --full]\n"
+        };
+        (DEFAULT_CLI_AGENT_BYTE_BUDGET.saturating_sub(err_res), footer)
     } else {
         return false;
     };

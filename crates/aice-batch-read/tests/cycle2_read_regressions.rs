@@ -403,22 +403,32 @@ fn step07_c2_inline_cap_60pct_keep_prevents_over_compaction_and_allows_9600b_sma
     );
     assert!(ho11_trio.emitted_output.contains("pub fn op_20("), "Limiter source body must remain intact");
 
-    // 3. RW01 Gemini CLI repro: 3 files totaling ~9.1KB on CLI --full fits 100% FULL under 9,600B cap!
+    // 3. Step 32 C3: small CLI batch cap lowered 9,600 -> 8,800 B so PTY CRLF + header never spills!
+    //    A 9.1KB 3-file batch caps <= 8,800 B, while an ~8.1KB 3-file batch fits 100% FULL.
     ws.write("src/rw_lib.rs", &make_rs("RwLib", 12));
     ws.write("src/rw_pro.rs", &make_rs("RwPro", 20));
     ws.write("src/rw_inv.rs", &make_rs("RwInv", 26));
-    let rw_trio = ws.run_read(
+    let rw_trio_over = ws.run_read(
         vec!["src/rw_lib.rs", "src/rw_pro.rs", "src/rw_inv.rs"],
         OutputSurface::Cli,
         true,
     );
-    assert_eq!(rw_trio.exit_code, 0);
-    assert!(rw_trio.raw_baseline.len() > 8_800 && rw_trio.raw_baseline.len() < 9_500, "raw={}", rw_trio.raw_baseline.len());
-    assert!(rw_trio.emitted_output.len() <= 9_600, "len={}", rw_trio.emitted_output.len());
+    assert_eq!(rw_trio_over.exit_code, 0);
+    assert!(rw_trio_over.raw_baseline.len() > 8_800 && rw_trio_over.raw_baseline.len() < 9_500, "raw={}", rw_trio_over.raw_baseline.len());
+    assert!(rw_trio_over.emitted_output.len() <= 8_800, "len={}", rw_trio_over.emitted_output.len());
+
+    ws.write("src/rw_inv_fit.rs", &make_rs("RwInvFit", 19));
+    let rw_trio_fit = ws.run_read(
+        vec!["src/rw_lib.rs", "src/rw_pro.rs", "src/rw_inv_fit.rs"],
+        OutputSurface::Cli,
+        true,
+    );
+    assert_eq!(rw_trio_fit.exit_code, 0);
+    assert!(rw_trio_fit.emitted_output.len() <= 8_800, "len={}", rw_trio_fit.emitted_output.len());
     assert!(
-        !rw_trio.emitted_output.contains("[compacted to :outline")
-            && !rw_trio.emitted_output.contains("[capped at inline limit"),
-        "9.1KB 3-file CLI batch must fit 100% FULL without compaction or trimming:\n{}",
-        rw_trio.emitted_output
+        !rw_trio_fit.emitted_output.contains("[compacted to :outline")
+            && !rw_trio_fit.emitted_output.contains("[capped at inline limit"),
+        "~8.1KB 3-file CLI batch must fit 100% FULL under 8,800 B cap:\n{}",
+        rw_trio_fit.emitted_output
     );
 }

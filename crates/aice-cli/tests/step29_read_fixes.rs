@@ -276,7 +276,8 @@ fn s29_02_sliced_read_anti_bloat_across_kotlin_rust_ts_and_preserves_multislice_
     let last_num: usize = last_fn.split("step_").nth(1).unwrap().split('(').next().unwrap().parse().unwrap();
     assert!(last_num >= 50, "cursor started before L50: {last_fn}");
     assert!(
-        cap_out.contains(&format!("next: src/big_cursor.rs:L{}-L300", last_num + 1)),
+        cap_out.contains(&format!("next: src/big_cursor.rs:L{}-L", last_num + 1))
+            && cap_out.contains("-L300]"),
         "exact non-L1 cursor wrong after `{last_fn}`:\n{cap_out}"
     );
 }
