@@ -9,7 +9,6 @@ use crate::record::TelemetryEvent;
 use crate::routing::RoutingEvent;
 
 const ROUTING_DENIAL_BUCKET_MS: u64 = 600_000;
-const MIN_SLICE_FRAMING_BLOAT_TOKENS: usize = 50;
 
 pub(crate) fn detect_extra_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawProblemEvent> {
     let mut out = Vec::new();
@@ -19,12 +18,12 @@ pub(crate) fn detect_extra_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawPr
         if ev.is_cli_error() {
             continue;
         }
-        // 1. CLI output spill (surface == "cli", read-only, ac > 9,600; 0 fabricated waste/turns)
+        // 1. CLI output spill (surface == "cli", read-only, ac > 8,800; 0 fabricated waste/turns)
         if !ev.is_write && ev.surface == "cli" && ev.aice_chars > CLI_SPILL_BYTE_LIMIT {
             let op = ev.operation.as_str();
             out.push(RawProblemEvent {
                 fingerprint: format!("pat:cli_output_spill:{op}"),
-                title: format!("CLI output spill > 9.6KB ({op})"),
+                title: format!("CLI output spill > 8.8KB ({op})"),
                 category: "cli_output_spill".to_string(),
                 kind: ProblemKind::SilentPattern,
                 occurrence: gain_occ(
@@ -32,19 +31,21 @@ pub(crate) fn detect_extra_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawPr
                     0,
                     0,
                     format!(
-                        "CLI {op} emitted {} chars ({} tok) exceeding 9,600 B spill cap on {}",
+                        "CLI {op} emitted {} chars ({} tok) exceeding 8,800 B spill cap on {}",
                         ev.aice_chars, ev.aice_cl100k, ev.file_path
                     ),
                 ),
             });
         }
 
-        // 2. Sliced read framing bloat: require meaningful excess (> 50 tok AND > 10% of slice)
+        // 2. Sliced read framing bloat: scale min threshold by file_count (25*n + 25) AND > 10% of slice
         if is_ranged_sliced_read(ev) {
             let rn = ev.realistic_native();
             if ev.aice_cl100k > rn {
                 let ov = ev.aice_cl100k - rn;
-                if ov > MIN_SLICE_FRAMING_BLOAT_TOKENS && ov.saturating_mul(100) > rn.saturating_mul(10) {
+                let file_count = ev.multi_files.len().max(1);
+                let min_ov = 25usize.saturating_mul(file_count).saturating_add(25);
+                if ov > min_ov && ov.saturating_mul(100) > rn.saturating_mul(10) {
                     sliced_losses_by_proj
                         .entry(ev.project_root.as_str())
                         .or_default()

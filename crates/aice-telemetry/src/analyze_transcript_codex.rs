@@ -109,7 +109,7 @@ fn push_detailed_shell(cmd: &str, ev: &mut RecordEvents, fallback: &str) {
     }
 }
 
-fn extract_codex_exec_cmd(input: &str) -> String {
+pub(crate) fn extract_codex_exec_cmd(input: &str) -> String {
     if let Some(pos) = input.find("\"cmd\"") {
         let rest = &input[pos + 5..];
         if let Some(q1) = rest.find('"') {
@@ -127,7 +127,7 @@ fn extract_codex_exec_cmd(input: &str) -> String {
     input.to_string()
 }
 
-fn extract_codex_output_error(val: Option<&JsonValue>) -> Option<String> {
+pub(crate) fn extract_codex_exit_code(val: Option<&JsonValue>) -> Option<i64> {
     let v = val?;
     let text = if let Some(s) = v.as_str() {
         s.to_string()
@@ -139,14 +139,35 @@ fn extract_codex_output_error(val: Option<&JsonValue>) -> Option<String> {
             .join("\n")
     };
     let lower = text.to_ascii_lowercase();
-    let nonzero_exit = ["exit code: ", "process exited with code "]
-        .iter()
-        .any(|pat| {
-            lower.find(pat).is_some_and(|idx| {
-                let after = lower[idx + pat.len()..].trim_start();
-                after.chars().next().is_some_and(|c| c.is_ascii_digit() && c != '0')
-            })
-        });
+    for pat in ["exit code: ", "process exited with code "] {
+        if let Some(idx) = lower.find(pat) {
+            let after = lower[idx + pat.len()..].trim_start();
+            let digits: String = after
+                .chars()
+                .enumerate()
+                .take_while(|&(i, c)| c.is_ascii_digit() || (i == 0 && c == '-'))
+                .map(|(_, c)| c)
+                .collect();
+            if let Ok(code) = digits.parse::<i64>() {
+                return Some(code);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_codex_output_error(val: Option<&JsonValue>) -> Option<String> {
+    let v = val?;
+    let text = if let Some(s) = v.as_str() {
+        s.to_string()
+    } else {
+        v.as_array()?
+            .iter()
+            .filter_map(|x| x.as_object()?.get("text")?.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let nonzero_exit = extract_codex_exit_code(Some(v)).is_some_and(|c| c != 0);
     if nonzero_exit || text.contains("<tool_use_error>") {
         Some(text)
     } else {

@@ -162,6 +162,7 @@ pub(crate) fn select_live_transcripts_with_total(
 pub(crate) struct TranscriptLoadResult {
     pub raw_events: Vec<RawProblemEvent>,
     pub anomalies: Vec<SessionAnomaly>,
+    pub cleared_splices: Vec<(u64, String, String)>,
     pub observed_roots: Vec<String>,
     pub real_scanned: usize,
     pub total_real_found: usize,
@@ -203,6 +204,7 @@ pub(crate) fn load_and_parse_transcripts_budgeted(
     let mut keep = BTreeMap::new();
     let mut raw_events = Vec::new();
     let mut candidates = Vec::new();
+    let mut cleared_splices = Vec::new();
     let mut observed_roots_set = BTreeSet::new();
     let (mut real_scanned, mut pending_backfill, mut misses_parsed) = (0usize, 0usize, 0usize);
     let mut oldest_tr_ms = u64::MAX;
@@ -240,6 +242,9 @@ pub(crate) fn load_and_parse_transcripts_budgeted(
         if parsed.min_ts_ms > 0 { oldest_tr_ms = oldest_tr_ms.min(parsed.min_ts_ms); }
         if !parsed.project_root.is_empty() { observed_roots_set.insert(parsed.project_root.clone()); }
         raw_events.extend(parsed.events.iter().cloned());
+        for (cts, cf) in &parsed.cleared_splices {
+            cleared_splices.push((*cts, parsed.project_root.clone(), cf.clone()));
+        }
         if let Some(ref c) = parsed.anomaly_candidate { candidates.push(c.clone()); }
         keep.insert(path, parsed);
     }
@@ -249,7 +254,7 @@ pub(crate) fn load_and_parse_transcripts_budgeted(
     let anomalies: Vec<SessionAnomaly> = compute_session_anomalies(candidates).into_iter().map(|(a, _)| a).collect();
 
     TranscriptLoadResult {
-        raw_events, anomalies, observed_roots: observed_roots_set.into_iter().collect(),
+        raw_events, anomalies, cleared_splices, observed_roots: observed_roots_set.into_iter().collect(),
         real_scanned, total_real_found: total_real_found.max(real_scanned + pending_backfill),
         pending_backfill, ephemeral_skipped,
         oldest_scanned_transcript_ms: if oldest_tr_ms == u64::MAX { 0 } else { oldest_tr_ms },

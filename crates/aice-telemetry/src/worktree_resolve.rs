@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -137,27 +137,38 @@ pub(crate) fn resolve_swarm_worktree_from_db(
     raw_path: &str,
     db_workspaces: &BTreeMap<String, Vec<String>>,
 ) -> Option<String> {
-    let p = Path::new(raw_path);
-    if is_hard_ephemeral_path(p) {
-        return None;
-    }
-    if let Some(parent) = resolve_worktree_parent_repo(p) {
-        return Some(parent.to_string_lossy().replace('\\', "/"));
-    }
-    let norm = raw_path.replace('\\', "/");
+    const MAX_HOPS: usize = 6;
     let marker = "/.gemini/antigravity-cli/worktrees/";
-    let idx = norm.find(marker)?;
-    let rest = &norm[idx + marker.len()..];
-    let parent_uuid = rest.split('/').next()?;
-    if parent_uuid.len() != 36 {
-        return None;
-    }
-    let uris = db_workspaces.get(parent_uuid)?;
-    for u in uris {
-        let up = Path::new(u);
-        if !u.is_empty() && !is_hard_ephemeral_path(up) && !is_worktree_or_swarm_marker(up) {
-            return Some(u.trim_end_matches('/').to_string());
+    let mut cur = raw_path.to_string();
+    let mut visited = BTreeSet::new();
+    for _ in 0..MAX_HOPS {
+        let p = Path::new(&cur);
+        if is_hard_ephemeral_path(p) {
+            return None;
         }
+        if let Some(parent) = resolve_worktree_parent_repo(p) {
+            return Some(parent.to_string_lossy().replace('\\', "/"));
+        }
+        let norm = cur.replace('\\', "/");
+        let idx = norm.find(marker)?;
+        let rest = &norm[idx + marker.len()..];
+        let parent_uuid = rest.split('/').next()?;
+        if parent_uuid.len() != 36 || !visited.insert(parent_uuid.to_string()) {
+            return None;
+        }
+        let uris = db_workspaces.get(parent_uuid)?;
+        for u in uris {
+            let up = Path::new(u);
+            if !u.is_empty() && !is_hard_ephemeral_path(up) && !is_worktree_or_swarm_marker(up) {
+                return Some(u.trim_end_matches('/').to_string());
+            }
+        }
+        let next_wt = uris.iter().find(|u| {
+            !u.is_empty()
+                && !is_hard_ephemeral_path(Path::new(u))
+                && u.replace('\\', "/").contains(marker)
+        })?;
+        cur = next_wt.clone();
     }
     None
 }

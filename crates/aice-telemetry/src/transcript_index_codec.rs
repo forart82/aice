@@ -9,7 +9,7 @@ use crate::patterns::RawProblemEvent;
 use crate::patterns_transcript::CachedTranscriptPatterns;
 use crate::problems_types::{ProblemKind, ProblemOccurrence, SessionAnomaly, TurnReplayStep};
 
-pub(crate) const TRANSCRIPT_INDEX_SCHEMA_VER: u64 = 3;
+pub(crate) const TRANSCRIPT_INDEX_SCHEMA_VER: u64 = 4;
 
 pub(crate) fn encode_index_line(
     path: &Path,
@@ -28,6 +28,13 @@ pub(crate) fn encode_index_line(
     for (i, ev) in entry.events.iter().enumerate() {
         if i > 0 { out.push(','); }
         encode_raw_event(ev, out);
+    }
+    out.push_str("],\"cs\":[");
+    for (i, (cts, cf)) in entry.cleared_splices.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        let _ = write!(out, "[{cts},");
+        escape_json_str(cf, out);
+        out.push(']');
     }
     out.push_str("],\"an\":");
     match &entry.anomaly_candidate {
@@ -148,6 +155,18 @@ pub(crate) fn decode_index_line(line: &str) -> Option<(PathBuf, CachedTranscript
         }
         None => None,
     };
+    let mut cleared_splices = Vec::new();
+    if let Some(arr) = m.get("cs").and_then(JsonValue::as_array) {
+        for item in arr {
+            if let Some(pair) = item.as_array()
+                && pair.len() == 2
+                && let Some(cts) = pair[0].as_u64()
+                && let Some(cf) = pair[1].as_str()
+            {
+                cleared_splices.push((cts, cf.to_string()));
+            }
+        }
+    }
     Some((
         PathBuf::from(path_str),
         CachedTranscriptPatterns {
@@ -157,6 +176,7 @@ pub(crate) fn decode_index_line(line: &str) -> Option<(PathBuf, CachedTranscript
             project_root,
             events,
             anomaly_candidate,
+            cleared_splices,
         },
     ))
 }

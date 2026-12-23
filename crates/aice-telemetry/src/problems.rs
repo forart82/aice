@@ -197,7 +197,7 @@ pub(crate) fn load_central_problems_snapshot_core(
     let db_stat = if include_host_health { cache.db_status.clone() } else { ConversationDbStatus { status: "ok".into(), ..Default::default() } };
     let (system_health, health_events) = evaluate_system_health_with_events(home_opt.as_deref(), &obs_vec, db_stat);
 
-    let mut raw_non_manual = merge_and_dedup_cross_source(&errors_pats, &gains_pats, &routing_pats, &tr_events, health_events);
+    let mut raw_non_manual = merge_and_dedup_cross_source(&errors_pats, &gains_pats, &routing_pats, &tr_events, health_events, &tr.cleared_splices, &errors_events);
     let mut known_roots: BTreeSet<String> = obs_roots;
     for ev in gains_events.iter() { if !ev.project_root.is_empty() { known_roots.insert(normalize_root(&ev.project_root)); } }
     let mut repo_memo: HashMap<String, String> = HashMap::new();
