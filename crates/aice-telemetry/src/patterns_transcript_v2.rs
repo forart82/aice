@@ -3,9 +3,9 @@ use std::collections::{BTreeSet, VecDeque};
 use crate::patterns::RawProblemEvent;
 use crate::patterns_transcript_extract::{PendingInvocation, TranscriptRecordLite};
 use crate::patterns_transcript_rules::{
-    count_aice_read_search_segments, emit_v2_session_summaries, extract_task_desc,
-    has_hallucinated_aice_flag, is_client_mcp_error_text, is_cmd_failure_record, is_error_record,
-    is_help_or_probe_cmd, is_real_hook_denial_record, is_standalone_aice_cli_cmd,
+    aice_cmd_has_flag, count_aice_read_search_segments, emit_v2_session_summaries,
+    extract_task_desc, has_hallucinated_aice_flag, is_client_mcp_error_text, is_cmd_failure_record,
+    is_error_record, is_help_or_probe_cmd, is_real_hook_denial_record, is_standalone_aice_cli_cmd,
     is_timeout_error_text, is_unknown_flag_error_text,
 };
 use crate::patterns_transcript_util::{
@@ -124,11 +124,18 @@ pub(crate) fn analyze_v2_transcript_patterns(
             ));
         }
 
-        // #28 / F12: Hallucinated CLI flag ONLY when stderr/output indicates unknown option/subcommand!
+        let exited_ok = rec.exit_code == Some(0) || lower_out.contains("command exited with code 0");
+        let is_src_out = lower_out.contains("// file:");
+        // #28 / F12 / D6: Hallucinated CLI flag ONLY on real non-zero command failure (never exited-0 source output)!
         if let Some((inv_turn, ref inv)) = matched
             && !inv.raw_cmd.is_empty()
+            && is_cmd_failure_record(rec) && !exited_ok && !is_src_out
             && is_unknown_flag_error_text(&lower_out, &lower_err)
-            && (is_standalone_aice_cli_cmd(&inv.raw_cmd) || has_hallucinated_aice_flag(&inv.raw_cmd))
+            && (has_hallucinated_aice_flag(&inv.raw_cmd)
+                || (is_standalone_aice_cli_cmd(&inv.raw_cmd)
+                    && (aice_cmd_has_flag(&inv.raw_cmd)
+                        || lower_out.contains("unknown subcommand") || lower_err.contains("unknown subcommand")
+                        || lower_out.contains("unknown command") || lower_err.contains("unknown command"))))
         {
             let replay = vec![
                 TurnReplayStep {
@@ -176,11 +183,13 @@ pub(crate) fn analyze_v2_transcript_patterns(
             }
         }
 
-        // CLI command timeout or backgrounded: ONLY true "running as a background task" OR non-zero timeout error!
+        // D7: CLI command timeout or backgrounded: ONLY true RUNNING backgrounded OR non-zero timeout (never exited-0 source output)!
         if !rec.output_text.is_empty() || !rec.error_text.is_empty() {
-            let is_bg = lower_out.contains("running as a background task");
+            let is_bg = !exited_ok && !is_src_out
+                && lower_out.contains("running as a background task")
+                && (rec.status.is_empty() || rec.status.eq_ignore_ascii_case("RUNNING"));
             let is_nonzero_timeout = is_cmd_failure_record(rec)
-                && !lower_out.contains("command exited with code 0")
+                && !exited_ok && !is_src_out
                 && is_timeout_error_text(&lower_out, &lower_err);
             let task_desc = extract_task_desc(&rec.output_text);
             let inv_standalone = matched.as_ref().is_some_and(|(_, inv)| is_standalone_aice_cli_cmd(&inv.raw_cmd));

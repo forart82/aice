@@ -38,6 +38,14 @@ const NON_CODE_EXTS: &[&str] = &[
     "txt", "svg", "xml", "yaml", "yml", "toml", "lock", "csv", "log", "rst", "adoc",
 ];
 
+const BINARY_MEDIA_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tiff",
+    "mp4", "webm", "mov", "mkv", "avi",
+    "mp3", "wav", "ogg", "flac", "aac", "m4a",
+    "pdf", "zip", "tar", "gz", "apk", "aab", "jar", "so", "wasm",
+    "ttf", "otf", "woff", "woff2", "db", "sqlite",
+];
+
 const EXTENSIONLESS_SOURCE_NAMES: &[&str] = &[
     "Makefile", "Dockerfile", "Justfile", "Jenkinsfile", "Procfile", "Gemfile",
     "Rakefile", "Vagrantfile", "LICENSE", "README", "CHANGELOG",
@@ -186,9 +194,23 @@ fn compute_canonical_repo_root(raw: &str, known_roots: Option<&BTreeSet<String>>
     canonical_root_str(&norm)
 }
 
+pub(crate) fn is_binary_or_media_path(path: &str) -> bool {
+    let norm = path.trim().replace('\\', "/");
+    let base = norm.rsplit('/').next().unwrap_or("");
+    if let Some((_, ext)) = base.rsplit_once('.') {
+        return BINARY_MEDIA_EXTS.contains(&ext.to_ascii_lowercase().as_str());
+    }
+    false
+}
+
 pub(crate) fn is_real_source_file_target(path: &str) -> bool {
     let t = path.trim();
-    if t.is_empty() || is_sentinel_path(t) || is_intentional_outside_read(t) || t.ends_with('/') {
+    if t.is_empty()
+        || is_sentinel_path(t)
+        || is_intentional_outside_read(t)
+        || t.ends_with('/')
+        || is_binary_or_media_path(t)
+    {
         return false;
     }
     let norm = t.replace('\\', "/");
@@ -225,7 +247,7 @@ pub(crate) fn is_real_source_file_target(path: &str) -> bool {
 }
 
 pub(crate) fn is_non_code_or_binary_path(path: &str) -> bool {
-    if !is_real_source_file_target(path) {
+    if is_binary_or_media_path(path) || !is_real_source_file_target(path) {
         return true;
     }
     let norm = path.trim().replace('\\', "/");

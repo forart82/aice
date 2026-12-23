@@ -210,18 +210,32 @@ pub(crate) fn extract_next_cursors(output: &str) -> Vec<(String, usize)> {
     out
 }
 
-/// Returns true when a `cache_read_tokens == 0` turn is a transient 1-turn upstream
-/// provider cache-shard blip whose immediately following turn restores cache within 60s.
+/// Returns true when a cache drop turn is a transient 1-turn upstream provider cache-shard blip
+/// whose immediately following assistant turn restores cache within 60s (ignoring `[board]` nudges).
+/// On AICE MCP turns (`prev_turn_had_aice_mcp`), only full `cache == 0` shard blips are suppressed
+/// so real MCP partial prefix-mutation invalidations remain strictly detected.
 pub(crate) fn is_transient_provider_cache_blip(
     records: &[TranscriptRecordLite],
     idx: usize,
     cur_ts: u64,
+    prev_turn_total: usize,
     prev_cache: usize,
+    prev_turn_had_aice_mcp: bool,
 ) -> bool {
     let cur = &records[idx];
-    if cur.cache_read_tokens != 0 || prev_cache == 0 {
+    if prev_turn_total == 0 {
         return false;
     }
+    if prev_turn_had_aice_mcp && cur.cache_read_tokens != 0 {
+        return false;
+    }
+    if cur.cache_read_tokens.saturating_mul(100) >= prev_turn_total.saturating_mul(75) {
+        return false;
+    }
+    if cur.cache_read_tokens > 0 && prev_cache > 0 && cur.cache_read_tokens >= prev_cache {
+        return false;
+    }
+    let cur_total = cur.input_tokens + cur.cache_read_tokens;
     for next in &records[idx + 1..] {
         if next.is_user_or_system_reset {
             return false;
@@ -239,9 +253,11 @@ pub(crate) fn is_transient_provider_cache_blip(
         let gap_ok = cur_ts == 0
             || next.timestamp_ms == 0
             || (next.timestamp_ms >= cur_ts && next.timestamp_ms - cur_ts <= 60_000);
-        let restored = next.cache_read_tokens.saturating_mul(100) >= prev_cache.saturating_mul(80);
+        let restored_prev = next.cache_read_tokens.saturating_mul(100) >= prev_turn_total.saturating_mul(80);
+        let restored_cur = cur.cache_read_tokens == 0
+            || next.cache_read_tokens.saturating_mul(100) >= cur_total.saturating_mul(75);
         let healthy_hit = next.cache_read_tokens.saturating_mul(100) >= denom.saturating_mul(75);
-        return gap_ok && restored && healthy_hit;
+        return gap_ok && restored_prev && restored_cur && healthy_hit;
     }
     false
 }
