@@ -97,6 +97,7 @@ fn coalesce_target_selectors(
     let mut line_ranges: Vec<(usize, usize, usize)> = Vec::new();
     let mut kept_other: Vec<(usize, TargetSelector)> = Vec::new();
     let mut seen_outline = false;
+    let mut seen_outline_range = HashSet::new();
     let mut saw_bare_full = false;
     let mut seen_imports = false;
     let mut seen_regex = HashSet::new();
@@ -114,6 +115,11 @@ fn coalesce_target_selectors(
                 if !seen_outline {
                     seen_outline = true;
                     kept_other.push((idx, TargetSelector::Outline));
+                }
+            }
+            TargetSelector::OutlineRange { start, end } => {
+                if !seen_outline && seen_outline_range.insert((start, end)) {
+                    kept_other.push((idx, TargetSelector::OutlineRange { start, end }));
                 }
             }
             TargetSelector::Imports => {

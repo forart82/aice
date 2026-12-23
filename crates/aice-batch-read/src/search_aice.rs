@@ -42,7 +42,7 @@ pub(crate) fn render_search_hit_body_detailed(
     let mut emitted_ir = false;
     if lines.is_empty() { return (out, false); }
 
-    if matches!(hit.lang, LanguageId::PlainText | LanguageId::Markdown) {
+    if crate::search_bloat::is_non_code_search_lang(hit.lang) {
         for (wi, &(ws, we)) in hit.windows.iter().enumerate() {
             if wi > 0 {
                 out.push_str("  ..\n");

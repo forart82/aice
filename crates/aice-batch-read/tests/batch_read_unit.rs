@@ -126,7 +126,15 @@ fn discovery_and_budget_respect_tight_max_tokens_and_zero() {
     }
     let out_20 = format_discovery_text(&entries, &[], None, 20);
     assert!(count_cl100k_exact(&out_20) <= 20, "out_20={out_20}");
-    assert!(out_20.contains("// +13 more entries"), "out_20={out_20}");
+    let shown_20 = out_20
+        .lines()
+        .find(|l| l.starts_with("src/: "))
+        .map_or(0, |l| l.split(", ").count());
+    let expected_rem_20 = 13 - shown_20;
+    assert!(
+        out_20.contains(&format!("// +{expected_rem_20} more entries")),
+        "expected +{expected_rem_20} in out_20={out_20}"
+    );
 
     let out_35 = format_discovery_text(&entries, &[], None, 35);
     assert!(count_cl100k_exact(&out_35) <= 35, "out_35={out_35}");

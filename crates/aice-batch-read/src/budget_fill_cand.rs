@@ -15,8 +15,9 @@ pub struct BudgetCandidate {
     pub raw_lines: usize,
     pub raw_bytes: usize,
     pub is_markdown: bool,
+    pub is_outline: bool,
+    pub is_dir: bool,
 }
-
 pub(crate) struct ActiveSlot {
     pub orig_idx: usize,
     pub current: String,

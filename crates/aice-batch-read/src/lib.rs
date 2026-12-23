@@ -9,6 +9,7 @@ pub mod budget_fill;
 pub(crate) mod budget_fill_cand;
 pub(crate) mod coalesce;
 pub mod context_frame;
+pub(crate) mod dir_listing;
 pub mod discovery;
 pub mod discovery_format;
 pub(crate) mod enrich_ctx;
@@ -18,12 +19,15 @@ pub(crate) mod glob_expand;
 pub(crate) mod idiom_fold;
 pub(crate) mod import_summary;
 pub(crate) mod inline_cap;
+mod inline_cap_footer;
 mod inline_cap_meta;
 pub(crate) mod intra_transpile;
 pub(crate) mod intra_wrap;
 pub(crate) mod matcher;
 pub(crate) mod outline_fmt;
+pub(crate) mod outline_range;
 pub(crate) mod read_enrich;
+pub(crate) mod read_header_cap;
 pub mod regex_compile;
 pub(crate) mod regex_mini;
 pub(crate) mod regex_parse;
@@ -38,6 +42,7 @@ pub mod search;
 pub(crate) mod search_adapt;
 pub(crate) mod search_aice;
 pub(crate) mod search_aice_check;
+pub(crate) mod search_bloat;
 pub(crate) mod search_enrich;
 pub(crate) mod search_glob;
 pub(crate) mod search_json;
@@ -46,6 +51,7 @@ pub(crate) mod search_large;
 pub mod search_rank;
 pub(crate) mod search_validate;
 pub mod selector;
+pub(crate) mod target_suggest;
 pub mod topo_cache;
 pub(crate) mod topo_order;
 pub(crate) mod transpile;
@@ -166,7 +172,7 @@ pub fn execute_batch_read_with_session(
         .iter()
         .map(|t| selector::parse_target_spec_in_dir(t, governed.cwd()))
         .collect();
-    if op.symbol.is_none() && !specs.is_empty() && all_dir_files_specs(&specs, governed.cwd()) {
+    if dir_listing::should_route_all_dirs_to_files_only(&specs, op, governed.cwd()) {
         let mut files_op = op.clone();
         files_op.files_only = true;
         files_op.targets = specs.into_iter().map(|s| s.file_path).collect();
@@ -180,23 +186,4 @@ pub fn execute_batch_read_with_session(
         specs[0].file_path.clone()
     };
     Ok(renderer::render_pack_with_session(governed, &specs, op, label, seen_idioms))
-}
-
-fn all_dir_files_specs(specs: &[selector::ParsedTargetSpec], cwd: &Path) -> bool {
-    let mut saw_files = false;
-    for sp in specs {
-        let p = Path::new(&sp.file_path);
-        let abs = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
-        if !abs.is_dir() {
-            return false;
-        }
-        match sp.selectors.as_slice() {
-            [selector::TargetSelector::Full] => {}
-            [selector::TargetSelector::Symbol(s)] if s.name.eq_ignore_ascii_case("files") => {
-                saw_files = true;
-            }
-            _ => return false,
-        }
-    }
-    saw_files
 }

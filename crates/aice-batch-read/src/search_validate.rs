@@ -139,7 +139,11 @@ pub(crate) fn partition_explicit_targets(
         return Ok((existing, missing));
     }
     if targets.len() <= 1 || existing.is_empty() {
-        return Err(format!("Target path does not exist: {}", missing[0]));
+        let mut msg = format!("Target path does not exist: {}", missing[0]);
+        if let Some(sug) = crate::target_suggest::suggest_missing_target_siblings(governed, &missing[0]) {
+            msg.push_str(&format!(". {sug}"));
+        }
+        return Err(msg);
     }
     Ok((existing, missing))
 }
@@ -155,7 +159,7 @@ pub(crate) fn format_missing_targets_note(missing: &[String]) -> String {
 pub(crate) fn cap_surface_search_output(
     surface: OutputSurface,
     full: bool,
-    raw: bool,
+    _raw: bool,
     json: bool,
     has_max_tokens: bool,
     stderr_output: &str,
@@ -170,7 +174,7 @@ pub(crate) fn cap_surface_search_output(
             DEFAULT_MCP_MULTI_BYTE_BUDGET.saturating_sub(err_res),
             "\n// ... [search capped at 8.8KB for MCP inline safety; narrow pattern or pass paths]\n",
         )
-    } else if !full && !raw && is_cli_agent_or_non_tty() {
+    } else if !full && is_cli_agent_or_non_tty() {
         let footer = if is_coding_agent_env() {
             "\n// ... [search capped at 8.8KB for CLI inline safety; narrow pattern or pass paths]\n"
         } else {
@@ -215,6 +219,7 @@ fn strip_existing_selector_target(raw: &str, cwd: &Path) -> Option<String> {
                 s,
                 TargetSelector::LineRange { .. }
                     | TargetSelector::Outline
+                    | TargetSelector::OutlineRange { .. }
                     | TargetSelector::Imports
                     | TargetSelector::Symbol(_)
             )
@@ -226,43 +231,22 @@ fn strip_existing_selector_target(raw: &str, cwd: &Path) -> Option<String> {
     path_entry_exists(&resolved).then_some(spec.file_path)
 }
 
-fn path_entry_exists(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok() || std::fs::read_link(p).is_ok()
-}
+fn path_entry_exists(p: &Path) -> bool { std::fs::metadata(p).is_ok() || std::fs::read_link(p).is_ok() }
 
 fn resolve_target_path(cwd: &Path, raw: &str) -> PathBuf {
     let p = Path::new(raw);
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        cwd.join(p)
-    }
+    if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }
 }
 
 pub(crate) fn error_pack_with_mode(
-    file_label: &str,
-    mut stderr: String,
-    is_search_mode: bool,
-    is_files_mode: bool,
+    file_label: &str, mut stderr: String, is_search_mode: bool, is_files_mode: bool,
 ) -> BatchReadPack {
-    if !stderr.is_empty() && !stderr.ends_with('\n') {
-        stderr.push('\n');
-    }
+    if !stderr.is_empty() && !stderr.ends_with('\n') { stderr.push('\n'); }
     BatchReadPack {
-        raw_baseline: String::new(),
-        emitted_output: String::new(),
-        file_label: file_label.to_string(),
-        stderr_output: stderr,
-        exit_code: 1,
-        realistic_native_payload: None,
-        multi_files: Vec::new(),
-        language: Some("Multi".to_string()),
-        is_search_mode,
-        is_files_mode,
-        has_expanded_context: true,
-        preserved_trivia_tokens: 0,
-        wasted_input_tokens: None,
-        read_flags: Vec::new(),
+        raw_baseline: String::new(), emitted_output: String::new(), file_label: file_label.to_string(),
+        stderr_output: stderr, exit_code: 1, realistic_native_payload: None, multi_files: Vec::new(),
+        language: Some("Multi".to_string()), is_search_mode, is_files_mode, has_expanded_context: true,
+        preserved_trivia_tokens: 0, wasted_input_tokens: None, read_flags: Vec::new(),
     }
 }
 

@@ -6,6 +6,7 @@ use aice_lang_registry::{IntraBlockSelector, SymbolSelector};
 pub enum TargetSelector {
     Full,
     Outline,
+    OutlineRange { start: usize, end: usize },
     Imports,
     Symbol(SymbolSelector),
     IntraBlock(IntraBlockSelector),
@@ -145,9 +146,41 @@ fn try_parse_line_range(s: &str) -> Option<TargetSelector> {
     None
 }
 
+fn split_single_colon(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let mut found = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b':' {
+            let prev = i > 0 && bytes[i - 1] == b':';
+            let next = i + 1 < bytes.len() && bytes[i + 1] == b':';
+            if prev || next { continue; }
+            if found.is_some() { return None; }
+            found = Some(i);
+        }
+    }
+    let idx = found?;
+    Some((s[..idx].trim(), s[idx + 1..].trim()))
+}
+
 fn classify_selector(s: String) -> TargetSelector {
     if s == "outline" || s == "--outline" {
         return TargetSelector::Outline;
+    }
+    if let Some((lhs, rhs)) = split_single_colon(&s) {
+        let is_ol = |tok: &str| tok.eq_ignore_ascii_case("outline") || tok.eq_ignore_ascii_case("--outline");
+        let is_rng = |tok: &str| tok.contains('-') || tok.contains("..");
+        let rng = if is_ol(rhs) && is_rng(lhs) {
+            try_parse_line_range(lhs)
+        } else if is_ol(lhs) && is_rng(rhs) {
+            try_parse_line_range(rhs)
+        } else {
+            None
+        };
+        match rng {
+            Some(TargetSelector::LineRange { start, end }) => return TargetSelector::OutlineRange { start, end },
+            Some(inv @ TargetSelector::InvertedLineRange { .. }) => return inv,
+            _ => {}
+        }
     }
     if s == "imports" {
         return TargetSelector::Imports;
@@ -158,32 +191,16 @@ fn classify_selector(s: String) -> TargetSelector {
     if let Some(lr) = try_parse_line_range(&s) {
         return lr;
     }
-    if let Some((sym_part, pat_part)) = s.split_once('@')
-        && !sym_part.is_empty()
-        && !pat_part.is_empty()
-    {
+    if let Some((sym_part, pat_part)) = s.split_once('@') && !sym_part.is_empty() && !pat_part.is_empty() {
         if pat_part == "first" {
-            return TargetSelector::Symbol(SymbolSelector {
-                name: sym_part.to_string(),
-                ordinal: Some(1),
-            });
+            return TargetSelector::Symbol(SymbolSelector { name: sym_part.to_string(), ordinal: Some(1) });
         }
         if pat_part.bytes().all(|b| b.is_ascii_digit()) {
-            let ord = pat_part.parse::<usize>().unwrap_or(0);
-            return TargetSelector::Symbol(SymbolSelector {
-                name: sym_part.to_string(),
-                ordinal: Some(ord),
-            });
+            return TargetSelector::Symbol(SymbolSelector { name: sym_part.to_string(), ordinal: Some(pat_part.parse().unwrap_or(0)) });
         }
-        return TargetSelector::IntraBlock(IntraBlockSelector {
-            symbol: sym_part.to_string(),
-            pattern: pat_part.to_string(),
-        });
+        return TargetSelector::IntraBlock(IntraBlockSelector { symbol: sym_part.to_string(), pattern: pat_part.to_string() });
     }
-    TargetSelector::Symbol(SymbolSelector {
-        name: s,
-        ordinal: None,
-    })
+    TargetSelector::Symbol(SymbolSelector { name: s, ordinal: None })
 }
 
 #[cfg(test)]
@@ -277,5 +294,7 @@ mod tests {
         assert_eq!(parse_target_spec("a.rs:Sym@first").selectors, vec![TargetSelector::Symbol(SymbolSelector { name: "Sym".into(), ordinal: Some(1) })]);
         assert_eq!(parse_target_spec("a.rs:Sym@2").selectors, vec![TargetSelector::Symbol(SymbolSelector { name: "Sym".into(), ordinal: Some(2) })]);
         assert_eq!(parse_target_spec("a.rs:run@divisible").selectors, vec![TargetSelector::IntraBlock(IntraBlockSelector { symbol: "run".into(), pattern: "divisible".into() })]);
+        assert_eq!(super::classify_selector("L100..L200:outline".into()), TargetSelector::OutlineRange { start: 100, end: 200 });
+        assert_eq!(super::classify_selector("outline:L100..L200".into()), TargetSelector::OutlineRange { start: 100, end: 200 });
     }
 }

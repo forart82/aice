@@ -4,7 +4,6 @@ use aice_ast_engine::git_meta::{
     GitCommitSummary, GitMetaReport, HIGH_CHURN_THRESHOLD, blame_line_span, file_churn_and_latest,
     focused_symbol_git_meta, is_file_dirty,
 };
-use aice_find_engine::{FindWalkOpts, walk_governed_with_opts};
 use aice_governance::{Governed, ReadOp};
 use aice_lang_registry::{LanguageId, SymbolKind, SymbolNode};
 
@@ -133,8 +132,14 @@ pub(crate) fn build_read_header(
     };
 
     if let Some(ctx) = enrich && !ctx.is_expired() {
-        let (git, expand_hist) =
+        let (mut git, expand_hist) =
             query_read_git(ctx, &target.rel_path, line_range, focused_single_symbol, total_lines);
+        if !focused_single_symbol && total_lines <= 80 && let Some(g) = git.as_mut() {
+            g.latest.subject = crate::context_frame::truncate_subject(
+                &g.latest.subject,
+                crate::read_header_cap::SMALL_FILE_GIT_SUBJECT_CHARS,
+            );
+        }
         frame.git = git;
         frame.expand_git_history = expand_hist;
 
@@ -237,12 +242,8 @@ fn primary_file_symbol<'a>(rel_path: &str, syms: &'a [SymbolNode]) -> Option<&'a
         s.name.eq_ignore_ascii_case(stem)
             && matches!(
                 s.kind,
-                SymbolKind::Class
-                    | SymbolKind::Struct
-                    | SymbolKind::Interface
-                    | SymbolKind::Trait
-                    | SymbolKind::Enum
-                    | SymbolKind::Function
+                SymbolKind::Class | SymbolKind::Struct | SymbolKind::Interface
+                    | SymbolKind::Trait | SymbolKind::Enum | SymbolKind::Function
             )
     })
 }
@@ -250,6 +251,7 @@ fn primary_file_symbol<'a>(rel_path: &str, syms: &'a [SymbolNode]) -> Option<&'a
 pub(crate) fn expand_directory_targets(
     governed: &Governed,
     targets: Vec<ResolvedTarget>,
+    op: &ReadOp,
 ) -> Vec<ResolvedTarget> {
     let mut out = Vec::new();
     let mut seen_dirs: HashSet<String> = HashSet::new();
@@ -264,29 +266,21 @@ pub(crate) fn expand_directory_targets(
         if !seen_dirs.insert(t.rel_path.clone()) {
             continue;
         }
-        let opts = FindWalkOpts {
-            include_binary: false,
-            measure_lines: false,
-            explicit_targets: vec![t.rel_path.clone()],
-            walk_project_root_if_untargeted: false,
-            ..FindWalkOpts::default()
-        };
-        if let Ok(mut walk) = walk_governed_with_opts(governed, &opts) {
+        if crate::dir_listing::should_keep_dir_as_listing(&t, op) {
+            out.push(t);
+            continue;
+        }
+        if let Ok((mut walk, _)) =
+            crate::dir_listing::walk_single_dir_target(governed, &t, None, false, false, false)
+        {
             filter_walk_output(governed, &mut walk, &[]);
             for f in walk.files {
                 let rel = to_rel_posix(root, &f.path);
                 if dir_files.insert(rel.clone()) {
                     out.push(ResolvedTarget {
-                        spec: ParsedTargetSpec {
-                            file_path: rel.clone(),
-                            selectors: t.spec.selectors.clone(),
-                        },
-                        canonical: f.path,
-                        rel_path: rel,
-                        is_dir: false,
-                        is_binary: f.is_binary,
-                        fuzzy_note: None,
-                        is_expanded: false,
+                        spec: ParsedTargetSpec { file_path: rel.clone(), selectors: t.spec.selectors.clone() },
+                        canonical: f.path, rel_path: rel, is_dir: false, is_binary: f.is_binary,
+                        fuzzy_note: None, is_expanded: false,
                     });
                 }
             }

@@ -253,13 +253,18 @@ fn s28_02_cli_agent_9600b_cap_enforced_across_reads_slices_and_discovery_while_f
         resolve_cli_agent_cap_for_test(OutputSurface::Cli, false, false, false, false, 1, true, false, true),
         None
     );
-    // Explicit --full / --raw / --json / --max-tokens stay uncapped on single/explicit CLI
+    // Explicit --full / --json / --max-tokens stay uncapped on single/explicit CLI;
+    // Step 33: --raw without --full NOW respects the 8,800 B CLI agent cap (use --raw --full to uncap)!
     assert_eq!(
         resolve_cli_agent_cap_for_test(OutputSurface::Cli, true, false, false, false, 1, true, true, false),
         None
     );
     assert_eq!(
         resolve_cli_agent_cap_for_test(OutputSurface::Cli, false, true, false, false, 1, true, true, false),
+        Some(DEFAULT_CLI_AGENT_BYTE_BUDGET)
+    );
+    assert_eq!(
+        resolve_cli_agent_cap_for_test(OutputSurface::Cli, true, true, false, false, 1, true, true, false),
         None
     );
     assert_eq!(
@@ -306,7 +311,7 @@ fn s28_02_cli_agent_9600b_cap_enforced_across_reads_slices_and_discovery_while_f
     );
     assert!(cli_slice.emitted_output.contains("next: docs/spec.md:L"), "{}", cli_slice.emitted_output);
 
-    // Explicit --full and --raw preserve full uncapped output!
+    // Explicit --full (and --raw --full) preserve full uncapped output; bare --raw caps <= 8,800 B!
     let mut full_op = read_op(&["docs/spec.md:L1-L45"]);
     full_op.full = true;
     let cli_full = ws.read(full_op, OutputSurface::Cli);
@@ -316,8 +321,15 @@ fn s28_02_cli_agent_9600b_cap_enforced_across_reads_slices_and_discovery_while_f
     let mut raw_op = read_op(&["docs/spec.md:L1-L45"]);
     raw_op.raw = true;
     let cli_raw = ws.read(raw_op, OutputSurface::Cli);
-    assert!(cli_raw.emitted_output.len() > DEFAULT_CLI_AGENT_BYTE_BUDGET);
-    assert!(!cli_raw.emitted_output.contains("capped at inline limit"));
+    assert!(cli_raw.emitted_output.len() <= DEFAULT_CLI_AGENT_BYTE_BUDGET);
+    assert!(cli_raw.emitted_output.contains("capped at inline limit"));
+
+    let mut raw_full_op = read_op(&["docs/spec.md:L1-L45"]);
+    raw_full_op.raw = true;
+    raw_full_op.full = true;
+    let cli_raw_full = ws.read(raw_full_op, OutputSurface::Cli);
+    assert!(cli_raw_full.emitted_output.len() > DEFAULT_CLI_AGENT_BYTE_BUDGET);
+    assert!(!cli_raw_full.emitted_output.contains("capped at inline limit"));
 
     // CLI directory discovery on large tree (>= 14 KB) caps <= 9,600 B while --full stays uncapped
     let ws_tree = TempWs::new("cli_find_cap");

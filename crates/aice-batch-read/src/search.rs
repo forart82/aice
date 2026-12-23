@@ -106,25 +106,18 @@ fn run_search_core(
 
     let mut candidate_hits: Vec<(SearchHit, SearchSource)> = Vec::new();
     for wf in walk.files {
-        if wf.is_binary {
-            continue;
-        }
+        if wf.is_binary { continue; }
         let rel_path = to_rel_posix(root, &wf.path);
         if wf.byte_size > DEFAULT_MAX_TEXT_FILE_BYTES {
             if params.symbol.is_none()
-                && let Some((hit, src)) =
-                    stream_search_large_file(&wf, rel_path, params.pattern, &compiled, ctx)
+                && let Some((hit, src)) = stream_search_large_file(&wf, rel_path, params.pattern, &compiled, ctx)
             {
                 candidate_hits.push((hit, src));
             }
             continue;
         }
-        let Ok(src) = std::fs::read_to_string(&wf.path) else {
-            continue;
-        };
-        if src.as_bytes().contains(&0) {
-            continue;
-        }
+        let Ok(src) = std::fs::read_to_string(&wf.path) else { continue; };
+        if src.as_bytes().contains(&0) { continue; }
         let lines: Vec<&str> = src.lines().collect();
         let Some((mut score, mut matched_lines)) =
             score_file_matches(&rel_path, params.pattern, &compiled, &lines)
@@ -204,25 +197,31 @@ fn run_search_core(
             render_adaptive_file_list(governed, &hits, &sources, params.pattern, fill_budget);
         (out, kept, baseline, inc_chars, 0usize, 0usize)
     } else {
-        let tier = choose_density_tier(hits.len(), params);
+        let mut tier = choose_density_tier(hits.len(), params);
+        let run_compact = |budget: usize| {
+            let keep_explicit = params.include_deps || params.include_callers;
+            let skip_ws = !keep_explicit && hits.iter().take(5).all(|h| is_non_code_search_lang(h.lang));
+            let deadline = Instant::now() + Duration::from_millis(READ_ENRICH_WALL_BUDGET_MS);
+            let mut enrich = WorkspaceEnrichCtx::build_with_deadline(
+                governed, &registry, skip_ws.then(Vec::new), params.raw, Some(deadline),
+            );
+            let mut list = render_compact_hits(&hits, &sources, &registry, params.pattern, keep_explicit, &mut enrich);
+            let b = budget_compact_hits(&hits, &sources, &mut list, params.pattern, budget, params.max_tokens, governed.surface());
+            (list, b)
+        };
         let (mut enriched, mut bo) = match tier {
-            SearchDensityTier::Compact => {
-                let keep_explicit = params.include_deps || params.include_callers;
-                let skip_ws = !keep_explicit && hits.iter().take(5).all(|h| is_non_code_search_lang(h.lang));
-                let deadline = Instant::now() + Duration::from_millis(READ_ENRICH_WALL_BUDGET_MS);
-                let mut enrich = WorkspaceEnrichCtx::build_with_deadline(
-                    governed, &registry, skip_ws.then(Vec::new), params.raw, Some(deadline),
-                );
-                let mut list = render_compact_hits(&hits, &sources, &registry, params.pattern, keep_explicit, &mut enrich);
-                let b = budget_compact_hits(&hits, &sources, &mut list, params.pattern, fill_budget, params.max_tokens, governed.surface());
-                (list, b)
-            }
+            SearchDensityTier::Compact => run_compact(fill_budget),
             SearchDensityTier::Rich | SearchDensityTier::FileListSummary => {
                 let list = enrich_top_hits(
                     governed, &hits, &sources, &registry, &transpiler, params, Some(&compiled), seen_idioms,
                 );
                 let b = build_budgeted_bundle(&hits, &list, params, fill_budget, governed.surface());
-                (list, b)
+                if crate::search_bloat::should_downgrade_rich_to_compact(&hits, &sources, &list, &b.bundle, params) {
+                    tier = SearchDensityTier::Compact;
+                    run_compact(fill_budget)
+                } else {
+                    (list, b)
+                }
             }
         };
         if reserved_stats && bo.included_indices.is_empty() {

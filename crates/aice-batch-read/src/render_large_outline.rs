@@ -25,6 +25,11 @@ pub(crate) fn stream_outline_or_ast_target(
     transpiler: &DefaultAiceTranspiler,
     op: &ReadOp,
 ) -> SingleRenderResult {
+    let opt_ol_range = target.spec.selectors.iter().find_map(|s| match *s {
+        TargetSelector::OutlineRange { start, end } => Some((start, end)),
+        TargetSelector::LineRange { start, end } if op.outline || op.outline_target => Some((start, end)),
+        _ => None,
+    });
     let want_outline = op.outline
         || op.outline_target
         || (!target.spec.selectors.is_empty()
@@ -32,7 +37,7 @@ pub(crate) fn stream_outline_or_ast_target(
                 .spec
                 .selectors
                 .iter()
-                .all(|s| matches!(s, TargetSelector::Outline)));
+                .all(|s| matches!(s, TargetSelector::Outline | TargetSelector::OutlineRange { .. })));
     if file_len > MAX_AST_LARGE_BYTES {
         if want_outline {
             return stream_large_plain_outline(target, file_len, lang);
@@ -84,6 +89,21 @@ pub(crate) fn stream_outline_or_ast_target(
         header.push_str(note);
     }
     if want_outline {
+        if let Some((s, e)) = opt_ol_range {
+            let (cs, ce) = (s.max(1).min(total_lines.max(1)), e.max(s).min(total_lines.max(1)));
+            let r_hdr = if header_has_lang && lang != LanguageId::PlainText {
+                format!("// file: {} [L{cs}-L{ce}] ({})\n", target.rel_path, lang.canonical_name())
+            } else {
+                format!("// file: {} [L{cs}-L{ce}]\n", target.rel_path)
+            };
+            let body = crate::outline_range::render_outline_range(outline_view.as_ref(), lang, &src, &target.rel_path, total_lines, s, e);
+            let slice = crate::render_selector::slice_lines(&src, s, e).content;
+            return SingleRenderResult {
+                header: r_hdr.clone(), raw_baseline: slice.clone(), realistic_native: (!slice.is_empty()).then_some(slice),
+                emitted: format!("{r_hdr}{body}"), outline_text, lang, error: None,
+                wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false, is_outline: true,
+            };
+        }
         if has_outline_content && let Some(ov) = outline_view.as_ref() {
             let mut emitted = header.clone();
             if let Some(imp) = format_import_summary_if_hidden(&src, lang, None) {
@@ -92,7 +112,7 @@ pub(crate) fn stream_outline_or_ast_target(
             emitted.push_str(&render_outline_aice_with_src(ov, lang, &src, &target.rel_path, false));
             return SingleRenderResult {
                 header, raw_baseline: outline_text.clone(), realistic_native: None,
-                emitted, outline_text, lang, error: None, wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false,
+                emitted, outline_text, lang, error: None, wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false, is_outline: true,
             };
         }
         return stream_large_plain_outline(target, file_len, lang);
@@ -127,7 +147,7 @@ pub(crate) fn stream_outline_or_ast_target(
         outline_text,
         lang,
         error: None,
-        wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false,
+        wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false, is_outline: false,
     }
 }
 
@@ -180,7 +200,7 @@ pub(crate) fn stream_large_plain_outline(
         outline_text: String::new(),
         lang,
         error: None,
-        wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false,
+        wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false, is_outline: true,
     }
 }
 
@@ -216,6 +236,6 @@ pub(crate) fn stream_bounded_prefix(
         outline_text: String::new(),
         lang,
         error: None,
-        wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false,
+        wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false, is_outline: false,
     }
 }

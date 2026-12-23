@@ -22,23 +22,13 @@ use crate::idiom_fold::fold_search_hit_with_idioms;
 use crate::regex_compile::CompiledPattern;
 use crate::search::SearchParams;
 use crate::search_aice::render_search_hit_body_detailed;
+pub(crate) use crate::search_bloat::is_non_code_search_lang;
+use crate::search_bloat::{SEARCH_MAX_EXPANDED_GIT_COMMITS, apply_search_enrichment_budget};
 use crate::search_large::SearchSource;
 use crate::search_rank::{SearchHit, is_identifier_query};
 
 const TOP_BLAME_HITS: usize = 5;
 const SEARCH_GIT_MIN_CHURN: usize = 2;
-
-pub(crate) fn is_non_code_search_lang(lang: LanguageId) -> bool {
-    matches!(
-        lang,
-        LanguageId::Markdown
-            | LanguageId::PlainText
-            | LanguageId::Json
-            | LanguageId::Yaml
-            | LanguageId::Toml
-            | LanguageId::Css
-    )
-}
 
 fn search_git_worth_showing(r: &GitMetaReport) -> bool {
     r.file_churn_30d >= SEARCH_GIT_MIN_CHURN || r.latest.dirty
@@ -146,14 +136,18 @@ pub(crate) fn enrich_search_hit(
         hit, src, registry, transpiler, params, compiled, &enrich.idioms, session_seen,
     );
     let hist_span = enclosing_sym.as_ref().map(|s| (s.start_line, s.end_line)).or(line_range);
-    let git = query_search_git(enrich, hit, hit_idx, primary_line, hist_span);
-    let expand_git_history = hit_idx == 0
+    let skip_git = !params.full && !params.json && is_non_code_search_lang(hit.lang);
+    let mut git = if skip_git { None } else { query_search_git(enrich, hit, hit_idx, primary_line, hist_span) };
+    let mut expand_git_history = hit_idx == 0
         && git.as_ref().is_some_and(|r| r.file_churn_30d >= HIGH_CHURN_THRESHOLD && !r.history.is_empty());
     let mut rels = enrich.query_relations_and_siblings(
         &hit.rel_path, hit.lang, enclosing_sym.as_ref(), query_ident, &folded_idioms, line_range,
     );
-    trim_tiny_search_rels(
-        &mut rels, hit_idx, &code, query_ident.is_some(), params.include_deps || params.include_callers, false,
+    let keep_explicit = params.include_deps || params.include_callers;
+    trim_tiny_search_rels(&mut rels, hit_idx, &code, query_ident.is_some(), keep_explicit, false);
+    apply_search_enrichment_budget(
+        hit, src, hit_idx, params.pattern, &code, keep_explicit, params.json, params.full, false,
+        &mut git, &mut expand_git_history, &mut rels,
     );
     let frame = ContextFrameData {
         path: hit.rel_path.clone(), line_range, lang: lang_frame_name(hit.lang),
@@ -234,7 +228,7 @@ pub(crate) fn query_search_git(
         && r.file_churn_30d >= HIGH_CHURN_THRESHOLD
         && let Some(b) = enrich.effective_git_budget()
     {
-        r.history = symbol_line_history(&enrich.project_root, &hit.rel_path, s, e, 5, &b);
+        r.history = symbol_line_history(&enrich.project_root, &hit.rel_path, s, e, SEARCH_MAX_EXPANDED_GIT_COMMITS, &b);
     }
     report.filter(|r| file_dirty || search_git_worth_showing(r))
 }

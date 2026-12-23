@@ -129,7 +129,13 @@ pub(crate) fn resolve_targets_with_governance(
                 ));
             }
             FuzzyResolution::NotFound => {
-                errors.push(format!("File not found: {}", spec.file_path));
+                let mut msg = format!("File not found: {}", spec.file_path);
+                if crate::target_suggest::looks_like_dir_target(&spec.file_path)
+                    && let Some(sug) = crate::target_suggest::suggest_missing_target_siblings(governed, &spec.file_path)
+                {
+                    msg.push_str(&format!(". {sug}"));
+                }
+                errors.push(msg);
             }
         }
     }
@@ -195,11 +201,10 @@ pub(crate) fn validate_dir_selectors(
 ) -> Vec<String> {
     let mut errs = Vec::new();
     for t in targets.iter().filter(|t| t.is_dir) {
-        let bad = t
-            .spec
-            .selectors
-            .iter()
-            .find(|s| !matches!(s, TargetSelector::Full | TargetSelector::Outline));
+        let bad = t.spec.selectors.iter().find(|s| {
+            !matches!(s, TargetSelector::Full | TargetSelector::Outline)
+                && !crate::dir_listing::is_dir_files_selector(s)
+        });
         if let Some(sel) = bad {
             let lbl = match sel {
                 TargetSelector::Imports => ":imports".to_string(),
@@ -207,6 +212,7 @@ pub(crate) fn validate_dir_selectors(
                 TargetSelector::IntraBlock(b) => format!(":{}@{}", b.symbol, b.pattern),
                 TargetSelector::LineRange { start, end }
                 | TargetSelector::InvertedLineRange { start, end } => format!(":L{start}-L{end}"),
+                TargetSelector::OutlineRange { start, end } => format!(":L{start}-L{end}:outline"),
                 TargetSelector::Regex(r) => format!(":{r}"),
                 TargetSelector::Full | TargetSelector::Outline => continue,
             };

@@ -36,6 +36,7 @@ pub(crate) struct SingleRenderResult {
     pub native_alt: Option<String>,
     pub auto_outlined: bool,
     pub emitted_ir: bool,
+    pub is_outline: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -74,7 +75,7 @@ pub(crate) fn render_resolved_target_enriched(
         .spec
         .selectors
         .iter()
-        .all(|s| matches!(s, TargetSelector::Full | TargetSelector::Outline));
+        .all(|s| matches!(s, TargetSelector::Full | TargetSelector::Outline | TargetSelector::OutlineRange { .. }));
     if src.is_empty() && is_empty_ok {
         let header = format!("// file: {}\n", target.rel_path);
         return SingleRenderResult {
@@ -85,7 +86,7 @@ pub(crate) fn render_resolved_target_enriched(
             outline_text: String::new(),
             lang: LanguageId::PlainText,
             error: None,
-            wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false,
+            wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false, is_outline: false,
         };
     }
 
@@ -141,22 +142,31 @@ pub(crate) fn render_resolved_target_enriched(
         && matches!(target.spec.selectors[0], TargetSelector::Full);
     let force_outline = op.outline || (op.outline_target && !target.is_expanded);
     if force_outline {
-        let meta = ReadTargetMeta::default();
+        let opt_range = target.spec.selectors.iter().find_map(|s| match *s {
+            TargetSelector::OutlineRange { start, end } | TargetSelector::LineRange { start, end } => Some((start, end)),
+            _ => None,
+        });
+        let meta = ReadTargetMeta { line_range: opt_range.map(|(s, e)| (s.max(1).min(total_lines.max(1)), e.max(s).min(total_lines.max(1)))), ..ReadTargetMeta::default() };
         let header = build_read_header(target, lang, total_lines, &syms, &meta, op, is_single_target, enrich);
         let mut emitted = header.clone();
-        if let Some(ov) = outline_view.as_ref() {
-            if let Some(imp) = format_import_summary_if_hidden(&src, lang, None) {
-                emitted.push_str(&imp);
-            }
+        let (is_outline_body, realistic_native) = if let Some((s, e)) = opt_range {
+            emitted.push_str(&crate::outline_range::render_outline_range(outline_view.as_ref(), lang, &src, &target.rel_path, total_lines, s, e));
+            let slice = crate::render_selector::slice_lines(&src, s, e).content;
+            (true, (!slice.is_empty()).then_some(slice))
+        } else if let Some(ov) = outline_view.as_ref() {
+            if let Some(imp) = format_import_summary_if_hidden(&src, lang, None) { emitted.push_str(&imp); }
             emitted.push_str(&render_outline_aice_with_src(ov, lang, &src, &target.rel_path, false));
+            (true, None)
         } else if use_ir {
             emitted.push_str(&transpile_full_aice(transpiler, tree.as_ref(), lang, &src, &opts));
+            (false, None)
         } else {
             emitted.push_str(&src);
-        }
+            (false, None)
+        };
         return SingleRenderResult {
-            header, raw_baseline: src, realistic_native: None, emitted, outline_text, lang,
-            error: None, wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false,
+            header, raw_baseline: src, realistic_native, emitted, outline_text, lang,
+            error: None, wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false, is_outline: is_outline_body,
         };
     }
 
@@ -188,12 +198,15 @@ pub(crate) fn render_resolved_target_enriched(
         };
         let native_alt = emitted_ir.then(|| src.clone());
         let meta = ReadTargetMeta { emitted_ir, ..ReadTargetMeta::default() };
-        let header = build_read_header(target, lang, total_lines, &syms, &meta, op, is_single_target, enrich);
+        let mut header = build_read_header(target, lang, total_lines, &syms, &meta, op, is_single_target, enrich);
+        if !used_auto && !op.include_deps && !op.include_callers && !op.raw && !op.json {
+            header = crate::read_header_cap::enforce_whole_file_header_ceiling(header, &target.rel_path, &body, &src, true);
+        }
         let mut emitted = format!("{header}{body}");
         if !emitted.ends_with('\n') { emitted.push('\n'); }
         return SingleRenderResult {
             header, raw_baseline: src, realistic_native: None, emitted, outline_text, lang,
-            error: None, wasted_payload: None, native_alt, auto_outlined: used_auto, emitted_ir,
+            error: None, wasted_payload: None, native_alt, auto_outlined: used_auto, emitted_ir, is_outline: used_auto,
         };
     }
 
@@ -222,23 +235,19 @@ pub(crate) fn render_resolved_target_enriched(
     let native_alt = (target_meta.emitted_ir || !target_meta.folded_idioms.is_empty())
         .then(|| render_native_body(&ctx, &target.spec.selectors))
         .flatten();
-    let header = build_read_header(
-        target, lang, total_lines, &syms, &target_meta, op, is_single_target, enrich,
-    );
+    let mut header = build_read_header(target, lang, total_lines, &syms, &target_meta, op, is_single_target, enrich);
+    let enforce_whole_cap = is_full_only && !op.include_deps && !op.include_callers && !op.raw && !op.json;
+    header = crate::read_header_cap::enforce_whole_file_header_ceiling(header, &target.rel_path, &body, &src, enforce_whole_cap);
     let emitted = format!("{header}{body}");
-    let has_full_or_outline = target
-        .spec
-        .selectors
-        .iter()
+    let has_full_or_outline = target.spec.selectors.iter()
         .any(|s| matches!(s, TargetSelector::Full | TargetSelector::Outline));
-    let realistic_native = if realistic_parts.is_empty() || has_full_or_outline {
-        None
-    } else {
-        Some(realistic_parts.join("\n"))
-    };
+    let is_outline = !target.spec.selectors.is_empty()
+        && target.spec.selectors.iter().all(|s| matches!(s, TargetSelector::Outline | TargetSelector::OutlineRange { .. }))
+        && (tree.is_some() || target.spec.selectors.iter().any(|s| matches!(s, TargetSelector::OutlineRange { .. })));
+    let realistic_native = (!realistic_parts.is_empty() && !has_full_or_outline).then(|| realistic_parts.join("\n"));
     SingleRenderResult {
         header, raw_baseline: src, realistic_native, emitted, outline_text, lang,
-        error: None, wasted_payload: None, native_alt, auto_outlined: false, emitted_ir: target_meta.emitted_ir,
+        error: None, wasted_payload: None, native_alt, auto_outlined: false, emitted_ir: target_meta.emitted_ir, is_outline,
     }
 }
 
@@ -267,7 +276,7 @@ pub(crate) fn binary_skip_result(rel_path: &str, bytes: u64) -> SingleRenderResu
         outline_text: String::new(),
         lang: LanguageId::PlainText,
         error: None,
-        wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false,
+        wasted_payload: None, native_alt: None, auto_outlined: false, emitted_ir: false, is_outline: false,
     }
 }
 
@@ -280,6 +289,6 @@ pub(crate) fn err_result(msg: String, wasted: Option<String>) -> SingleRenderRes
         outline_text: String::new(),
         lang: LanguageId::PlainText,
         error: Some(msg),
-        wasted_payload: wasted, native_alt: None, auto_outlined: false, emitted_ir: false,
+        wasted_payload: wasted, native_alt: None, auto_outlined: false, emitted_ir: false, is_outline: false,
     }
 }
