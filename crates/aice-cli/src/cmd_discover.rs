@@ -12,7 +12,9 @@ use crate::cli::CliParseError;
 use crate::cli_flags::{parse_usize_opt, take_opt_val};
 
 fn looks_like_leading_dash_pattern(arg: &str) -> bool {
-    arg.chars().any(|c| c.is_whitespace() || matches!(c, '|' | '(' | ')' | '[' | ']' | '{' | '}' | '*' | '+' | '?' | '^' | '$' | '\\'))
+    let is_flag_kv = !arg.chars().any(char::is_whitespace) && !arg.contains('|')
+        && arg.strip_prefix("--").and_then(|s| s.split_once('=')).is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')));
+    !is_flag_kv && arg.chars().any(|c| c.is_whitespace() || matches!(c, '|' | '(' | ')' | '[' | ']' | '{' | '}' | '*' | '+' | '?' | '^' | '$' | '\\'))
 }
 
 fn escape_regex_literal(s: &str) -> String {

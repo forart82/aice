@@ -214,7 +214,7 @@ fn collect_write_hints(args: &BTreeMap<String, JsonValue>, out: &mut Vec<String>
             _ => {}
         }
     }
-    if let Some(JsonValue::String(code)) = args.get("code")
+    if let Some(JsonValue::String(code)) = args.get("code").or_else(|| args.get("patch"))
         && code.contains("===")
     {
         for line in code.lines() {

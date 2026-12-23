@@ -205,8 +205,17 @@ fn s33_01_cli_search_leading_dash_quoted_patterns_and_negative_gates() {
     );
     assert!(String::from_utf8_lossy(&r_dd.stdout).contains("BOGUS_LIT"));
 
-    // 5. Hostile adversarial negative gates: single-token unknown flags MUST STILL FAIL
-    for bad_flag in ["--bogus", "--unknown-flag", "--search-only", "-z", "--foo=bar"] {
+    // 5. Hostile adversarial negative gates: single-token unknown flags (incl. --glob=*.rs / --include=*.ts) MUST STILL FAIL
+    for bad_flag in [
+        "--bogus",
+        "--unknown-flag",
+        "--search-only",
+        "-z",
+        "--foo=bar",
+        "--glob=*.rs",
+        "--include=*.ts",
+        "--exclude-dir=target/*",
+    ] {
         let r_bad = ws.run_cli(&["search", bad_flag, "crates/"]);
         assert_eq!(
             r_bad.status.code(),
@@ -222,6 +231,11 @@ fn s33_01_cli_search_leading_dash_quoted_patterns_and_negative_gates() {
             "bad_flag={bad_flag} err={err}"
         );
     }
+
+    // 5b. Multi-arg unknown `--glob=*.rs foo crates/` must fail as unknown option (never swallow `--glob=*.rs` as pattern)
+    let r_glob_eq = ws.run_cli(&["search", "--glob=*.rs", "foo", "crates/"]);
+    assert_eq!(r_glob_eq.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&r_glob_eq.stderr).contains("unknown option '--glob=*.rs'"));
 
     // 6. Missing value for recognized `--search` flag MUST fail
     let r_missing = ws.run_cli(&["search", "--search"]);
@@ -410,4 +424,45 @@ fn s33_04_mcp_schema_659b_lock_and_init_instructions_clarity() {
     assert!(inst.len() < 1600, "instructions.md len {} >= 1600", inst.len());
     assert!(inst.lines().count() <= 30, "instructions.md lines {} > 30", inst.lines().count());
     assert!(inst.contains("`search` (regex)") && inst.contains("`code` (hunks/content)"));
+}
+
+#[test]
+fn s33_05_mcp_splice_patch_cross_root_workspace_adoption() {
+    let ws_a = Ws::new("mcp_patch_root_a");
+    let ws_b = Ws::new("mcp_patch_root_b");
+    let ws_dis = Ws::new("mcp_patch_root_dis");
+    fs::write(ws_dis.repo.join("aice.config.json"), "{\"enabled\":false}\n").unwrap();
+
+    let target_b = ws_b.repo.join("src/adopted.rs");
+    let target_b_str = target_b.display().to_string();
+    let target_b2 = ws_b.repo.join("src/adopted_from_dis.rs");
+    let target_b2_str = target_b2.display().to_string();
+    let target_dis = ws_dis.repo.join("src/blocked.rs");
+    let target_dis_str = target_dis.display().to_string();
+
+    // 1. Launch MCP in enabled repo_a, splice absolute path in enabled repo_b via "patch"
+    let req_b = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"aice_splice\",\"arguments\":{{\"patch\":\"=== {target_b_str}:overwrite ===\\npub fn adopted() -> i32 {{ 77 }}\\n\"}}}}}}"
+    );
+    let req_dis = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"aice_splice\",\"arguments\":{{\"patch\":\"=== {target_dis_str}:overwrite ===\\npub fn nope() -> i32 {{ 0 }}\\n\"}}}}}}"
+    );
+    let frames = ws_a.run_mcp(&[&req_b, &req_dis]);
+    assert_eq!(frames.len(), 2);
+    assert!(rpc_err(&frames[0]).is_none(), "unexpected rpc err: {:?}", frames[0]);
+    assert!(!resp_is_tool_error(&frames[0]), "cross-root patch failed: {:?}", frames[0]);
+    assert_eq!(fs::read_to_string(&target_b).unwrap(), "pub fn adopted() -> i32 { 77 }\n");
+    // Hostile negative gate: disabled repo_dis must remain blocked and untouched
+    assert!(resp_is_tool_error(&frames[1]), "disabled target repo must be blocked: {:?}", frames[1]);
+    assert!(!target_dis.exists(), "disabled target file must not be written");
+
+    // 2. Launch MCP in disabled repo_dis, splice absolute path in enabled repo_b via "patch"
+    let req_b2 = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"aice_splice\",\"arguments\":{{\"patch\":\"=== {target_b2_str}:overwrite ===\\npub fn from_dis() -> i32 {{ 88 }}\\n\"}}}}}}"
+    );
+    let frames2 = ws_dis.run_mcp(&[&req_b2]);
+    assert_eq!(frames2.len(), 1);
+    assert!(rpc_err(&frames2[0]).is_none(), "unexpected rpc err: {:?}", frames2[0]);
+    assert!(!resp_is_tool_error(&frames2[0]), "disabled-a -> enabled-b patch failed: {:?}", frames2[0]);
+    assert_eq!(fs::read_to_string(&target_b2).unwrap(), "pub fn from_dis() -> i32 { 88 }\n");
 }
