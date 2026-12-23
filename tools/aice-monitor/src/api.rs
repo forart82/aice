@@ -161,6 +161,9 @@ pub fn handle_get_problem_brief(id: &str, req: &HttpRequest, ctx: &MonitorContex
 }
 
 pub fn handle_patch_problem(id: &str, req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
+    if let Err(msg) = validate_same_origin(req, &ctx.bind_display) {
+        return HttpResponse::error_json(403, msg);
+    }
     let map = match parse_json_object(&req.body) {
         Ok(m) => m,
         Err(resp) => return resp,
@@ -187,6 +190,9 @@ pub fn handle_patch_problem(id: &str, req: &HttpRequest, ctx: &MonitorContext) -
 }
 
 pub fn handle_create_problem(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
+    if let Err(msg) = validate_same_origin(req, &ctx.bind_display) {
+        return HttpResponse::error_json(403, msg);
+    }
     let map = match parse_json_object(&req.body) {
         Ok(m) => m,
         Err(resp) => return resp,
