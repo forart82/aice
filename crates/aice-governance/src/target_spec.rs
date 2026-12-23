@@ -146,12 +146,13 @@ fn is_valid_regex_selector(sel: &str) -> bool {
 }
 
 fn is_line_range_with_dots(sel: &str) -> bool {
-    let Some((lhs, rhs)) = sel.split_once("..") else {
-        return false;
+    let core = match sel.split_once(':') {
+        Some((a, b)) if a.eq_ignore_ascii_case("outline") && !b.contains(':') => b,
+        Some((a, b)) if b.eq_ignore_ascii_case("outline") && !a.contains(':') => a,
+        _ => sel,
     };
-    if rhs.contains("..") {
-        return false;
-    }
+    let Some((lhs, rhs)) = core.split_once("..") else { return false; };
+    if rhs.contains("..") { return false; }
     let is_line = |p: &str| {
         let digits = p.strip_prefix(['L', 'l']).unwrap_or(p);
         !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())

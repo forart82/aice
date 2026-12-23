@@ -84,15 +84,6 @@ fn extract_cp_mv_install(cmd: &str, args: &[String], w_paths: &mut Vec<String>) 
     }
 }
 
-fn extract_rm(args: &[String], w_paths: &mut Vec<String>) {
-    let mut past_dd = false;
-    for a in args {
-        if !past_dd && a == "--" { past_dd = true; continue; }
-        if !past_dd && a.starts_with('-') && a != "-" { continue; }
-        w_paths.push(a.clone());
-    }
-}
-
 fn extract_dd(args: &[String], w_paths: &mut Vec<String>) {
     for a in args {
         if let Some(val) = a.strip_prefix("of=") && !val.is_empty() && val != "/dev/null" {
@@ -166,7 +157,8 @@ pub(crate) fn extract_operands(
             return (Vec::new(), w_paths);
         }
         "cp" | "mv" | "install" => { extract_cp_mv_install(cmd, args, &mut w_paths); return (r_paths, w_paths); }
-        "rm" => { extract_rm(args, &mut w_paths); return (r_paths, w_paths); }
+        // AICE edits file contents only and directs agents to unlink whole files via shell `rm`.
+        "rm" => return (r_paths, w_paths),
         "dd" => { extract_dd(args, &mut w_paths); return (r_paths, w_paths); }
         "truncate" => { extract_truncate(args, &mut w_paths); return (r_paths, w_paths); }
         "perl" => { extract_perl_inplace(args, &mut w_paths); return (r_paths, w_paths); }
