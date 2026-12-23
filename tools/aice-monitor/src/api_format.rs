@@ -3,8 +3,8 @@ use std::str::FromStr;
 
 use aice_governance::{JsonValue, parse_json};
 use aice_telemetry::{
-    ManualProblemInput, ProblemFilter, ProblemKind, ProblemQueryOptions, ProblemSort,
-    ProblemStatePatch, ProblemStatus, StatsFilterExt,
+    LogSort, ManualProblemInput, ProblemDetailSearchOptions, ProblemFilter, ProblemKind,
+    ProblemQueryOptions, ProblemSort, ProblemStatePatch, ProblemStatus, StatsFilterExt,
 };
 
 use crate::http::{HttpRequest, HttpResponse};
@@ -18,6 +18,7 @@ pub struct DetailQuery {
     pub limit: usize,
     pub filter: ProblemFilter,
     pub opts: ProblemQueryOptions,
+    pub search: ProblemDetailSearchOptions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +71,7 @@ pub fn parse_manual_problem_body(
             .trim()
             .to_string(),
         category: opt_str(map, "category"),
-        description: opt_str(map, "description").map(|s| s.chars().take(4000).collect()),
+        description: opt_str(map, "description").map(|s| s.chars().take(16_384).collect()),
         file_path: opt_str(map, "filePath"),
         operation: opt_str(map, "operation"),
         surface: opt_str(map, "surface"),
@@ -78,11 +79,13 @@ pub fn parse_manual_problem_body(
 }
 
 pub fn parse_detail_query(req: &HttpRequest) -> Result<DetailQuery, String> {
-    let offset = match req.query_param("offset").map(str::trim).filter(|s| !s.is_empty()) {
+    let raw_off = req.query_param("occ_offset").or_else(|| req.query_param("offset"));
+    let offset = match raw_off.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => raw.parse::<usize>().map_err(|_| format!("invalid offset: '{raw}'"))?,
         None => 0,
     };
-    let limit = match req.query_param("limit").map(str::trim).filter(|s| !s.is_empty()) {
+    let raw_lim = req.query_param("occ_limit").or_else(|| req.query_param("limit"));
+    let limit = match raw_lim.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => {
             let parsed = raw.parse::<usize>().map_err(|_| format!("invalid limit: '{raw}'"))?;
             if parsed == 0 {
@@ -92,11 +95,17 @@ pub fn parse_detail_query(req: &HttpRequest) -> Result<DetailQuery, String> {
         }
         None => DEFAULT_DETAIL_LIMIT,
     };
+    let sort_oldest = match req.query_param("occ_sort").map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => LogSort::from_str(raw).map_err(|_| format!("invalid occ_sort: '{raw}'"))? == LogSort::Oldest,
+        None => false,
+    };
+    let search = ProblemDetailSearchOptions { query: opt_param(req, "occ_q"), sort_oldest };
     Ok(DetailQuery {
         offset,
         limit,
         filter: parse_filter(req)?,
         opts: parse_query_options(req)?,
+        search,
     })
 }
 
@@ -178,25 +187,25 @@ pub fn parse_window_str(raw: &str) -> Result<Option<u64>, String> {
     }
 }
 
-fn parse_window_ms(req: &HttpRequest) -> Result<Option<u64>, String> {
+pub(crate) fn parse_window_ms(req: &HttpRequest) -> Result<Option<u64>, String> {
     match opt_non_all(req, "window") {
         Some(raw) => parse_window_str(raw),
         None => Ok(None),
     }
 }
 
-fn parse_opt_u64(req: &HttpRequest, key: &str) -> Result<Option<u64>, String> {
+pub(crate) fn parse_opt_u64(req: &HttpRequest, key: &str) -> Result<Option<u64>, String> {
     match req.query_param(key).map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => raw.parse::<u64>().map(Some).map_err(|_| format!("invalid {key}: '{raw}'")),
         None => Ok(None),
     }
 }
 
-fn opt_param(req: &HttpRequest, key: &str) -> Option<String> {
+pub(crate) fn opt_param(req: &HttpRequest, key: &str) -> Option<String> {
     req.query_param(key).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-fn opt_non_all<'a>(req: &'a HttpRequest, key: &str) -> Option<&'a str> {
+pub(crate) fn opt_non_all<'a>(req: &'a HttpRequest, key: &str) -> Option<&'a str> {
     req.query_param(key)
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))

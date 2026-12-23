@@ -70,6 +70,9 @@ pub fn spawn_cache_warmup(
             if !shutdown.load(Ordering::Acquire) {
                 ctx.warm_cache();
             }
+            if !shutdown.load(Ordering::Acquire) {
+                ctx.run_transcript_backfill(&shutdown);
+            }
         })
         .ok()
 }

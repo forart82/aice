@@ -3,6 +3,7 @@ use crate::api::{
     handle_get_problem_brief, handle_health, handle_list_problems, handle_patch_problem,
     handle_project_detail, handle_projects, handle_stats,
 };
+use crate::api_logs::{handle_export_logs, handle_get_logs};
 use crate::http::{HttpRequest, HttpResponse};
 use crate::static_assets::serve_static;
 use crate::url::{decode_path_segment, has_traversal_in_path};
@@ -60,6 +61,20 @@ pub fn route_request(req: &HttpRequest, ctx: &MonitorContext) -> HttpResponse {
         "/api/stats" => {
             if is_get_or_head {
                 handle_stats(req, ctx)
+            } else {
+                HttpResponse::method_not_allowed("GET, HEAD")
+            }
+        }
+        "/api/logs" => {
+            if is_get_or_head {
+                handle_get_logs(req, ctx)
+            } else {
+                HttpResponse::method_not_allowed("GET, HEAD")
+            }
+        }
+        "/api/logs/export" => {
+            if is_get_or_head {
+                handle_export_logs(req, ctx)
             } else {
                 HttpResponse::method_not_allowed("GET, HEAD")
             }

@@ -14,10 +14,10 @@
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand" id="brand-home" title="AICE Local Monitor">
-          <span class="brand-mark" aria-hidden="true">A</span>
+          <img src="/favicon.svg" alt="AICE Monitor" class="brand-logo" width="32" height="32">
           <div class="brand-text">
             <span class="brand-title">AICE Monitor</span>
-            <span class="brand-subtitle">Local problem &amp; telemetry triage</span>
+            <span class="brand-subtitle">Zero-hiding problem, log &amp; telemetry triage</span>
           </div>
         </div>
 
@@ -30,9 +30,20 @@
             aria-selected="true"
             aria-controls="panel-problems"
           >
-            <span>Problems &amp; Errors</span>
+            <span>Problems &amp; Patterns</span>
             <span class="tab-badge badge-open is-loading" id="tab-open-count" aria-label="Loading open problem count">…</span>
             <span class="tab-badge badge-regressed is-hidden" id="tab-regressed-count" title="Regressed problems">0</span>
+          </button>
+          <button
+            type="button"
+            class="tab-btn"
+            id="tab-logs"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-logs"
+          >
+            <span>Complete Log</span>
+            <span class="tab-badge badge-logs is-loading" id="tab-logs-count" aria-label="Loading complete log count">…</span>
           </button>
           <button
             type="button"
@@ -86,8 +97,8 @@
         <div class="history-banner is-hidden" id="history-coverage-banner" role="status" aria-live="polite"></div>
 
         <div class="kpi-strip" aria-label="Problem summary metrics">
-          <button type="button" class="kpi-card kpi-open" id="kpi-open" title="Show open problems first">
-            <span class="kpi-label">Open Problems</span>
+          <button type="button" class="kpi-card kpi-open" id="kpi-open" title="Show open grouped patterns">
+            <span class="kpi-label">Open Patterns (Grouped)</span>
             <span class="kpi-value" id="kpi-open-value">—</span>
             <span class="kpi-sub" id="kpi-open-sub">Errors · Silent · Manual</span>
           </button>
@@ -107,6 +118,8 @@
             <span class="kpi-sub">Archived · auto-reopens on recurrence</span>
           </button>
         </div>
+
+        <div class="grouping-banner is-hidden" id="problems-grouping-banner" role="status" aria-live="polite"></div>
 
         <div class="filter-panel" aria-label="Problem filters">
           <div class="filter-row filter-row-primary">
@@ -231,7 +244,7 @@
             </label>
             <label class="toggle-chip">
               <input type="checkbox" id="toggle-hide-ephemeral" checked>
-              <span>Hide temp/ephemeral</span>
+              <span id="toggle-hide-ephemeral-label">Hide temp/ephemeral</span>
             </label>
 
             <span class="filter-meta" id="results-summary">Loading problems…</span>
@@ -291,7 +304,172 @@
         </div>
       </section>
 
-      <!-- TAB 2: Telemetry & Gain (Secondary Lazy-Loaded View) -->
+      <!-- TAB 2: Complete Log (Zero-Hiding Raw Event Feed) -->
+      <section id="panel-logs" class="tab-panel is-hidden" role="tabpanel" aria-labelledby="tab-logs">
+        <div class="history-banner is-hidden" id="logs-history-banner" role="status" aria-live="polite"></div>
+
+        <div class="stream-pill-strip" id="logs-stream-pills" role="group" aria-label="Log stream filter">
+          <button type="button" class="stream-pill is-active" data-log-stream="all">
+            <span>All Events</span>
+            <span class="stream-pill-count">—</span>
+          </button>
+          <button type="button" class="stream-pill" data-log-stream="errors">
+            <span>Raw Errors</span>
+            <span class="stream-pill-count">—</span>
+          </button>
+          <button type="button" class="stream-pill" data-log-stream="silent">
+            <span>Silent Hits</span>
+            <span class="stream-pill-count">—</span>
+          </button>
+          <button type="button" class="stream-pill" data-log-stream="problems">
+            <span>All Problem Hits</span>
+            <span class="stream-pill-count">—</span>
+          </button>
+          <button type="button" class="stream-pill" data-log-stream="gains">
+            <span>Operations / Gains</span>
+            <span class="stream-pill-count">—</span>
+          </button>
+          <button type="button" class="stream-pill" data-log-stream="routing">
+            <span>Hook Routing</span>
+            <span class="stream-pill-count">—</span>
+          </button>
+          <button type="button" class="stream-pill" data-log-stream="manual">
+            <span>Manual</span>
+            <span class="stream-pill-count">—</span>
+          </button>
+        </div>
+
+        <div class="filter-panel" id="logs-filter-panel" aria-label="Complete log filters">
+          <div class="filter-row filter-row-secondary">
+            <div class="search-wrap">
+              <label class="sr-only" for="logs-filter-q">Search complete log</label>
+              <input
+                type="search"
+                id="logs-filter-q"
+                class="text-input search-input"
+                placeholder="Search raw message, file, operation, category, fingerprint, reason… ( / )"
+                autocomplete="off"
+              >
+            </div>
+            <div class="select-group">
+              <label class="sr-only" for="logs-filter-project">Log project folder</label>
+              <select id="logs-filter-project" class="select-input select-project">
+                <option value="">All project folders</option>
+              </select>
+              <label class="sr-only" for="logs-filter-version">Log AICE version</label>
+              <select id="logs-filter-version" class="select-input">
+                <option value="">All versions</option>
+              </select>
+              <label class="sr-only" for="logs-filter-window">Log time range</label>
+              <select id="logs-filter-window" class="select-input">
+                <option value="all">All time</option>
+                <option value="24h">Last 24h</option>
+                <option value="7d">Last 7d</option>
+                <option value="30d">Last 30d</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="filter-row filter-row-secondary">
+            <div class="select-group">
+              <label class="sr-only" for="logs-filter-surface">Surface</label>
+              <select id="logs-filter-surface" class="select-input">
+                <option value="">All surfaces</option>
+              </select>
+              <label class="sr-only" for="logs-filter-op">Operation</label>
+              <select id="logs-filter-op" class="select-input">
+                <option value="">All operations</option>
+              </select>
+              <label class="sr-only" for="logs-filter-category">Category</label>
+              <select id="logs-filter-category" class="select-input">
+                <option value="">All categories</option>
+              </select>
+              <label class="sr-only" for="logs-filter-status">Status / Outcome</label>
+              <select id="logs-filter-status" class="select-input">
+                <option value="">All statuses</option>
+                <option value="error">Error</option>
+                <option value="benign">Benign probe</option>
+                <option value="ok">OK</option>
+                <option value="win">Gain: Win (+tok)</option>
+                <option value="neutral">Gain: Neutral (0 tok)</option>
+                <option value="loss">Gain: Loss (−tok)</option>
+                <option value="truncated">Gain: Truncated</option>
+                <option value="blocked">Routing: Hook Blocked</option>
+                <option value="fallback">Routing: Actionable Fallback</option>
+                <option value="bypass">Routing: Expected Bypass</option>
+                <option value="open">Problem: Open</option>
+                <option value="solved">Problem: Solved</option>
+              </select>
+              <label class="sr-only" for="logs-filter-sort">Sort order</label>
+              <select id="logs-filter-sort" class="select-input">
+                <option value="newest">Sort: Newest first</option>
+                <option value="oldest">Sort: Oldest first</option>
+              </select>
+              <label class="sr-only" for="logs-filter-limit">Rows per page</label>
+              <select id="logs-filter-limit" class="select-input">
+                <option value="50">50 / page</option>
+                <option value="100" selected>100 / page</option>
+                <option value="250">250 / page</option>
+                <option value="500">500 / page</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="filter-row filter-row-toggles">
+            <label class="toggle-chip">
+              <input type="checkbox" id="logs-toggle-hide-ephemeral" checked>
+              <span id="logs-toggle-hide-ephemeral-label">Hide temp/ephemeral</span>
+            </label>
+            <span class="active-fp-chip is-hidden" id="logs-fp-chip">
+              <span id="logs-fp-chip-text"></span>
+              <button type="button" class="btn-chip-clear" id="btn-logs-clear-fp" aria-label="Clear fingerprint filter">×</button>
+            </span>
+            <div class="logs-export-group">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-logs-export-csv">Export CSV</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-logs-export-ndjson">Export NDJSON</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-logs-export-json">Export JSON</button>
+              <button type="button" class="btn btn-link btn-sm is-hidden" id="btn-logs-reset">Reset filters</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="logs-pager" id="logs-pager-top">
+          <span class="filter-meta" id="logs-results-summary">Ready to load complete log…</span>
+          <div class="pager-controls">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-logs-prev" disabled>← Prev</button>
+            <span class="pager-jump">
+              <span>Page</span>
+              <input type="number" id="logs-page-input" class="page-input" min="1" value="1" aria-label="Page number">
+              <span>of</span>
+              <span id="logs-page-total">1</span>
+            </span>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-logs-next" disabled>Next →</button>
+          </div>
+        </div>
+
+        <div class="logs-list-header" aria-hidden="true">
+          <span>Time</span>
+          <span>Stream</span>
+          <span>Project</span>
+          <span>Op / Category</span>
+          <span>File / Target</span>
+          <span>Metrics / Outcome</span>
+          <span>Message / Payload</span>
+        </div>
+
+        <div id="logs-list" class="logs-list" aria-live="polite"></div>
+
+        <div class="logs-pager logs-pager-bottom is-hidden" id="logs-pager-bottom">
+          <span class="filter-meta" id="logs-results-summary-bottom"></span>
+          <div class="pager-controls">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-logs-prev-bottom" disabled>← Prev</button>
+            <span class="muted-text" id="logs-page-info-bottom">Page 1 of 1</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-logs-next-bottom" disabled>Next →</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: Telemetry & Gain (Secondary Lazy-Loaded View) -->
       <section id="panel-stats" class="tab-panel is-hidden" role="tabpanel" aria-labelledby="tab-stats">
         <div class="history-banner is-hidden" id="stats-history-banner" role="status" aria-live="polite"></div>
         <div class="stats-toolbar">
@@ -314,7 +492,7 @@
           </div>
           <label class="toggle-chip">
             <input type="checkbox" id="stats-toggle-hide-ephemeral" checked>
-            <span>Hide temp/ephemeral</span>
+            <span id="stats-toggle-hide-ephemeral-label">Hide temp/ephemeral</span>
           </label>
           <span class="muted-text" id="stats-scope-note">Scope: All projects · All versions · All time · real repos only</span>
         </div>
@@ -394,8 +572,8 @@
 
             <div class="card">
               <div class="card-head">
-                <h2>Top Recurring Categories</h2>
-                <span class="card-meta">Click a category to filter</span>
+                <h2>All Recurring Categories</h2>
+                <span class="card-meta" id="stats-categories-meta">Click a category to filter</span>
               </div>
               <div id="stats-categories-body" class="bar-list"></div>
             </div>
@@ -466,6 +644,9 @@
       <button type="button" class="btn btn-secondary btn-sm" id="btn-preview-brief">
         Preview brief.md
       </button>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-drawer-view-logs">
+        View all logs →
+      </button>
       <button type="button" class="btn btn-secondary btn-sm" id="btn-drawer-quick-toggle">
         Mark Solved
       </button>
@@ -535,7 +716,10 @@
       <section class="drawer-section">
         <div class="section-head">
           <h3>Affected Files</h3>
-          <span class="muted-text" id="drawer-files-count"></span>
+          <div class="section-head-right">
+            <span class="muted-text" id="drawer-files-count"></span>
+            <button type="button" class="btn btn-link btn-sm is-hidden" id="btn-drawer-toggle-files">Show all files</button>
+          </div>
         </div>
         <div class="table-wrap">
           <table class="data-table compact">
@@ -555,11 +739,38 @@
           <h3>Occurrence History</h3>
           <span class="muted-text" id="drawer-occ-count"></span>
         </div>
+        <div class="drawer-occ-controls" id="drawer-occ-controls">
+          <label class="sr-only" for="drawer-occ-search">Search occurrences</label>
+          <input
+            type="search"
+            id="drawer-occ-search"
+            class="text-input drawer-occ-search"
+            placeholder="Search occurrences (message, file, project, version)…"
+            autocomplete="off"
+          >
+          <label class="sr-only" for="drawer-occ-sort">Sort occurrences</label>
+          <select id="drawer-occ-sort" class="select-input">
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+          </select>
+          <label class="sr-only" for="drawer-occ-limit">Occurrences per page</label>
+          <select id="drawer-occ-limit" class="select-input">
+            <option value="50" selected>50 / page</option>
+            <option value="100">100 / page</option>
+            <option value="250">250 / page</option>
+            <option value="500">500 / page</option>
+          </select>
+        </div>
         <div id="drawer-occurrences-list" class="occurrences-list"></div>
         <div class="drawer-occ-footer is-hidden" id="drawer-occ-footer">
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-load-more-occ">
-            Load more
-          </button>
+          <div class="drawer-occ-pager-left">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-drawer-occ-prev" disabled>← Prev</button>
+            <span class="muted-text" id="drawer-occ-page-info">Showing 1–50</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-drawer-occ-next" disabled>Next →</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-load-more-occ">
+              Load more
+            </button>
+          </div>
           <span class="muted-text" id="drawer-occ-footer-meta"></span>
         </div>
       </section>
@@ -713,6 +924,7 @@
   </div>
 
   <div class="toast-root" id="toast-root" aria-live="polite" aria-atomic="true"></div>
+  <script src="/logs.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

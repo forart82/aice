@@ -157,12 +157,17 @@ fn favicon_svg_and_binary_ico_served_with_correct_headers_and_csp() {
         "missing cache header on /favicon.svg: {head}"
     );
     assert!(svg_body.contains("<svg"), "invalid SVG body: {svg_body}");
-    assert!(svg_body.contains("#0b0f17"), "favicon.svg missing #0b0f17 dark bg");
-    assert!(svg_body.contains("#38bdf8"), "favicon.svg missing #38bdf8 gradient");
-    assert!(svg_body.contains("#10b981"), "favicon.svg missing #10b981 monitor pulse dot");
+    assert!(svg_body.contains("#6D28D9"), "favicon.svg missing vivid violet #6D28D9 gradient start");
+    assert!(svg_body.contains("#A855F7"), "favicon.svg missing vivid violet #A855F7 gradient end");
+    assert!(svg_body.contains("#FFFFFF"), "favicon.svg missing crisp white #FFFFFF ECG waveform");
+    assert!(svg_body.contains("#34D399"), "favicon.svg missing bright mint #34D399 status dot");
     assert!(
-        svg_body.contains("<path") || svg_body.contains("<polygon"),
-        "favicon.svg must include geometric A mark path"
+        svg_body.contains("<path"),
+        "favicon.svg must include geometric ECG pulse waveform path"
+    );
+    assert!(
+        !svg_body.contains("#38bdf8") && !svg_body.contains("M28.5 14"),
+        "favicon.svg must not contain legacy cyan A icon"
     );
 
     // /favicon.ico: 200 OK, image/x-icon, valid binary ICO header + embedded 32x32 PNG
