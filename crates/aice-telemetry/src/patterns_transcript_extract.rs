@@ -98,8 +98,8 @@ fn read_usage(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRecordLite)
 
 fn extract_error_field(val: Option<&JsonValue>) -> String {
     match val {
-        Some(JsonValue::String(s)) => s.chars().take(600).collect(),
-        Some(JsonValue::Object(m)) => m.get("message").and_then(JsonValue::as_str).map(|s| s.chars().take(600).collect()).unwrap_or_default(),
+        Some(JsonValue::String(s)) => s.chars().take(4_096).collect(),
+        Some(JsonValue::Object(m)) => m.get("message").and_then(JsonValue::as_str).map(|s| s.chars().take(4_096).collect()).unwrap_or_default(),
         _ => String::new(),
     }
 }
@@ -145,7 +145,7 @@ fn extract_agy_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut Tr
     if let Some(content) = obj.get("content").and_then(JsonValue::as_str) {
         if rtype == "GENERIC" {
             rec.output_bytes = content.len();
-            rec.output_text = content.chars().take(1200).collect();
+            rec.output_text = content.chars().take(4_096).collect();
             let (cr, comp, dur) = parse_step_timestamps(content);
             rec.created_ms = cr;
             rec.completed_ms = comp;
@@ -243,11 +243,11 @@ fn extract_claude_lite(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRe
                     let txt = extract_content_str(b.get("content"));
                     if b.get("is_error").and_then(JsonValue::as_bool) == Some(true) && rec.error_text.is_empty() {
                         rec.status = "ERROR".to_string();
-                        rec.error_text = txt.chars().take(600).collect();
+                        rec.error_text = txt.chars().take(4_096).collect();
                     }
                     if txt.len() > rec.output_bytes {
                         rec.output_bytes = txt.len();
-                        rec.output_text = txt.chars().take(1200).collect();
+                        rec.output_text = txt.chars().take(4_096).collect();
                     }
                 }
                 _ => {}
@@ -293,7 +293,7 @@ fn extract_codex_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut 
             rec.is_tool_result = true;
             let txt = extract_content_str(p.get("output"));
             rec.output_bytes = txt.len();
-            rec.output_text = txt.chars().take(1200).collect();
+            rec.output_text = txt.chars().take(4_096).collect();
         }
         _ => {}
     }

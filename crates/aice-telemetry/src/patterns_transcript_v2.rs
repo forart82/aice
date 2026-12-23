@@ -3,12 +3,17 @@ use std::collections::{BTreeSet, VecDeque};
 use crate::patterns::RawProblemEvent;
 use crate::patterns_transcript_extract::{PendingInvocation, TranscriptRecordLite};
 use crate::patterns_transcript_rules::{
-    emit_v2_session_summaries, extract_task_desc, has_aice_raw_flag, has_hallucinated_aice_flag,
-    is_client_mcp_error_text, is_cmd_failure_record, is_error_record, is_help_or_probe_cmd,
-    is_real_hook_denial_record, is_standalone_aice_cli_cmd, is_timeout_error_text,
+    count_aice_read_search_segments, emit_v2_session_summaries, extract_task_desc,
+    has_hallucinated_aice_flag, is_client_mcp_error_text, is_cmd_failure_record, is_error_record,
+    is_help_or_probe_cmd, is_real_hook_denial_record, is_standalone_aice_cli_cmd,
+    is_timeout_error_text, is_unknown_flag_error_text,
 };
-use crate::patterns_transcript_util::{pop_matching_invocation, raw_pat_ev};
+use crate::patterns_transcript_util::{
+    extract_spill_step_index, is_intentional_outside_read, norm_target_key,
+    pop_matching_invocation, raw_pat_ev,
+};
 use crate::problems_types::TurnReplayStep;
+use crate::project_rollup::is_real_source_file_target;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn analyze_v2_transcript_patterns(
@@ -26,6 +31,8 @@ pub(crate) fn analyze_v2_transcript_patterns(
     let mut seen_msg_ids = BTreeSet::new();
     let mut is_swarm = is_swarm_worktree || project_root.to_ascii_lowercase().contains("swarm-");
     let (mut aice_mcp_calls, mut aice_cli_calls, mut ok_aice_calls) = (0usize, 0usize, 0usize);
+    let (mut native_in_repo_reads, mut last_native_read_ts) = (0usize, 0u64);
+    let norm_proj = norm_target_key(project_root);
 
     let mut denials: Vec<(usize, u64, String)> = Vec::new();
     let mut last_denial: Option<(usize, String)> = None;
@@ -53,7 +60,6 @@ pub(crate) fn analyze_v2_transcript_patterns(
             None
         };
         let lower_out = rec.output_text.to_ascii_lowercase();
-
         let err_source = if !rec.error_text.is_empty() {
             &rec.error_text
         } else if rec.status.eq_ignore_ascii_case("ERROR") {
@@ -64,7 +70,7 @@ pub(crate) fn analyze_v2_transcript_patterns(
         let lower_err = err_source.to_ascii_lowercase();
 
         if is_real_hook_denial_record(rec) {
-            let sum: String = err_source.chars().take(180).collect();
+            let sum: String = err_source.chars().take(1_024).collect();
             denials.push((cur_turn, eff_ts, sum.clone()));
             last_denial = Some((cur_turn, sum));
         }
@@ -85,7 +91,7 @@ pub(crate) fn analyze_v2_transcript_patterns(
                     bytes: 0, input_tokens: *in_tok, cache_read_tokens: 0, output_tokens: 0,
                 }));
             let in_t = matched.as_ref().map_or_else(|| last_aice_mcp_call.as_ref().map_or(0, |x| x.2), |m| m.1.input_tokens);
-            disabled_traps.push((cur_turn, eff_ts, err_source.chars().take(180).collect(), prev_step, in_t));
+            disabled_traps.push((cur_turn, eff_ts, err_source.chars().take(1_024).collect(), prev_step, in_t));
         } else if !is_error_record(rec) && (lower_out.contains("// file:") || lower_out.contains("spliced ")) {
             ok_aice_calls += 1;
         }
@@ -104,7 +110,7 @@ pub(crate) fn analyze_v2_transcript_patterns(
                 },
                 TurnReplayStep {
                     turn: cur_turn, role: "tool".into(), tool: "client_mcp_error".into(),
-                    summary: err_source.chars().take(180).collect(), bytes: rec.output_bytes,
+                    summary: err_source.chars().take(1_024).collect(), bytes: rec.output_bytes,
                     input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
                 },
             ];
@@ -114,25 +120,25 @@ pub(crate) fn analyze_v2_transcript_patterns(
                 "Client-side AICE MCP error (unlogged in errors.jsonl)",
                 "client_mcp_error",
                 eff_ts, project_root, project_name, session_id, &call_tool, "transcript", agent,
-                0, extra, err_source.chars().take(200).collect(), replay,
+                0, extra, err_source.chars().take(4_096).collect(), replay,
             ));
         }
 
-        // Failed hallucinated CLI flag on GENERIC result: ALWAYS stays in hallucinated_cli_flag!
+        // #28 / F12: Hallucinated CLI flag ONLY when stderr/output indicates unknown option/subcommand!
         if let Some((inv_turn, ref inv)) = matched
             && !inv.raw_cmd.is_empty()
-            && (is_cmd_failure_record(rec) || lower_out.contains("unknown option"))
-            && (has_hallucinated_aice_flag(&inv.raw_cmd) || has_aice_raw_flag(&inv.raw_cmd))
+            && is_unknown_flag_error_text(&lower_out, &lower_err)
+            && (is_standalone_aice_cli_cmd(&inv.raw_cmd) || has_hallucinated_aice_flag(&inv.raw_cmd))
         {
             let replay = vec![
                 TurnReplayStep {
                     turn: inv_turn, role: "assistant".into(), tool: "run_command".into(),
-                    summary: inv.raw_cmd.chars().take(160).collect(), bytes: 0,
+                    summary: inv.raw_cmd.chars().take(1_024).collect(), bytes: 0,
                     input_tokens: inv.input_tokens, cache_read_tokens: 0, output_tokens: 0,
                 },
                 TurnReplayStep {
                     turn: cur_turn, role: "tool".into(), tool: "cli_error".into(),
-                    summary: rec.output_text.chars().take(180).collect(), bytes: rec.output_bytes,
+                    summary: rec.output_text.chars().take(1_024).collect(), bytes: rec.output_bytes,
                     input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
                 },
             ];
@@ -140,12 +146,37 @@ pub(crate) fn analyze_v2_transcript_patterns(
             out.push(raw_pat_ev(
                 "pat:hallucinated_cli_flag", "Hallucinated / invalid aice CLI flag", "hallucinated_cli_flag",
                 eff_ts, project_root, project_name, session_id, "run_command", "transcript", agent,
-                0, extra, format!("Failed aice CLI flag: {}", inv.raw_cmd.chars().take(140).collect::<String>()), replay,
+                0, extra, format!("Failed aice CLI flag: {}", inv.raw_cmd.chars().take(2_048).collect::<String>()), replay,
             ));
         }
 
+        // F06: Chained `aice read A; aice read B` / `&&` shell command spilling to output.txt
+        if let Some((inv_turn, ref inv)) = matched && !inv.raw_cmd.is_empty() {
+            let chained_n = count_aice_read_search_segments(&inv.raw_cmd);
+            let is_spill = lower_out.contains("saved to:") || lower_out.contains("output was truncated")
+                || lower_out.contains("full output in a file") || extract_spill_step_index(&rec.output_text).is_some();
+            if chained_n >= 2 && is_spill {
+                let replay = vec![
+                    TurnReplayStep {
+                        turn: inv_turn, role: "assistant".into(), tool: "run_command".into(),
+                        summary: inv.raw_cmd.chars().take(1_024).collect(), bytes: 0,
+                        input_tokens: inv.input_tokens, cache_read_tokens: 0, output_tokens: 0,
+                    },
+                    TurnReplayStep {
+                        turn: cur_turn, role: "tool".into(), tool: "chained_spill".into(),
+                        summary: rec.output_text.chars().take(1_024).collect(), bytes: rec.output_bytes,
+                        input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
+                    },
+                ];
+                out.push(raw_pat_ev(
+                    "pat:chained_aice_cli_spill", "Chained aice CLI commands spilled output (>8.8KB combined)", "chained_aice_cli_spill",
+                    eff_ts, project_root, project_name, session_id, "run_command", "transcript", agent,
+                    0, 0, format!("Chained {chained_n} aice read/search calls spilled to output.txt: {}", inv.raw_cmd.chars().take(2_048).collect::<String>()), replay,
+                ));
+            }
+        }
+
         // CLI command timeout or backgrounded: ONLY true "running as a background task" OR non-zero timeout error!
-        // NEVER fire on exit_code == 0 step duration > 5s; standalone aice (excl. gain/analyze & compound cmds)!
         if !rec.output_text.is_empty() || !rec.error_text.is_empty() {
             let is_bg = lower_out.contains("running as a background task");
             let is_nonzero_timeout = is_cmd_failure_record(rec)
@@ -161,9 +192,9 @@ pub(crate) fn analyze_v2_transcript_patterns(
             };
             if (is_bg && bg_is_aice) || (is_nonzero_timeout && inv_standalone) {
                 let (cmd_turn, cmd_sum) = match (task_desc, &matched) {
-                    (Some(td), Some((t, _))) if is_bg => (*t, td.chars().take(160).collect::<String>()),
-                    (Some(td), None) if is_bg => (cur_turn, td.chars().take(160).collect::<String>()),
-                    (_, Some((t, inv))) => (*t, inv.raw_cmd.chars().take(160).collect::<String>()),
+                    (Some(td), Some((t, _))) if is_bg => (*t, td.chars().take(1_024).collect::<String>()),
+                    (Some(td), None) if is_bg => (cur_turn, td.chars().take(1_024).collect::<String>()),
+                    (_, Some((t, inv))) => (*t, inv.raw_cmd.chars().take(1_024).collect::<String>()),
                     _ => (cur_turn, "aice cli command".to_string()),
                 };
                 let reason = if is_bg {
@@ -178,7 +209,7 @@ pub(crate) fn analyze_v2_transcript_patterns(
                     },
                     TurnReplayStep {
                         turn: cur_turn, role: "tool".into(), tool: "cli_timeout_bg".into(),
-                        summary: rec.output_text.chars().take(180).collect(), bytes: rec.output_bytes,
+                        summary: rec.output_text.chars().take(1_024).collect(), bytes: rec.output_bytes,
                         input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
                     },
                 ];
@@ -206,7 +237,7 @@ pub(crate) fn analyze_v2_transcript_patterns(
                     },
                     TurnReplayStep {
                         turn: cur_turn, role: "assistant".into(), tool: "run_command".into(),
-                        summary: inv.raw_cmd.chars().take(160).collect(), bytes: 0,
+                        summary: inv.raw_cmd.chars().take(1_024).collect(), bytes: 0,
                         input_tokens: rec.input_tokens, cache_read_tokens: rec.cache_read_tokens,
                         output_tokens: rec.output_tokens,
                     },
@@ -216,7 +247,7 @@ pub(crate) fn analyze_v2_transcript_patterns(
                     "pat:hook_forced_help_turn", "Hook denial forced CLI discovery/help turn", "hook_forced_help_turn",
                     eff_ts, project_root, project_name, session_id, "run_command", "transcript", agent,
                     0, extra,
-                    format!("Turn {cur_turn} ran CLI help/probe '{}' after turn {dt} hook denial", inv.raw_cmd.chars().take(100).collect::<String>()),
+                    format!("Turn {cur_turn} ran CLI help/probe '{}' after turn {dt} hook denial", inv.raw_cmd.chars().take(2_048).collect::<String>()),
                     replay,
                 ));
             }
@@ -238,12 +269,22 @@ pub(crate) fn analyze_v2_transcript_patterns(
                     });
                 }
             }
+            if matches!(call.tool_name.as_str(), "read_file" | "view_file" | "Read")
+                && call.targets.iter().any(|t| {
+                    is_real_source_file_target(t) && !is_intentional_outside_read(t)
+                        && (!t.starts_with('/') || (!norm_proj.is_empty() && norm_target_key(t).starts_with(&norm_proj)))
+                })
+            {
+                native_in_repo_reads += 1;
+                if last_ts > 0 { last_native_read_ts = last_ts; }
+            }
         }
     }
 
     let final_ts = if last_ts > 0 { last_ts } else { fallback_ts_ms };
     emit_v2_session_summaries(
         session_id, project_root, project_name, agent, final_ts, is_swarm,
-        aice_mcp_calls, aice_cli_calls, max_turn, &denials, first_cli_step, &disabled_traps, claimed_turns, out,
+        aice_mcp_calls, aice_cli_calls, native_in_repo_reads, last_native_read_ts,
+        max_turn, &denials, first_cli_step, &disabled_traps, claimed_turns, out,
     );
 }

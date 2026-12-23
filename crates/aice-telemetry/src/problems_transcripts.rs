@@ -8,18 +8,24 @@ use crate::analyze_transcript_scan::{
 };
 use crate::env::{is_ephemeral_path, std_env};
 use crate::patterns::RawProblemEvent;
-use crate::patterns_transcript::{CachedTranscriptPatterns, parse_transcript_patterns};
+use crate::patterns_transcript::CachedTranscriptPatterns;
+use crate::problems_cache::{CentralTelemetryCache, file_stamp};
 use crate::problems_dedup::dedup_forked_transcript_events;
 use crate::problems_query::compute_session_anomalies;
 use crate::problems_types::SessionAnomaly;
+use crate::transcript_index::{
+    load_transcript_index, parse_transcript_with_prefilter, save_transcript_index,
+};
 use crate::worktree_resolve::resolve_swarm_worktree_from_db;
 
-pub(crate) const MAX_DEFAULT_LIVE_TRANSCRIPTS: usize = 500;
+/// Max cache-miss transcripts parsed synchronously on startup; cached entries are NEVER capped!
+pub const SYNC_STARTUP_MISS_BUDGET: usize = 500;
+pub const BACKFILL_CHUNK_SIZE: usize = 250;
 const RECENT_RESERVE_WINDOW: Duration = Duration::from_secs(30 * 86_400);
 
 fn recent_secondary_reserve(src: TranscriptSource, cap: usize) -> usize {
     match src {
-        TranscriptSource::AntigravityCli => 0, // Primary source wins naturally via global recency
+        TranscriptSource::AntigravityCli => 0,
         TranscriptSource::ClaudeCode | TranscriptSource::Codex | TranscriptSource::AntigravityIde => {
             ((cap * 5) / 100).max(1)
         }
@@ -119,19 +125,18 @@ pub(crate) fn select_live_transcripts_with_total(
         list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     }
 
-    // Pass 1: Small bounded reserve ONLY for recently active secondary sources (<= 30 days old).
-    // Stale 3-5 month old zero-AICE Claude/Codex transcripts get 0 reserved slots and compete purely by recency.
-    let mut selected: Vec<(Option<SystemTime>, PathBuf)> = Vec::with_capacity(cap);
+    let eff_cap = cap.min(total_real_found);
+    let mut selected: Vec<(Option<SystemTime>, PathBuf)> = Vec::with_capacity(eff_cap);
     let mut pool: Vec<(Option<SystemTime>, PathBuf)> = Vec::new();
     for (src, list) in by_source {
-        let reserve = recent_secondary_reserve(src, cap);
+        let reserve = recent_secondary_reserve(src, eff_cap);
         let mut reserved_used = 0usize;
         for item in list {
             let is_recent = match (item.0, cutoff) {
                 (Some(mt), Some(cut)) => mt >= cut,
                 _ => false,
             };
-            if reserve > 0 && is_recent && reserved_used < reserve && selected.len() < cap {
+            if reserve > 0 && is_recent && reserved_used < reserve && selected.len() < eff_cap {
                 selected.push(item);
                 reserved_used += 1;
             } else {
@@ -140,14 +145,13 @@ pub(crate) fn select_live_transcripts_with_total(
         }
     }
 
-    // Pass 2: Fill all remaining slots strictly newest-first across all sources.
-    if selected.len() < cap {
+    if selected.len() < eff_cap {
         pool.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        let remain = cap - selected.len();
+        let remain = eff_cap - selected.len();
         selected.extend(pool.into_iter().take(remain));
     }
     selected.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    selected.truncate(cap);
+    selected.truncate(eff_cap);
     (
         selected.into_iter().map(|(_, p)| p).collect(),
         ephemeral_skipped,
@@ -161,44 +165,67 @@ pub(crate) struct TranscriptLoadResult {
     pub observed_roots: Vec<String>,
     pub real_scanned: usize,
     pub total_real_found: usize,
+    pub pending_backfill: usize,
     pub ephemeral_skipped: usize,
     pub oldest_scanned_transcript_ms: u64,
+    pub index_dirty: bool,
+    pub index_mode: String,
 }
 
-pub(crate) fn load_and_parse_transcripts(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_and_parse_transcripts_budgeted(
     cache_map: &mut BTreeMap<PathBuf, CachedTranscriptPatterns>,
     transcripts_dir: Option<&Path>,
+    custom_sources: Option<&[(TranscriptSource, PathBuf)]>,
     db_workspaces: &BTreeMap<String, Vec<String>>,
+    miss_budget: usize,
     stamp_fn: impl Fn(&Path) -> Option<(u128, u64)>,
 ) -> TranscriptLoadResult {
-    let explicit_mode = transcripts_dir.is_some() || std_env("AICE_TRANSCRIPTS_DIR").is_some();
+    let explicit_mode = custom_sources.is_none()
+        && (transcripts_dir.is_some() || std_env("AICE_TRANSCRIPTS_DIR").is_some());
     let (files, mut ephemeral_skipped, mut total_real_found) = if explicit_mode {
         let f = discover_transcript_files(transcripts_dir);
         let n = f.len();
         (f, 0usize, n)
     } else {
-        select_live_transcripts_with_total(
-            &default_transcript_sources(),
-            db_workspaces,
-            MAX_DEFAULT_LIVE_TRANSCRIPTS,
-        )
+        let default_src;
+        let srcs = match custom_sources {
+            Some(s) => s,
+            None => {
+                default_src = default_transcript_sources();
+                &default_src
+            }
+        };
+        select_live_transcripts_with_total(srcs, db_workspaces, usize::MAX)
     };
 
+    let eff_budget = if explicit_mode { usize::MAX } else { miss_budget };
     let mut keep = BTreeMap::new();
     let mut raw_events = Vec::new();
     let mut candidates = Vec::new();
     let mut observed_roots_set = BTreeSet::new();
-    let mut real_scanned = 0usize;
+    let (mut real_scanned, mut pending_backfill, mut misses_parsed) = (0usize, 0usize, 0usize);
     let mut oldest_tr_ms = u64::MAX;
+    let mut index_dirty = false;
 
     for path in files {
         let Some((mtime_ns, byte_len)) = stamp_fn(&path) else { continue };
         let parsed = match cache_map.get(&path) {
             Some(ex) if ex.mtime_ns == mtime_ns && ex.byte_len == byte_len => ex.clone(),
-            _ => match parse_transcript_patterns(&path, mtime_ns, byte_len, db_workspaces) {
-                Some(p) => p,
-                None => continue,
-            },
+            _ => {
+                if misses_parsed >= eff_budget {
+                    pending_backfill += 1;
+                    continue;
+                }
+                misses_parsed += 1;
+                match parse_transcript_with_prefilter(&path, mtime_ns, byte_len, db_workspaces) {
+                    Some(p) => {
+                        index_dirty = true;
+                        p
+                    }
+                    None => continue,
+                }
+            }
         };
         let is_post_ephem = !explicit_mode
             && !parsed.project_root.is_empty()
@@ -210,35 +237,49 @@ pub(crate) fn load_and_parse_transcripts(
             continue;
         }
         real_scanned += 1;
-        if parsed.min_ts_ms > 0 {
-            oldest_tr_ms = oldest_tr_ms.min(parsed.min_ts_ms);
-        }
-        if !parsed.project_root.is_empty() {
-            observed_roots_set.insert(parsed.project_root.clone());
-        }
+        if parsed.min_ts_ms > 0 { oldest_tr_ms = oldest_tr_ms.min(parsed.min_ts_ms); }
+        if !parsed.project_root.is_empty() { observed_roots_set.insert(parsed.project_root.clone()); }
         raw_events.extend(parsed.events.iter().cloned());
-        if let Some(ref c) = parsed.anomaly_candidate {
-            candidates.push(c.clone());
-        }
+        if let Some(ref c) = parsed.anomaly_candidate { candidates.push(c.clone()); }
         keep.insert(path, parsed);
     }
+    if keep.len() != cache_map.len() { index_dirty = true; }
     *cache_map = keep;
-
     raw_events = dedup_forked_transcript_events(raw_events);
-
-    // Keep session anomalies strictly as informational diagnostics on Stats tab (NEVER Open Problems!).
-    let anomalies: Vec<SessionAnomaly> = compute_session_anomalies(candidates)
-        .into_iter()
-        .map(|(a, _)| a)
-        .collect();
+    let anomalies: Vec<SessionAnomaly> = compute_session_anomalies(candidates).into_iter().map(|(a, _)| a).collect();
 
     TranscriptLoadResult {
-        raw_events,
-        anomalies,
-        observed_roots: observed_roots_set.into_iter().collect(),
-        real_scanned,
-        total_real_found: total_real_found.max(real_scanned),
-        ephemeral_skipped,
+        raw_events, anomalies, observed_roots: observed_roots_set.into_iter().collect(),
+        real_scanned, total_real_found: total_real_found.max(real_scanned + pending_backfill),
+        pending_backfill, ephemeral_skipped,
         oldest_scanned_transcript_ms: if oldest_tr_ms == u64::MAX { 0 } else { oldest_tr_ms },
+        index_dirty, index_mode: if explicit_mode { "explicit".into() } else { "full_incremental".into() },
     }
+}
+
+/// Public deterministic helper for chunked incremental transcript index persistence & backfill
+/// against caller-supplied sources and index path (also powers integration TDD proof).
+pub fn backfill_transcripts_from_sources(
+    cache: &mut CentralTelemetryCache,
+    index_path: &Path,
+    sources: &[(TranscriptSource, PathBuf)],
+    miss_budget: usize,
+) -> Result<(usize, usize, usize), String> {
+    if !cache.transcript_index_loaded {
+        cache.transcripts = load_transcript_index(index_path);
+        cache.transcript_index_loaded = true;
+    }
+    let res = load_and_parse_transcripts_budgeted(
+        &mut cache.transcripts,
+        None,
+        Some(sources),
+        &cache.db_workspaces,
+        miss_budget,
+        |p| file_stamp(p).map(|s| (s.mtime_ns, s.byte_len)),
+    );
+    if res.index_dirty {
+        save_transcript_index(index_path, &cache.transcripts)
+            .map_err(|e| format!("failed saving transcript index: {e}"))?;
+    }
+    Ok((res.real_scanned, res.total_real_found, res.pending_backfill))
 }

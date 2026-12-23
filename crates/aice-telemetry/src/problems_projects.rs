@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use crate::env::is_ephemeral_path;
+use crate::env::{is_ephemeral_path, is_raw_or_canon_ephemeral};
 use crate::problems::{CentralTelemetrySnapshot, GroupedProblem};
 use crate::problems_filter_ext::{disambiguate_project_overviews, version_matches};
 use crate::problems_query::{query_problems_without_projects, summarize_group};
@@ -86,8 +86,12 @@ pub fn list_projects_filtered(
         }
         let mut merged_norm: BTreeMap<String, Vec<&ProblemOccurrence>> = BTreeMap::new();
         for (raw_r, list) in grouped_occ {
-            let nr = canonical_repo_root(raw_r, None, &mut repo_memo);
-            if hide_ephemeral && is_ephemeral_path(Path::new(&nr)) { continue; }
+            let nr = if is_ephemeral_path(Path::new(raw_r)) {
+                normalize_root(raw_r)
+            } else {
+                canonical_repo_root(raw_r, None, &mut repo_memo)
+            };
+            if hide_ephemeral && is_raw_or_canon_ephemeral(raw_r, &nr) { continue; }
             merged_norm.entry(nr).or_default().extend(list);
         }
         for (root, list) in merged_norm {

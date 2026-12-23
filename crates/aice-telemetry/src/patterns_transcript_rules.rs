@@ -150,9 +150,9 @@ pub(crate) fn has_hallucinated_aice_flag(cmd: &str) -> bool {
         }
         if rest.iter().any(|tok| {
             let t = tok.trim_matches(|c: char| matches!(c, '"' | '\'' | ';' | ')' | '('));
-            matches!(t, "--search" | "--start" | "--end" | "--edits" | "--lines" | "--glob" | "--outline" | "--path")
-                || t.starts_with("--lines=") || t.starts_with("--glob=")
-                || t.starts_with("--path=") || t.starts_with("--search=") || t.starts_with("--start=")
+            matches!(t, "--search" | "--start" | "--end" | "--max-lines" | "--no-outline" | "--manifest" | "--range" | "--limit")
+                || t.starts_with("--search=") || t.starts_with("--start=")
+                || t.starts_with("--end=") || t.starts_with("--max-lines=")
         }) {
             return true;
         }
@@ -160,18 +160,27 @@ pub(crate) fn has_hallucinated_aice_flag(cmd: &str) -> bool {
     false
 }
 
-pub(crate) fn has_aice_raw_flag(cmd: &str) -> bool {
+pub(crate) fn is_unknown_flag_error_text(lower_out: &str, lower_err: &str) -> bool {
+    let check = |s: &str| {
+        s.contains("unknown option")
+            || s.contains("unknown subcommand")
+            || s.contains("unknown command")
+            || s.contains("unrecognized option")
+    };
+    check(lower_out) || check(lower_err)
+}
+
+pub(crate) fn count_aice_read_search_segments(cmd: &str) -> usize {
+    let mut count = 0usize;
     for seg in split_cmd_segments(cmd) {
-        let Some((base, _sub, rest)) = seg_first_cmd_and_sub(&seg) else { continue };
-        if base == "aice"
-            && rest.iter().any(|tok| {
-                tok.trim_matches(|c: char| matches!(c, '"' | '\'' | ';' | ')' | '(')) == "--raw"
-            })
+        if let Some((base, sub, _)) = seg_first_cmd_and_sub(&seg)
+            && base == "aice"
+            && matches!(sub.as_deref(), Some("read" | "search" | "find" | "outline" | "context" | "ctx" | "grep" | "tree"))
         {
-            return true;
+            count += 1;
         }
     }
-    false
+    count
 }
 
 /// Strict standalone/pure-batch `aice` CLI check for timeout/bg detection:
@@ -208,7 +217,8 @@ pub(crate) fn extract_task_desc(content: &str) -> Option<&str> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_v2_session_summaries(
     session_id: &str, project_root: &str, project_name: &str, agent: &str, final_ts: u64,
-    is_swarm: bool, aice_mcp_calls: usize, aice_cli_calls: usize, max_turn: usize,
+    is_swarm: bool, aice_mcp_calls: usize, aice_cli_calls: usize, native_in_repo_reads: usize,
+    last_native_read_ts: u64, max_turn: usize,
     denials: &[(usize, u64, String)], first_cli_step: Option<crate::problems_types::TurnReplayStep>,
     disabled_traps: &[(usize, u64, String, Option<crate::problems_types::TurnReplayStep>, usize)],
     claimed_turns: &mut BTreeSet<usize>,
@@ -223,7 +233,7 @@ pub(crate) fn emit_v2_session_summaries(
             .iter()
             .filter(|&&t| t > 0 && t < max_turn && claimed_turns.insert(t))
             .count();
-        let replay: Vec<TurnReplayStep> = denials.iter().take(6).map(|(t, _, s)| TurnReplayStep {
+        let replay: Vec<TurnReplayStep> = denials.iter().take(50).map(|(t, _, s)| TurnReplayStep {
             turn: *t, role: "tool".into(), tool: "hook_denied".into(), summary: s.clone(),
             bytes: 0, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
         }).collect();
@@ -242,13 +252,30 @@ pub(crate) fn emit_v2_session_summaries(
             summary: denials[0].2.clone(), bytes: 0, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0,
         }];
         if let Some(cli_step) = first_cli_step { replay.push(cli_step); }
+        let last_d_ts = denials.last().map_or(final_ts, |d| d.1);
         out.push(raw_pat_ev(
             "pat:swarm_no_mcp_cli_fallback", "Swarm/subagent forced from missing MCP onto aice CLI", "swarm_no_mcp_cli_fallback",
-            final_ts, project_root, project_name, session_id, "cli_fallback", "transcript", agent,
+            last_d_ts, project_root, project_name, session_id, "cli_fallback", "transcript", agent,
             0, 0,
             format!("Swarm session {session_id} had 0 AICE MCP calls, {} hook denial(s), and {} forced aice CLI fallback call(s)", denials.len(), aice_cli_calls),
             replay,
         ));
+    }
+    if is_swarm && aice_mcp_calls == 0 && aice_cli_calls == 0 && denials.is_empty()
+        && native_in_repo_reads >= 8 && !project_root.is_empty()
+    {
+        let rp = std::path::Path::new(project_root);
+        let explicitly_disabled = rp.is_dir() && !aice_governance::load_config(rp).enabled;
+        if !explicitly_disabled {
+            let bypass_ts = if last_native_read_ts > 0 { last_native_read_ts } else { final_ts };
+            out.push(raw_pat_ev(
+                "pat:swarm_silent_native_bypass", "Swarm/subagent silent native bypass (0 AICE calls, >=8 native reads)", "swarm_silent_native_bypass",
+                bypass_ts, project_root, project_name, session_id, "read_file", "transcript", agent,
+                0, 0,
+                format!("Swarm session {session_id} ran 0 AICE calls and {native_in_repo_reads} in-repo native read_file calls (default --hook=off bypass)"),
+                Vec::new(),
+            ));
+        }
     }
     if !disabled_traps.is_empty() {
         let mut replay = Vec::new();

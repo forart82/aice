@@ -35,17 +35,9 @@ pub(crate) fn is_intentional_fallback_reason(reason: &str) -> bool {
     r.is_empty()
         || matches!(
             r.as_str(),
-            "disabled_project"
-                | "multimodal_or_binary"
-                | "external_path"
-                | "cross_repo_read"
-                | "subagent_no_aice"
-                | "exempt_aice_file"
-                | "shell_read_passthrough"
-                | "no_target"
-                | "binary_file"
-                | "unsupported_extension"
-                | "non_file_command"
+            "disabled_project" | "multimodal_or_binary" | "external_path" | "cross_repo_read"
+                | "subagent_no_aice" | "exempt_aice_file" | "shell_read_passthrough" | "no_target"
+                | "binary_file" | "unsupported_extension" | "non_file_command"
         )
 }
 
@@ -57,7 +49,9 @@ fn is_heredoc_token_target(target: &str) -> bool {
 pub(crate) fn detect_error_events(errors: &[TelemetryErrorEvent]) -> Vec<RawProblemEvent> {
     let mut out = Vec::with_capacity(errors.len());
     for err in errors {
-        if is_benign_non_error_message(&err.error_message) {
+        if is_benign_non_error_message(&err.error_message)
+            || err.error_message.to_ascii_lowercase().contains("aice is disabled for this project")
+        {
             continue;
         }
         let (fp, category, title) = fingerprint_error(&err.operation, &err.error_message);
@@ -175,10 +169,10 @@ pub(crate) fn detect_gain_patterns(events: &[TelemetryEvent]) -> Vec<RawProblemE
             let burst_len = j - i;
             let span_ms = group[j - 1].timestamp_ms.saturating_sub(start.timestamp_ms);
             let wasted = sum_a1.saturating_sub(start.native_cl100k);
-            if burst_len >= 2
+            let cap_forced = group[i..j].iter().any(|e| e.read_flags.iter().any(|f| f == "truncated" || f == "compacted"));
+            if !cap_forced && burst_len >= 2
                 && (max_step_gap >= CHUNK_SPLIT_MIN_GAP_MS || span_ms >= CHUNK_SPLIT_MIN_GAP_MS)
-                && sum_ac >= start.native_chars
-                && wasted >= CHUNK_SPLIT_MIN_WASTED
+                && sum_ac >= start.native_chars && wasted >= CHUNK_SPLIT_MIN_WASTED
             {
                 out.push(RawProblemEvent {
                     fingerprint: "pat:chunked_full_file_split".to_string(),

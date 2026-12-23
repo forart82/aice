@@ -44,7 +44,8 @@ pub fn render_problem_brief_md(detail: &ProblemDetail) -> String {
     }
 
     if !detail.affected_files.is_empty() {
-        let _ = writeln!(out, "\n## Affected Files\n");
+        let shown_f = detail.affected_files.len().min(15);
+        let _ = writeln!(out, "\n## Affected Files (showing {shown_f} of {})\n", detail.total_affected_files);
         for f in detail.affected_files.iter().take(15) {
             let _ = writeln!(out, "- `{}` ({}x)", f.file, f.count);
         }
@@ -69,7 +70,11 @@ pub fn render_problem_brief_md(detail: &ProblemDetail) -> String {
         }
     }
 
-    let _ = writeln!(out, "\n## Recent Occurrences (showing up to 5 of {})\n", detail.total_occurrences);
+    let _ = writeln!(
+        out,
+        "\n## Recent Occurrences (showing up to 5 of {}; use /api/logs?problem_id={} for 100%)\n",
+        detail.total_occurrences, s.id
+    );
     for (i, occ) in detail.recent_occurrences.iter().take(5).enumerate() {
         let _ = writeln!(
             out,

@@ -187,11 +187,11 @@ pub(crate) fn insert_manual_problem_locked(
     let rec = ManualProblemRecord {
         id: problem_id_from_fingerprint(&fingerprint),
         fingerprint,
-        title: title.chars().take(160).collect(),
+        title: title.chars().take(240).collect(),
         project_root,
         project_name,
         category: clean_or_default(input.category.as_deref(), "Manual report", 64),
-        description: clean_or_default(input.description.as_deref(), title, 2000),
+        description: clean_or_default(input.description.as_deref(), title, 16_384),
         file_path: clean_or_default(input.file_path.as_deref(), "<manual>", 240),
         operation: clean_or_default(input.operation.as_deref(), "manual", 48),
         surface: clean_or_default(input.surface.as_deref(), "manual", 32),

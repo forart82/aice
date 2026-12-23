@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 
 use aice_governance::escape_json_str;
 
-use crate::env::{is_ephemeral_path, is_explicit_project_path_query};
+use crate::env::{is_ephemeral_path, is_explicit_project_path_query, is_raw_or_canon_ephemeral};
 use crate::error_log::TelemetryErrorEvent;
 use crate::gain_buckets::build_single_project_report_fast;
 use crate::gain_json::{gain_report_to_json_with_problems, write_routing_stats};
 use crate::gain_report::{FullGainReport, GainQuery, build_gain_report_from_refs};
+use crate::logs_json::write_ephemeral_excluded_json;
 use crate::problems::{CentralTelemetrySnapshot, available_versions};
 use crate::problems_filter_ext::{StatsFilter, version_matches};
 use crate::problems_json::{
@@ -76,10 +77,12 @@ pub fn build_gain_report_filtered_ext(
     let eff_hide_eph = filter.hide_ephemeral
         && proj_opt.is_none_or(|pf| is_explicit_project_path_query(pf) && !is_ephemeral_path(Path::new(pf)));
     let mut ephem_memo: HashMap<String, bool> = HashMap::new();
+    let mut r_memo: HashMap<String, String> = HashMap::new();
     let mut is_eph = |r: &str| -> bool {
         if !eff_hide_eph || r.is_empty() { return false; }
         if let Some(&v) = ephem_memo.get(r) { return v; }
-        let v = is_ephemeral_path(Path::new(r));
+        let canon = canonical_repo_root(r, None, &mut r_memo);
+        let v = is_raw_or_canon_ephemeral(r, &canon);
         ephem_memo.insert(r.to_string(), v);
         v
     };
@@ -242,19 +245,22 @@ pub fn build_central_stats_json_filtered_ext(
     write_routing_stats(&active_gain.routing_stats, "", &mut out);
     out.push_str(",\"problemCounts\":");
     write_problem_counts(&list.counts, &mut out);
+    let _ = write!(out, ",\"benignErrorsExcluded\":{},\"ephemeralExcluded\":", snapshot.history_coverage.benign_errors_excluded);
+    write_ephemeral_excluded_json(&snapshot.ephemeral_excluded, &mut out);
     out.push_str(",\"availableVersions\":");
     push_str_array(&avail_versions, &mut out);
-    out.push_str(",\"topCategories\":[");
-    for (i, c) in top_cats.iter().take(12).enumerate() {
+    let _ = write!(out, ",\"totalCategories\":{},\"topCategories\":[", top_cats.len());
+    for (i, c) in top_cats.iter().enumerate() {
         if i > 0 { out.push(','); }
         write_category(c, &mut out);
     }
-    out.push_str("],\"anomalies\":[");
-    let mut an_written = 0usize;
+    let mut matching_anomalies = Vec::new();
     for a in snapshot.anomalies.iter() {
-        if an_written >= 20 { break; }
         if eff_hide_eph && !a.project_root.is_empty()
-            && *ephem_memo.entry(a.project_root.as_str()).or_insert_with(|| is_ephemeral_path(Path::new(&a.project_root)))
+            && *ephem_memo.entry(a.project_root.as_str()).or_insert_with(|| {
+                let c = canonical_repo_root(&a.project_root, None, &mut repo_memo);
+                is_raw_or_canon_ephemeral(&a.project_root, &c)
+            })
         {
             continue;
         }
@@ -272,9 +278,12 @@ pub fn build_central_stats_json_filtered_ext(
             };
             if !hit { continue; }
         }
-        if an_written > 0 { out.push(','); }
+        matching_anomalies.push(a);
+    }
+    let _ = write!(out, "],\"totalAnomalies\":{},\"anomalies\":[", matching_anomalies.len());
+    for (i, a) in matching_anomalies.iter().enumerate() {
+        if i > 0 { out.push(','); }
         write_anomaly(a, &mut out);
-        an_written += 1;
     }
     out.push_str("],\"projects\":[");
     for (i, p) in projects.iter().enumerate() {

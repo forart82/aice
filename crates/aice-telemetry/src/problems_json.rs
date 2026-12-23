@@ -2,22 +2,26 @@ use std::fmt::Write as _;
 
 use aice_governance::escape_json_str;
 
+use crate::error_log::is_legacy_truncated_error_message;
 use crate::gain_json::write_routing_stats;
+use crate::logs_json::write_ephemeral_excluded_json;
 pub use crate::problems_stats_json::{
     build_central_stats_json, build_central_stats_json_filtered,
     build_central_stats_json_filtered_ext, build_gain_report_filtered,
     build_gain_report_filtered_ext,
 };
 use crate::problems_types::{
-    CategoryCount, ProblemCounts, ProblemDetail, ProblemOccurrence, ProblemSummary,
+    CategoryCount, ProblemCounts, ProblemDetail, ProblemKind, ProblemOccurrence, ProblemSummary,
     ProblemsListResponse, ProjectDetailReport, ProjectOverview, SessionAnomaly, TurnReplayStep,
 };
 
 pub(crate) fn write_problem_counts(c: &ProblemCounts, out: &mut String) {
     let _ = write!(
         out,
-        "{{\"open\":{},\"regressed\":{},\"solved\":{},\"repeating\":{},\"errors\":{},\"silentPatterns\":{},\"manual\":{},\"occurrences7d\":{}}}",
-        c.open, c.regressed, c.solved, c.repeating, c.errors, c.silent_patterns, c.manual, c.occurrences_7d
+        "{{\"open\":{},\"regressed\":{},\"solved\":{},\"repeating\":{},\"errors\":{},\"silentPatterns\":{},\"manual\":{},\"occurrences7d\":{},\"totalOccurrences\":{},\"errorOccurrences\":{},\"silentOccurrences\":{},\"manualOccurrences\":{},\"benignErrors\":{}}}",
+        c.open, c.regressed, c.solved, c.repeating, c.errors, c.silent_patterns, c.manual,
+        c.occurrences_7d, c.total_occurrences, c.error_occurrences, c.silent_occurrences,
+        c.manual_occurrences, c.benign_errors
     );
 }
 
@@ -128,6 +132,8 @@ pub fn problems_list_to_json(r: &ProblemsListResponse) -> String {
     crate::system_health::write_history_coverage_json(&r.history_coverage, &mut out);
     out.push_str(",\"systemHealth\":");
     crate::system_health::write_system_health_json(&r.system_health, &mut out);
+    out.push_str(",\"ephemeralExcluded\":");
+    write_ephemeral_excluded_json(&r.ephemeral_excluded, &mut out);
     out.push('}');
     out
 }
@@ -146,7 +152,7 @@ fn write_replay_step(st: &TurnReplayStep, out: &mut String) {
     );
 }
 
-fn write_occurrence(o: &ProblemOccurrence, out: &mut String) {
+fn write_occurrence(o: &ProblemOccurrence, is_error_kind: bool, out: &mut String) {
     let _ = write!(out, "{{\"timestampMs\":{},\"projectRoot\":", o.timestamp_ms);
     escape_json_str(&o.project_root, out);
     out.push_str(",\"projectName\":");
@@ -163,7 +169,8 @@ fn write_occurrence(o: &ProblemOccurrence, out: &mut String) {
     push_opt_str(o.aice_version.as_deref(), out);
     let _ = write!(out, ",\"wastedTokens\":{},\"extraTurns\":{},\"message\":", o.wasted_tokens, o.extra_turns);
     escape_json_str(&o.message, out);
-    out.push_str(",\"turnReplay\":[");
+    let legacy_trunc = is_error_kind && is_legacy_truncated_error_message(&o.message);
+    let _ = write!(out, ",\"legacyTruncated\":{legacy_trunc},\"turnReplay\":[");
     for (i, st) in o.turn_replay.iter().enumerate() {
         if i > 0 { out.push(','); }
         write_replay_step(st, out);
@@ -172,17 +179,18 @@ fn write_occurrence(o: &ProblemOccurrence, out: &mut String) {
 }
 
 pub fn problem_detail_to_json(d: &ProblemDetail) -> String {
+    let is_error_kind = d.summary.kind == ProblemKind::Error;
     let mut out = String::from("{\"summary\":");
     write_problem_summary(&d.summary, &mut out);
     out.push_str(",\"recentOccurrences\":[");
     for (i, o) in d.recent_occurrences.iter().enumerate() {
         if i > 0 { out.push(','); }
-        write_occurrence(o, &mut out);
+        write_occurrence(o, is_error_kind, &mut out);
     }
     let _ = write!(
         out,
-        "],\"totalOccurrences\":{},\"offset\":{},\"limit\":{},\"hasMore\":{},\"affectedFiles\":[",
-        d.total_occurrences, d.offset, d.limit, d.has_more
+        "],\"totalOccurrences\":{},\"offset\":{},\"limit\":{},\"hasMore\":{},\"totalAffectedFiles\":{},\"affectedFiles\":[",
+        d.total_occurrences, d.offset, d.limit, d.has_more, d.total_affected_files
     );
     for (i, f) in d.affected_files.iter().enumerate() {
         if i > 0 { out.push(','); }

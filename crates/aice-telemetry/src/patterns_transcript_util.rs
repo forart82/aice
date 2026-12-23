@@ -10,6 +10,7 @@ use crate::analyze_transcript_shell::{
 };
 use crate::analyze_transcript_shell_lex::split_segments;
 use crate::patterns::is_sentinel_path;
+use crate::patterns_transcript_rules::is_standalone_aice_cli_cmd;
 pub(crate) use crate::patterns_transcript_args::{
     extract_active_ws_into, extract_content_str, extract_line_range, is_test_command,
     parse_lines_param, parse_maybe_json_obj, parse_usize_arg, path_has_outline_suffix, raw_pat_ev,
@@ -68,16 +69,18 @@ pub(crate) fn invocation_from_shell(
     pushed: &[TurnToolCall],
     input_tokens: usize,
 ) -> PendingInvocation {
-    let is_aice = pushed.iter().any(|c| c.is_aice || c.is_aice_cli);
+    let has_core_aice = pushed.iter().any(|c| c.is_aice && (c.is_read || c.is_write));
+    let is_aice = has_core_aice && is_standalone_aice_cli_cmd(cmd);
+    let is_aice_cli = is_aice || pushed.iter().any(|c| c.is_aice_cli);
     let targets: Vec<String> = pushed.iter().flat_map(|c| c.targets.iter().cloned()).take(6).collect();
     PendingInvocation {
         tool_name: fallback.to_string(),
-        raw_cmd: cmd.chars().take(300).collect(),
+        raw_cmd: cmd.chars().take(2_048).collect(),
         is_aice,
         is_aice_mcp: false,
-        is_aice_cli: is_aice,
+        is_aice_cli,
         targets,
-        summary: cmd.chars().take(160).collect(),
+        summary: cmd.chars().take(1_024).collect(),
         input_tokens,
         expected_step_index: None,
     }
@@ -168,7 +171,7 @@ pub(crate) fn selectors_disjoint(
 pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnToolCall>) {
     let stripped = strip_heredoc_bodies(cmd);
     let is_test = is_test_command(cmd);
-    let raw_cmd: String = cmd.chars().take(300).collect();
+    let raw_cmd: String = cmd.chars().take(2_048).collect();
     let mut emitted_any = false;
 
     for seg in split_segments(&stripped) {
@@ -186,15 +189,15 @@ pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnTool
             let is_aice = tool.starts_with("aice_") || tool.starts_with("aice ");
             let is_native_read = matches!(tool.as_str(), "cat" | "head" | "tail" | "nl" | "awk" | "grep" | "rg");
             let is_search_or_find = matches!(tool.as_str(), "aice search" | "aice find" | "find" | "grep" | "rg");
-            let is_read = is_native_read || (is_aice && (tool.contains("read") || tool.contains("search") || tool.contains("find")));
+            let is_read = is_native_read || (is_aice && (tool.contains("read") || tool.contains("search") || tool.contains("find") || tool.contains("outline") || tool.contains("context")));
             let is_write = is_aice && (tool.contains("splice") || tool.contains("write"));
             out.push(TurnToolCall {
-                tool_name: tool, is_aice, is_aice_mcp: false, is_aice_cli: is_aice,
+                tool_name: tool, is_aice: is_aice && (is_read || is_write), is_aice_mcp: false, is_aice_cli: is_aice,
                 is_read, is_write, is_outline: seg_has_outline, is_search_or_find,
                 is_test_cmd: is_test, is_native_read,
                 targets: if is_search_or_find { Vec::new() } else { targets.clone() },
                 line_range: seg_range, symbol: None,
-                raw_summary: seg_txt.chars().take(140).collect(),
+                raw_summary: seg_txt.chars().take(1_024).collect(),
                 raw_cmd: if !emitted_any { raw_cmd.clone() } else { String::new() },
             });
             emitted_any = true;
@@ -204,8 +207,8 @@ pub(crate) fn push_shell_calls(cmd: &str, fallback: &str, out: &mut Vec<TurnTool
     if !emitted_any {
         let is_aice_cli = has_aice_cli_command(cmd);
         out.push(TurnToolCall {
-            tool_name: fallback.to_string(), is_aice: is_aice_cli, is_aice_cli,
-            is_test_cmd: is_test, raw_summary: cmd.chars().take(140).collect(), raw_cmd,
+            tool_name: fallback.to_string(), is_aice: false, is_aice_cli,
+            is_test_cmd: is_test, raw_summary: cmd.chars().take(1_024).collect(), raw_cmd,
             ..TurnToolCall::default()
         });
     }

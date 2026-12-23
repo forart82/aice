@@ -8,9 +8,16 @@ use crate::env::{
     resolve_effective_project_root, resolve_errors_path_with, std_env,
 };
 use crate::error_norm::classify_friction_cause_ext;
-use crate::ledger::{append_jsonl_line, is_telemetry_suppressed, stream_jsonl_lines};
+use crate::ledger::{append_jsonl_line_checked, is_telemetry_suppressed, stream_jsonl_lines};
 use crate::project_filter::{ProjectFilterMatcher, disambiguate_bare_project_filter};
 use crate::time_hash::{current_epoch_ms, parse_iso_to_epoch_ms};
+
+pub const MAX_ERROR_MESSAGE_CHARS: usize = 16_384;
+pub const LEGACY_ERROR_MESSAGE_CAP: usize = 1_000;
+
+pub fn is_legacy_truncated_error_message(error_message: &str) -> bool {
+    error_message.chars().count() == LEGACY_ERROR_MESSAGE_CAP
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelemetryErrorEvent {
@@ -54,7 +61,7 @@ impl TelemetryErrorEvent {
         out.push_str(",\"agent\":");
         escape_json_str(&self.agent, &mut out);
         out.push_str(",\"errorMessage\":");
-        let clipped: String = self.error_message.chars().take(1000).collect();
+        let clipped: String = self.error_message.chars().take(MAX_ERROR_MESSAGE_CHARS).collect();
         escape_json_str(&clipped, &mut out);
         if let Some(wi) = self.wasted_input_tokens {
             out.push_str(&format!(",\"wastedInputTokens\":{wi}"));
@@ -111,8 +118,8 @@ impl TelemetryErrorEvent {
     }
 }
 
-pub(crate) fn append_error_event_to(path: &Path, event: &TelemetryErrorEvent) -> std::io::Result<()> {
-    append_jsonl_line(path, event.to_json_line())
+pub(crate) fn append_error_event_to(path: &Path, event: &TelemetryErrorEvent) -> std::io::Result<bool> {
+    append_jsonl_line_checked(path, event.to_json_line())
 }
 
 pub fn record_error_event(input: &RecordTelemetryErrorInput<'_>) -> Option<TelemetryErrorEvent> {
@@ -154,13 +161,15 @@ pub fn record_error_event_with(
             .agent
             .map(str::to_string)
             .unwrap_or_else(|| detect_caller_agent_with(input.surface, env_fn)),
-        error_message: input.error_message.chars().take(1000).collect(),
+        error_message: input.error_message.chars().take(MAX_ERROR_MESSAGE_CHARS).collect(),
         wasted_input_tokens: input.wasted_input_tokens.filter(|&w| w > 0),
         aice_version: Some(env!("CARGO_PKG_VERSION").to_string()),
     };
     let path = resolve_errors_path_with(input.explicit_telemetry_path, env_fn);
-    append_error_event_to(&path, &event).ok()?;
-    Some(event)
+    match append_error_event_to(&path, &event) {
+        Ok(true) => Some(event),
+        _ => None,
+    }
 }
 
 pub fn is_benign_non_error_message(error_text: &str) -> bool {

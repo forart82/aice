@@ -1,0 +1,24 @@
+# Step 31: Solve All 62 Live Problems, Deep-Audit Fixes, Zero-Hiding Complete Log & Full Transcript History (`v0.9.64`)
+
+- **Type:** Mother
+- **SSOT Target:** `SPEC.md` (Telemetry Truth, Zero-Hiding Monitor, Core Read/Search/Write/Governance Precision, `v0.9.64`)
+- **Children:**
+  - `31_01_core_aice_fixes` — Core AICE bug & UX fixes (`aice search` 200ms wall budget & anti-bloat, `<dir>/:<sel>` fix, empty MCP `aice_read` diagnostics + case-insensitive glob fallback, mixed-batch `realistic_native`, short-file compaction guard, in-workspace regex nonexistent-file fix, `--glob` flag value table, chained-CLI rule card, MCP `:delete` guidance, hook `cross_repo_read` precision, CLI/selector/stdin hints).
+  - `31_02_telemetry_precision_and_complete_log` — Telemetry ephemeral routing guard (F04/`#14`), sandbox-safe writes (F09), `is_ranged_sliced_read` flag guard (`#02`), 10 detector precision fixes (`#04, #07, #08, #11, #13, #18, #23, #25, #28, #33`), F07 `SessionAnomaly` fix + 2 new detectors (`pat:chained_aice_cli_spill`, `pat:swarm_silent_native_bypass`), 6 `error_norm.rs` classifier fixes (`#32, #43, #46, #53, #56, #61`), 8-row fixture-rollup `0`-diff parity fix, cap/truncation lifts, zero-copy Complete-Log Engine (`query_complete_logs` / `export_complete_logs`), and persistent incremental full-history transcript index (`transcript_index.v1.jsonl` + finite `run_background_transcript_backfill`).
+  - `31_03_monitor_complete_log_ui_and_favicon` — `tools/aice-monitor` Complete Log API endpoints (`/api/logs`, `/api/logs/export`), 3-tab zero-hiding UI (`Problems & Patterns`, `Complete Log`, `Telemetry & Gain`), clickable header breakdown bar, removal of all frontend slices, detached finite transcript backfill warmup, and distinct violet ECG telemetry pulse favicon (no letter `A`).
+  - `31_04_v0964_gates_triage_and_rollout` — Final integration merge, version bump to `v0.9.64`, full deterministic gates (`check_line_limits.py`, Clippy `-D warnings`, `--workspace --release`, `aice-monitor` E2E + Playwright visual proof, live `0.000%` idle CPU & `<= 180 MiB` RSS check), safe-to-solve triage closure of proven `(C)` clusters, `SPEC.md` / `README.md` sync, and live host rollout.
+- **TDD (No Mocking Data):**
+  - `crates/aice-cli/tests/step31_core_fixes.rs` (`31_01`)
+  - `crates/aice-cli/tests/step31_telemetry_and_logs.rs` (`31_02`)
+  - `tools/aice-monitor/tests/*` (`31_03`)
+  - Full workspace regression suite (`cargo test --workspace --release`) including `anti_bypass_audit` & `modularity_gate`.
+- **BDD / HEBAR (No Mocking Data):**
+  - End-to-end verification on real local workspaces, real `~/.aice/telemetry/*.jsonl`, and real transcripts (`4,544+` sessions) via CLI `aice gain --json` vs `aice-monitor` HTTP endpoints (`/api/problems`, `/api/logs`, `/api/logs/export`, `/api/stats`) proving `0`-diff parity, `100%` real transcript coverage, and `0.000%` steady-state idle CPU.
+- **Visual Proof (No Mocking Data):**
+  - Playwright E2E on real rendered `aice-monitor` UI (`1440x900` & `900x900`) verifying 3 tabs, clickable header breakdown bar, 100% raw log access with untruncated detail expansion, removal of all hidden UI caps, and distinct violet ECG pulse favicon (`#7C3AED`→`#A855F7` + `#FFFFFF`, no `A`).
+- **Adversarial Honesty / Disproof & Limitations:**
+  - *Status:* Child `31_01` (`core-aice-fixes`) and Child `31_02` (`telemetry-complete-log`) completed in isolated worktrees; Child `31_03` (`aice-monitor` Complete-Log HTTP/UI/favicon) and Child `31_04` (integration merge, live host `0.000%` idle CPU / `<= 180 MiB` RSS check, Playwright visual proof, `SPEC.md` sync, and rollout) are still pending.
+  - Historical rows written by `<= v0.9.63` at exactly `1,000` characters cannot recover bytes already discarded at historical write time; they are flagged transparently via `legacyTruncated: true`.
+  - External host MCP permission toggling (`#34` `tool aice_read/aice_splice is not enabled for server aice`) lives in the host client layer and cannot be fixed inside AICE itself.
+  - Child `31_02` compatibility caveats (`#18` 0-write informational `extra_turns=0`, `#28` stderr-gated unknown flag check, and `pat:swarm_silent_native_bypass` `active_roots` gate) are documented in `steps/31_02_telemetry_precision_and_complete_log.md`.
+- **Verified Result:** In progress — Child `31_02` verified (`1,027/1,027` workspace release tests, `22/22` `aice-monitor` release tests, `0` Clippy warnings, `675` files `<= 300` lines, `0` `unsafe`); Mother Step end-to-end proofs pending Children `31_03` & `31_04`.
