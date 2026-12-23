@@ -166,6 +166,12 @@ pub fn execute_batch_read_with_session(
         .iter()
         .map(|t| selector::parse_target_spec_in_dir(t, governed.cwd()))
         .collect();
+    if op.symbol.is_none() && !specs.is_empty() && all_dir_files_specs(&specs, governed.cwd()) {
+        let mut files_op = op.clone();
+        files_op.files_only = true;
+        files_op.targets = specs.into_iter().map(|s| s.file_path).collect();
+        return discovery::execute_files_only(governed, &files_op);
+    }
     let label = if let Some(first) = governed.authorized_paths().first() {
         first.requested.display().to_string()
     } else if specs.is_empty() {
@@ -174,4 +180,23 @@ pub fn execute_batch_read_with_session(
         specs[0].file_path.clone()
     };
     Ok(renderer::render_pack_with_session(governed, &specs, op, label, seen_idioms))
+}
+
+fn all_dir_files_specs(specs: &[selector::ParsedTargetSpec], cwd: &Path) -> bool {
+    let mut saw_files = false;
+    for sp in specs {
+        let p = Path::new(&sp.file_path);
+        let abs = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+        if !abs.is_dir() {
+            return false;
+        }
+        match sp.selectors.as_slice() {
+            [selector::TargetSelector::Full] => {}
+            [selector::TargetSelector::Symbol(s)] if s.name.eq_ignore_ascii_case("files") => {
+                saw_files = true;
+            }
+            _ => return false,
+        }
+    }
+    saw_files
 }

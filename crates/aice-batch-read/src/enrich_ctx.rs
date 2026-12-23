@@ -79,15 +79,6 @@ impl WorkspaceEnrichCtx {
         (!rem.is_zero()).then(|| GitBudget::new(rem.min(Duration::from_millis(PER_CALL_TIMEOUT_MS)), rem))
     }
 
-    pub(crate) fn build(
-        governed: &Governed,
-        registry: &EngineRegistry,
-        existing_ws: Option<Vec<FileDepInput>>,
-        skip_all: bool,
-    ) -> Self {
-        Self::build_with_deadline(governed, registry, existing_ws, skip_all, None)
-    }
-
     pub(crate) fn build_with_deadline(
         governed: &Governed,
         registry: &EngineRegistry,
@@ -103,21 +94,25 @@ impl WorkspaceEnrichCtx {
         let expired = || deadline.is_some_and(|d| Instant::now() >= d);
         if expired() { return Self::empty_with_idioms(project_root, idioms); }
         let has_git = has_git_root(&project_root).is_some();
-        let ws_files = collect_workspace_text_paths(governed);
-        let mut timed_out = expired();
-        let ws_inputs = if let Some(ws) = existing_ws {
-            ws
-        } else if ws_files.len() <= 1 || timed_out {
+        let ws_files = if existing_ws.is_some() && (!idioms.enabled || idioms.idioms.is_empty()) {
             Vec::new()
-        } else {
+        } else { collect_workspace_text_paths(governed) };
+        // Reserve 60ms of the wall budget for git metadata so large repos don't starve `// git:`.
+        let ast_deadline = deadline.and_then(|d| {
+            let reserve = Duration::from_millis(60);
+            (d.saturating_duration_since(Instant::now()) > reserve).then(|| d - reserve)
+        });
+        let ast_expired = || ast_deadline.is_some_and(|d| Instant::now() >= d) || expired();
+        let mut timed_out = ast_expired();
+        let ws_inputs = if let Some(ws) = existing_ws { ws } else if ws_files.len() <= 1 || timed_out { Vec::new() } else {
             let mut out = Vec::new();
             for (rel, abs) in ws_files.iter().take(MAX_ENRICH_WS_FILES) {
-                if expired() { timed_out = true; break; }
+                if ast_expired() { timed_out = true; break; }
                 if let Some(inp) = get_or_parse_dep_input(rel, abs, registry) { out.push(inp); }
             }
             if timed_out { Vec::new() } else { out }
         };
-        let element_index = if timed_out || expired() { ElementIndex::default() } else { ElementIndex::build(&ws_inputs) };
+        let element_index = if timed_out || ast_expired() { ElementIndex::default() } else { ElementIndex::build(&ws_inputs) };
         let git_budget = deadline.map_or_else(GitBudget::default, |d| {
             let rem = d.saturating_duration_since(Instant::now());
             GitBudget::new(rem.min(Duration::from_millis(PER_CALL_TIMEOUT_MS)), rem)

@@ -392,17 +392,21 @@ fn s22_rule6_read_git_only_on_churn_ge_2_or_dirty_search_always() {
     }
     ws.write("src/dirty.rs", "pub fn dirty_rate(sub: i64) -> i64 {\n    sub * 80\n}\n");
 
-    // (a) 1-commit clean file: read omits `// git:`, search keeps it.
+    // (a) 1-commit clean file: both read and search omit stale `// git:` noise (Step 31 F05).
     let q = ws.read(read_op(&["src/quiet.rs"]), OutputSurface::Cli).emitted_output;
     assert!(!q.contains("// git"), "1-commit clean read leaked git noise:\n{q}");
     let qs = ws.search(search_op("quiet_rate", &["src/quiet.rs"]), OutputSurface::Cli).emitted_output;
-    assert!(qs.contains("// git:"), "search must keep `// git:`:\n{qs}");
-    // (b) 1-commit dirty file: read emits `// git:`.
+    assert!(!qs.contains("// git:"), "1-commit clean search leaked stale `// git:`:\n{qs}");
+    // (b) 1-commit dirty file: both read and search emit `// git:`.
     let d = ws.read(read_op(&["src/dirty.rs"]), OutputSurface::Cli).emitted_output;
     assert!(d.contains("// git: dirty") || d.contains("// git:"), "dirty read must emit git:\n{d}");
-    // (c) 2-commit file: read emits `// git:`.
+    let ds = ws.search(search_op("dirty_rate", &["src/dirty.rs"]), OutputSurface::Cli).emitted_output;
+    assert!(ds.contains("// git:"), "dirty search must emit git:\n{ds}");
+    // (c) 2-commit file: both read and search emit `// git:`.
     let h = ws.read(read_op(&["src/hot.rs"]), OutputSurface::Cli).emitted_output;
     assert!(h.contains("// git:"), "2-commit read must emit git:\n{h}");
+    let hs = ws.search(search_op("hot_rate", &["src/hot.rs"]), OutputSurface::Cli).emitted_output;
+    assert!(hs.contains("// git:"), "2-commit search must emit git:\n{hs}");
     // (d) >= 3-commit focused symbol expands history.
     let t = ws.read(read_op(&["src/tax.rs:compute_vat"]), OutputSurface::Cli).emitted_output;
     assert!(t.contains("// git (L3-L5, churn: 3/30d):") && t.contains("//   3. "), "expanded history missing:\n{t}");

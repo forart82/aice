@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use aice_aice_ir::DefaultAiceTranspiler;
 use aice_ast_engine::EngineRegistry;
@@ -7,14 +8,14 @@ use aice_governance::{Governed, OperationKind, OperationTargets, ReadOp, SearchO
 use aice_lang_registry::detect_language;
 
 use crate::budget::effective_token_budget;
-use crate::enrich_ctx::WorkspaceEnrichCtx;
+use crate::enrich_ctx::{READ_ENRICH_WALL_BUDGET_MS, WorkspaceEnrichCtx};
 use crate::gitignore::to_rel_posix;
 use crate::render_json::{append_stats_footer_within_budget, resolve_stats_fill_budget};
 use crate::search_adapt::{
     SearchDensityTier, budget_compact_hits, choose_density_tier, render_adaptive_file_list,
     render_compact_hits,
 };
-use crate::search_enrich::{EnrichedSearchHit, enrich_top_hits};
+use crate::search_enrich::{EnrichedSearchHit, enrich_top_hits, is_non_code_search_lang};
 use crate::search_glob::walk_search_targets;
 use crate::search_json::{budget_files_with_matches, build_budgeted_bundle, format_search_json};
 use crate::search_large::{SearchSource, build_mixed_rg_baseline, stream_search_large_file};
@@ -168,10 +169,15 @@ fn run_search_core(
     let (mut emitted_output, multi_files, raw_baseline, included_chars, dep_cnt, caller_cnt) = if hits.is_empty() {
         let empty_out = if params.json {
             format_search_json(params.pattern, &[], &[], "", params.files_with_matches)
-        } else if params.from_read_flag && !params.targets.is_empty() {
-            format!("// No matches for \"{}\" in {}\n", params.pattern, params.targets.join(", "))
-        } else {
+        } else if params.max_tokens == Some(0) {
             String::new()
+        } else {
+            let scope = if params.targets.is_empty() { ".".to_string() } else { params.targets.join(", ") };
+            if governed.surface() == aice_governance::OutputSurface::Mcp || params.from_read_flag {
+                format!("// No matches found for \"{}\" in {scope}\n", params.pattern)
+            } else {
+                format!("// No matches found in {scope}\n")
+            }
         };
         (empty_out, Vec::new(), String::new(), 0usize, 0usize, 0usize)
     } else if params.files_with_matches {
@@ -201,8 +207,13 @@ fn run_search_core(
         let tier = choose_density_tier(hits.len(), params);
         let (mut enriched, mut bo) = match tier {
             SearchDensityTier::Compact => {
-                let mut enrich = WorkspaceEnrichCtx::build(governed, &registry, None, params.raw);
-                let mut list = render_compact_hits(&hits, &sources, &registry, params.pattern, &mut enrich);
+                let keep_explicit = params.include_deps || params.include_callers;
+                let skip_ws = !keep_explicit && hits.iter().take(5).all(|h| is_non_code_search_lang(h.lang));
+                let deadline = Instant::now() + Duration::from_millis(READ_ENRICH_WALL_BUDGET_MS);
+                let mut enrich = WorkspaceEnrichCtx::build_with_deadline(
+                    governed, &registry, skip_ws.then(Vec::new), params.raw, Some(deadline),
+                );
+                let mut list = render_compact_hits(&hits, &sources, &registry, params.pattern, keep_explicit, &mut enrich);
                 let b = budget_compact_hits(&hits, &sources, &mut list, params.pattern, fill_budget, params.max_tokens, governed.surface());
                 (list, b)
             }

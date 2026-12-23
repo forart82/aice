@@ -6,7 +6,7 @@ use aice_governance::path_guard::is_path_contained;
 use aice_governance::{FindOp, Governed, PipelineRequest, authorize};
 
 use crate::gitignore::{filter_walk_output, to_rel_posix};
-use crate::glob::glob_matches;
+use crate::glob::{glob_matches, glob_matches_case_insensitive};
 use crate::glob_expand::is_glob_pattern;
 
 pub(crate) fn walk_search_targets(
@@ -134,12 +134,15 @@ pub(crate) fn walk_search_targets(
     }
 
     let has_prefixed_glob = glob_filters.iter().any(|g| non_glob_prefix(g).is_some());
-    all_files.retain(|wf| {
-        if !has_dir_path_target && has_prefixed_glob && explicit_file_paths.contains(&wf.path) {
-            return true;
-        }
-        matches_any_glob(&wf.path, &glob_filters, governed)
-    });
+    let keep = |wf: &WalkedFile, ci: bool| {
+        (!has_dir_path_target && has_prefixed_glob && explicit_file_paths.contains(&wf.path))
+            || matches_any_glob(&wf.path, &glob_filters, governed, ci)
+    };
+    let mut filtered: Vec<WalkedFile> = all_files.iter().filter(|wf| keep(wf, false)).cloned().collect();
+    if filtered.is_empty() {
+        filtered = all_files.into_iter().filter(|wf| keep(wf, true)).collect();
+    }
+    let mut all_files = filtered;
     all_files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     all_files.dedup_by(|a, b| a.path == b.path);
 
@@ -178,7 +181,8 @@ fn non_glob_prefix(raw: &str) -> Option<String> {
     }
 }
 
-fn matches_any_glob(path: &Path, globs: &[String], governed: &Governed) -> bool {
+fn matches_any_glob(path: &Path, globs: &[String], governed: &Governed, ci: bool) -> bool {
+    let matcher = if ci { glob_matches_case_insensitive } else { glob_matches };
     let rel_root = to_rel_posix(governed.project_root(), path);
     let rel_cwd = to_rel_posix(governed.cwd(), path);
     let abs_posix = path.to_string_lossy().replace('\\', "/");
@@ -187,11 +191,11 @@ fn matches_any_glob(path: &Path, globs: &[String], governed: &Governed) -> bool 
         let norm = g.replace('\\', "/");
         let clean = norm.trim_start_matches("./");
         if !clean.contains('/') {
-            glob_matches(clean, &base)
+            matcher(clean, &base)
         } else if Path::new(clean).is_absolute() {
-            glob_matches(clean, &abs_posix)
+            matcher(clean, &abs_posix)
         } else {
-            glob_matches(clean, &rel_cwd) || glob_matches(clean, &rel_root)
+            matcher(clean, &rel_cwd) || matcher(clean, &rel_root)
         }
     })
 }

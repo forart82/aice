@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use aice_ast_engine::{DefaultSyntaxFirewall, EngineRegistry};
+use aice_governance::OutputSurface;
 use aice_idioms::IdiomSet;
 use aice_lang_registry::{AdapterLookup, FirewallVerdict, LanguageId, SyntaxFirewall};
 
@@ -8,7 +9,7 @@ use crate::aice_lower::prepare_hunk_blocks_native;
 use crate::ast_splice::{
     apply_ast_splice_with_ctx, apply_insert_relative_with_ctx, resolve_symbol_node_in_file,
 };
-use crate::diagnostics::{format_delete_target_required, format_firewall_diagnostics};
+use crate::diagnostics::{format_delete_target_required_for_surface, format_firewall_diagnostics};
 use crate::hunk::{extract_hunk_blocks_for_file, has_hunk_markers};
 use crate::hunk_match::{EnclosingContext, apply_hunk_blocks};
 use crate::line_splice::{apply_line_range_with_idioms, parse_line_range_selector};
@@ -136,6 +137,7 @@ pub(crate) fn apply_delete_item(
     item: &BatchSpliceItem,
     lang: LanguageId,
     is_eof: bool,
+    surface: OutputSurface,
 ) -> Result<EditSummary, String> {
     let eol = vf.eol;
     let disp = Path::new(&item.requested_display);
@@ -150,7 +152,7 @@ pub(crate) fn apply_delete_item(
             vf.replaced_baselines.push(orig.clone());
             return Ok(mk_summary(vf, ":delete".into(), "Deleted", 1, el, orig, String::new()));
         }
-        return Err(format_delete_target_required(disp));
+        return Err(format_delete_target_required_for_surface(disp, surface));
     };
     if is_eof {
         return Err(format!("Cannot delete 'eof' in {}", item.requested_display));

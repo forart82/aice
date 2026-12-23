@@ -11,7 +11,9 @@ use aice_telemetry::TelemetryOpKind;
 use crate::cli::CliParseError;
 use crate::cli_flags::{parse_usize_opt, take_opt_val};
 use crate::cmd_write_quotes::unquote_target_spec;
-use crate::mcp_read_targets::{all_targets_are_bare_dirs, extract_glob_dir_prefix};
+use crate::mcp_read_targets::{
+    all_targets_are_bare_dirs, extract_glob_dir_prefix, normalize_dir_files_targets,
+};
 
 fn parse_symbol_opt(args: &[String], i: &mut usize, flag: &str) -> Result<String, CliParseError> {
     let v = take_opt_val(args, i, flag)?;
@@ -149,6 +151,21 @@ pub fn parse_read_args(args: &[String]) -> Result<ReadOp, CliParseError> {
                 }
                 "--raw" => op.raw = true,
                 "--ir" => op.ir = true,
+                "--start" | "--end" | "--max-lines" | "--maxLines" | "--start-line" | "--end-line" => {
+                    return Err(CliParseError::Message(format!(
+                        "unknown option '{arg}' for 'read' (use file:Lstart-Lend or --lines 1-80)"
+                    )));
+                }
+                _ if arg.starts_with("--start=") || arg.starts_with("--end=") || arg.starts_with("--max-lines=") || arg.starts_with("--maxLines=") => {
+                    return Err(CliParseError::Message(format!(
+                        "unknown option '{arg}' for 'read' (use file:Lstart-Lend or --lines 1-80)"
+                    )));
+                }
+                "--no-outline" | "--noOutline" => {
+                    return Err(CliParseError::Message(format!(
+                        "unknown option '{arg}' for 'read' (use --full to disable auto-outline)"
+                    )));
+                }
                 _ => return Err(CliParseError::Message(format!("unknown option '{arg}' for 'read'"))),
             }
         } else {
@@ -191,9 +208,15 @@ pub(crate) fn run_read(mut op: ReadOp, cwd: &Path) -> i32 {
     {
         op.targets.push(prefix);
     }
-    if !op.files_only && !op.full && !op.raw && !op.outline && !op.outline_target
-        && op.symbol.is_none() && op.search.is_none()
-        && all_targets_are_bare_dirs(&op.targets, cwd)
+    if !op.files_only
+        && op.symbol.is_none()
+        && op.search.is_none()
+        && (normalize_dir_files_targets(&mut op.targets, cwd)
+            || (!op.full
+                && !op.raw
+                && !op.outline
+                && !op.outline_target
+                && all_targets_are_bare_dirs(&op.targets, cwd)))
     {
         op.files_only = true;
     }

@@ -125,6 +125,46 @@ pub(crate) fn all_targets_are_bare_dirs(targets: &[String], cwd: &Path) -> bool 
         })
 }
 
+pub(crate) fn normalize_dir_files_targets(targets: &mut [String], cwd: &Path) -> bool {
+    if targets.is_empty() {
+        return false;
+    }
+    let mut saw_files_sel = false;
+    let mut stripped: Vec<Option<String>> = Vec::with_capacity(targets.len());
+    for t in targets.iter() {
+        let trimmed = t.trim();
+        if trimmed.is_empty() || trimmed.contains(['*', '?', '[']) {
+            return false;
+        }
+        let (base, sel) = split_target_selector_in_dir(trimmed, cwd);
+        if base.is_empty() {
+            return false;
+        }
+        let p = Path::new(base);
+        let abs = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+        if !abs.is_dir() {
+            return false;
+        }
+        match sel {
+            None => stripped.push(None),
+            Some(s) if s.trim().eq_ignore_ascii_case("files") => {
+                saw_files_sel = true;
+                stripped.push(Some(base.to_string()));
+            }
+            Some(_) => return false,
+        }
+    }
+    if !saw_files_sel {
+        return false;
+    }
+    for (slot, repl) in targets.iter_mut().zip(stripped) {
+        if let Some(clean) = repl {
+            *slot = clean;
+        }
+    }
+    true
+}
+
 pub(crate) fn extract_glob_dir_prefix(raw: &str, cwd: &Path) -> Option<String> {
     if raw.contains("..") || Path::new(raw).is_absolute() {
         return None;

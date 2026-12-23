@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use aice_aice_ir::DefaultAiceTranspiler;
 use aice_ast_engine::EngineRegistry;
 use aice_ast_engine::git_meta::{
@@ -10,10 +12,12 @@ use aice_lang_registry::{AdapterLookup, LanguageId, SymbolNode};
 
 use crate::SeenIdiomsMap;
 use crate::context_frame::{
-    ContextFrameData, FrameHeaderKind, format_symbol_label, lang_frame_name,
+    ContextFrameData, FrameHeaderKind, RelationItem, format_symbol_label, lang_frame_name,
     render_context_frame_header,
 };
-use crate::enrich_ctx::{WorkspaceEnrichCtx, find_enclosing_symbol};
+use crate::enrich_ctx::{
+    READ_ENRICH_WALL_BUDGET_MS, RelationBundle, WorkspaceEnrichCtx, find_enclosing_symbol,
+};
 use crate::idiom_fold::fold_search_hit_with_idioms;
 use crate::regex_compile::CompiledPattern;
 use crate::search::SearchParams;
@@ -22,6 +26,54 @@ use crate::search_large::SearchSource;
 use crate::search_rank::{SearchHit, is_identifier_query};
 
 const TOP_BLAME_HITS: usize = 5;
+const SEARCH_GIT_MIN_CHURN: usize = 2;
+
+pub(crate) fn is_non_code_search_lang(lang: LanguageId) -> bool {
+    matches!(
+        lang,
+        LanguageId::Markdown
+            | LanguageId::PlainText
+            | LanguageId::Json
+            | LanguageId::Yaml
+            | LanguageId::Toml
+            | LanguageId::Css
+    )
+}
+
+fn search_git_worth_showing(r: &GitMetaReport) -> bool {
+    r.file_churn_30d >= SEARCH_GIT_MIN_CHURN || r.latest.dirty
+}
+
+pub(crate) fn trim_tiny_search_rels(
+    rels: &mut RelationBundle,
+    hit_idx: usize,
+    code: &str,
+    is_ident: bool,
+    keep_explicit: bool,
+    compact_tier: bool,
+) {
+    if keep_explicit || code.lines().count() > 2 || code.len() >= 160 {
+        return;
+    }
+    let keep_bridges = |v: &mut Vec<RelationItem>, ov: &mut usize| {
+        v.retain(|item| item.tag.is_some());
+        *ov = 0;
+    };
+    if !is_ident || (compact_tier && hit_idx >= 2) {
+        keep_bridges(&mut rels.uses, &mut rels.uses_overflow);
+        keep_bridges(&mut rels.used_by, &mut rels.used_by_overflow);
+        rels.also_in.clear();
+        rels.also_in_overflow = 0;
+    } else if compact_tier {
+        const CAP: usize = 2;
+        if rels.uses.len() > CAP { rels.uses_overflow += rels.uses.len() - CAP; rels.uses.truncate(CAP); }
+        if rels.used_by.len() > CAP { rels.used_by_overflow += rels.used_by.len() - CAP; rels.used_by.truncate(CAP); }
+        if rels.also_in.len() > CAP { rels.also_in_overflow += rels.also_in.len() - CAP; rels.also_in.truncate(CAP); }
+    } else if rels.used_by.len() > 2 && rels.used_by.iter().all(|i| i.tag.is_none()) {
+        rels.used_by_overflow += rels.used_by.len() - 2;
+        rels.used_by.truncate(2);
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct EnrichedSearchHit {
@@ -45,22 +97,21 @@ pub(crate) fn enrich_top_hits(
     mut seen_idioms: Option<&mut SeenIdiomsMap>,
 ) -> Vec<EnrichedSearchHit> {
     let max_files = if params.full { hits.len() } else { hits.len().min(20) };
-    let mut enrich = WorkspaceEnrichCtx::build(governed, registry, None, params.raw);
+    let skip_ws = !params.include_deps
+        && !params.include_callers
+        && hits.iter().take(max_files).all(|h| is_non_code_search_lang(h.lang));
+    let deadline = Instant::now() + Duration::from_millis(READ_ENRICH_WALL_BUDGET_MS);
+    let mut enrich = WorkspaceEnrichCtx::build_with_deadline(
+        governed, registry, skip_ws.then(Vec::new), params.raw, Some(deadline),
+    );
     hits.iter()
         .zip(sources.iter())
         .take(max_files)
         .enumerate()
         .map(|(idx, (hit, src))| {
             enrich_search_hit(
-                idx,
-                hit,
-                src,
-                registry,
-                transpiler,
-                params,
-                compiled,
-                &mut enrich,
-                seen_idioms.as_deref_mut(),
+                idx, hit, src, registry, transpiler, params, compiled,
+                &mut enrich, seen_idioms.as_deref_mut(),
             )
         })
         .collect()
@@ -80,18 +131,10 @@ pub(crate) fn enrich_search_hit(
 ) -> EnrichedSearchHit {
     let rank = hit_idx + 1;
     let score = hit.score.round().max(0.0) as usize;
-    let line_range = hit
-        .windows
-        .first()
-        .zip(hit.windows.last())
-        .map(|(&(s, _), &(_, e))| (s, e));
+    let line_range = hit.windows.first().zip(hit.windows.last()).map(|(&(s, _), &(_, e))| (s, e));
     if params.raw {
         let code = src.render_raw_body(hit);
-        let frame = ContextFrameData {
-            path: hit.rel_path.clone(),
-            line_range,
-            ..ContextFrameData::default()
-        };
+        let frame = ContextFrameData { path: hit.rel_path.clone(), line_range, ..ContextFrameData::default() };
         let rendered = format!("{}:\n{code}", hit.rel_path);
         return EnrichedSearchHit { hit_idx, rank, score, frame, code, rendered };
     }
@@ -99,43 +142,25 @@ pub(crate) fn enrich_search_hit(
     let primary_line = hit.matched_lines.first().copied().unwrap_or(1);
     let enclosing_sym = find_hit_enclosing_symbol(hit, src, registry, enrich, primary_line);
     let query_ident = is_identifier_query(params.pattern).then_some(params.pattern);
-
     let (code, legend_line, folded_idioms, used_ir) = render_hit_code_with_idioms(
         hit, src, registry, transpiler, params, compiled, &enrich.idioms, session_seen,
     );
-
-    let hist_span = enclosing_sym
-        .as_ref()
-        .map(|s| (s.start_line, s.end_line))
-        .or(line_range);
+    let hist_span = enclosing_sym.as_ref().map(|s| (s.start_line, s.end_line)).or(line_range);
     let git = query_search_git(enrich, hit, hit_idx, primary_line, hist_span);
     let expand_git_history = hit_idx == 0
-        && git
-            .as_ref()
-            .is_some_and(|r| r.file_churn_30d >= HIGH_CHURN_THRESHOLD && !r.history.is_empty());
-    let rels = enrich.query_relations_and_siblings(
-        &hit.rel_path,
-        hit.lang,
-        enclosing_sym.as_ref(),
-        query_ident,
-        &folded_idioms,
-        line_range,
+        && git.as_ref().is_some_and(|r| r.file_churn_30d >= HIGH_CHURN_THRESHOLD && !r.history.is_empty());
+    let mut rels = enrich.query_relations_and_siblings(
+        &hit.rel_path, hit.lang, enclosing_sym.as_ref(), query_ident, &folded_idioms, line_range,
+    );
+    trim_tiny_search_rels(
+        &mut rels, hit_idx, &code, query_ident.is_some(), params.include_deps || params.include_callers, false,
     );
     let frame = ContextFrameData {
-        path: hit.rel_path.clone(),
-        line_range,
-        lang: lang_frame_name(hit.lang),
-        symbol: enclosing_sym.as_ref().map(format_symbol_label),
-        git,
-        expand_git_history,
-        uses: rels.uses,
-        uses_overflow: rels.uses_overflow,
-        used_by: rels.used_by,
-        used_by_overflow: rels.used_by_overflow,
-        also_in: rels.also_in,
-        also_in_overflow: rels.also_in_overflow,
-        idioms_legend: legend_line,
-        ir_shorthand: used_ir,
+        path: hit.rel_path.clone(), line_range, lang: lang_frame_name(hit.lang),
+        symbol: enclosing_sym.as_ref().map(format_symbol_label), git, expand_git_history,
+        uses: rels.uses, uses_overflow: rels.uses_overflow, used_by: rels.used_by,
+        used_by_overflow: rels.used_by_overflow, also_in: rels.also_in,
+        also_in_overflow: rels.also_in_overflow, idioms_legend: legend_line, ir_shorthand: used_ir,
     };
     let header = render_context_frame_header(&frame, FrameHeaderKind::SearchHit { rank, score });
     let rendered = format!("{header}{code}");
@@ -172,53 +197,46 @@ pub(crate) fn query_search_git(
     primary_line: usize,
     hist_span: Option<(usize, usize)>,
 ) -> Option<GitMetaReport> {
-    if !enrich.has_git {
+    if !enrich.has_git || enrich.is_expired() {
         return None;
     }
-    let mut report = file_churn_and_latest(&enrich.project_root, &hit.rel_path, &enrich.git_budget);
-    if hit_idx < TOP_BLAME_HITS {
-        let blame_end = hit
-            .windows
-            .first()
-            .map(|&(_, e)| e.min(primary_line.saturating_add(8)))
-            .unwrap_or(primary_line);
-        if let Some(blame) = blame_line_span(
-            &enrich.project_root,
-            &hit.rel_path,
-            primary_line,
-            blame_end,
-            &enrich.git_budget,
-        ) {
+    let budget = enrich.effective_git_budget()?;
+    let mut report = file_churn_and_latest(&enrich.project_root, &hit.rel_path, &budget);
+    let high_churn = report.as_ref().is_some_and(search_git_worth_showing);
+    let file_dirty = !high_churn
+        && enrich.effective_git_budget().is_some_and(|b| is_file_dirty(&enrich.project_root, &hit.rel_path, &b));
+    if !high_churn && !file_dirty {
+        return None;
+    }
+    if hit_idx < TOP_BLAME_HITS && let Some(b) = enrich.effective_git_budget() {
+        let blame_end = hit.windows.first().map(|&(_, e)| e.min(primary_line.saturating_add(8))).unwrap_or(primary_line);
+        if let Some(mut blame) = blame_line_span(&enrich.project_root, &hit.rel_path, primary_line, blame_end, &b) {
+            if file_dirty { blame.dirty = true; }
             match report.as_mut() {
                 Some(r) => r.latest = blame,
-                None => {
-                    report = Some(GitMetaReport {
-                        latest: blame,
-                        file_churn_30d: 0,
-                        history: Vec::new(),
-                    });
-                }
+                None => report = Some(GitMetaReport { latest: blame, file_churn_30d: 0, history: Vec::new() }),
             }
+        }
+    }
+    if file_dirty && !report.as_ref().is_some_and(|r| r.latest.dirty) {
+        let latest = GitCommitSummary {
+            hash: "dirty".into(), age: "uncommitted".into(), author: "local".into(),
+            subject: "uncommitted changes".into(), line: None, dirty: true,
+        };
+        match report.as_mut() {
+            Some(r) => r.latest = latest,
+            None => report = Some(GitMetaReport { latest, file_churn_30d: 0, history: Vec::new() }),
         }
     }
     if hit_idx == 0
         && let Some((s, e)) = hist_span
         && let Some(r) = report.as_mut()
         && r.file_churn_30d >= HIGH_CHURN_THRESHOLD
+        && let Some(b) = enrich.effective_git_budget()
     {
-        r.history = symbol_line_history(&enrich.project_root, &hit.rel_path, s, e, 5, &enrich.git_budget);
+        r.history = symbol_line_history(&enrich.project_root, &hit.rel_path, s, e, 5, &b);
     }
-    if report.is_none() && is_file_dirty(&enrich.project_root, &hit.rel_path, &enrich.git_budget) {
-        report = Some(GitMetaReport {
-            latest: GitCommitSummary {
-                hash: "dirty".into(), age: "uncommitted".into(), author: "local".into(),
-                subject: "uncommitted changes".into(), line: None, dirty: true,
-            },
-            file_churn_30d: 0,
-            history: Vec::new(),
-        });
-    }
-    report
+    report.filter(|r| file_dirty || search_git_worth_showing(r))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -246,22 +264,13 @@ fn render_hit_code_with_idioms(
     let mut protected: Vec<(usize, usize)> = hit.matched_lines.iter().map(|&l| (l, l)).collect();
     let mut cursor = 1usize;
     for &(ws, we) in &hit.windows {
-        if cursor < ws {
-            protected.push((cursor, ws - 1));
-        }
+        if cursor < ws { protected.push((cursor, ws - 1)); }
         cursor = we.saturating_add(1);
     }
-    if cursor <= total {
-        protected.push((cursor, total));
-    }
+    if cursor <= total { protected.push((cursor, total)); }
     let mut used_ir = false;
     let folded = fold_search_hit_with_idioms(
-        full_src,
-        hit.lang,
-        &hit.windows,
-        &protected,
-        idioms,
-        session_seen,
+        full_src, hit.lang, &hit.windows, &protected, idioms, session_seen,
         |sentinel_src| {
             let (body, ir) = render_search_hit_body_detailed(
                 hit, sentinel_src, registry, transpiler, params.line_numbers, params.full, compiled,

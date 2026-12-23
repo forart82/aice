@@ -233,12 +233,8 @@ pub(crate) fn run_transaction(
     let is_batch = grouped.file_order.len() + grouped.initial_failures.len() > 1 || pre_batch;
 
     let mut plan = evaluate_files(
-        grouped.vfs,
-        &grouped.file_order,
-        &grouped.file_items,
-        items,
-        idioms.as_ref(),
-        grouped.initial_failures,
+        grouped.vfs, &grouped.file_order, &grouped.file_items,
+        items, idioms.as_ref(), governed.surface(), grouped.initial_failures,
     );
 
     let mut committed_vfs: BTreeMap<PathBuf, VirtualFile> = BTreeMap::new();

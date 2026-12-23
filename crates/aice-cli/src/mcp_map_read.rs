@@ -16,6 +16,7 @@ use crate::mcp_args::{
 };
 use crate::mcp_read_targets::{
     all_targets_are_bare_dirs, collect_read_targets, extract_glob_dir_prefix,
+    normalize_dir_files_targets,
 };
 
 const KNOWN_READ_KEYS: &[&str] = &["glob", "lines", "path", "paths", "search", "symbol"];
@@ -119,7 +120,11 @@ fn parse_read_op(args: &BTreeMap<String, JsonValue>, cwd: &Path) -> Result<ReadO
                 targets.push(prefix);
             }
             search = Some(g);
-        } else if symbol.is_none() && !has_lines && all_targets_are_bare_dirs(&targets, cwd) {
+        } else if symbol.is_none()
+            && !has_lines
+            && (normalize_dir_files_targets(&mut targets, cwd)
+                || all_targets_are_bare_dirs(&targets, cwd))
+        {
             files_only = true;
         }
     } else if let Some(g) = glob {

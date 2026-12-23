@@ -183,6 +183,47 @@ pub(crate) fn is_exempt_build_or_temp_write(t_root: &Path, abs_path: &Path, env:
     false
 }
 
+pub(crate) fn is_expected_external_read(cwd_root: &Path, target: &Path, env: EnvFn<'_>) -> bool {
+    let t_real = realpath_best_effort(target);
+    let home = realpath_best_effort(&env_home_dir(env));
+    let gemini = home.join(".gemini");
+    let gemini_wt = gemini.join("antigravity-cli").join("worktrees");
+    if (t_real.starts_with(&gemini) && !t_real.starts_with(&gemini_wt))
+        || t_real.starts_with(home.join(".claude"))
+        || t_real.starts_with(home.join(".codex"))
+        || t_real.file_name().and_then(|n| n.to_str()) == Some("SKILL.md")
+    {
+        return true;
+    }
+    git_worktree_parent_root(cwd_root).is_some_and(|parent| inside_root(&parent, &t_real))
+}
+
+fn git_worktree_parent_root(worktree_root: &Path) -> Option<PathBuf> {
+    let dot_git = worktree_root.join(".git");
+    let meta = std::fs::metadata(&dot_git).ok()?;
+    if !meta.is_file() || meta.len() > 4096 {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&dot_git).ok()?;
+    let line = raw.lines().next()?.trim();
+    let gitdir_raw = line.strip_prefix("gitdir:")?.trim();
+    if gitdir_raw.is_empty() {
+        return None;
+    }
+    let p = Path::new(gitdir_raw);
+    let abs = if p.is_absolute() { p.to_path_buf() } else { worktree_root.join(p) };
+    let norm = realpath_best_effort(&abs);
+    let wt_dir = norm.parent()?;
+    if wt_dir.file_name().and_then(|n| n.to_str()) != Some("worktrees") {
+        return None;
+    }
+    let git_parent = wt_dir.parent()?;
+    if git_parent.file_name().and_then(|n| n.to_str()) != Some(".git") {
+        return None;
+    }
+    git_parent.parent().map(Path::to_path_buf)
+}
+
 pub(crate) fn classify_path(
     abs_p: &Path,
     cwd_root: Option<&Path>,
@@ -201,6 +242,9 @@ pub(crate) fn classify_path(
         return PathClass::Disabled(Some(t_root.clone()));
     }
     if is_read && let Some(cr) = cwd_root && cwd_enabled == Some(true) && !inside_root(cr, abs_p) {
+        if is_expected_external_read(cr, abs_p, env) {
+            return PathClass::External;
+        }
         return match found {
             Some((t_root, true, _)) => PathClass::CrossRepo(Some(t_root)),
             _ => PathClass::External,

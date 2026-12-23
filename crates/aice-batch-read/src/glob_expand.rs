@@ -7,7 +7,7 @@ use aice_governance::{
 };
 
 use crate::gitignore::{GitIgnoreSet, filter_walk_output, to_rel_posix};
-use crate::glob::{glob_matches, split_braces, split_top_level_commas};
+use crate::glob::{glob_matches, glob_matches_case_insensitive, split_braces, split_top_level_commas};
 use crate::matcher::ResolvedTarget;
 use crate::selector::ParsedTargetSpec;
 
@@ -80,45 +80,38 @@ pub(crate) fn expand_glob_target(
     };
 
     let gi = GitIgnoreSet::from_root(project_root);
-    let mut matches = Vec::new();
-    for path in candidates {
-        let rel = to_rel_posix(project_root, &path);
-        let match_str = if use_abs_match {
-            path.to_string_lossy().replace('\\', "/")
-        } else {
-            rel.clone()
-        };
-        if !glob_matches(&norm_pat, &match_str) {
-            continue;
+    let collect_matches = |matcher: fn(&str, &str) -> bool| -> Vec<ResolvedTarget> {
+        let mut out = Vec::new();
+        for path in &candidates {
+            let rel = to_rel_posix(project_root, path);
+            let match_str = if use_abs_match {
+                path.to_string_lossy().replace('\\', "/")
+            } else {
+                rel.clone()
+            };
+            if !matcher(&norm_pat, &match_str)
+                || !is_path_contained(path, project_root, allowed_roots)
+                || std::fs::read_link(path).is_ok()
+                || gi.is_ignored(path, false)
+                || !std::fs::metadata(path).is_ok_and(|m| m.is_file())
+            {
+                continue;
+            }
+            let is_binary = matches!(
+                probe_file(path),
+                BinaryProbeResult::BinaryExtension | BinaryProbeResult::NulByteOrInvalidUtf8
+            );
+            out.push(ResolvedTarget {
+                spec: ParsedTargetSpec { file_path: rel.clone(), selectors: spec.selectors.clone() },
+                canonical: path.clone(), rel_path: rel, is_dir: false, is_binary,
+                fuzzy_note: None, is_expanded: false,
+            });
         }
-        if !is_path_contained(&path, project_root, allowed_roots) {
-            continue;
-        }
-        if std::fs::read_link(&path).is_ok() {
-            continue;
-        }
-        if gi.is_ignored(&path, false) {
-            continue;
-        }
-        if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
-            continue;
-        }
-        let is_binary = matches!(
-            probe_file(&path),
-            BinaryProbeResult::BinaryExtension | BinaryProbeResult::NulByteOrInvalidUtf8
-        );
-        matches.push(ResolvedTarget {
-            spec: ParsedTargetSpec {
-                file_path: rel.clone(),
-                selectors: spec.selectors.clone(),
-            },
-            canonical: path,
-            rel_path: rel,
-            is_dir: false,
-            is_binary,
-            fuzzy_note: None,
-            is_expanded: false,
-        });
+        out
+    };
+    let mut matches = collect_matches(glob_matches);
+    if matches.is_empty() {
+        matches = collect_matches(glob_matches_case_insensitive);
     }
 
     matches.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));

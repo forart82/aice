@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use aice_governance::OutputSurface;
 use aice_lang_registry::{FirewallDiagnostic, LanguageId};
 
 const MAX_CONTEXT_LINES: usize = 25;
@@ -177,10 +178,23 @@ pub fn format_range_rejected(
 }
 
 pub fn format_delete_target_required(display_path: &Path) -> String {
+    format_delete_target_required_for_surface(display_path, OutputSurface::Cli)
+}
+
+pub fn format_delete_target_required_for_surface(
+    display_path: &Path,
+    surface: OutputSurface,
+) -> String {
     let p = display_path.display();
-    format!(
-        "Cannot delete without a target symbol or line range on '{p}'. Use --delete <symbol|Lstart-Lend> or === {p}:<symbol>:delete === to remove symbols/lines, or pass === {p}:delete --force === (or :overwrite --force with empty content) to truncate the file."
-    )
+    if surface == OutputSurface::Mcp {
+        format!(
+            "Cannot delete without a target symbol or line range on '{p}'. Use === {p}:<symbol>:delete === (or === {p}:L1-L10:delete ===) to remove symbols/lines; to remove a whole file from disk, delete it via shell `rm` (aice_splice edits file contents only)."
+        )
+    } else {
+        format!(
+            "Cannot delete without a target symbol or line range on '{p}'. Use --delete <symbol|Lstart-Lend> or === {p}:<symbol>:delete === to remove symbols/lines; to remove a whole file from disk, use shell `rm` (or pass === {p}:delete --force === to empty the file)."
+        )
+    }
 }
 
 pub fn format_empty_wipe_rejected(display_path: &Path) -> String {

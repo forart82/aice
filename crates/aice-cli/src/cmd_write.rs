@@ -22,7 +22,7 @@ use crate::cmd_write_quotes::{
 use crate::cmd_write_targets::{
     consume_stdin_flag, empty_write_op, has_pending_manifest_target, is_batch_write_op,
     populate_stdin_payload, read_stdin_payload, resolve_manifest_files, should_consume_delete_arg,
-    stage_flag_payload,
+    stage_flag_payload, stage_from_flag,
 };
 
 pub(crate) fn parse_write_args(args: &[String], cwd: &Path) -> Result<WriteOp, CliParseError> {
@@ -86,7 +86,8 @@ where
                     )));
                 }
                 "--from" => {
-                    op.from_file = Some(PathBuf::from(take_opt_val(args, &mut i, "--from")?));
+                    let v = take_opt_val(args, &mut i, "--from")?;
+                    stage_from_flag(v, &mut op, &mut stdin_consumed)?;
                 }
                 "--insert-after" => {
                     op.insert_after = Some(take_opt_val(args, &mut i, "--insert-after")?);
@@ -125,7 +126,8 @@ where
                     )));
                 }
                 _ if arg.starts_with("--from=") => {
-                    op.from_file = Some(PathBuf::from(take_opt_val(args, &mut i, "--from")?));
+                    let v = take_opt_val(args, &mut i, "--from")?;
+                    stage_from_flag(v, &mut op, &mut stdin_consumed)?;
                 }
                 _ if arg.starts_with("--delete=") => {
                     op.delete = Some(take_opt_val(args, &mut i, "--delete")?);

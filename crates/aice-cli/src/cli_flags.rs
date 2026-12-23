@@ -49,6 +49,7 @@ pub(crate) fn flag_takes_value(kind: CmdKind, arg: &str) -> bool {
                 | "--symbol"
                 | "--lines"
                 | "--range"
+                | "--glob"
         ),
         CmdKind::Search => matches!(
             arg,
