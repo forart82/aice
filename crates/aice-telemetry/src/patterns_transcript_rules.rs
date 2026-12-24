@@ -11,14 +11,19 @@ pub(crate) fn is_cmd_failure_record(rec: &TranscriptRecordLite) -> bool {
     is_error_record(rec) || rec.exit_code.is_some_and(|c| c != 0)
 }
 
+fn is_timeout_diag_line(line: &str) -> bool {
+    let t = line.trim();
+    let skip = t.is_empty() || t.starts_with("err ") || t.starts_with("match #") || t.starts_with("hint:")
+        || t.split_once('│').is_some_and(|(p, _)| !p.is_empty() && p.trim_start_matches('p').bytes().all(|b| b.is_ascii_digit()));
+    !skip && (t.contains("timed out") || t.contains("timeout exceeded") || t.contains("timeout after")
+        || t.contains("timeout waiting") || t.contains("timeout expired")
+        || t.contains("command timeout") || t.contains("execution timeout")
+        || t.contains("deadline exceeded") || t.contains("killed after") || t.contains("etimedout")
+        || t.contains("exited with code 124") || t.contains("exit code 124") || t.contains("exit code: 124"))
+}
+
 pub(crate) fn is_timeout_error_text(lower_out: &str, lower_err: &str) -> bool {
-    let check = |s: &str| {
-        s.contains("timed out")
-            || s.contains("timeout")
-            || s.contains("deadline exceeded")
-            || s.contains("killed after")
-    };
-    check(lower_out) || check(lower_err)
+    lower_err.lines().any(is_timeout_diag_line) || lower_out.lines().any(is_timeout_diag_line)
 }
 
 pub(crate) fn is_hook_denial_text(lower: &str) -> bool {

@@ -363,12 +363,54 @@ fn step34_b3_disk_mutation_and_auto_outline_retract_and_unchanged_negative_gates
 }
 
 #[test]
-fn step34_schema_v5_invalidates_stale_v4_index_and_persists_v5() {
-    let dir = tmp_dir("schema_v5");
-    let idx_dir = tmp_dir("schema_v5_idx");
+fn step34_b4_timeout_detector_ignores_source_snippets_and_negative_gates() {
+    // FP guard: fast failing `aice splice` with `timeoutMillis`/`timeout_ms`/`readTimeout`
+    // and even `"timed out"` inside numbered `│` source context preview lines MUST emit 0 cli_command_timeout_bg!
+    let splice_err_out = concat!(
+        "Command exited with code 2.\n\nCommand output:\n",
+        "❌ Error splicing <batch-splice>:\n",
+        "ERR app/src/androidTest/E2eTest.kt:124:1 - Ambiguous hunk matched 2 locations\n",
+        "Match #1 [L124-L124]:\n",
+        "124│         composeRule.onNodeWithTag(\"save\").performClick()\n",
+        "125│         composeRule.waitUntil(timeoutMillis = 10_000L) { /* readTimeout / timeout_ms / timed out */ }\n",
+        "Hint: add 1-2 surrounding lines around timeoutMillis\n"
+    );
+    let tr_fp = format!(
+        "{{\"step_index\":0,\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-24T09:10:00Z\",\"content\":\"Active Workspaces:\\n- /home/u/app\"}}\n\
+         {{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-24T09:10:01Z\",\"tool_calls\":[{{\"name\":\"run_command\",\"args\":{{\"CommandLine\":\"\\\"aice splice << 'EOF'\\n=== E2eTest.kt ===\\n<<<\\na\\n===\\nb\\n>>>\\nEOF\\\"\"}}}}]}}\n\
+         {{\"step_index\":2,\"type\":\"GENERIC\",\"status\":\"DONE\",\"exit_code\":2,\"created_at\":\"2026-12-24T09:10:01Z\",\"content\":\"{}\"}}\n",
+        json_escape(splice_err_out)
+    );
+    let (probs_fp, _) = run_single_detailed("b4_splice_fp", "fp.jsonl", &tr_fp);
+    assert!(
+        probs_fp.iter().all(|(c, _, _)| c != "cli_command_timeout_bg"),
+        "B4: splice error preview with timeoutMillis/timed out in │ context must NOT fire cli_command_timeout_bg; got {probs_fp:?}"
+    );
+
+    // Adversarial Negative Gates: real timed-out / exit-124 / running-in-background standalone aice commands MUST STILL DETECT!
+    let tr_neg = concat!(
+        r#"{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-24T09:11:00Z","content":"Active Workspaces:\n- /home/u/app"}"#, "\n",
+        r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-24T09:11:01Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"aice read src/huge.rs\""}}]}"#, "\n",
+        r#"{"step_index":2,"type":"GENERIC","status":"ERROR","exit_code":124,"created_at":"2026-12-24T09:11:31Z","content":"Command exited with code 124.\nCommand timed out after 30s"}"#, "\n",
+        r#"{"step_index":3,"type":"PLANNER_RESPONSE","created_at":"2026-12-24T09:11:40Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"aice search foo src/\""}}]}"#, "\n",
+        r#"{"step_index":4,"type":"GENERIC","status":"DONE","exit_code":124,"created_at":"2026-12-24T09:12:10Z","content":"Command exited with code 124."}"#, "\n",
+        r#"{"step_index":5,"type":"PLANNER_RESPONSE","created_at":"2026-12-24T09:12:20Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"aice read src/other.rs\""}}]}"#, "\n",
+        r#"{"step_index":6,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-24T09:12:25Z","content":"Tool is running in the background\nTask Description: aice read src/other.rs"}"#, "\n"
+    );
+    let (probs_neg, _) = run_single_detailed("b4_timeout_neg", "neg.jsonl", tr_neg);
+    assert!(
+        probs_neg.iter().any(|(c, _, n)| c == "cli_command_timeout_bg" && *n == 3),
+        "B4 negative gate: real timed out + exit 124 + running in the background must detect 3 cli_command_timeout_bg; got {probs_neg:?}"
+    );
+}
+
+#[test]
+fn step34_schema_v6_invalidates_stale_v5_index_and_persists_v6() {
+    let dir = tmp_dir("schema_v6");
+    let idx_dir = tmp_dir("schema_v6_idx");
     let tr_src = dir.join("tr_src");
     fs::create_dir_all(&tr_src).unwrap();
-    let sess_path = tr_src.join("clean_v5.jsonl");
+    let sess_path = tr_src.join("clean_v6.jsonl");
     fs::write(
         &sess_path,
         "{\"step_index\":0,\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-24T07:40:00Z\",\"content\":\"Active Workspaces:\\n- /home/u/repo\"}\n{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-24T07:40:01Z\",\"tool_calls\":[{\"name\":\"call_mcp_tool\",\"args\":{\"ServerName\":\"aice\",\"ToolName\":\"aice_read\",\"Arguments\":\"{\\\"path\\\":\\\"/home/u/repo/src/ok.rs\\\"}\"}}]}\n",
@@ -378,25 +420,25 @@ fn step34_schema_v5_invalidates_stale_v4_index_and_persists_v5() {
     let mtime_ns = meta.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let byte_len = meta.len();
     let idx_path = idx_dir.join("transcript_index.v1.jsonl");
-    let stale_v4 = format!(
-        "{{\"v\":4,\"p\":\"{}\",\"mt\":\"{mtime_ns}\",\"sz\":{byte_len},\"ts\":1798040000000,\"pr\":\"/home/u/repo\",\"ev\":[{{\"fp\":\"pat:duplicate_file_read\",\"ti\":\"Duplicate\",\"c\":\"duplicate_file_read\",\"k\":\"silent_pattern\",\"ts\":1798040000000,\"pr\":\"/home/u/repo\",\"pn\":\"repo\",\"f\":\"publish.yaml\",\"o\":\"aice_read\",\"s\":\"transcript\",\"a\":\"antigravity\",\"v\":null,\"wt\":0,\"et\":1,\"m\":\"stale v4 fp\",\"tr\":[]}}],\"cs\":[],\"an\":null,\"ants\":0}}\n",
+    let stale_v5 = format!(
+        "{{\"v\":5,\"p\":\"{}\",\"mt\":\"{mtime_ns}\",\"sz\":{byte_len},\"ts\":1798040000000,\"pr\":\"/home/u/repo\",\"ev\":[{{\"fp\":\"pat:cli_command_timeout_bg\",\"ti\":\"Timeout\",\"c\":\"cli_command_timeout_bg\",\"k\":\"silent_pattern\",\"ts\":1798040000000,\"pr\":\"/home/u/repo\",\"pn\":\"repo\",\"f\":\"e24e348c\",\"o\":\"cli_timeout\",\"s\":\"transcript\",\"a\":\"antigravity\",\"v\":null,\"wt\":0,\"et\":1,\"m\":\"stale v5 fp\",\"tr\":[]}}],\"cs\":[],\"an\":null,\"ants\":0}}\n",
         sess_path.display()
     );
-    fs::write(&idx_path, stale_v4).unwrap();
+    fs::write(&idx_path, stale_v5).unwrap();
 
     let sources = vec![(TranscriptSource::AntigravityCli, tr_src.clone())];
-    let mut cache_v5 = CentralTelemetryCache::default();
+    let mut cache_v6 = CentralTelemetryCache::default();
     let (idx_n, tot_n, pend_n) =
-        backfill_transcripts_from_sources(&mut cache_v5, &idx_path, &sources, 10).expect("backfill v5");
+        backfill_transcripts_from_sources(&mut cache_v6, &idx_path, &sources, 10).expect("backfill v6");
     assert_eq!((idx_n, tot_n, pend_n), (1, 1, 0));
     let rebuilt = fs::read_to_string(&idx_path).unwrap();
-    assert!(rebuilt.contains("\"v\":5"), "rebuilt index must emit v:5 schema; got {rebuilt}");
-    assert!(!rebuilt.contains("\"v\":4"), "stale v:4 line must be gone; got {rebuilt}");
-    assert!(!rebuilt.contains("stale v4 fp"), "stale v:4 FP event must not survive re-index; got {rebuilt}");
+    assert!(rebuilt.contains("\"v\":6"), "rebuilt index must emit v:6 schema; got {rebuilt}");
+    assert!(!rebuilt.contains("\"v\":5"), "stale v:5 line must be gone; got {rebuilt}");
+    assert!(!rebuilt.contains("stale v5 fp"), "stale v:5 FP event must not survive re-index; got {rebuilt}");
 
     let mut warm = CentralTelemetryCache::default();
     let (w_idx, w_tot, w_pend) =
-        backfill_transcripts_from_sources(&mut warm, &idx_path, &sources, 0).expect("warm v5");
+        backfill_transcripts_from_sources(&mut warm, &idx_path, &sources, 0).expect("warm v6");
     assert_eq!((w_idx, w_tot, w_pend), (1, 1, 0));
 
     let _ = fs::remove_dir_all(&dir);
@@ -487,6 +529,15 @@ fn step34_real_host_901d6202_and_step33_forensic_transcripts_readonly() {
         assert!(
             probs.iter().any(|(c, _, _)| c == "post_splice_reread_or_resplice"),
             "491da42f negative gate: genuine back-to-back re-splice MUST STILL FIRE; got {probs:?}"
+        );
+    }
+    // 3. Real host e24e348c (trail-and-warranty-killer, steps 129 & 130 `timeoutMillis` in Ambiguous hunk):
+    //    MUST emit 0 pat:cli_command_timeout_bg false positives!
+    if let Some((probs, occs)) = replay_host("e24e348c-0d98-4c21-989d-0f1ec6fd9063") {
+        assert!(
+            probs.iter().all(|(c, _, _)| c != "cli_command_timeout_bg"),
+            "e24e348c must emit 0 cli_command_timeout_bg FPs (timeoutMillis in Ambiguous hunk preview); got {probs:?} occs={:?}",
+            occs.iter().filter(|(c, _, _, _, _)| c == "cli_command_timeout_bg").collect::<Vec<_>>()
         );
     }
 }

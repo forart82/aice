@@ -184,13 +184,13 @@ pub(crate) fn analyze_v2_transcript_patterns(
         }
 
         // D7: CLI command timeout or backgrounded: ONLY true RUNNING backgrounded OR non-zero timeout (never exited-0 source output)!
-        if !rec.output_text.is_empty() || !rec.error_text.is_empty() {
+        if !rec.output_text.is_empty() || !rec.error_text.is_empty() || rec.exit_code == Some(124) {
             let is_bg = !exited_ok && !is_src_out
-                && lower_out.contains("running as a background task")
+                && (lower_out.contains("running as a background task") || lower_out.contains("running in the background"))
                 && (rec.status.is_empty() || rec.status.eq_ignore_ascii_case("RUNNING"));
             let is_nonzero_timeout = is_cmd_failure_record(rec)
                 && !exited_ok && !is_src_out
-                && is_timeout_error_text(&lower_out, &lower_err);
+                && (rec.exit_code == Some(124) || is_timeout_error_text(&lower_out, &lower_err));
             let task_desc = extract_task_desc(&rec.output_text);
             let inv_standalone = matched.as_ref().is_some_and(|(_, inv)| inv.is_standalone_aice);
             let bg_is_aice = match &matched {

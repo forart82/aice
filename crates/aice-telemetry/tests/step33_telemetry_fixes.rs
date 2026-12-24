@@ -627,7 +627,7 @@ fn step33_fix10_cli_spill_8800_skip_aice_bin_token_and_schema_v4() {
         backfill_transcripts_from_sources(&mut cache_v4, &idx_path, &sources, 10).expect("backfill v4");
     assert_eq!((idx_n, tot_n, pend_n), (1, 1, 0));
     let rebuilt = fs::read_to_string(&idx_path).unwrap();
-    assert!(rebuilt.contains("\"v\":5"), "rebuilt index must emit v:5 schema; got {rebuilt}");
+    assert!(rebuilt.contains("\"v\":6"), "rebuilt index must emit v:6 schema; got {rebuilt}");
     assert!(!rebuilt.contains("\"v\":3"), "stale v:3 line must be gone; got {rebuilt}");
     assert!(!rebuilt.contains("stale v3"), "stale v:3 FP event must not survive re-index; got {rebuilt}");
 

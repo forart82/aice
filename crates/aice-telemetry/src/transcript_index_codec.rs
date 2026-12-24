@@ -9,7 +9,7 @@ use crate::patterns::RawProblemEvent;
 use crate::patterns_transcript::CachedTranscriptPatterns;
 use crate::problems_types::{ProblemKind, ProblemOccurrence, SessionAnomaly, TurnReplayStep};
 
-pub(crate) const TRANSCRIPT_INDEX_SCHEMA_VER: u64 = 5;
+pub(crate) const TRANSCRIPT_INDEX_SCHEMA_VER: u64 = 6;
 
 pub(crate) fn encode_index_line(
     path: &Path,
