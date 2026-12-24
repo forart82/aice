@@ -9,6 +9,7 @@ use crate::analyze_transcript_codex::{
 use crate::analyze_transcript_formats::{arg_str, collect_arg_paths};
 use crate::analyze_transcript_shell::extract_paths_from_shell_cmd;
 use crate::patterns_transcript_extract::TranscriptRecordLite;
+use crate::patterns_transcript_reads::extract_output_file_sections;
 use crate::patterns_transcript_res::clip_output_preserving_signals;
 use crate::patterns_transcript_util::{
     build_tool_call, extract_content_str, invocation_from_call, invocation_from_shell,
@@ -130,6 +131,7 @@ pub(crate) fn extract_codex_lite(
             let out_val = p.get("output");
             let txt = extract_content_str(out_val);
             rec.output_bytes = txt.len();
+            rec.file_sections = extract_output_file_sections(&txt);
             rec.output_text = clip_output_preserving_signals(&txt);
             rec.exit_code = extract_codex_exit_code(out_val);
             if let Some(err) = extract_codex_output_error(out_val) {

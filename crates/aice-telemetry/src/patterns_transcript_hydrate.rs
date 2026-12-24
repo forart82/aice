@@ -8,7 +8,7 @@ use aice_governance::{JsonValue, parse_json};
 use crate::analyze_transcript::normalize_path_str;
 use crate::analyze_transcript_scan::read_bounded_line;
 use crate::patterns_transcript_extract::{TranscriptRecordLite, extract_turn_record};
-use crate::patterns_transcript_res::SeenReadEntry;
+use crate::patterns_transcript_reads::SeenReadEntry;
 use crate::patterns_transcript_util::targets_match;
 
 const MAX_RETAINED_BUF_CAP: usize = 256 * 1024;
@@ -133,7 +133,8 @@ pub(crate) fn range_continues_cursor(
 ) -> bool {
     let Some(ns) = next_start else { return true };
     let Some((s, e)) = tgt_range else { return false };
-    s <= ns.saturating_add(10) && e >= ns && ns.saturating_sub(s) <= 25
+    let back_ov = ns.saturating_sub(s);
+    s <= ns.saturating_add(10) && e >= ns && back_ov <= 30 && (back_ov == 0 || back_ov < e.saturating_sub(ns) + 1)
 }
 
 fn range_contains_cursor(range: Option<(usize, usize)>, next_start: usize) -> bool {
@@ -159,26 +160,26 @@ pub(crate) fn clamp_seen_reads_for_cursors(
             }
             let pos = if let (Some(t), Some(ii)) = (inv_turn, inv_idx) {
                 list.iter()
-                    .rposition(|e| e.0 == t && e.1 == ii && !e.2 && range_contains_cursor(e.4, next_start))
+                    .rposition(|e| e.turn == t && e.inv_idx == ii && !e.is_outline && range_contains_cursor(e.eff_range, next_start))
                     .or_else(|| {
                         list.iter()
-                            .rposition(|e| e.0 == t && !e.2 && range_contains_cursor(e.4, next_start))
+                            .rposition(|e| e.turn == t && !e.is_outline && range_contains_cursor(e.eff_range, next_start))
                     })
             } else if let Some(t) = inv_turn {
                 list.iter()
-                    .rposition(|e| e.0 == t && !e.2 && range_contains_cursor(e.4, next_start))
+                    .rposition(|e| e.turn == t && !e.is_outline && range_contains_cursor(e.eff_range, next_start))
             } else {
                 list.iter()
-                    .rposition(|e| !e.2 && range_contains_cursor(e.4, next_start))
+                    .rposition(|e| !e.is_outline && range_contains_cursor(e.eff_range, next_start))
             };
             let Some(idx) = pos else { continue };
-            let (matched_turn, matched_inv) = (list[idx].0, list[idx].1);
-            let drop_matched = match list[idx].4 {
+            let (matched_turn, matched_inv) = (list[idx].turn, list[idx].inv_idx);
+            let drop_matched = match list[idx].eff_range {
                 Some((s, _)) => delivered_end < s,
                 None => delivered_end == 0,
             };
             if !drop_matched {
-                list[idx].4 = Some(match list[idx].4 {
+                list[idx].eff_range = Some(match list[idx].eff_range {
                     Some((s, e)) => (s, e.min(delivered_end)),
                     None => (1, delivered_end),
                 });
@@ -192,7 +193,7 @@ pub(crate) fn clamp_seen_reads_for_cursors(
                     let cur = i;
                     i += 1;
                     if cur == idx { return !drop_matched; }
-                    !(e.0 == matched_turn && e.1 == matched_inv && !e.2 && cur > idx)
+                    !(e.turn == matched_turn && e.inv_idx == matched_inv && !e.is_outline && cur > idx)
                 });
             } else if drop_matched {
                 list.remove(idx);

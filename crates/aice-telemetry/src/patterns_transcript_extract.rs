@@ -6,6 +6,7 @@ use crate::analyze_transcript_formats::{arg_str, collect_arg_paths};
 use crate::analyze_transcript_shell::extract_paths_from_shell_cmd;
 use crate::patterns_transcript_codex::extract_codex_lite;
 pub(crate) use crate::patterns_transcript_util::{PendingInvocation, TurnToolCall};
+use crate::patterns_transcript_reads::{FileOutputSection, extract_output_file_sections};
 use crate::patterns_transcript_res::clip_output_preserving_signals;
 use crate::patterns_transcript_util::{
     build_tool_call, extract_active_ws_into, extract_content_str, invocation_from_call, invocation_from_shell, parse_maybe_json_obj, push_shell_calls,
@@ -18,6 +19,7 @@ pub(crate) struct TranscriptRecordLite {
     pub timestamp_ms: u64,
     pub is_assistant_turn: bool,
     pub is_user_or_system_reset: bool,
+    pub is_compaction: bool,
     pub message_id: Option<String>,
     pub input_tokens: usize,
     pub cache_read_tokens: usize,
@@ -31,6 +33,7 @@ pub(crate) struct TranscriptRecordLite {
     pub completed_ms: Option<u64>,
     pub output_bytes: usize,
     pub output_text: String,
+    pub file_sections: Vec<FileOutputSection>,
     pub error_text: String,
     pub is_swarm_marker: bool,
     pub has_multimodal_media: bool,
@@ -150,14 +153,13 @@ fn extract_agy_lite(rtype: &str, obj: &BTreeMap<String, JsonValue>, rec: &mut Tr
             rec.has_multimodal_media = true;
         }
     } else if matches!(rtype, "CHECKPOINT" | "CONTEXT_COMPACTION") {
-        rec.is_user_or_system_reset = true;
+        rec.is_user_or_system_reset = true; rec.is_compaction = true;
     }
     if let Some(content) = obj.get("content").and_then(JsonValue::as_str) {
         if rtype == "GENERIC" {
-            if content.to_ascii_lowercase().contains("showing binary file of type") {
-                rec.has_multimodal_media = true;
-            }
+            if content.to_ascii_lowercase().contains("showing binary file of type") { rec.has_multimodal_media = true; }
             rec.output_bytes = content.len();
+            rec.file_sections = extract_output_file_sections(content);
             rec.output_text = clip_output_preserving_signals(content);
             let (cr, comp, dur) = parse_step_timestamps(content);
             rec.created_ms = cr;
@@ -274,6 +276,7 @@ fn extract_claude_lite(obj: &BTreeMap<String, JsonValue>, rec: &mut TranscriptRe
                         rec.has_multimodal_media = true;
                     }
                     let txt = extract_content_str(b.get("content"));
+                    rec.file_sections.extend(extract_output_file_sections(&txt));
                     if b.get("is_error").and_then(JsonValue::as_bool) == Some(true) && rec.error_text.is_empty() {
                         rec.status = "ERROR".to_string();
                         rec.error_text = txt.chars().take(4_096).collect();
