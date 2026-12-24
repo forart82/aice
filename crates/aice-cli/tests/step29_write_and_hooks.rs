@@ -651,7 +651,7 @@ fn s29_bug5_hook_never_literalizes_shell_variables_or_loops_while_preserving_gua
 
     // 2. Positive controls: static literal paths (and regex end-of-line `$`) STILL rewrite!
     for (cmd, expected) in [
-        ("cat src/a.rs", "AICE_HOOK_ROUTED=1 aice read --full src/a.rs"),
+        ("cat src/a.rs", "AICE_HOOK_ROUTED=1 aice read src/a.rs"),
         ("grep alpha_1 src/a.rs", "AICE_HOOK_ROUTED=1 aice search alpha_1 src/a.rs"),
         ("grep 'alpha_1$' src/a.rs", "AICE_HOOK_ROUTED=1 aice search 'alpha_1$' src/a.rs"),
         ("sed -n '1,120p' src/a.rs", "AICE_HOOK_ROUTED=1 aice read src/a.rs:L1-L120"),

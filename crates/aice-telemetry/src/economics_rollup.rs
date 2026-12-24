@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::economics::{
-    HonestDistributionStats, ProjectSystemicEconomics, compute_honest_distribution,
-    compute_single_project_economics,
+    HonestDistributionStats, ProjectSystemicEconomics, compute_single_project_economics,
 };
+use crate::economics_dist::compute_honest_distribution_refs;
 use crate::economics_reconcile::{
     CommandHonestBucket, HEALTHY_SPLICE_ERR_PCT_MAX, PARALLEL_SLICE_GAP_MS, calc_pct,
     empty_cmd_bucket, finalize_cmd_bucket, mcp_schema_budget_cl100k,
@@ -99,31 +99,33 @@ pub(crate) fn compute_partitioned_economics(
     errors: &[TelemetryErrorEvent],
 ) -> ProjectSystemicEconomics {
     let mut memo: HashMap<String, String> = HashMap::new();
-    let mut by_proj: BTreeMap<String, (Vec<TelemetryEvent>, Vec<TelemetryErrorEvent>)> = BTreeMap::new();
+    let mut by_proj: BTreeMap<String, (Vec<&TelemetryEvent>, Vec<&TelemetryErrorEvent>)> = BTreeMap::new();
     for ev in events {
         let key = if ev.project_root.is_empty() { "<unknown>".to_string() } else { canonical_repo_root(&ev.project_root, None, &mut memo) };
-        by_proj.entry(key).or_default().0.push(ev.clone());
+        by_proj.entry(key).or_default().0.push(ev);
     }
     for err in errors {
         let key = if err.project_root.is_empty() { "<unknown>".to_string() } else { canonical_repo_root(&err.project_root, None, &mut memo) };
-        by_proj.entry(key).or_default().1.push(err.clone());
+        by_proj.entry(key).or_default().1.push(err);
     }
+    let all_ev_refs: Vec<&TelemetryEvent> = events.iter().collect();
     if by_proj.len() <= 1 {
-        return compute_single_project_economics(events, errors);
+        let all_err_refs: Vec<&TelemetryErrorEvent> = errors.iter().collect();
+        return compute_single_project_economics(&all_ev_refs, &all_err_refs);
     }
     let parts: Vec<ProjectSystemicEconomics> = by_proj
         .values()
         .map(|(pevs, perrs)| compute_single_project_economics(pevs, perrs))
         .collect();
     let refs: Vec<&ProjectSystemicEconomics> = parts.iter().collect();
-    rollup_project_economics(&refs, events)
+    rollup_project_economics(&refs, &all_ev_refs)
 }
 
 /// Rolls up per-project `ProjectSystemicEconomics` into an exact additive global total so
 /// `SUM(projects.*) == GLOBAL.*` holds to the exact token (`0` diff).
 pub(crate) fn rollup_project_economics(
     parts: &[&ProjectSystemicEconomics],
-    all_events: &[TelemetryEvent],
+    all_events: &[&TelemetryEvent],
 ) -> ProjectSystemicEconomics {
     let mut buckets: BTreeMap<CanonicalTelemetryCommand, CommandHonestBucket> =
         CanonicalTelemetryCommand::ALL
@@ -204,7 +206,7 @@ pub(crate) fn rollup_project_economics(
     let splice_err_pct = splice_b.map(|b| b.err_pct).unwrap_or(0.0);
     let healthy_splice =
         splice_b.map(|b| b.calls).unwrap_or(0) == 0 || splice_err_pct <= HEALTHY_SPLICE_ERR_PCT_MAX;
-    let honest_distribution = compute_honest_distribution(all_events);
+    let honest_distribution = compute_honest_distribution_refs(all_events);
     let end_to_end_verdict = compute_unified_verdict(
         all_events.is_empty(),
         failed_turns,

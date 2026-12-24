@@ -566,7 +566,7 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
         ws_enabled.display()
     );
     let active_shell_res = run_native_hook(&["--hook=active"], &ws_enabled, &home, &active_shell);
-    assert_claude_routed(&active_shell_res, "aice read --full src/app.ts && AICE_HOOK_ROUTED=1 aice search a src/app.ts", "active shell must auto-route");
+    assert_claude_routed(&active_shell_res, "aice read src/app.ts && AICE_HOOK_ROUTED=1 aice search a src/app.ts", "active shell must auto-route");
 
     // 4. MCP & both mode workspaces emit exact mode-specific hints (and MCP mode denies shell bypasses)
     fs::write(ws_enabled.join("aice.config.json"), "{\"enabled\": true, \"mode\": \"mcp\"}\n").unwrap();
@@ -696,7 +696,7 @@ fn pre_tool_use_python_hook_runtime_nudge_strict_and_hostile_cases() {
     // agy active mode auto-routes `run_command` `cat src/app.ts` (no `cwd` key in payload -> uses process cwd!), while `--hook=off` allows
     let agy_shell = "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"cat src/app.ts\"}}}";
     let agy_sh_res = run_native_hook(&["--hook=active"], &ws_enabled, &home, agy_shell);
-    assert_agy_routed(&agy_sh_res, "aice read --full src/app.ts", "agy active run_command cat");
+    assert_agy_routed(&agy_sh_res, "aice read src/app.ts", "agy active run_command cat");
     let agy_sh_off = run_native_hook(&["--hook=off"], &ws_enabled, &home, agy_shell);
     assert_agy_allow(&agy_sh_off, "agy off run_command");
 
@@ -798,7 +798,7 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
     );
     assert_agy_routed(
         &run_native_hook(&["--hook=active"], &ws_disabled, &home, &agy_cwd_en),
-        "aice read --full src/app.ts",
+        "aice read src/app.ts",
         "agy run_command explicit Cwd=enabled from disabled process cwd",
     );
     assert_agy_allow(
@@ -833,7 +833,7 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
     );
     assert_claude_routed(
         &run_native_hook(&["--hook=active"], &ws_disabled, &home, &claude_bash_en),
-        "aice read --full src/app.ts",
+        "aice read src/app.ts",
         "Claude Bash explicit cwd=enabled",
     );
     let claude_bash_dis = format!(
@@ -852,7 +852,7 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
         );
         assert_claude_routed(
             &run_native_hook(&["--hook=active"], &root, &home, &p_rel_en),
-            "aice read --full src/app.ts",
+            "aice read src/app.ts",
             &format!("Claude Bash relative {key}=ws_enabled"),
         );
         let p_rel_dis = format!(
@@ -892,7 +892,7 @@ fn pre_tool_use_hook_handles_shell_cwd_and_aicerc_precedence() {
     );
     assert_agy_routed(
         &run_native_hook(&["--hook=active"], &ws_disabled, &home, &rc_agy_shell),
-        "aice read --full src/app.ts",
+        "aice read src/app.ts",
         ".aicerc-only CLI active run_command with Cwd",
     );
     let rc_self_read = format!(

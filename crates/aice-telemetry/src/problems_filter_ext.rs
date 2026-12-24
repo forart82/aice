@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use crate::error_norm::compare_semver;
@@ -12,20 +12,12 @@ pub struct ProblemQueryExtra {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatsFilter {
-    pub hide_ephemeral: bool,
-    pub version: Option<String>,
-    pub window_ms: Option<u64>,
-    pub since_ms: Option<u64>,
+    pub hide_ephemeral: bool, pub version: Option<String>, pub window_ms: Option<u64>, pub since_ms: Option<u64>,
 }
 
 impl Default for StatsFilter {
     fn default() -> Self {
-        Self {
-            hide_ephemeral: true,
-            version: None,
-            window_ms: None,
-            since_ms: None,
-        }
+        Self { hide_ephemeral: true, version: None, window_ms: None, since_ms: None }
     }
 }
 
@@ -223,6 +215,11 @@ pub(crate) fn sort_problem_summaries(
     });
 }
 
+#[derive(Default)]
+pub(crate) struct OccFilterMemo<'a> {
+    pub(crate) canon: HashMap<&'a str, String>, pub(crate) ephem: HashMap<&'a str, bool>, pub(crate) proj_hit: HashMap<&'a str, bool>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn matches_occ_filter<'a>(
     o: &'a crate::problems_types::ProblemOccurrence,
@@ -232,16 +229,19 @@ pub(crate) fn matches_occ_filter<'a>(
     explicit_matcher: Option<&crate::project_filter::ExplicitPathMatcher>,
     disambig: Option<&str>,
     now_ms: u64,
-    canon_memo: &mut std::collections::HashMap<&'a str, String>,
+    memo: &mut OccFilterMemo<'a>,
 ) -> bool {
-    if f.hide_ephemeral && !o.project_root.is_empty() && crate::env::is_ephemeral_path(Path::new(&o.project_root)) {
-        return false;
+    if f.hide_ephemeral && !o.project_root.is_empty() {
+        let is_eph = *memo.ephem.entry(o.project_root.as_str())
+            .or_insert_with(|| crate::env::is_ephemeral_path(Path::new(&o.project_root)));
+        if is_eph { return false; }
     }
     if let Some(pf) = proj_filter {
         let hit = if let Some(em) = explicit_matcher {
-            em.matches(&o.project_root, canon_memo)
+            *memo.proj_hit.entry(o.project_root.as_str()).or_insert_with(|| em.matches(&o.project_root, &mut memo.canon))
         } else if let Some(d_canon) = disambig {
-            crate::project_filter::canonical_root_matches(&o.project_root, d_canon, canon_memo)
+            *memo.proj_hit.entry(o.project_root.as_str())
+                .or_insert_with(|| crate::project_filter::canonical_root_matches(&o.project_root, d_canon, &mut memo.canon))
         } else {
             crate::project_filter::matches_bare_name(&o.project_root, &o.project_name, pf)
         };

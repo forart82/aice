@@ -161,7 +161,8 @@ class TestTier2F01GovernanceBoundaries(unittest.TestCase):
             ]
             for label, res in calls:
                 _assert_no_panic(res, label)
-                assert_exit_code(res, 1, f"disabled {label}")
+                expected_rc = 2 if label.startswith("splice") else 1
+                assert_exit_code(res, expected_rc, f"disabled {label}")
                 diag = _assert_has_diagnostic(res, f"disabled {label}").lower()
                 self.assertTrue(
                     "aice.config.json" in diag or "enabled" in diag or "disabled" in diag,
@@ -243,7 +244,7 @@ class TestTier2F01GovernanceBoundaries(unittest.TestCase):
                     code="export const PWNED = 1;\n",
                 )
                 _assert_no_panic(r_splice, f"splice {rel}")
-                assert_exit_code(r_splice, 1, f"blocked traversal splice {rel}")
+                assert_exit_code(r_splice, 2, f"blocked traversal splice {rel}")
 
             assert_disk_unchanged(sb, ws_before, root=sb.ws)
             assert_disk_unchanged(sb, out_before, root=sb.outside)
@@ -280,7 +281,7 @@ class TestTier2F01GovernanceBoundaries(unittest.TestCase):
                 code="export const OVERWRITTEN = true;\n",
             )
             _assert_no_panic(r_splice, "symlink escape splice")
-            assert_exit_code(r_splice, 1, "symlink escape splice")
+            assert_exit_code(r_splice, 2, "symlink escape splice")
 
             assert_disk_unchanged(sb, ws_before, root=sb.ws)
             assert_disk_unchanged(sb, out_before, root=sb.outside)
@@ -366,7 +367,7 @@ class TestTier2F02PipelineAndBinaryBoundaries(unittest.TestCase):
                 sb, "src/disguised.txt", overwrite=True, code="plain replacement\n"
             )
             _assert_no_panic(r_splice, "splice nul-in-txt")
-            assert_exit_code(r_splice, 1, "splice nul-in-txt")
+            assert_exit_code(r_splice, 2, "splice nul-in-txt")
             assert_disk_unchanged(sb, before)
 
     @e2e_case(
@@ -393,7 +394,7 @@ class TestTier2F02PipelineAndBinaryBoundaries(unittest.TestCase):
                 sb, "src/bad_utf8.txt", overwrite=True, code="valid utf8\n"
             )
             _assert_no_panic(r_splice, "splice invalid utf8")
-            assert_exit_code(r_splice, 1, "splice invalid utf8")
+            assert_exit_code(r_splice, 2, "splice invalid utf8")
             assert_disk_unchanged(sb, before)
 
     @e2e_case(
@@ -1989,7 +1990,7 @@ class TestTier2F12BatchWriteRollbackBoundaries(unittest.TestCase):
             )
             res = adapter.splice_heredoc(sb, stream)
             _assert_no_panic(res, "binary target rollback")
-            assert_exit_code(res, 1, "binary target rollback")
+            assert_exit_code(res, 2, "binary target rollback")
             assert_disk_unchanged(sb, before)
 
     @e2e_case(
@@ -2018,7 +2019,7 @@ class TestTier2F12BatchWriteRollbackBoundaries(unittest.TestCase):
             )
             res = adapter.splice_heredoc(sb, stream)
             _assert_no_panic(res, "escape rollback")
-            assert_exit_code(res, 1, "escape rollback")
+            assert_exit_code(res, 2, "escape rollback")
             assert_disk_unchanged(sb, ws_before, root=sb.ws)
             assert_disk_unchanged(sb, out_before, root=sb.outside)
 
@@ -2036,21 +2037,21 @@ class TestTier2F12BatchWriteRollbackBoundaries(unittest.TestCase):
             sb.seed_fixture("graph/math.ts", "src/math.ts")
             before = sb.snapshot_tree()
 
-            for label, stream in (
-                ("empty stdin", ""),
-                ("trailing colon header", "=== src/math.ts: ===\nexport const x = 1;\n"),
-                ("unclosed header", "=== src/math.ts\nexport const x = 1;\n"),
-                ("empty header", "=== ===\nexport const x = 1;\n"),
+            for label, stream, expected_rc in (
+                ("empty stdin", "", 1),
+                ("trailing colon header", "=== src/math.ts: ===\nexport const x = 1;\n", 2),
+                ("unclosed header", "=== src/math.ts\nexport const x = 1;\n", 2),
+                ("empty header", "=== ===\nexport const x = 1;\n", 2),
             ):
                 res = adapter.splice_heredoc(sb, stream)
                 _assert_no_panic(res, label)
-                assert_exit_code(res, 1, label)
+                assert_exit_code(res, expected_rc, label)
                 _assert_has_diagnostic(res, label)
                 assert_disk_unchanged(sb, before, context=label)
 
             r_json = adapter.splice_batch_json(sb, "{invalid json[", via_stdin=True)
             _assert_no_panic(r_json, "invalid batch json")
-            assert_exit_code(r_json, 1, "invalid batch json")
+            assert_exit_code(r_json, 2, "invalid batch json")
             _assert_has_diagnostic(r_json, "invalid batch json")
             assert_disk_unchanged(sb, before, context="invalid batch json")
 

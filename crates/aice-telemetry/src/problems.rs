@@ -20,9 +20,7 @@ use crate::problems_cache::{
 };
 use crate::problems_dedup::merge_and_dedup_cross_source;
 use crate::problems_filter_ext::{BulkSolveResult, sort_versions_desc};
-pub use crate::problems_projects::{
-    get_project_detail, get_project_detail_filtered, list_projects, list_projects_filtered,
-};
+pub use crate::problems_projects::{get_project_detail, get_project_detail_filtered, list_projects, list_projects_filtered};
 use crate::problems_query::build_grouped_problems;
 pub use crate::problems_query::{
     get_problem_detail, get_problem_detail_filtered, get_problem_detail_paged,
@@ -38,7 +36,7 @@ use crate::problems_types::{
     SystemHealthWarnings,
 };
 use crate::project_filter::normalize_root;
-use crate::project_rollup::canonical_repo_root;
+use crate::project_rollup::{ProjectEventIndex, build_project_event_index, canonical_repo_root};
 use crate::record::TelemetryEvent;
 use crate::routing::RoutingEvent;
 use crate::system_health::evaluate_system_health_with_events;
@@ -63,6 +61,7 @@ pub struct CentralTelemetrySnapshot {
     pub(crate) routing_versions: Arc<Vec<Option<String>>>,
     pub(crate) gain_report_all_cell: Arc<OnceLock<Arc<FullGainReport>>>,
     pub(crate) gain_report_clean: Arc<FullGainReport>,
+    pub(crate) project_events_cell: Arc<OnceLock<Arc<ProjectEventIndex>>>,
     pub(crate) version_timeline: VersionTimeline,
     pub(crate) log_index: Arc<Vec<LogIndexEntry>>,
     pub(crate) error_meta: Arc<Vec<ErrorLogMeta>>,
@@ -73,14 +72,15 @@ pub struct CentralTelemetrySnapshot {
 impl CentralTelemetrySnapshot {
     pub fn gains_arc_ptr(&self) -> usize { Arc::as_ptr(&self.gains_events) as usize }
 
+    pub(crate) fn project_event_index(&self) -> Arc<ProjectEventIndex> {
+        Arc::clone(self.project_events_cell.get_or_init(|| Arc::new(build_project_event_index(&self.gains_events, &self.routing_events))))
+    }
+
     pub(crate) fn gain_report_all(&self) -> Arc<FullGainReport> {
-        Arc::clone(self.gain_report_all_cell.get_or_init(|| {
-            Arc::new(build_gain_report_from_slices(
-                self.gains_path.clone(),
-                &GainQuery { project: None, unique: false, telemetry_path: Some(self.gains_path.clone()), drop_ephemeral: false },
-                &self.gains_events, &self.errors_events, &self.routing_events,
-            ))
-        }))
+        Arc::clone(self.gain_report_all_cell.get_or_init(|| Arc::new(build_gain_report_from_slices(
+            self.gains_path.clone(), &GainQuery { project: None, unique: false, telemetry_path: Some(self.gains_path.clone()), drop_ephemeral: false },
+            &self.gains_events, &self.errors_events, &self.routing_events,
+        ))))
     }
 }
 
@@ -173,18 +173,18 @@ pub(crate) fn load_central_problems_snapshot_core(
     version_timeline.apply_to_anomalies(&mut anomalies_vec);
 
     let rkey = (key.gains.clone(), key.errors.clone(), key.routing.clone());
-    let (gain_report_all_cell, gain_report_clean) = match cache.gain_reports {
-        Some((ref old_rk, ref all_cell, ref clean_r)) if *old_rk == rkey => (Arc::clone(all_cell), Arc::clone(clean_r)),
+    let (gain_report_all_cell, gain_report_clean, project_events_cell) = match cache.gain_reports {
+        Some((ref old_rk, ref all_cell, ref clean_r, ref pe_cell)) if *old_rk == rkey => (Arc::clone(all_cell), Arc::clone(clean_r), Arc::clone(pe_cell)),
         _ => {
             cache.gain_reports = None;
             let all_cell = Arc::new(OnceLock::new());
             let clean_r = Arc::new(build_gain_report_from_slices(
-                gains_path.clone(),
-                &GainQuery { project: None, unique: false, telemetry_path: Some(gains_path.clone()), drop_ephemeral: true },
+                gains_path.clone(), &GainQuery { project: None, unique: false, telemetry_path: Some(gains_path.clone()), drop_ephemeral: true },
                 &gains_events, &errors_events, &routing_events,
             ));
-            cache.gain_reports = Some((rkey, Arc::clone(&all_cell), Arc::clone(&clean_r)));
-            (all_cell, clean_r)
+            let pe_cell = Arc::new(OnceLock::new());
+            cache.gain_reports = Some((rkey, Arc::clone(&all_cell), Arc::clone(&clean_r), Arc::clone(&pe_cell)));
+            (all_cell, clean_r, pe_cell)
         }
     };
 
@@ -247,7 +247,7 @@ pub(crate) fn load_central_problems_snapshot_core(
         telemetry_dir, state_path, state_corrupt, now_ms: current_epoch_ms(),
         history_coverage, system_health, grouped, state, gains_path,
         gains_events, errors_events, routing_events, routing_versions,
-        gain_report_all_cell, gain_report_clean, version_timeline,
+        gain_report_all_cell, gain_report_clean, project_events_cell, version_timeline,
         log_index: Arc::new(built_logs.entries), error_meta: Arc::new(built_logs.error_meta),
         ephemeral_excluded: built_logs.ephemeral_excluded, anomalies: Arc::new(anomalies_vec),
     };

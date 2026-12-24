@@ -13,21 +13,21 @@ use crate::gain_types::{
 };
 use crate::project_rollup::canonical_repo_root;
 use crate::record::TelemetryEvent;
-use crate::routing::{RoutingEvent, compute_routing_stats};
+use crate::routing::{RoutingEvent, compute_routing_stats_refs};
 
 pub(crate) fn summarize_project(
     root: &str,
     name: &str,
-    events: &[TelemetryEvent],
-    errors: &[TelemetryErrorEvent],
-    routing_events: &[RoutingEvent],
+    events: &[&TelemetryEvent],
+    errors: &[&TelemetryErrorEvent],
+    routing_events: &[&RoutingEvent],
 ) -> ProjectGainSummary {
     let mut tracker = RepeatReadTracker::default();
     let (mut rc, mut wc, mut oc, mut rrc) = (0, 0, 0, 0);
     let (mut nc, mut ac, mut sc, mut n1, mut a1, mut s1, mut n2, mut a2, mut s2) =
         (0, 0, 0, 0, 0, 0, 0, 0, 0);
-    for ev in events {
-        if tracker.check_and_advance(ev) {
+    for &ev in events {
+        if tracker.check_and_advance_in_root(root, ev) {
             rrc += 1;
         }
         if ev.is_write {
@@ -69,15 +69,15 @@ pub(crate) fn summarize_project(
         saved_o200k: s2,
         o200k_savings_pct: calc_pct(s2, n2),
         economics,
-        routing_stats: compute_routing_stats(events, routing_events),
+        routing_stats: compute_routing_stats_refs(events.iter().copied(), routing_events.iter().copied()),
     }
 }
 
 pub(crate) fn build_project_detail(
     root: &str,
-    events: &[TelemetryEvent],
-    errors: &[TelemetryErrorEvent],
-    routing_events: &[RoutingEvent],
+    events: &[&TelemetryEvent],
+    errors: &[&TelemetryErrorEvent],
+    routing_events: &[&RoutingEvent],
 ) -> ProjectDetailReport {
     let name = Path::new(root)
         .file_name()
@@ -93,8 +93,8 @@ pub(crate) fn build_project_detail(
     let mut op_map = BTreeMap::new();
     let mut file_map: BTreeMap<String, FileGainBucket> = BTreeMap::new();
     let mut tracker = RepeatReadTracker::default();
-    for ev in events {
-        let rep = tracker.check_and_advance(ev);
+    for &ev in events {
+        let rep = tracker.check_and_advance_in_root(root, ev);
         accumulate_op(&mut op_map, ev);
         let fb = file_map.entry(ev.file_path.clone()).or_insert(FileGainBucket {
             file_path: ev.file_path.clone(),
@@ -132,7 +132,11 @@ pub(crate) fn build_project_detail(
     by_operation.sort_by_key(|a| std::cmp::Reverse(a.realistic_saved_cl100k));
     let mut top_files: Vec<FileGainBucket> = file_map.into_values().collect();
     top_files.sort_by_key(|a| a.realistic_saved_cl100k);
-    let recent_operations = events.iter().rev().take(15).cloned().collect();
+    let recent_operations = events.iter().rev().take(15).map(|&ev| {
+        let mut c = ev.clone();
+        c.project_root = root.to_string();
+        c
+    }).collect();
     ProjectDetailReport {
         project_root: root.to_string(),
         project_name: name.clone(),

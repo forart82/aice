@@ -169,7 +169,7 @@ fn pure_rust_hook_zero_python_latency_routing_and_closed_write_guards() {
 
     // 3. CLI mode: simple reads (>80L slices & whole files) silently rewrite; tricky/small reads pass through cleanly
     for (cmd_in, expect_rew) in [
-        ("cat src/lib.rs", "AICE_HOOK_ROUTED=1 aice read --full src/lib.rs"),
+        ("cat src/lib.rs", "AICE_HOOK_ROUTED=1 aice read src/lib.rs"),
         ("grep -rn answer src/", "AICE_HOOK_ROUTED=1 aice search -n answer src/"),
         ("head -n 100 src/lib.rs", "AICE_HOOK_ROUTED=1 aice read src/lib.rs:L1-L100"),
     ] {

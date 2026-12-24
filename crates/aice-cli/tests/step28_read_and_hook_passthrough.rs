@@ -179,7 +179,7 @@ fn s28_hook_small_slice_passthrough_le_80l_and_large_slice_rewrite_gt_80l() {
         ("head -n 81 src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L1-L81"),
         ("tail -n 81 src/app.rs", "AICE_HOOK_ROUTED=1 aice read --full src/app.rs | tail -n 81"),
         ("cat src/app.rs | head -n 90", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L1-L90"),
-        ("cat src/app.rs", "AICE_HOOK_ROUTED=1 aice read --full src/app.rs"),
+        ("cat src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs"),
         ("grep f_100 src/app.rs", "AICE_HOOK_ROUTED=1 aice search f_100 src/app.rs"),
     ] {
         let res = ws.run_hook(cmd);

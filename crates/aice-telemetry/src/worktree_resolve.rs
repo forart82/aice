@@ -6,10 +6,13 @@ use std::path::{Path, PathBuf};
 use crate::env::normalize_lexical_path;
 
 pub(crate) fn is_hard_ephemeral_path(path: &Path) -> bool {
-    let norm = path.to_string_lossy().replace('\\', "/");
+    let raw_s = path.to_string_lossy();
+    let norm: std::borrow::Cow<'_, str> = if raw_s.contains('\\') {
+        std::borrow::Cow::Owned(raw_s.replace('\\', "/"))
+    } else {
+        raw_s
+    };
     let trim = norm.trim_end_matches('/');
-    let sys_tmp = std::env::temp_dir().to_string_lossy().replace('\\', "/");
-    let sys_tmp_trim = sys_tmp.trim_end_matches('/');
     if trim == "/tmp"
         || trim.starts_with("/tmp/")
         || trim == "/private/tmp"
@@ -18,8 +21,14 @@ pub(crate) fn is_hard_ephemeral_path(path: &Path) -> bool {
         || trim.starts_with("/var/tmp/")
         || trim == "/private/var/tmp"
         || trim.starts_with("/private/var/tmp/")
-        || (!sys_tmp_trim.is_empty()
-            && (trim == sys_tmp_trim || trim.starts_with(&format!("{sys_tmp_trim}/"))))
+    {
+        return true;
+    }
+    let sys_tmp = std::env::temp_dir().to_string_lossy().replace('\\', "/");
+    let sys_tmp_trim = sys_tmp.trim_end_matches('/');
+    if !sys_tmp_trim.is_empty()
+        && sys_tmp_trim != "/tmp"
+        && (trim == sys_tmp_trim || trim.starts_with(&format!("{sys_tmp_trim}/")))
     {
         return true;
     }

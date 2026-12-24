@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::env::is_explicit_project_path_query;
@@ -8,8 +8,8 @@ use crate::patterns::RawProblemEvent;
 use crate::problems::{CentralTelemetrySnapshot, GroupedProblem};
 pub(crate) use crate::problems_filter_ext::compute_session_anomalies;
 use crate::problems_filter_ext::{
-    ProblemQueryExtra, count_scoped_benign_errors, disambiguate_project_labels, matches_occ_filter,
-    sort_problem_summaries, sort_versions_desc,
+    OccFilterMemo, ProblemQueryExtra, count_scoped_benign_errors, disambiguate_project_labels,
+    matches_occ_filter, sort_problem_summaries, sort_versions_desc,
 };
 use crate::problems_projects::list_projects_filtered;
 use crate::problems_scope::ProblemQueryOptions;
@@ -67,8 +67,9 @@ pub(crate) fn summarize_group(
     let mut last_seen = 0u64;
     let (mut extra_turns, mut wasted) = (0usize, 0usize);
     let mut proj_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut seen_raw_roots: HashSet<&str> = HashSet::new();
     let (mut surfaces, mut ops, mut agents, mut versions) =
-        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        (BTreeSet::<&str>::new(), BTreeSet::<&str>::new(), BTreeSet::<&str>::new(), BTreeSet::<&str>::new());
     let mut trend_7d = [0usize; 7];
     for o in occs {
         if o.timestamp_ms > 0 {
@@ -81,20 +82,17 @@ pub(crate) fn summarize_group(
         }
         extra_turns = extra_turns.saturating_add(o.extra_turns);
         wasted = wasted.saturating_add(o.wasted_tokens);
-        if !o.project_root.is_empty() {
+        if !o.project_root.is_empty() && seen_raw_roots.insert(o.project_root.as_str()) {
             let root_key = normalize_root(&o.project_root);
             proj_map.entry(root_key.clone()).or_insert_with(|| {
-                if !o.project_name.is_empty() {
-                    o.project_name.clone()
-                } else {
-                    Path::new(&root_key).file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("root").to_string()
-                }
+                if !o.project_name.is_empty() { o.project_name.clone() }
+                else { Path::new(&root_key).file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("root").to_string() }
             });
         }
-        if !o.surface.is_empty() { surfaces.insert(o.surface.clone()); }
-        if !o.operation.is_empty() { ops.insert(o.operation.clone()); }
-        if !o.agent.is_empty() { agents.insert(o.agent.clone()); }
-        if let Some(ref v) = o.aice_version { versions.insert(v.clone()); }
+        if !o.surface.is_empty() { surfaces.insert(o.surface.as_str()); }
+        if !o.operation.is_empty() { ops.insert(o.operation.as_str()); }
+        if !o.agent.is_empty() { agents.insert(o.agent.as_str()); }
+        if let Some(ref v) = o.aice_version { versions.insert(v.as_str()); }
     }
     if first_seen == u64::MAX { first_seen = 0; }
     let (projects, project_names) = disambiguate_project_labels(&proj_map);
@@ -117,8 +115,8 @@ pub(crate) fn summarize_group(
         category: g.category.clone(), kind: g.kind, status, regressed, regression_count,
         occurrences: occs.len(), extra_turns_est: extra_turns, wasted_tokens: wasted,
         first_seen_ms: first_seen, last_seen_ms: last_seen, projects, project_names,
-        surfaces: surfaces.into_iter().collect(), operations: ops.into_iter().collect(),
-        agents: agents.into_iter().collect(), versions_seen: sort_versions_desc(versions),
+        surfaces: surfaces.into_iter().map(str::to_string).collect(), operations: ops.into_iter().map(str::to_string).collect(),
+        agents: agents.into_iter().map(str::to_string).collect(), versions_seen: sort_versions_desc(versions.into_iter().map(str::to_string)),
         solved_at_ms, fixed_in_version, fixed_commit, resolution_note, trend_7d,
     }
 }
@@ -132,11 +130,15 @@ pub fn query_problems_filtered(snapshot: &CentralTelemetrySnapshot, filter: &Pro
 }
 
 pub fn query_problems_with_options(snapshot: &CentralTelemetrySnapshot, filter: &ProblemFilter, opts: &ProblemQueryOptions) -> ProblemsListResponse {
-    query_problems_inner(snapshot, filter, opts, true)
+    query_problems_inner(snapshot, filter, opts, true, true)
 }
 
 pub(crate) fn query_problems_without_projects(snapshot: &CentralTelemetrySnapshot, filter: &ProblemFilter, opts: &ProblemQueryOptions) -> ProblemsListResponse {
-    query_problems_inner(snapshot, filter, opts, false)
+    query_problems_inner(snapshot, filter, opts, false, true)
+}
+
+pub(crate) fn query_problems_for_project_detail(snapshot: &CentralTelemetrySnapshot, filter: &ProblemFilter, opts: &ProblemQueryOptions) -> Vec<ProblemSummary> {
+    query_problems_inner(snapshot, filter, opts, false, false).problems
 }
 
 fn category_matches(cat: &str, filter_cat: &str) -> bool {
@@ -149,6 +151,7 @@ fn query_problems_inner(
     filter: &ProblemFilter,
     opts: &ProblemQueryOptions,
     include_projects: bool,
+    include_meta: bool,
 ) -> ProblemsListResponse {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let proj_filter = filter.project.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -167,29 +170,31 @@ fn query_problems_inner(
     let (mut sf, mut opf, mut agf) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut counts = ProblemCounts::default();
     let mut matched = Vec::new();
-    let mut canon_memo: HashMap<&str, String> = HashMap::new();
+    let mut occ_memo = OccFilterMemo::default();
 
     for g in snapshot.grouped.iter() {
         let occs: Vec<&ProblemOccurrence> = g
             .occurrences
             .iter()
-            .filter(|o| matches_occ_filter(o, filter, Some(opts), proj_filter, explicit_matcher.as_ref(), disambig.as_deref(), snapshot.now_ms, &mut canon_memo))
+            .filter(|o| matches_occ_filter(o, filter, Some(opts), proj_filter, explicit_matcher.as_ref(), disambig.as_deref(), snapshot.now_ms, &mut occ_memo))
             .collect();
         if occs.is_empty() { continue; }
         let sum = summarize_group(g, &occs, snapshot.state.states.get(&g.fingerprint), snapshot.now_ms);
-        for s in &sum.surfaces { sf.insert(s.clone()); }
-        for o in &sum.operations { opf.insert(o.clone()); }
-        for a in &sum.agents { agf.insert(a.clone()); }
-        if sum.status == ProblemStatus::Open { counts.open += 1; } else { counts.solved += 1; }
-        if sum.regressed { counts.regressed += 1; }
-        if sum.occurrences >= 2 { counts.repeating += 1; }
-        match sum.kind {
-            ProblemKind::Error => { counts.errors += 1; counts.error_occurrences += sum.occurrences; }
-            ProblemKind::SilentPattern => { counts.silent_patterns += 1; counts.silent_occurrences += sum.occurrences; }
-            ProblemKind::Manual => { counts.manual += 1; counts.manual_occurrences += sum.occurrences; }
+        if include_meta {
+            for s in &sum.surfaces { sf.insert(s.clone()); }
+            for o in &sum.operations { opf.insert(o.clone()); }
+            for a in &sum.agents { agf.insert(a.clone()); }
+            if sum.status == ProblemStatus::Open { counts.open += 1; } else { counts.solved += 1; }
+            if sum.regressed { counts.regressed += 1; }
+            if sum.occurrences >= 2 { counts.repeating += 1; }
+            match sum.kind {
+                ProblemKind::Error => { counts.errors += 1; counts.error_occurrences += sum.occurrences; }
+                ProblemKind::SilentPattern => { counts.silent_patterns += 1; counts.silent_occurrences += sum.occurrences; }
+                ProblemKind::Manual => { counts.manual += 1; counts.manual_occurrences += sum.occurrences; }
+            }
+            counts.total_occurrences += sum.occurrences;
+            counts.occurrences_7d += sum.trend_7d.iter().sum::<usize>();
         }
-        counts.total_occurrences += sum.occurrences;
-        counts.occurrences_7d += sum.trend_7d.iter().sum::<usize>();
         if filter.status.is_some_and(|st| sum.status != st) { continue; }
         if filter.kind.is_some_and(|k| sum.kind != k) { continue; }
         if filter.regressed.is_some_and(|r| sum.regressed != r) { continue; }
@@ -206,26 +211,18 @@ fn query_problems_inner(
     }
     sort_problem_summaries(&mut matched, filter.sort);
     let all_facets = ProblemsFacets {
-        surfaces: sf.into_iter().collect(),
-        operations: opf.into_iter().collect(),
-        agents: agf.into_iter().collect(),
-        versions: crate::problems::available_versions(snapshot),
+        surfaces: sf.into_iter().collect(), operations: opf.into_iter().collect(), agents: agf.into_iter().collect(),
+        versions: if include_meta { crate::problems::available_versions(snapshot) } else { Vec::new() },
     };
     let projects = if include_projects {
         list_projects_filtered(snapshot, filter.hide_ephemeral, opts.version.as_deref(), filter.window_ms, opts.since_ms)
-    } else {
-        Vec::new()
-    };
-    counts.benign_errors = count_scoped_benign_errors(
-        snapshot, filter, opts, proj_filter, explicit_matcher.as_ref(), disambig.as_deref(), &mut canon_memo,
-    );
+    } else { Vec::new() };
+    if include_meta {
+        counts.benign_errors = count_scoped_benign_errors(snapshot, filter, opts, proj_filter, explicit_matcher.as_ref(), disambig.as_deref(), &mut occ_memo.canon);
+    }
     ProblemsListResponse {
-        counts,
-        projects,
-        facets: all_facets,
-        problems: matched,
-        history_coverage: snapshot.history_coverage.clone(),
-        system_health: snapshot.system_health.clone(),
+        counts, projects, facets: all_facets, problems: matched,
+        history_coverage: snapshot.history_coverage.clone(), system_health: snapshot.system_health.clone(),
         ephemeral_excluded: snapshot.ephemeral_excluded.clone(),
     }
 }
@@ -264,13 +261,13 @@ pub fn get_problem_detail_with_search(
         let iter = snapshot.grouped.iter().flat_map(|gr| gr.occurrences.iter().map(|o| (o.project_root.as_str(), o.project_name.as_str(), o.timestamp_ms)));
         disambiguate_bare_project_filter(pf, &cwd, iter)
     });
-    let mut canon_memo: HashMap<&str, String> = HashMap::new();
+    let mut occ_memo = OccFilterMemo::default();
     let default_f = ProblemFilter { hide_ephemeral: false, ..ProblemFilter::default() };
     let q_lower = search.query.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
     let mut occs: Vec<&ProblemOccurrence> = g.occurrences.iter().filter(|o| {
         let base_ok = match (filter, opts) {
-            (Some(f), ex) => matches_occ_filter(o, f, ex, proj_filter, explicit_matcher.as_ref(), disambig.as_deref(), snapshot.now_ms, &mut canon_memo),
-            (None, Some(ex)) => matches_occ_filter(o, &default_f, Some(ex), None, None, None, snapshot.now_ms, &mut canon_memo),
+            (Some(f), ex) => matches_occ_filter(o, f, ex, proj_filter, explicit_matcher.as_ref(), disambig.as_deref(), snapshot.now_ms, &mut occ_memo),
+            (None, Some(ex)) => matches_occ_filter(o, &default_f, Some(ex), None, None, None, snapshot.now_ms, &mut occ_memo),
             (None, None) => true,
         };
         if !base_ok { return false; }

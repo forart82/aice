@@ -538,7 +538,7 @@ class TestTier3PairwiseCombinations(unittest.TestCase):
                 "overwrite binary attempt\n"
             )
             res = self.adapter.splice_heredoc(sb, stream)
-            assert_exit_code(res, 1, "binary target in batch must fail and rollback")
+            assert_exit_code(res, 2, "binary target in batch must fail and rollback")
             assert_disk_unchanged(sb, before)
 
     @e2e_case(

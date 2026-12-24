@@ -35,7 +35,7 @@ pub(crate) fn suggest_missing_target_siblings(governed: &Governed, missing_raw: 
     }
 
     let (base_root, ancestor, missing_segs) = find_nearest_existing_ancestor(&norm_target, root, allowed)?;
-    if !ancestor.is_dir() || !is_path_contained(&ancestor, root, allowed) || is_symlink(&ancestor) {
+    if !ancestor.is_dir() || !is_path_contained(&ancestor, root, allowed) || is_link_node(&ancestor) {
         return None;
     }
 
@@ -80,10 +80,10 @@ fn find_nearest_existing_ancestor(
     let (mut cur, mut nearest_dir, mut matched) = (base_root.clone(), base_root.clone(), 0usize);
     for (idx, seg) in rel_segs.iter().enumerate() {
         cur.push(seg);
-        let Ok(meta) = std::fs::symlink_metadata(&cur) else { break };
-        if meta.file_type().is_symlink() {
+        if is_link_node(&cur) {
             return None;
         }
+        let Ok(meta) = std::fs::metadata(&cur) else { break };
         if meta.is_dir() {
             nearest_dir = cur.clone();
             matched = idx + 1;
@@ -149,10 +149,10 @@ fn valid_entry(path: &Path, root: &Path, allowed: &[PathBuf], gi: &GitIgnoreSet,
     if name.is_empty() || (!show_hidden && name.starts_with('.')) || matches!(name, ".git" | "target" | "node_modules") {
         return None;
     }
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !is_path_contained(path, root, allowed) {
+    if is_link_node(path) || !is_path_contained(path, root, allowed) {
         return None;
     }
+    let meta = std::fs::metadata(path).ok()?;
     let is_dir = meta.is_dir();
     (!gi.is_ignored(path, is_dir)).then(|| (name.to_string(), is_dir))
 }
@@ -237,8 +237,8 @@ fn score_multi_level(missing_segs: &[String], cands: &[AncestorCand], want_dir: 
     scored
 }
 
-fn is_symlink(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+fn is_link_node(p: &Path) -> bool {
+    std::fs::read_link(p).is_ok()
 }
 
 fn normalize_lexical(path: &Path) -> Option<PathBuf> {

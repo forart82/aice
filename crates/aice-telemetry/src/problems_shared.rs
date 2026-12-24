@@ -223,6 +223,14 @@ impl SharedTelemetryCache {
         transcripts_dir: Option<&Path>,
         shutdown: &AtomicBool,
     ) -> Result<usize, String> {
+        let (init_key, _) = compute_snapshot_key(telemetry_path_or_dir, transcripts_dir, true);
+        if let Ok(guard) = self.latest.read()
+            && let Some((ref old_key, _, ref snap)) = *guard
+            && *old_key == init_key
+            && snap.history_coverage.transcripts_pending == 0
+        {
+            return Ok(0);
+        }
         let mut prev_pending = usize::MAX;
         loop {
             if shutdown.load(Ordering::Acquire) {

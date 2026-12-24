@@ -16,6 +16,7 @@ use crate::patterns::{
 };
 use crate::patterns_transcript::CachedTranscriptPatterns;
 use crate::problems::CentralTelemetrySnapshot;
+use crate::project_rollup::ProjectEventIndex;
 use crate::problems_transcripts::{
     SYNC_STARTUP_MISS_BUDGET, load_and_parse_transcripts_budgeted,
 };
@@ -52,7 +53,8 @@ pub(crate) struct TranscriptCacheEntry {
 
 pub(crate) type ReportsCacheKey = (Option<FileStamp>, Option<FileStamp>, Option<FileStamp>);
 pub(crate) type LazyGainReport = Arc<OnceLock<Arc<FullGainReport>>>;
-pub(crate) type CachedGainReports = (ReportsCacheKey, LazyGainReport, Arc<FullGainReport>);
+pub(crate) type LazyProjectIndex = Arc<OnceLock<Arc<ProjectEventIndex>>>;
+pub(crate) type CachedGainReports = (ReportsCacheKey, LazyGainReport, Arc<FullGainReport>, LazyProjectIndex);
 pub(crate) type LoadedRouting = (Arc<Vec<RoutingEvent>>, Arc<Vec<Option<String>>>, Arc<Vec<RawProblemEvent>>);
 type CachedSource<T> = Option<(FileStamp, Arc<Vec<T>>, Arc<Vec<RawProblemEvent>>)>;
 type CachedRouting = Option<(FileStamp, Arc<Vec<RoutingEvent>>, Arc<Vec<Option<String>>>, Arc<Vec<RawProblemEvent>>)>;

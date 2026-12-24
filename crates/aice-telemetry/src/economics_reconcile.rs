@@ -103,7 +103,7 @@ pub(crate) struct RepeatReadTracker {
 }
 
 impl RepeatReadTracker {
-    pub(crate) fn check_and_advance(&mut self, ev: &TelemetryEvent) -> bool {
+    pub(crate) fn check_and_advance_in_root(&mut self, root: &str, ev: &TelemetryEvent) -> bool {
         if ev.is_cli_error() {
             return false;
         }
@@ -119,7 +119,7 @@ impl RepeatReadTracker {
         }
         if ev.is_write {
             for f in files {
-                self.last_by_proj_file.remove(&(ev.project_root.clone(), f));
+                self.last_by_proj_file.remove(&(root.to_string(), f));
             }
             return false;
         }
@@ -127,7 +127,7 @@ impl RepeatReadTracker {
         let a1 = ev.aice_cl100k;
         let mut repeat = false;
         for f in files {
-            let key = (ev.project_root.clone(), f);
+            let key = (root.to_string(), f);
             if let Some((prev_ts, prev_op, prev_rn, prev_a1)) = self.last_by_proj_file.get(&key)
                 && ev.timestamp_ms >= *prev_ts
                 && ev.timestamp_ms - *prev_ts < REPEAT_READ_WINDOW_MS

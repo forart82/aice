@@ -215,7 +215,7 @@ class TestTier4Step28(unittest.TestCase):
                 ("sed -n '1,81p' src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L1-L81"),
                 ("head -n 81 src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs:L1-L81"),
                 ("tail -n 81 src/app.rs", "AICE_HOOK_ROUTED=1 aice read --full src/app.rs | tail -n 81"),
-                ("cat src/app.rs", "AICE_HOOK_ROUTED=1 aice read --full src/app.rs"),
+                ("cat src/app.rs", "AICE_HOOK_ROUTED=1 aice read src/app.rs"),
                 ("grep fn_100 src/app.rs", "AICE_HOOK_ROUTED=1 aice search fn_100 src/app.rs"),
             ):
                 out = _run_hook(self.adapter, sb, big_cmd)
@@ -225,6 +225,23 @@ class TestTier4Step28(unittest.TestCase):
                     expect_ow,
                     f"expected rewrite for {big_cmd}: {out}",
                 )
+
+            # Executing rewritten `cat` on a >300L huge file must stay <= 8,800 B (no `--full` spill!)
+            sb.seed_file(
+                "src/huge.rs",
+                "".join(
+                    f"pub fn huge_fn_{i:03}(x: usize) -> usize {{ x.wrapping_add({i} * 17) }}\n"
+                    for i in range(1, 501)
+                ),
+            )
+            cat_huge = _run_hook(self.adapter, sb, "cat src/huge.rs")
+            self.assertEqual(cat_huge.get("decision"), "allow", f"cat huge: {cat_huge}")
+            cat_cmd = (cat_huge.get("overwrite") or {}).get("CommandLine", "")
+            self.assertEqual(cat_cmd, "AICE_HOOK_ROUTED=1 aice read src/huge.rs", f"cat huge rewrite: {cat_huge}")
+            self.assertNotIn("--full", cat_cmd)
+            cat_exec = self.adapter.read_file(sb, "src/huge.rs", env_overrides={"AICE_HOOK_ROUTED": "1"})
+            self.assertEqual(cat_exec.exit_code, 0, cat_exec.stderr)
+            self.assertLessEqual(len(cat_exec.stdout_bytes), 8800, f"hook-routed cat huge spilled: {len(cat_exec.stdout_bytes)}B")
 
             deny = _run_hook(self.adapter, sb, "sed -i 's/1/2/' src/app.rs")
             self.assertEqual(deny.get("decision"), "deny", f"sed -i must deny: {deny}")

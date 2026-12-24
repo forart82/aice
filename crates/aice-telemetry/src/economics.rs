@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 pub use crate::economics_dist::{HonestDistributionStats, compute_honest_distribution};
+use crate::economics_dist::compute_honest_distribution_refs;
 pub use crate::economics_reconcile::CommandHonestBucket;
 pub(crate) use crate::economics_reconcile::{
     RepeatReadTracker, calc_pct, compute_rule_break_even_metrics,
@@ -72,12 +73,12 @@ pub fn compute_project_systemic_economics(
 }
 
 pub(crate) fn compute_single_project_economics(
-    events: &[TelemetryEvent],
-    errors: &[TelemetryErrorEvent],
+    events: &[&TelemetryEvent],
+    errors: &[&TelemetryErrorEvent],
 ) -> ProjectSystemicEconomics {
-    let mut sorted: Vec<&TelemetryEvent> = events.iter().collect();
+    let mut sorted: Vec<&TelemetryEvent> = events.to_vec();
     sorted.sort_by_key(|e| e.timestamp_ms);
-    let mut sorted_errs: Vec<&TelemetryErrorEvent> = errors.iter().collect();
+    let mut sorted_errs: Vec<&TelemetryErrorEvent> = errors.to_vec();
     sorted_errs.sort_by_key(|e| e.timestamp_ms);
 
     let (failures, unmatched) = reconcile_failures(&sorted, &sorted_errs);
@@ -254,7 +255,7 @@ pub(crate) fn compute_single_project_economics(
     let splice_err_pct = splice_b.map(|b| b.err_pct).unwrap_or(0.0);
     let healthy_splice =
         splice_b.map(|b| b.calls).unwrap_or(0) == 0 || splice_err_pct <= HEALTHY_SPLICE_ERR_PCT_MAX;
-    let honest_distribution = compute_honest_distribution(events);
+    let honest_distribution = compute_honest_distribution_refs(events);
     let verdict = compute_unified_verdict(
         sorted.is_empty(), failed_turns, net_e2e, cw_net, healthy_splice, &honest_distribution,
     );

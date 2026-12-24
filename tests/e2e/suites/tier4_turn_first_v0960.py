@@ -1272,11 +1272,12 @@ class TestTier4TurnFirstV0960(unittest.TestCase):
                 )
                 return json.loads(proc.stdout.strip())
 
-            # 1. Rewrite `cat` to `aice read --full`
+            # 1. Rewrite `cat` to `aice read` (without `--full`, preventing >8,800 B terminal spill)
             r_cat = eval_hook("cat src/app.rs")
             self.assertEqual(r_cat.get("decision"), "allow", r_cat)
             rewritten = r_cat.get("overwrite", {}).get("CommandLine", "")
-            self.assertIn("aice read --full src/app.rs", rewritten, r_cat)
+            self.assertEqual(rewritten, "AICE_HOOK_ROUTED=1 aice read src/app.rs", r_cat)
+            self.assertNotIn("--full", rewritten, r_cat)
 
             # 2. Pass through `cat | jq` without rewriting
             r_pipe = eval_hook("cat config.json | jq .foo")

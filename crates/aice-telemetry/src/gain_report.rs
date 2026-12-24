@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::economics::{
-    ProjectSystemicEconomics, RepeatReadTracker, calc_pct, compute_rule_break_even_metrics,
+    ProjectSystemicEconomics, calc_pct, compute_rule_break_even_metrics,
 };
 use crate::economics_rollup::rollup_project_economics;
 use crate::env::{
@@ -168,9 +168,9 @@ pub(crate) fn build_gain_report_from_refs(
     }
 
     // Group strictly by canonical repo root so every event, error & routing row belongs to EXACTLY ONE project!
-    let mut proj_events: BTreeMap<String, Vec<TelemetryEvent>> = BTreeMap::new();
-    let mut proj_errors: BTreeMap<String, Vec<TelemetryErrorEvent>> = BTreeMap::new();
-    let mut proj_routing: BTreeMap<String, Vec<RoutingEvent>> = BTreeMap::new();
+    let mut proj_events: BTreeMap<String, Vec<&TelemetryEvent>> = BTreeMap::new();
+    let mut proj_errors: BTreeMap<String, Vec<&TelemetryErrorEvent>> = BTreeMap::new();
+    let mut proj_routing: BTreeMap<String, Vec<&RoutingEvent>> = BTreeMap::new();
     let mut name_to_key: HashMap<String, String> = HashMap::new();
 
     for &(idx, _) in &filtered_ev_pairs {
@@ -191,19 +191,17 @@ pub(crate) fn build_gain_report_from_refs(
 
     for (idx, ev_ref) in filtered_ev_pairs {
         let k = resolve_bare(&roots_pool[idx], &ev_ref.project_name);
-        let mut ev = ev_ref.clone();
-        ev.project_root = k.clone();
-        proj_events.entry(k).or_default().push(ev);
+        proj_events.entry(k).or_default().push(ev_ref);
     }
     for (idx, err) in filtered_errs {
         let k = resolve_bare(&roots_pool[idx], &err.project_name);
         proj_events.entry(k.clone()).or_default();
-        proj_errors.entry(k).or_default().push(err.clone());
+        proj_errors.entry(k).or_default().push(err);
     }
     for (idx, rev) in filtered_r_pairs {
         let k = resolve_bare(&roots_pool[idx], &rev.project_name);
         proj_events.entry(k.clone()).or_default();
-        proj_routing.entry(k).or_default().push(rev.clone());
+        proj_routing.entry(k).or_default().push(rev);
     }
 
     let mut projects = Vec::with_capacity(proj_events.len());
@@ -225,23 +223,21 @@ pub(crate) fn build_gain_report_from_refs(
     let economics = if projects.len() == 1 {
         projects[0].economics.clone()
     } else {
-        let all_evs: Vec<TelemetryEvent> = proj_events.values().flatten().cloned().collect();
+        let all_evs: Vec<&TelemetryEvent> = proj_events.values().flatten().copied().collect();
         rollup_project_economics(&proj_econ_refs, &all_evs)
     };
 
-    let (mut total_ops, mut read_ops, mut write_ops, mut overhead_ops, mut repeat_reads) = (0, 0, 0, 0, 0);
+    let (mut total_ops, mut read_ops, mut write_ops, mut overhead_ops) = (0, 0, 0, 0);
+    let repeat_reads: usize = projects.iter().map(|p| p.repeat_read_calls).sum();
     let (mut nat_c, mut aice_c, mut sav_c) = (0usize, 0usize, 0isize);
     let (mut nat_1, mut sav_1) = (0usize, 0isize);
     let (mut nat_2, mut aice_2, mut sav_2) = (0usize, 0usize, 0isize);
     let mut trivia_sum = 0usize;
     let mut op_map: BTreeMap<(String, String), OperationBucket> = BTreeMap::new();
     let mut lang_map: BTreeMap<String, LanguageBucket> = BTreeMap::new();
-    let single_proj_rrc = (projects.len() == 1).then(|| projects[0].repeat_read_calls);
-    let mut tracker = RepeatReadTracker::default();
 
-    for ev in proj_events.values().flatten() {
+    for &ev in proj_events.values().flatten() {
         total_ops += 1;
-        if single_proj_rrc.is_none() && tracker.check_and_advance(ev) { repeat_reads += 1; }
         if ev.is_write { write_ops += 1; } else { read_ops += 1; }
         if ev.realistic_saved() < 0 { overhead_ops += 1; }
         nat_c += ev.native_chars; aice_c += ev.aice_chars; sav_c += ev.saved_chars;
@@ -251,13 +247,12 @@ pub(crate) fn build_gain_report_from_refs(
         accumulate_op(&mut op_map, ev);
         accumulate_lang(&mut lang_map, ev);
     }
-    if let Some(rrc) = single_proj_rrc { repeat_reads = rrc; }
 
     let aice_1 = economics.realistic_aice_cl100k;
     let routing_stats = if projects.len() == 1 {
         projects[0].routing_stats.clone()
     } else {
-        compute_routing_stats_refs(proj_events.values().flatten(), proj_routing.values().flatten())
+        compute_routing_stats_refs(proj_events.values().flatten().copied(), proj_routing.values().flatten().copied())
     };
     let rbe = compute_rule_break_even_metrics(economics.realistic_saved_cl100k, economics.rule_replay_tax_cl100k);
     let mut by_operation: Vec<OperationBucket> = op_map.into_values().map(finalize_op).collect();

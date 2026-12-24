@@ -53,6 +53,11 @@ pub(crate) fn is_ranged_sliced_read(ev: &TelemetryEvent) -> bool {
 }
 
 pub fn compute_honest_distribution(events: &[TelemetryEvent]) -> HonestDistributionStats {
+    let refs: Vec<&TelemetryEvent> = events.iter().collect();
+    compute_honest_distribution_refs(&refs)
+}
+
+pub(crate) fn compute_honest_distribution_refs(events: &[&TelemetryEvent]) -> HonestDistributionStats {
     let total_calls = events.len();
     if total_calls == 0 {
         return HonestDistributionStats::default();
@@ -64,7 +69,7 @@ pub fn compute_honest_distribution(events: &[TelemetryEvent]) -> HonestDistribut
     let (mut write_calls, mut write_wins, mut mcp_calls, mut cli_calls) = (0usize, 0usize, 0usize, 0usize);
     let mut gross_pos_savings: u128 = 0;
 
-    for ev in events {
+    for &ev in events {
         if ev.surface == "mcp" {
             mcp_calls += 1;
         } else if ev.surface == "cli" {

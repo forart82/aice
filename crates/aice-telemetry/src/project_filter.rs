@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,18 @@ pub(crate) fn normalize_root(raw: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+pub(crate) fn normalize_root_cow(raw: &str) -> Cow<'_, str> {
+    let trimmed = raw.trim();
+    if !trimmed.contains('\\') {
+        let stripped = trimmed.trim_end_matches('/');
+        if stripped.is_empty() && trimmed.starts_with('/') {
+            return Cow::Borrowed("/");
+        }
+        return Cow::Borrowed(stripped);
+    }
+    Cow::Owned(normalize_root(raw))
 }
 
 pub(crate) fn canonical_root_str(raw: &str) -> String {
@@ -89,22 +102,23 @@ impl ExplicitPathMatcher {
     }
 
     pub(crate) fn matches<'a>(&self, project_root: &'a str, memo: &mut HashMap<&'a str, String>) -> bool {
-        let ev_norm = normalize_root(project_root);
+        let ev_norm = normalize_root_cow(project_root);
+        let ev_ref = ev_norm.as_ref();
         if self.is_dot {
-            if ev_norm == self.dot_cwd_root || ev_norm == self.dot_target_root {
+            if ev_ref == self.dot_cwd_root || ev_ref == self.dot_target_root {
                 return true;
             }
-            return !ev_norm.is_empty() && canonical_root_matches(project_root, &self.dot_target_root, memo);
+            return !ev_ref.is_empty() && canonical_root_matches(project_root, &self.dot_target_root, memo);
         }
-        if ev_norm == self.cand_lex
-            || ev_norm == self.cand_raw
-            || ev_norm == self.cand_proj_root
-            || ev_norm == self.cand_norm
-            || ev_norm == self.cand_root
+        if ev_ref == self.cand_lex
+            || ev_ref == self.cand_raw
+            || ev_ref == self.cand_proj_root
+            || ev_ref == self.cand_norm
+            || ev_ref == self.cand_root
         {
             return true;
         }
-        if ev_norm.is_empty() {
+        if ev_ref.is_empty() {
             return false;
         }
         canonical_root_matches(project_root, &self.cand_norm, memo)

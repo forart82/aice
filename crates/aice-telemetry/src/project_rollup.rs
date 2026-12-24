@@ -5,33 +5,15 @@ use crate::env::{canonicalize_or_normalize, std_env};
 use crate::patterns::is_sentinel_path;
 use crate::patterns_transcript_util::is_intentional_outside_read;
 use crate::project_filter::{canonical_root_str, normalize_root};
+use crate::record::TelemetryEvent;
+use crate::routing::RoutingEvent;
 use crate::worktree_resolve::{
     is_hard_ephemeral_path, is_worktree_or_swarm_marker, resolve_worktree_parent_repo,
 };
 
-const SUBCRATE_MARKERS: &[&str] = &[
-    "/crates/",
-    "/packages/",
-    "/tools/aice-monitor",
-    "/site/backup",
-    "/site/src/",
-];
-
-const KNOWN_SUBDIR_NAMES: &[&str] = &[
-    "crates",
-    "packages",
-    "tools",
-    "apps",
-    "site",
-    "modules",
-    "submodules",
-    "libs",
-    "services",
-];
-
-const CONTAINER_DIRS: &[&str] = &[
-    "dev", "projects", "repos", "src", "work", "workspace", "code", "git",
-];
+const SUBCRATE_MARKERS: &[&str] = &["/crates/", "/packages/", "/tools/aice-monitor", "/site/backup", "/site/src/"];
+const KNOWN_SUBDIR_NAMES: &[&str] = &["crates", "packages", "tools", "apps", "site", "modules", "submodules", "libs", "services"];
+const CONTAINER_DIRS: &[&str] = &["dev", "projects", "repos", "src", "work", "workspace", "code", "git"];
 
 const NON_CODE_EXTS: &[&str] = &[
     "md", "mdx", "json", "jsonc", "css", "scss", "sass", "less", "html", "htm",
@@ -107,12 +89,67 @@ pub(crate) fn canonical_repo_root(
     known_roots: Option<&BTreeSet<String>>,
     memo: &mut HashMap<String, String>,
 ) -> String {
-    if let Some(hit) = memo.get(raw) {
-        return hit.clone();
+    canonical_repo_root_ref(raw, known_roots, memo).to_string()
+}
+
+pub(crate) fn canonical_repo_root_ref<'a>(
+    raw: &str,
+    known_roots: Option<&BTreeSet<String>>,
+    memo: &'a mut HashMap<String, String>,
+) -> &'a str {
+    if !memo.contains_key(raw) {
+        let resolved = compute_canonical_repo_root(raw, known_roots);
+        memo.insert(raw.to_string(), resolved);
     }
-    let resolved = compute_canonical_repo_root(raw, known_roots);
-    memo.insert(raw.to_string(), resolved.clone());
-    resolved
+    memo.get(raw).map(String::as_str).unwrap_or("")
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ProjectEventIndex {
+    pub(crate) raw_to_canon: HashMap<String, String>,
+    pub(crate) gains_by_canon: HashMap<String, Vec<usize>>,
+    pub(crate) routing_by_canon: HashMap<String, Vec<usize>>,
+}
+
+fn resolve_project_slot<'a>(
+    raw: &'a str, raw_to_canon: &mut HashMap<String, String>, raw_to_slot: &mut HashMap<&'a str, usize>,
+    canon_to_slot: &mut HashMap<String, usize>, slot_canons: &mut Vec<String>,
+) -> usize {
+    if let Some(&s) = raw_to_slot.get(raw) { return s; }
+    let canon = canonical_repo_root_ref(raw, None, raw_to_canon);
+    let s = if let Some(&existing) = canon_to_slot.get(canon) { existing } else {
+        let next = slot_canons.len();
+        slot_canons.push(canon.to_string());
+        canon_to_slot.insert(canon.to_string(), next);
+        next
+    };
+    raw_to_slot.insert(raw, s);
+    s
+}
+
+pub(crate) fn build_project_event_index(gains: &[TelemetryEvent], routing: &[RoutingEvent]) -> ProjectEventIndex {
+    let (mut raw_to_canon, mut raw_to_slot, mut canon_to_slot) = (HashMap::new(), HashMap::new(), HashMap::new());
+    let (mut slot_canons, mut g_slots, mut r_slots): (Vec<String>, Vec<Vec<usize>>, Vec<Vec<usize>>) = (Vec::new(), Vec::new(), Vec::new());
+    let mut last: Option<(&str, usize)> = None;
+    for (i, e) in gains.iter().enumerate() {
+        let raw = e.project_root.as_str();
+        let s = match last { Some((lr, ls)) if lr == raw => ls, _ => { let s = resolve_project_slot(raw, &mut raw_to_canon, &mut raw_to_slot, &mut canon_to_slot, &mut slot_canons); last = Some((raw, s)); s } };
+        if g_slots.len() <= s { g_slots.resize_with(s + 1, Vec::new); }
+        g_slots[s].push(i);
+    }
+    last = None;
+    for (i, e) in routing.iter().enumerate() {
+        let raw = e.project_root.as_str();
+        let s = match last { Some((lr, ls)) if lr == raw => ls, _ => { let s = resolve_project_slot(raw, &mut raw_to_canon, &mut raw_to_slot, &mut canon_to_slot, &mut slot_canons); last = Some((raw, s)); s } };
+        if r_slots.len() <= s { r_slots.resize_with(s + 1, Vec::new); }
+        r_slots[s].push(i);
+    }
+    let (mut gains_by_canon, mut routing_by_canon) = (HashMap::with_capacity(slot_canons.len()), HashMap::with_capacity(slot_canons.len()));
+    for (idx, canon) in slot_canons.into_iter().enumerate() {
+        if let Some(gv) = g_slots.get_mut(idx) && !gv.is_empty() { gains_by_canon.insert(canon.clone(), std::mem::take(gv)); }
+        if let Some(rv) = r_slots.get_mut(idx) && !rv.is_empty() { routing_by_canon.insert(canon, std::mem::take(rv)); }
+    }
+    ProjectEventIndex { raw_to_canon, gains_by_canon, routing_by_canon }
 }
 
 pub(crate) fn canonical_repo_root_standalone(raw: &str) -> String {
