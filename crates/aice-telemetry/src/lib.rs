@@ -39,6 +39,8 @@ mod patterns_transcript_args;
 mod patterns_transcript_codex;
 mod patterns_transcript_extract;
 mod patterns_transcript_hydrate;
+mod patterns_transcript_reads;
+mod patterns_transcript_reconcile;
 mod patterns_transcript_res;
 mod patterns_transcript_rules;
 mod patterns_transcript_util;

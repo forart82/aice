@@ -1,17 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::patterns::is_sentinel_path;
-use crate::patterns_transcript_args::{
-    extract_next_cursors, parse_lines_param, strip_selector_suffix,
-};
+use crate::patterns_transcript_args::{extract_next_cursors, parse_lines_param};
 use crate::patterns_transcript_extract::{PendingInvocation, TranscriptRecordLite};
 use crate::patterns_transcript_hydrate::{clamp_seen_reads_for_cursors, is_splice_failure_output};
-use crate::patterns_transcript_rules::{
-    is_client_mcp_error_text, is_cmd_failure_record, is_error_record,
+use crate::patterns_transcript_reads::{
+    SeenReadEntry, TranscriptEventLog, extract_output_file_sections, is_failed_tool_result,
+    is_outline_banner_line,
 };
+use crate::patterns_transcript_reconcile::reconcile_read_sections;
 use crate::patterns_transcript_util::{extract_spill_step_index, norm_target_key, targets_match};
 
-pub(crate) type SeenReadEntry = (usize, usize, bool, bool, Option<(usize, usize)>, Option<String>);
 pub(crate) type PendingSpill = (usize, Option<u64>, bool, String, usize);
 pub(crate) type CapReadEntry = (usize, String, String, Option<usize>);
 
@@ -96,68 +95,6 @@ pub(crate) fn extract_cli_lines_flag(seg_txt: &str) -> Option<(usize, usize)> {
     None
 }
 
-fn is_outline_banner_line(raw_line: &str) -> bool {
-    if raw_line.starts_with([' ', '\t']) { return false; }
-    let tl = raw_line.trim().to_ascii_lowercase();
-    tl.starts_with("// [compacted to :outline") || tl.starts_with("[compacted to :outline")
-        || tl.starts_with("// auto-outlined") || tl.starts_with("auto-outlined ")
-}
-
-fn classify_output_sections(output: &str) -> (Vec<String>, Vec<String>, bool, bool, bool) {
-    let (mut outlined, mut body_capped) = (Vec::new(), Vec::new());
-    let (mut has_headers, mut any_outline, mut any_cap) = (false, false, false);
-    let (mut cur_file, mut sec_outlined, mut sec_capped) = (None::<String>, false, false);
-    let flush = |cf: &mut Option<String>, so: bool, sc: bool, ol: &mut Vec<String>, bc: &mut Vec<String>| {
-        if let Some(f) = cf.take() {
-            if so {
-                ol.push(f);
-            } else if sc {
-                bc.push(f);
-            }
-        }
-    };
-    for raw_line in output.lines() {
-        let trimmed = raw_line.trim();
-        if let Some(rest) = trimmed.strip_prefix("// file:") {
-            flush(&mut cur_file, sec_outlined, sec_capped, &mut outlined, &mut body_capped);
-            has_headers = true;
-            sec_outlined = false;
-            sec_capped = false;
-            let tok = rest.split_whitespace().next().unwrap_or("").trim_end_matches(':');
-            let f = strip_selector_suffix(tok);
-            if !f.is_empty() {
-                cur_file = Some(f);
-            }
-            continue;
-        }
-        if is_outline_banner_line(raw_line) {
-            sec_outlined = true;
-            any_outline = true;
-        }
-        if trimmed.to_ascii_lowercase().contains("[capped at inline limit") {
-            sec_capped = true;
-            any_cap = true;
-        }
-    }
-    flush(&mut cur_file, sec_outlined, sec_capped, &mut outlined, &mut body_capped);
-    (outlined, body_capped, has_headers, any_outline, any_cap)
-}
-
-fn mark_seen_read_outlined(
-    seen_reads: &mut BTreeMap<String, Vec<SeenReadEntry>>,
-    target: &str,
-    inv_turn: Option<usize>,
-) {
-    for (k, list) in seen_reads.iter_mut() {
-        if !targets_match(k, target) { continue; }
-        if let Some(t) = inv_turn {
-            for entry in list.iter_mut().rev() { if entry.0 == t { entry.2 = true; } }
-        } else if let Some(last) = list.last_mut() {
-            last.2 = true;
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn process_tool_result(
     rec: &TranscriptRecordLite,
@@ -170,15 +107,12 @@ pub(crate) fn process_tool_result(
     last_cap_reads: &mut Vec<CapReadEntry>,
     pending_splice: &mut Option<(usize, String, String)>,
     cleared_splices: &mut Vec<(u64, String)>,
+    ev_log: &mut TranscriptEventLog,
+    claimed_turns: &mut BTreeSet<usize>,
 ) {
     let lower = rec.output_text.to_ascii_lowercase();
-    let err_l = if !rec.error_text.is_empty() { rec.error_text.to_ascii_lowercase() } else { lower.clone() };
     let inv_mcp = matched_inv.is_some_and(|(_, i)| i.is_aice_mcp);
-    let failed_res = is_error_record(rec)
-        || is_cmd_failure_record(rec)
-        || is_client_mcp_error_text(&err_l, inv_mcp)
-        || err_l.contains("outside allowed project roots")
-        || err_l.contains("aice is disabled");
+    let failed_res = is_failed_tool_result(rec, inv_mcp);
     let splice_failed = failed_res || is_splice_failure_output(&rec.output_text);
     if splice_failed && let Some((spt, ref spf, _)) = *pending_splice {
         let matches_pending = match matched_inv {
@@ -200,26 +134,33 @@ pub(crate) fn process_tool_result(
         }
         for t in &inv.targets {
             if let Some(entries) = seen_reads.get_mut(&norm_target_key(t)) {
-                entries.retain(|e| !(e.0 == *inv_t && e.1 == inv.inv_idx));
+                entries.retain(|e| !(e.turn == *inv_t && e.inv_idx == inv.inv_idx));
             }
         }
     }
-    if rec.output_text.is_empty() {
+    if rec.output_text.is_empty() && rec.file_sections.is_empty() {
         return;
     }
-    let (outlined_files, body_capped_files, has_file_headers, any_outline_banner, any_cap_banner) =
-        classify_output_sections(&rec.output_text);
+    let fallback_secs = if rec.file_sections.is_empty() {
+        extract_output_file_sections(&rec.output_text)
+    } else {
+        Vec::new()
+    };
+    let sections = if !rec.file_sections.is_empty() { &rec.file_sections[..] } else { &fallback_secs[..] };
+    let has_file_headers = !sections.is_empty();
+    let any_outline_banner = sections.iter().any(|s| s.is_outlined)
+        || rec.output_text.lines().any(is_outline_banner_line);
+    let any_cap_banner = sections.iter().any(|s| s.is_capped)
+        || lower.contains("[capped at inline limit");
+    let outlined_files: Vec<String> = sections.iter().filter(|s| s.is_outlined).map(|s| s.path.clone()).collect();
+    let body_capped_files: Vec<String> = sections
+        .iter()
+        .filter(|s| !s.is_outlined && s.is_capped)
+        .map(|s| s.path.clone())
+        .collect();
     let inv_turn = matched_inv.map(|(t, _)| *t);
     let inv_idx = matched_inv.map(|(_, i)| i.inv_idx);
-    if has_file_headers {
-        for of in &outlined_files {
-            mark_seen_read_outlined(seen_reads, of, inv_turn);
-        }
-    } else if any_outline_banner && let Some((_, inv)) = matched_inv {
-        for t in &inv.targets {
-            mark_seen_read_outlined(seen_reads, t, inv_turn);
-        }
-    }
+    reconcile_read_sections(sections, any_outline_banner, matched_inv, seen_reads, ev_log, claimed_turns);
     let cursors = extract_next_cursors(&rec.output_text);
     clamp_seen_reads_for_cursors(seen_reads, &cursors, inv_turn, inv_idx);
     let inv_is_aice = match matched_inv {
