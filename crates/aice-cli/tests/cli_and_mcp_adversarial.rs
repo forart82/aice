@@ -319,9 +319,9 @@ fn wave1_f16_failed_batch_splice_logs_honest_errors_across_cli_and_mcp() {
     assert_eq!(dry_fail.status.code(), Some(2));
     assert_eq!(std::fs::read_to_string(&errs_path).unwrap().lines().count(), err_lines_before_dry);
 
-    // Pre-commit batch failure (--batch malformed JSON) also logs to errors.jsonl, 0 gains rows
+    // Pre-commit batch failure (--batch malformed JSON, 0 written -> exit 2) also logs to errors.jsonl, 0 gains rows
     let mal_fail = run_aice(&["splice", "--batch", "{bad"], None, &cli_dir, &cli_home);
-    assert_eq!(mal_fail.status.code(), Some(1));
+    assert_eq!(mal_fail.status.code(), Some(2));
     assert_eq!(std::fs::read_to_string(&gains_path).unwrap().lines().count(), gains_before);
     assert_eq!(std::fs::read_to_string(&errs_path).unwrap().lines().count(), err_lines_before_dry + 1);
 

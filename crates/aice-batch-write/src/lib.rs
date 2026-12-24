@@ -29,6 +29,7 @@ pub mod stream_parse;
 pub(crate) mod ts_fallback;
 pub(crate) mod tx_commit;
 mod tx_fs;
+mod tx_hardlink;
 mod tx_lock;
 pub(crate) mod tx_order;
 mod tx_partial;

@@ -253,14 +253,14 @@ pub(crate) fn run_write(mut op: WriteOp, cwd: &Path) -> i32 {
         let msg = format_governance_err(&e, &label, cwd);
         eprintln!("{msg}");
         record_write_failure(cwd, op_kind, OutputSurface::Cli, &label, &msg, None, op.dry_run, is_batch, is_disabled);
-        return 1;
+        return 2;
     }
     is_batch |= is_batch_write_op(&op);
     if let Err(msg) = validate_write_op_selectors(cwd, &op) {
         let msg = format_pre_tx_err(&label, &msg);
         eprintln!("{msg}");
         record_write_failure(cwd, op_kind, OutputSurface::Cli, &label, &msg, None, op.dry_run, is_batch, false);
-        return 1;
+        return 2;
     }
     let wasted = {
         let payloads = op.inline_payloads();
@@ -283,7 +283,7 @@ pub(crate) fn run_write(mut op: WriteOp, cwd: &Path) -> i32 {
                 let msg = format_pre_tx_err(&label, raw);
                 eprintln!("{msg}");
                 record_write_failure(cwd, op_kind, OutputSurface::Cli, &label, &msg, wasted.as_deref(), dry_run, is_batch, false);
-                1
+                2
             }
         },
         Err(e) => {
@@ -291,7 +291,7 @@ pub(crate) fn run_write(mut op: WriteOp, cwd: &Path) -> i32 {
             let msg = format_governance_err(&e, &label, cwd);
             eprintln!("{msg}");
             record_write_failure(cwd, op_kind, OutputSurface::Cli, &label, &msg, wasted.as_deref(), dry_run, is_batch, is_disabled);
-            1
+            2
         }
     }
 }

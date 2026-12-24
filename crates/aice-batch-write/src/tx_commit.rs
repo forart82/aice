@@ -9,6 +9,7 @@ use aice_idioms::{IdiomSet, load_project_idioms};
 use crate::tx_fs::{
     commit_single_file_atomically, is_case_alias_same_file, is_nonexistent_case_alias,
 };
+use crate::tx_hardlink::is_same_hardlink_inode;
 use crate::tx_lock::acquire_tx_locks;
 use crate::tx_partial::{
     build_partial_or_final_report, evaluate_files, format_failure_block, make_failure_from_error,
@@ -158,17 +159,6 @@ fn load_and_group_vfs(
                 continue;
             }
         };
-        if ap.is_binary {
-            if failed_keys.insert(ap.canonical.clone()) {
-                let msg = format!("Refusing to write or splice binary file \"{}\"", ap.canonical.display());
-                initial_failures.push(make_failure_from_error(
-                    rel_label(governed.project_root(), &ap.canonical),
-                    msg,
-                    None,
-                ));
-            }
-            continue;
-        }
         if failed_keys.contains(&ap.canonical) {
             continue;
         }
@@ -186,6 +176,7 @@ fn load_and_group_vfs(
             .find(|k| {
                 if existed {
                     is_case_alias_same_file(&ap.canonical, k)
+                        || is_same_hardlink_inode(&ap.canonical, k)
                 } else {
                     is_nonexistent_case_alias(&ap.canonical, k)
                 }

@@ -26,6 +26,7 @@ mod mcp_read_targets;
 mod mcp_roots;
 pub mod mcp_schemas;
 pub mod mcp_server;
+mod mcp_write_args;
 mod verify_fail_compact;
 mod verify_fmt;
 mod verify_spill;

@@ -4321,7 +4321,7 @@ class RunnerHardeningTests(unittest.TestCase):
         import gemini_driver  # noqa: PLC0415
         import triage  # noqa: PLC0415
 
-        self.assertEqual(config.CLI_SPILL_BYTE_LIMIT, 9_600)
+        self.assertEqual(config.CLI_SPILL_BYTE_LIMIT, 8_800)
 
         with tempfile.TemporaryDirectory(prefix="aice_s28_cli_spill_") as td:
             root = Path(td)
@@ -4337,7 +4337,7 @@ class RunnerHardeningTests(unittest.TestCase):
             )
 
             # Boundary & negative controls:
-            # - aice read at exact 9,600 B -> 0 spills
+            # - aice read at 8,795 B and exact 8,800 B -> 0 spills
             # - unrelated cargo test at 15,000 B -> 0 aice_cli_spills
             # - hook-denied aice read -> 0 aice_cli_spills
             clean_stream = [
@@ -4349,8 +4349,21 @@ class RunnerHardeningTests(unittest.TestCase):
                         "tool_name": "run_command",
                         "tool_info": {
                             "name": "run_command",
+                            "parameters": {"CommandLine": "aice read src/safe.rs"},
+                            "output": "b" * 8_795,
+                        },
+                    },
+                }),
+                json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
                             "parameters": {"CommandLine": "aice read src/exact.rs"},
-                            "output": "a" * 9_600,
+                            "output": "a" * 8_800,
                         },
                     },
                 }),
@@ -4398,11 +4411,12 @@ class RunnerHardeningTests(unittest.TestCase):
             self.assertEqual(clean_parsed["turns_and_tools"]["aice_cli_spills"], 0)
             self.assertEqual(clean_parsed["turns_and_tools"]["aice_cli_output_txt_spills"], 0)
 
-            # Real CLI spills:
-            # 1) direct aice read 9,601 B (> 9,600 B)
+            # Real CLI spills (> 8,800 B or output.txt):
+            # 1) direct aice read 8,801 B (> 8,800 B)
             # 2) direct aice search with output.txt truncation banner
             # 3) hook-routed cat -> AICE_HOOK_ROUTED=1 aice read 10,200 B
-            # 4) direct aice read at 9,000 B (between 8,800 and 9,600 -> NOT a CLI spill!)
+            # 4) direct aice read at 9,000 B (> 8,800 B -> IS a CLI spill!)
+            # 5) direct aice read at 8,795 B (<= 8,800 B -> NOT a CLI spill)
             spill_stream = [
                 json.dumps({
                     "event": "step_update",
@@ -4413,7 +4427,7 @@ class RunnerHardeningTests(unittest.TestCase):
                         "tool_info": {
                             "name": "run_command",
                             "parameters": {"CommandLine": "aice read src/big.rs"},
-                            "output": "x" * 9_601,
+                            "output": "x" * 8_801,
                         },
                     },
                 }),
@@ -4457,6 +4471,19 @@ class RunnerHardeningTests(unittest.TestCase):
                     },
                 }),
                 json.dumps({
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "state": "DONE",
+                        "tool_name": "run_command",
+                        "tool_info": {
+                            "name": "run_command",
+                            "parameters": {"CommandLine": "aice read src/under.rs"},
+                            "output": "u" * 8_795,
+                        },
+                    },
+                }),
+                json.dumps({
                     "event": "result",
                     "result": {
                         "status": "SUCCESS",
@@ -4468,11 +4495,11 @@ class RunnerHardeningTests(unittest.TestCase):
             spill_parsed = gemini_driver.parse_stream_and_audit(
                 spill_stream, "gemini_aice_cli", audit_log, 0, 0
             )
-            self.assertEqual(spill_parsed["turns_and_tools"]["aice_cli_spills"], 3)
+            self.assertEqual(spill_parsed["turns_and_tools"]["aice_cli_spills"], 4)
             self.assertEqual(spill_parsed["turns_and_tools"]["aice_cli_output_txt_spills"], 1)
             self.assertEqual(spill_parsed["turns_and_tools"]["aice_mcp_spills"], 0)
 
-            # triage.py counts direct aice_cli_* spills (> 9,600 B or output.txt) loudly
+            # triage.py counts direct aice_cli_* spills (> 8,800 B or output.txt) loudly
             res_dir = root / "results"
             art = res_dir / "artifacts" / "r_cli_spill"
             art.mkdir(parents=True)
@@ -4489,16 +4516,16 @@ class RunnerHardeningTests(unittest.TestCase):
             }
             (res_dir / "raw_runs.jsonl").write_text(json.dumps(raw_row) + "\n", encoding="utf-8")
             t_rep = triage.analyze_results_dir(res_dir)
-            # In stream.jsonl alone, direct aice_cli_read (9,601B) + aice_cli_search (output.txt) = 2 (9,000B <= 9,600B excluded!)
-            self.assertEqual(t_rep["aice_cli_spills_count"], 2)
+            # In stream.jsonl alone, direct aice_cli_read (8,801B + 9,000B) + aice_cli_search (output.txt) = 3 (8,795B <= 8,800B excluded!)
+            self.assertEqual(t_rep["aice_cli_spills_count"], 3)
             self.assertEqual(t_rep["aice_cli_output_txt_spills_count"], 1)
-            self.assertEqual(t_rep["arm_summary"]["gemini_aice_cli"]["aice_cli_spills"], 2)
+            self.assertEqual(t_rep["arm_summary"]["gemini_aice_cli"]["aice_cli_spills"], 3)
             buf = io.StringIO()
             with redirect_stdout(buf):
                 triage._print_human(t_rep)
             out = buf.getvalue()
-            self.assertIn("LOUD WARNING: 2 AICE CLI spill(s) detected!", out)
-            self.assertIn("CLISpill=2", out)
+            self.assertIn("LOUD WARNING: 3 AICE CLI spill(s) detected!", out)
+            self.assertIn("CLISpill=3", out)
             self.assertIn("[AICE_CLI_SPILL]", out)
 
 

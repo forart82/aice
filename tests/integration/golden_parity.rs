@@ -210,7 +210,8 @@ fn run_suite_01(seen: &mut BTreeSet<String>) {
                     let args = str_args(field(cmd, "args").unwrap(), false);
                     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                     let out = sb.run_cli(&refs, None, false);
-                    assert_eq!(out.status.code(), Some(1), "{id}: disabled op must exit 1");
+                    let expected_rc = if matches!(refs.first().copied(), Some("splice" | "write")) { 2 } else { 1 };
+                    assert_eq!(out.status.code(), Some(expected_rc), "{id}: disabled op {refs:?} must exit {expected_rc}");
                     let combined = format!("{}{}", s_out(&out), s_err(&out));
                     assert!(combined.contains("aice.config.json") && combined.contains("enabled"), "{id}: {combined}");
                 }
