@@ -125,11 +125,14 @@ fn canonical_lock_key(path: &Path) -> String {
     normalized.to_string_lossy().replace('\\', "/")
 }
 
-fn lockfile_name_for(canon_path: &Path) -> String {
-    let key = canonical_lock_key(canon_path);
+fn lockfile_name_for_key(key: &str) -> String {
     let h1 = fnv1a_64(0xcbf29ce484222325, key.as_bytes());
     let h2 = fnv1a_64(0x9e3779b97f4a7c15, key.as_bytes());
     format!("aice_tx_{h1:016x}_{h2:016x}.lock")
+}
+
+fn lockfile_name_for(canon_path: &Path) -> String {
+    lockfile_name_for_key(&canonical_lock_key(canon_path))
 }
 
 fn open_verified_lockfile(lp: &Path) -> Result<File, String> {
@@ -189,6 +192,9 @@ fn acquire_sorted_locks(
 ) -> Result<TxLockGuard, String> {
     let mut sorted: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     for canon in targets {
+        if let Some(ino_key) = crate::tx_hardlink::hardlink_inode_lock_key(&canon) {
+            sorted.entry(lock_dir.join(lockfile_name_for_key(&ino_key))).or_insert_with(|| canon.clone());
+        }
         sorted.entry(lock_dir.join(lockfile_name_for(&canon))).or_insert(canon);
     }
     let mut guard = TxLockGuard { locks: Vec::with_capacity(sorted.len()) };
@@ -204,11 +210,7 @@ pub(crate) fn acquire_tx_locks(governed: &Governed, items: &[BatchSpliceItem]) -
     let lock_dir = resolve_private_lock_dir()?;
     let mut targets = Vec::with_capacity(items.len());
     for item in items {
-        let ap = resolve_authorized(governed, &item.file_path)?;
-        if ap.is_binary {
-            return Err(format!("Refusing to write or splice binary file \"{}\"", ap.canonical.display()));
-        }
-        targets.push(ap.canonical.clone());
+        targets.push(resolve_authorized(governed, &item.file_path)?.canonical.clone());
     }
     acquire_sorted_locks(&lock_dir, targets, TX_LOCK_TIMEOUT)
 }

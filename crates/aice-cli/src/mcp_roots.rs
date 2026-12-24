@@ -15,6 +15,9 @@ use crate::mcp_args::split_read_target_string;
 use crate::mcp_schemas::{
     WorkspaceRootsResolution, is_blocked_system_root, resolve_workspace_roots_detailed,
 };
+use crate::mcp_write_args::{
+    delete_is_active, has_explicit_code_key, is_heredoc_or_hunk_payload, push_heredoc_headers,
+};
 
 pub(crate) struct McpSessionState {
     pub launch_cwd: PathBuf,
@@ -200,32 +203,20 @@ fn collect_write_hints(args: &BTreeMap<String, JsonValue>, out: &mut Vec<String>
                     }
                 }
             }
-            Some(JsonValue::String(s)) if s.contains("===") => {
-                for line in s.lines() {
-                    let t = line.trim();
-                    if t.starts_with("===") && t.len() > 6 && !t.bytes().all(|b| b == b'=') {
-                        let inner = t.trim_matches('=').trim();
-                        if !inner.is_empty() && !inner.starts_with([':', '#']) {
-                            push_if_nonempty(out, &unquote_target_spec(inner));
-                        }
-                    }
-                }
-            }
+            Some(JsonValue::String(s)) => push_heredoc_headers(s, out),
             _ => {}
         }
     }
-    if let Some(JsonValue::String(code)) = args.get("code").or_else(|| args.get("patch"))
-        && code.contains("===")
+    if let Some(JsonValue::String(code)) =
+        args.get("code").or_else(|| args.get("patch")).or_else(|| args.get("ops"))
     {
-        for line in code.lines() {
-            let t = line.trim();
-            if t.starts_with("===") && t.len() > 6 && !t.bytes().all(|b| b == b'=') {
-                let inner = t.trim_matches('=').trim();
-                if !inner.is_empty() && !inner.starts_with([':', '#']) {
-                    push_if_nonempty(out, &unquote_target_spec(inner));
-                }
-            }
-        }
+        push_heredoc_headers(code, out);
+    } else if !has_explicit_code_key(args)
+        && !delete_is_active(args)
+        && let Some(JsonValue::String(diff_body)) = args.get("diff")
+        && is_heredoc_or_hunk_payload(diff_body)
+    {
+        push_heredoc_headers(diff_body, out);
     }
 }
 

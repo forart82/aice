@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use aice_governance::heredoc_targets::{is_hunk_fence_line, starts_with_heredoc_header_for};
+use aice_governance::heredoc_targets::starts_with_heredoc_header_for;
 use aice_governance::{
     GovernanceError, JsonValue, OperationTargets, OutputSurface, PipelineRequest, WriteOp,
     authorize, split_target_selector_in_dir,
@@ -11,37 +11,13 @@ use aice_pipeline::{
 };
 use aice_telemetry::{TelemetryOpKind, with_suppressed_telemetry};
 
-use crate::cmd_write_quotes::{
-    format_governance_err, format_pre_tx_err, normalize_quoted_heredoc_headers, unquote_target_spec,
-};
+use crate::cmd_write_quotes::{format_governance_err, format_pre_tx_err, unquote_target_spec};
 use crate::mcp_args::{RpcErr, format_unknown_keys, opt_bool, opt_str, with_valid_keys};
+use crate::mcp_write_args::{
+    KNOWN_WRITE_KEYS, SPLICE_VALID_KEYS, has_hunk_block, parse_code_and_diff,
+    suggest_splice_key_hint,
+};
 use crate::{record_batch_error_only, record_write_failure};
-
-const KNOWN_WRITE_KEYS: &[&str] = &["code", "delete", "diff", "dryRun", "filePath", "patch", "symbol"];
-const SPLICE_VALID_KEYS: &str = "code, filePath, symbol, delete, dryRun, diff";
-
-fn suggest_splice_key_hint(k: &str) -> Option<&'static str> {
-    match k {
-        "f" | "file" | "path" | "filepath" | "file_path" | "target" => {
-            Some("use 'filePath' (or batch via 'code' with === file === headers)")
-        }
-        "paths" | "files" | "edits" | "batch" | "changes" => {
-            Some("use 'code' with === file === headers to batch 2-4 files")
-        }
-        "content" | "body" | "source" | "text" | "patch" | "newCode" | "new_code"
-        | "newAiceCode" | "replacement" => Some("use 'code'"),
-        "sym" | "fn" | "func" | "function" | "selector" => Some("use 'symbol'"),
-        "dry_run" | "check" | "preview" => Some("use 'dryRun'"),
-        "overwrite" | "create" | "append" | "eof" => {
-            Some("use 'code' with '=== file:overwrite ===' or ':eof' header")
-        }
-        "remove" | "rm" => Some("use 'delete'"),
-        "ServerName" | "ToolName" | "Arguments" => {
-            Some("Pass arguments directly at top level, e.g. {\"code\":\"=path\\n...\"} or {\"filePath\":\"path\",\"code\":\"...\"} — do NOT wrap in ServerName/ToolName/Arguments.")
-        }
-        _ => None,
-    }
-}
 
 fn parse_write_op(
     args: &BTreeMap<String, JsonValue>,
@@ -60,17 +36,10 @@ fn parse_write_op(
             suggest_splice_key_hint,
         ));
     }
-    if args.contains_key("code") && args.contains_key("patch") {
-        return Err((
-            -32602,
-            "Conflicting arguments for aice_splice: cannot combine 'code' and 'patch' — use 'code'".into(),
-        ));
-    }
     let raw_target = opt_str(args, &["filePath"])?;
     let explicit_sym = opt_str(args, &["symbol"])?;
-    let code = opt_str(args, &["code", "patch"])?.map(|c| normalize_quoted_heredoc_headers(&c));
     let dry_run = opt_bool(args, &["dryRun"])?.unwrap_or(false);
-    let diff = opt_bool(args, &["diff"])?.unwrap_or(dry_run);
+    let (code, diff) = parse_code_and_diff(args, dry_run)?;
 
     let (path, mut symbol, conflict_err) = split_target_and_symbol(&raw_target, explicit_sym, cwd);
     let mut delete = match args.get("delete") {
@@ -90,7 +59,10 @@ fn parse_write_op(
         delete = Some(sym.clone());
     }
 
-    if delete.is_some() && code.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+    if delete.is_some()
+        && (args.get("ops").is_some_and(|v| !matches!(v, JsonValue::Null))
+            || code.as_deref().is_some_and(|c| !c.trim().is_empty()))
+    {
         return Err((-32602, "Conflicting arguments for aice_splice: cannot combine 'code' and 'delete'".into()));
     }
     if code.is_none() && delete.is_none() {
@@ -257,20 +229,6 @@ fn split_target_and_symbol(
         }
     }
     (path, symbol, conflict)
-}
-
-fn has_hunk_block(payload: &str) -> bool {
-    let mut stage = 0u8;
-    for raw in payload.split('\n') {
-        let t = raw.strip_suffix('\r').unwrap_or(raw).trim();
-        match stage {
-            0 if is_hunk_fence_line(t, b'<') => stage = 1,
-            1 if is_hunk_fence_line(t, b'=') => stage = 2,
-            2 if is_hunk_fence_line(t, b'>') => return true,
-            _ => {}
-        }
-    }
-    false
 }
 
 fn resolve_path(p: &Path, cwd: &Path) -> PathBuf {

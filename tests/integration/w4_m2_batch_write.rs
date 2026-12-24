@@ -158,8 +158,8 @@ fn w4_m2_batch_file_governance_intrablock_clone_and_atomic_rollback() {
     assert!(tw.read("cfg/gen.json").contains("\"ok\":true"));
     assert!(tw.read("src/math.ts").contains("return a + b + 10;"));
 
-    // --batch <outside> blocked by governance
-    assert_eq!(tw.run(&["splice", "--batch", "../../etc/passwd"], None).status.code(), Some(1));
+    // --batch <outside> blocked by governance (0 written -> exit 2)
+    assert_eq!(tw.run(&["splice", "--batch", "../../etc/passwd"], None).status.code(), Some(2));
 
     // Partial commit across newly created subdir + modified file + broken Rust file
     let bad_stream = "=== new_dir/created.ts ===\nexport const X = 1;\n=== src/math.ts:Calc.mul ===\n  mul(a: number, b: number): number { return a * b + 1; }\n=== src/bad.rs:ok ===\npub fn ok() -> i32 { let x = ; }\n";
@@ -279,12 +279,12 @@ fn w4_m2_readonly_rollback_honest_json_bpe_and_t305_batch_rejection() {
     let a1_2 = rmap2.get("a1").and_then(JsonValue::as_i64).unwrap();
     assert_eq!(map2.get("tokensSaved").and_then(JsonValue::as_i64), Some(n1_2 - a1_2));
 
-    // T3-05 pre-commit batch rejection telemetry (binary target & outside root -> governance exit 1, 0 gains rows)
+    // T3-05 pre-commit batch rejection telemetry (binary target & outside root -> 0 written -> exit 2, 0 gains rows)
     fs::write(tw.ws.join("bin.dat"), b"\x00\x01\x02\x03").unwrap();
     let rows_before = fs::read_to_string(&tw.gains).unwrap().lines().count();
-    assert_eq!(tw.run(&["splice", "--stdin"], Some("=== src/a.ts:alpha ===\nexport function alpha(): number { return 11; }\n=== bin.dat ===\nhi\n")).status.code(), Some(1));
-    assert_eq!(tw.run(&["splice", "--stdin"], Some("=== src/a.ts:alpha ===\nexport function alpha(): number { return 11; }\n=== ../outside.ts ===\nexport const X = 1;\n")).status.code(), Some(1));
-    assert_eq!(tw.run(&["splice", "--batch", "../../etc/passwd"], None).status.code(), Some(1));
+    assert_eq!(tw.run(&["splice", "--stdin"], Some("=== src/a.ts:alpha ===\nexport function alpha(): number { return 11; }\n=== bin.dat ===\nhi\n")).status.code(), Some(2));
+    assert_eq!(tw.run(&["splice", "--stdin"], Some("=== src/a.ts:alpha ===\nexport function alpha(): number { return 11; }\n=== ../outside.ts ===\nexport const X = 1;\n")).status.code(), Some(2));
+    assert_eq!(tw.run(&["splice", "--batch", "../../etc/passwd"], None).status.code(), Some(2));
     assert_eq!(fs::read_to_string(&tw.gains).unwrap().lines().count(), rows_before);
 
     // Single-file failure exits 2 and still appends <cli-error>
@@ -371,7 +371,7 @@ fn w4_m2_t305_malformed_and_empty_inline_or_file_batch_edits_stdin_zero_telemetr
     for (args, stdin_data, expected_err) in cases {
         let out = tw.run(args, *stdin_data);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "args={args:?} stderr={stderr}");
+        assert_eq!(out.status.code(), Some(2), "args={args:?} stderr={stderr}");
         assert!(out.stdout.is_empty(), "args={args:?}");
         assert!(stderr.contains(expected_err), "args={args:?} stderr={stderr}");
         assert!(!stderr.contains("requires a target file"), "args={args:?} stderr={stderr}");
@@ -463,7 +463,7 @@ fn w4_m2_r4_aice_ir_unwrapping_heredoc_spoofs_and_batch_edge_telemetry() {
         &["splice", "--dry-run", "src/a.ts:/evil/", "-c", "x"][..],
     ] {
         let out = tw.run(args, None);
-        assert_eq!(out.status.code(), Some(1), "args={args:?}");
+        assert_eq!(out.status.code(), Some(2), "args={args:?}");
         assert!(out.stdout.is_empty(), "args={args:?}");
         assert!(!out.stderr.is_empty(), "args={args:?}");
     }

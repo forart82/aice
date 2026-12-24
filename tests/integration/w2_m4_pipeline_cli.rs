@@ -215,7 +215,8 @@ fn governance_lifecycle_gov01_through_gov06() {
         &["write", "src/app.ts", "-c", "export const y = 2;"][..],
     ] {
         let res = tw.run_isolated(blocked, true);
-        assert_eq!(res.status.code(), Some(1), "Disabled must block {blocked:?}");
+        let expected_rc = if matches!(blocked.first().copied(), Some("splice" | "write")) { 2 } else { 1 };
+        assert_eq!(res.status.code(), Some(expected_rc), "Disabled must block {blocked:?}");
         assert!(stdout_str(&res).is_empty());
         let err = stderr_str(&res);
         assert!(err.contains("aice.config.json") && err.contains("\"enabled\": false"));
@@ -483,14 +484,15 @@ fn flag_normalization_watch1_symmetry_and_governance_guards() {
         &["splice", "../../etc/passwd", "-c", "evil"][..],
     ] {
         let out = tw.run_isolated(bad, true);
-        assert_eq!(out.status.code(), Some(1), "Path escape must fail: {bad:?}");
+        let expected_rc = if matches!(bad.first().copied(), Some("splice" | "write")) { 2 } else { 1 };
+        assert_eq!(out.status.code(), Some(expected_rc), "Path escape must fail: {bad:?}");
     }
 
     // FW-03: binary files remain byte-identical
     let png_before = fs::read(tw.ws().join("bin/logo.png")).unwrap();
     let bin_before = fs::read(tw.ws().join("bin/data.bin")).unwrap();
-    assert_eq!(tw.run_isolated(&["splice", "bin/logo.png", "-c", "corrupt"], true).status.code(), Some(1));
-    assert_eq!(tw.run_isolated(&["splice", "bin/data.bin", "--overwrite", "-c", "corrupt"], true).status.code(), Some(1));
+    assert_eq!(tw.run_isolated(&["splice", "bin/logo.png", "-c", "corrupt"], true).status.code(), Some(2));
+    assert_eq!(tw.run_isolated(&["splice", "bin/data.bin", "--overwrite", "-c", "corrupt"], true).status.code(), Some(2));
     assert_eq!(fs::read(tw.ws().join("bin/logo.png")).unwrap(), png_before);
     assert_eq!(fs::read(tw.ws().join("bin/data.bin")).unwrap(), bin_before);
 
@@ -511,7 +513,7 @@ fn flag_normalization_watch1_symmetry_and_governance_guards() {
     assert_eq!(tw.run_isolated(&["read", &ext_file], true).status.code(), Some(0));
     assert_eq!(
         tw.run_isolated(&["splice", &ext_file, "-c", "overwrite"], true).status.code(),
-        Some(1)
+        Some(2)
     );
 }
 
@@ -784,7 +786,10 @@ fn filtered_find_telemetry_honesty_and_option_value_help_and_watch1_vectors() {
     ];
     for vec_args in blocked_splice_vectors {
         let out = tw.run_isolated(vec_args, true);
-        let expected_rc = if *vec_args == ["splice", "-s", "Sym", "file.rs:Sym", "-c", "pub fn BROKEN( {"] {
+        let expected_rc = if *vec_args == ["splice", "-s", "Sym", "file.rs:Sym", "-c", "pub fn BROKEN( {"]
+            || vec_args.contains(&"--batch")
+            || vec_args.contains(&"--edits")
+        {
             Some(2)
         } else {
             Some(1)
@@ -1003,15 +1008,16 @@ fn targetless_splice_rejected_while_heredoc_code_preserved() {
     ];
     for args in blocked_cli {
         let out = tw.run_isolated(args, true);
-        assert_eq!(out.status.code(), Some(1), "expected exit 1 for {args:?}");
+        let expected_rc = if args.contains(&"--edits") || args.contains(&"--batch") { 2 } else { 1 };
+        assert_eq!(out.status.code(), Some(expected_rc), "expected exit {expected_rc} for {args:?}");
         assert!(stdout_str(&out).is_empty(), "expected empty stdout for {args:?}");
         assert!(!stderr_str(&out).is_empty(), "expected stderr for {args:?}");
     }
 
-    for (args, stdin_payload) in [
-        (&["splice", "--stdin"][..], "pub fn BROKEN( {"),
-        (&["splice", "--stdin"][..], ""),
-        (&["splice", "--stdin", "-c", "pub fn BROKEN( {"][..], ""),
+    for (args, stdin_payload, expected_rc) in [
+        (&["splice", "--stdin"][..], "pub fn BROKEN( {", 2),
+        (&["splice", "--stdin"][..], "", 2),
+        (&["splice", "--stdin", "-c", "pub fn BROKEN( {"][..], "", 1),
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_aice"))
             .args(args)
@@ -1030,7 +1036,7 @@ fn targetless_splice_rejected_while_heredoc_code_preserved() {
             sin.write_all(stdin_payload.as_bytes()).expect("write stdin");
         }
         let out = child.wait_with_output().expect("wait aice stdin test");
-        assert_eq!(out.status.code(), Some(1), "expected exit 1 for stdin {args:?}");
+        assert_eq!(out.status.code(), Some(expected_rc), "expected exit {expected_rc} for stdin {args:?}");
         assert!(stdout_str(&out).is_empty(), "expected empty stdout for stdin {args:?}");
         assert!(!stderr_str(&out).is_empty(), "expected stderr for stdin {args:?}");
     }
@@ -1044,12 +1050,12 @@ fn targetless_splice_rejected_while_heredoc_code_preserved() {
         assert!(stderr_str(&out).is_empty(), "unexpected stderr for {ok_args:?}");
     }
 
-    for bad_heredoc in [
-        &["splice", "-c", "=== file.rs:/evil/ ===\npub fn ok() {}\n"][..],
-        &["splice", "-c", "=== /etc/passwd ===\npub fn ok() {}\n"][..],
+    for (bad_heredoc, expected_rc) in [
+        (&["splice", "-c", "=== file.rs:/evil/ ===\npub fn ok() {}\n"][..], 1),
+        (&["splice", "-c", "=== /etc/passwd ===\npub fn ok() {}\n"][..], 2),
     ] {
         let out = tw.run_isolated(bad_heredoc, true);
-        assert_eq!(out.status.code(), Some(1), "expected exit 1 for {bad_heredoc:?}");
+        assert_eq!(out.status.code(), Some(expected_rc), "expected exit {expected_rc} for {bad_heredoc:?}");
         assert!(stdout_str(&out).is_empty());
         assert!(!stderr_str(&out).is_empty());
     }
@@ -1110,7 +1116,7 @@ fn delete_subdir_target_selectors_and_abs_paths() {
     assert!(stderr_str(&fw_abs).contains("SyntaxFirewall rejected"));
 
     let etc_out = tw.run_isolated(&["splice", "--delete", "/etc/passwd"], true);
-    assert_eq!(etc_out.status.code(), Some(1));
+    assert_eq!(etc_out.status.code(), Some(2));
     assert!(stdout_str(&etc_out).is_empty());
     assert!(!stderr_str(&etc_out).is_empty());
 

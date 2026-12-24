@@ -236,6 +236,14 @@ pub(crate) fn commit_single_file_atomically(vf: &VirtualFile) -> Result<(), Stri
         cleanup_failed_file_stage(created_dirs, temps);
         return Err(e);
     }
+    match crate::tx_hardlink::try_commit_hardlink_in_place(vf) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(e) => {
+            cleanup_failed_file_stage(created_dirs, temps);
+            return Err(e);
+        }
+    }
     let orig_perms = if vf.original_disk.is_some() {
         fs::metadata(&vf.canonical).ok().map(|m| m.permissions())
     } else {
