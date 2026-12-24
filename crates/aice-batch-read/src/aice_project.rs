@@ -153,6 +153,7 @@ pub(crate) fn project_module_window_opts(
                     }
                 }
             }
+            AiceItem::Component(_) | AiceItem::Data(_) => {}
             _ => {
                 if is >= args.start_line {
                     items.push(item.clone());

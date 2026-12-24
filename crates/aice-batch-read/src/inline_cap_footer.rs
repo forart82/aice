@@ -231,7 +231,7 @@ pub(crate) fn format_cap_footer(ctx: &CapFooterCtx<'_>, kept_total: usize) -> St
                 .map(|(s, e)| format!("{}:L{s}-L{e}{suffix}", ctx.rel_path))
                 .collect();
             return format!(
-                "// ... [capped at inline limit; next: {}:L{s1}-L{e1}{suffix} | parallel: {}{full_opt}]\n",
+                "// ... [capped at inline limit; batch ALL in SAME turn; next: {}:L{s1}-L{e1}{suffix} | parallel: {}{full_opt}]\n",
                 ctx.rel_path,
                 parallel.join(", ")
             );

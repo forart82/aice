@@ -78,6 +78,15 @@ pub(crate) fn tree_has_parse_error(tree: &ParsedTree) -> bool {
     }
 }
 
+pub(crate) fn module_is_empty_stub(m: &AiceModule) -> bool {
+    m.items.is_empty()
+        || m.items.iter().all(|it| match it {
+            AiceItem::Component(c) => c.body_stmts.is_empty() && c.layout.is_empty(),
+            AiceItem::Data(d) => d.root.is_empty() && d.prolog.is_empty(),
+            _ => false,
+        })
+}
+
 pub(crate) fn parse_clean_module(
     lang: LanguageId,
     src: &str,
@@ -92,8 +101,9 @@ pub(crate) fn parse_clean_module(
     }
     match transpiler.to_aice(&tree, src, opts).ok()? {
         TranspileOutcome::Transpiled(m) if !m.items.is_empty() => {
-            if is_imperative_lang(lang)
-                && m.items.iter().all(|it| matches!(it, AiceItem::Directive { .. }))
+            if (!src.trim().is_empty() && module_is_empty_stub(&m))
+                || (is_imperative_lang(lang)
+                    && m.items.iter().all(|it| matches!(it, AiceItem::Directive { .. })))
             {
                 None
             } else {

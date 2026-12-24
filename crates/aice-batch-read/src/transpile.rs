@@ -21,7 +21,7 @@ pub(crate) use crate::intra_transpile::transpile_intra_block_aice_detailed;
 use crate::outline_fmt::format_outline_entries;
 use crate::transpile_guard::{guard_projected_slice, strip_opt_module_hdr};
 use crate::transpile_helpers::{
-    dedent_block, extract_raw_imports_for_rn, extract_ts_reexport_outline,
+    dedent_block, extract_raw_imports_for_rn, extract_ts_reexport_outline, module_is_empty_stub,
     normalize_fragment_comments, parse_clean_module, tree_has_parse_error,
 };
 
@@ -64,6 +64,9 @@ pub(crate) fn transpile_full_aice_detailed(
     {
         match outcome {
             TranspileOutcome::Transpiled(module) => {
+                if !src.trim().is_empty() && module_is_empty_stub(&module) {
+                    return (src.to_string(), false);
+                }
                 let res = print_aice_guarded_detailed(&module, src, opts, count_cl100k_exact);
                 if !res.text.trim().is_empty() {
                     return (res.text, res.ir_blocks > 0);
@@ -91,6 +94,11 @@ pub(crate) struct SliceTranspileReq<'a> {
 
 pub(crate) fn transpile_slice_aice_detailed(req: &SliceTranspileReq<'_>) -> (String, bool) {
     if req.lang == LanguageId::PlainText {
+        return (req.slice.content.clone(), false);
+    }
+    if req.sym_hint.is_none()
+        && matches!(req.lang, LanguageId::Html | LanguageId::Xml | LanguageId::Twig)
+    {
         return (req.slice.content.clone(), false);
     }
     if req.lang == LanguageId::Markdown {
@@ -123,7 +131,11 @@ pub(crate) fn transpile_slice_aice_detailed(req: &SliceTranspileReq<'_>) -> (Str
         }
     }
     let dedented = dedent_block(&req.slice.content);
-    let can_balance = req.sym_hint.is_none() && !ends_with_unfilled_call(&dedented);
+    let is_markup = matches!(
+        req.lang,
+        LanguageId::Html | LanguageId::Xml | LanguageId::Twig | LanguageId::Markdown
+    );
+    let can_balance = req.sym_hint.is_none() && !is_markup && !ends_with_unfilled_call(&dedented);
     let slice_src = if can_balance { balance_closers_for_lang(req.lang, &dedented) } else { dedented.clone() };
     let candidates = if req.sym_hint.is_some() { vec![slice_src, wrap_method_for_lang(req.lang, &dedented)] } else { vec![slice_src] };
     for cand in candidates {
