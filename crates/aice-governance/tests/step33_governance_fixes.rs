@@ -316,7 +316,10 @@ fn s33_02_hook_rm_passthrough_and_write_bypass_negative_gates() {
     let chained = eval_agy_shell(&cli_dir, &home, "cat src/app.rs && rm -f src/IssueStore.php");
     match chained {
         HookDecision::RewriteAllow { rewritten_cmd, .. } => {
-            assert!(rewritten_cmd.contains("aice read --full src/app.rs"), "got: {rewritten_cmd}");
+            assert!(
+                rewritten_cmd.contains("aice read src/app.rs") && !rewritten_cmd.contains("--full"),
+                "got: {rewritten_cmd}"
+            );
             assert!(rewritten_cmd.contains("rm -f src/IssueStore.php"), "got: {rewritten_cmd}");
         }
         other => panic!("expected RewriteAllow for `cat && rm`, got {other:?}"),

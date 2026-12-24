@@ -217,7 +217,7 @@ pub(crate) fn translate_single_cmd(
             if cmd == "cat" && args.iter().any(|a| a.starts_with('-') && !matches!(a.as_str(), "-n" | "--number" | "--")) {
                 return None;
             }
-            Some(format!("{base} read --full {}{wsfx}", q_ops.join(" ")))
+            Some(format!("{base} read {}{wsfx}", q_ops.join(" ")))
         }
         "head" | "tail" => {
             if args.iter().any(|a| a == "-") { return None; }
