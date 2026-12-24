@@ -529,11 +529,11 @@ fn pre_tool_use_py_fallbacks_rewrites_shell_and_routing_telemetry() {
 
     // 5. Zero-turn shell rewrites (agy overwrite & Claude updatedInput) with AICE_HOOK_ROUTED=1
     for (cmd_in, expect_sub) in [
-        ("cat src/app.ts", "AICE_HOOK_ROUTED=1 aice read --full src/app.ts"),
+        ("cat src/app.ts", "AICE_HOOK_ROUTED=1 aice read src/app.ts"),
         ("cat src/app.ts | head -n 100", "AICE_HOOK_ROUTED=1 aice read src/app.ts:L1-L100"),
-        ("(cat src/app.ts)", "AICE_HOOK_ROUTED=1 aice read --full src/app.ts"),
-        ("sh -c \"cat src/app.ts\"", "AICE_HOOK_ROUTED=1 aice read --full src/app.ts"),
-        ("cd src && sh -c \"cat app.ts\"", "cd src && AICE_HOOK_ROUTED=1 aice read --full app.ts"),
+        ("(cat src/app.ts)", "AICE_HOOK_ROUTED=1 aice read src/app.ts"),
+        ("sh -c \"cat src/app.ts\"", "AICE_HOOK_ROUTED=1 aice read src/app.ts"),
+        ("cd src && sh -c \"cat app.ts\"", "cd src && AICE_HOOK_ROUTED=1 aice read app.ts"),
         ("grep -n export src/app.ts", "AICE_HOOK_ROUTED=1 aice search -n export src/app.ts"),
         ("find src -name '*.ts'", "AICE_HOOK_ROUTED=1 aice find '*.ts' src"),
     ] {
@@ -830,12 +830,12 @@ fn gate2_audit_fixes_markdown_panic_inspect_aider_and_hook_edge_cases() {
     assert_eq!(redir_obj.get("decision").and_then(JsonValue::as_str), Some("allow"));
     assert!(redir_obj.get("overwrite").is_none(), "redirected cat must pass through without injecting // file: headers");
     let cases = [
-        ("FOO=1 sh -c 'cat src/app.ts'".to_string(), "FOO=1 AICE_HOOK_ROUTED=1 aice read --full src/app.ts".to_string()),
-        ("cat src/app.ts || echo fallback".to_string(), "AICE_HOOK_ROUTED=1 aice read --full src/app.ts || echo fallback".to_string()),
-        ("(cd src/sub && cat a.rs) && cat src/app.ts".to_string(), "(cd src/sub && AICE_HOOK_ROUTED=1 aice read --full a.rs) && AICE_HOOK_ROUTED=1 aice read --full src/app.ts".to_string()),
-        ("(cd src/sub && cat a.rs)".to_string(), "(cd src/sub && AICE_HOOK_ROUTED=1 aice read --full a.rs)".to_string()),
-        ("sh -c \"cd src/sub && cat a.rs\"".to_string(), "(cd src/sub && AICE_HOOK_ROUTED=1 aice read --full a.rs)".to_string()),
-        ("(cd src/sub && cat a.rs) && (cd src && cat app.ts)".to_string(), "(cd src/sub && AICE_HOOK_ROUTED=1 aice read --full a.rs) && (cd src && AICE_HOOK_ROUTED=1 aice read --full app.ts)".to_string()),
+        ("FOO=1 sh -c 'cat src/app.ts'".to_string(), "FOO=1 AICE_HOOK_ROUTED=1 aice read src/app.ts".to_string()),
+        ("cat src/app.ts || echo fallback".to_string(), "AICE_HOOK_ROUTED=1 aice read src/app.ts || echo fallback".to_string()),
+        ("(cd src/sub && cat a.rs) && cat src/app.ts".to_string(), "(cd src/sub && AICE_HOOK_ROUTED=1 aice read a.rs) && AICE_HOOK_ROUTED=1 aice read src/app.ts".to_string()),
+        ("(cd src/sub && cat a.rs)".to_string(), "(cd src/sub && AICE_HOOK_ROUTED=1 aice read a.rs)".to_string()),
+        ("sh -c \"cd src/sub && cat a.rs\"".to_string(), "(cd src/sub && AICE_HOOK_ROUTED=1 aice read a.rs)".to_string()),
+        ("(cd src/sub && cat a.rs) && (cd src && cat app.ts)".to_string(), "(cd src/sub && AICE_HOOK_ROUTED=1 aice read a.rs) && (cd src && AICE_HOOK_ROUTED=1 aice read app.ts)".to_string()),
         ("grep -i --regexp=export src/app.ts".to_string(), "AICE_HOOK_ROUTED=1 aice search -i export src/app.ts".to_string()),
         ("grep -F export src/app.ts".to_string(), "AICE_HOOK_ROUTED=1 aice search -F export src/app.ts".to_string()),
     ];
